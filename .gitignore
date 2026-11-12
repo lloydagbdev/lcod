@@ -1,0 +1,50 @@
+# Zig
+.zig-cache/
+zig-cache/
+zig-out/
+/release/
+/debug/
+/build/
+/build-*/
+/docgen_tmp/
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+
+# Debug / profiling
+*.dSYM/
+*.wasm.map
+core
+vgcore.*
+perf.data*
+callgrind.out.*
+*.trace
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.vs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env / local
+.env
+.env.*
+*.log
+.direnv/
+
+# Experiments and explorations
+x/

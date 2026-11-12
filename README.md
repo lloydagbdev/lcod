@@ -1,0 +1,3 @@
+# Fugon
+
+A text editor

@@ -1,11 +1,14 @@
-//! A proposal for the shape of gris's public API, and a starting point for the editor: a text editor skeleton
-//! written directly against gris, with no app layer (`main` owns the loop). Shape: `Buffer` (text, no drawing), `Editor` (cursor, scroll, input handling), `draw`
-//! (layout and painting), and a loop that redraws only when something changed.
+//! A text editor skeleton written against gris's public interface: `main` owns the loop. A runnable example
+//! (`zig build proposal`) and a starting point for the editor. Shape: `Buffer` (text, no drawing), `Editor`
+//! (cursor, scroll, input handling), `draw` (layout and painting), and a loop that `Window.nextFrame` keeps asleep
+//! until something changed.
 //!
 //! Keys: arrows, Home/End, PageUp/PageDown, Backspace, Delete, Enter, Tab, Ctrl+Q quits. Type to insert
 //! (including non-ASCII). Click to place the cursor, scroll wheel to scroll. No selection, undo or files yet.
 const std = @import("std");
 const gris = @import("gris");
+
+const KeyEvent = @FieldType(gris.Event, "key");
 
 const colors = struct {
     const bg = gris.Color.rgb(28, 30, 38);
@@ -135,7 +138,7 @@ const Editor = struct {
         ed.cursor = ed.buf.offsetAt(target, ed.goal_col);
     }
 
-    fn key(ed: *Editor, k: gris.KeyEvent) void {
+    fn key(ed: *Editor, k: KeyEvent) void {
         const b = &ed.buf;
         if (k.mods.ctrl) {
             if (k.key == .q) ed.quit = true;
@@ -184,10 +187,11 @@ const Layout = struct {
     text: gris.Rect,
     line_h: f32,
 
-    fn compute(win_w: f32, win_h: f32, font: *gris.Font, lines: usize) Layout {
-        const line_h = font.lineHeight();
+    fn compute(win_w: f32, win_h: f32, font: gris.Font, lines: usize) Layout {
+        const m = font.metrics();
+        const line_h = m.line_height;
         const digits: f32 = @floatFromInt(@max(3, std.fmt.count("{d}", .{lines})));
-        const gutter_w = font.cellWidth() * (digits + 2);
+        const gutter_w = m.cell_width * (digits + 2);
         const status_h = line_h + 8;
         return .{
             .gutter_w = gutter_w,
@@ -202,7 +206,15 @@ const Layout = struct {
     }
 };
 
-fn draw(canvas: *gris.Canvas, font: *gris.Font, ed: *Editor, w: f32, h: f32) void {
+/// One line of text in `r`, centered vertically, aligned to its left or right edge.
+fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
+    const m = font.metrics();
+    const baseline = r.y + (r.h - (m.ascent + m.descent)) / 2 + m.ascent;
+    const x = if (right) r.x + r.w - font.measure(s) else r.x;
+    _ = canvas.text(font, s, .{ .x = x, .y = baseline }, color);
+}
+
+fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *Editor, w: f32, h: f32) void {
     const lay = Layout.compute(w, h, font, ed.buf.lineCount());
     ed.visible = @intFromFloat(@max(1, @floor(lay.text.h / lay.line_h)));
     ed.followCursor();
@@ -218,8 +230,8 @@ fn draw(canvas: *gris.Canvas, font: *gris.Font, ed: *Editor, w: f32, h: f32) voi
         const r = lay.lineRect(row);
         if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.current_line });
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
-        canvas.textIn(font, label, .{ .y = r.y, .w = lay.gutter_w - font.cellWidth(), .h = r.h }, .{ .h = .end }, if (n == cur_line) colors.text else colors.dim);
-        canvas.textIn(font, ed.buf.line(n), r, .{}, colors.text);
+        drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text else colors.dim);
+        drawText(canvas, font, ed.buf.line(n), r, false, colors.text);
     }
 
     // the caret, when its line is on screen
@@ -234,11 +246,11 @@ fn draw(canvas: *gris.Canvas, font: *gris.Font, ed: *Editor, w: f32, h: f32) voi
     canvas.rect(lay.status, .{ .fill = colors.status });
     var buf: [64]u8 = undefined;
     const info = std.fmt.bufPrint(&buf, "Ln {d}, Col {d}    {d} lines", .{ cur_line + 1, ed.buf.column(ed.cursor) + 1, ed.buf.lineCount() }) catch "";
-    canvas.textIn(font, info, .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h }, .{}, colors.dim);
+    drawText(canvas, font, info, .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h }, false, colors.dim);
 }
 
 /// The offset a click at `(x, y)` lands on.
-fn hit(ed: *const Editor, font: *gris.Font, w: f32, h: f32, x: f32, y: f32) ?usize {
+fn hit(ed: *const Editor, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?usize {
     const lay = Layout.compute(w, h, font, ed.buf.lineCount());
     if (y >= lay.text.h or y < 0) return null;
     const n = @min(ed.top + @as(usize, @intFromFloat(y / lay.line_h)), ed.buf.lineCount() - 1);
@@ -260,58 +272,39 @@ fn hit(ed: *const Editor, font: *gris.Font, w: f32, h: f32, x: f32, y: f32) ?usi
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
 
-    const win = try gris.Window.create(gpa, .{ .title = "gris editor", .width = 800, .height = 520 });
-    defer win.destroy();
-
-    const fb0 = win.framebufferSize();
-    const surface = try gris.Surface.create(gpa, win.native(), fb0.w, fb0.h);
-    defer surface.destroy();
-    const canvas = try gris.Canvas.create(gpa, surface);
-    defer canvas.destroy();
-    const font = try canvas.loadSystemFont("monospace", false, false, 13);
+    var window = try gris.Window.init(gpa, .{ .title = "gris editor", .size = .{ .w = 800, .h = 520 } });
+    defer window.deinit();
+    var gpu = try gris.Gpu.init(gpa, &window);
+    defer gpu.deinit();
+    var fonts = try gris.Fonts.init(gpa);
+    defer fonts.deinit();
+    const font = try fonts.load(.{ .family = "monospace", .size = 13 });
 
     var ed: Editor = .{ .buf = .{ .gpa = gpa } };
     defer ed.buf.deinit();
     try ed.buf.insert(0, "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
 
-    var first = true;
-    var dirty = true; // draw only when something changed, or each swap's own wakeups would redraw forever
-
-    while (!win.shouldClose() and !ed.quit) {
-        // the first frame is drawn before waiting: a Wayland window shows only once it has a buffer
-        if (first) win.poll() else win.wait();
-        first = false;
-
-        if (win.events().len > 0 or win.takeRefreshRequested()) dirty = true;
-        const size = win.size();
-        const w: f32 = @floatFromInt(size.w);
-        const h: f32 = @floatFromInt(size.h);
-        for (win.events()) |ev| switch (ev) {
+    while (window.nextFrame()) |frame| {
+        const w = frame.bounds.w;
+        const h = frame.bounds.h;
+        for (frame.events) |ev| switch (ev) {
+            .close => window.close(),
             .key => |k| if (k.action != .release) ed.key(k),
             .text => |cp| {
                 var utf8: [4]u8 = undefined;
                 const n = std.unicode.utf8Encode(cp, &utf8) catch continue;
                 ed.insert(utf8[0..n]);
             },
-            .scroll => |s| ed.scrollBy(@intFromFloat(-@round(s.y * 3))),
-            .mouse_button => |m| if (m.pressed and m.button == .left) {
-                if (hit(&ed, font, w, h, m.x, m.y)) |at| ed.moveTo(at);
+            .scroll => |s| ed.scrollBy(@intFromFloat(-@round(s.delta.y * 3))),
+            .button => |b| if (b.pressed and b.button == .left) {
+                if (hit(&ed, font, w, h, b.pos.x, b.pos.y)) |at| ed.moveTo(at);
             },
-            else => {},
+            .preedit, .focus => {},
         };
+        if (ed.quit) window.close();
 
-        const fb = win.framebufferSize();
-        if (surface.w != fb.w or surface.h != fb.h) {
-            surface.resize(fb.w, fb.h);
-            dirty = true;
-        }
-        if (!dirty) continue;
-        dirty = false;
-
-        const scale: f32 = if (size.w > 0) @as(f32, @floatFromInt(fb.w)) / w else 1;
-        if (canvas.begin(scale)) {
-            draw(canvas, font, &ed, w, h);
-            canvas.end();
-        }
+        var canvas = gpu.begin(&window) orelse continue;
+        defer canvas.end();
+        draw(&canvas, font, &ed, w, h);
     }
 }

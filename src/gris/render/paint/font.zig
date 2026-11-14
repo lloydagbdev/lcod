@@ -1,6 +1,6 @@
 //! A loaded font: a face, its glyph cache, a per-codepoint memo, and a chain of fallback fonts for the
 //! codepoints it lacks. Fonts are made and freed through the `Canvas` that owns the rasterizer and the shared
-//! atlas (`Shared`); an app borrows them from the context (`cx.fonts()`) and changes a size with
+//! atlas (`Shared`); a caller borrows them from the canvas and changes a size with
 //! `setSize`, which keeps the same `*Font`, so a pointer taken earlier stays valid.
 const std = @import("std");
 const rasterizer = @import("../font/rasterizer.zig");

@@ -20,6 +20,9 @@ const std = @import("std");
 pub const Viewport = @import("viewport.zig").Viewport;
 /// The catalog of named actions a host can bind or list: ids, labels, descriptions.
 pub const actions = @import("actions.zig");
+/// Everything a host needs to paint one frame, in one reusable value.
+pub const Snapshot = @import("snapshot.zig").Snapshot;
+pub const Row = @import("snapshot.zig").Row;
 
 // ---- text ----
 
@@ -278,6 +281,8 @@ pub const Editor = struct {
     selecting: bool = false,
     /// Which lines are shown. Read it through `viewport()`; the editor keeps it up to date.
     view: Viewport = .{},
+    /// Changes whenever anything a host shows may have changed: the text, the carets, the view, the modes.
+    version_counter: u64 = 1,
     undo_stack: std.ArrayList(Transaction) = .empty,
     redo_stack: std.ArrayList(Transaction) = .empty,
     recording: bool = false,
@@ -315,6 +320,7 @@ pub const Editor = struct {
         ed.primary = 0;
         ed.selecting = false;
         ed.view = .{};
+        ed.version_counter +%= 1;
         for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
         ed.undo_stack.clearRetainingCapacity();
         for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
@@ -366,9 +372,13 @@ pub const Editor = struct {
 
     /// What to draw on `line`: the selected ranges and the carets.
     pub fn marks(ed: *const Editor, line: usize) Marks {
-        var m: Marks = .{};
         const ls = ed.buf.lineStart(line);
-        const le = ls + ed.buf.line(line).len;
+        return ed.marksBetween(ls, ls + ed.buf.line(line).len);
+    }
+
+    /// `marks` for the line that spans `[ls, le]` (without its newline), when the caller already knows where it is.
+    pub fn marksBetween(ed: *const Editor, ls: usize, le: usize) Marks {
+        var m: Marks = .{};
         for (ed.sels.items, 0..) |s, i| {
             if (s.start() > le or s.end() < ls) continue;
             if (!s.isEmpty() and m.n_ranges < max_marks) {
@@ -414,13 +424,29 @@ pub const Editor = struct {
     /// Tells the editor how many rows of text the view has (call it when laying out a frame; it is cheap when nothing
     /// changed). A change of size keeps the primary caret in view.
     pub fn setViewSize(ed: *Editor, rows: usize) void {
+        // the same size and no caret to bring into view: nothing to lay out, and no need to count lines to find out
+        if (@max(rows, 1) == ed.view.visible and !ed.view.reveal_pending) return;
+        const before_top = ed.view.top;
+        const before_rows = ed.view.visible;
         ed.view.update(rows, ed.buf.lineOf(ed.sels.items[ed.primary].head), ed.buf.lineCount());
+        if (ed.view.top != before_top or ed.view.visible != before_rows) ed.version_counter +%= 1;
+    }
+
+    /// Changes whenever anything a host shows may have changed (a command ran, the text was loaded, the view moved).
+    /// A host that sees the same value twice has nothing new to draw from the editor.
+    pub fn version(ed: *const Editor) u64 {
+        return ed.version_counter;
     }
 
     // ---- doing ----
 
     /// Runs a command. It fails only when memory runs out, and then nothing has changed.
     pub fn run(ed: *Editor, cmd: Command) error{OutOfMemory}!void {
+        try ed.runCommand(cmd);
+        ed.version_counter +%= 1;
+    }
+
+    fn runCommand(ed: *Editor, cmd: Command) error{OutOfMemory}!void {
         switch (cmd) {
             .record_start => return ed.startRecording(),
             .record_stop => {
@@ -1304,4 +1330,5 @@ test "running out of memory at any point leaves nothing leaked and the editor us
 test {
     _ = @import("viewport.zig");
     _ = @import("actions.zig");
+    _ = @import("snapshot.zig");
 }

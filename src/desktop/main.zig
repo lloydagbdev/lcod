@@ -187,34 +187,38 @@ fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, 
     _ = canvas.text(font, s, .{ .x = x, .y = baseline }, color);
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *editor.Editor, chord: *const keymap.Chord, w: f32, h: f32) void {
-    const lay = Layout.compute(w, h, font, ed.text().lineCount());
-    const pos = ed.position();
+/// Lays the view out for this window and brings the snapshot up to date: the rows that fit, and one more that shows
+/// in part. The gutter's width depends on the number of lines, which the snapshot knows, so the rows are counted first.
+fn refresh(ed: *editor.Editor, snap: *editor.Snapshot, font: gris.Font, w: f32, h: f32) !Layout {
+    const probe = Layout.compute(w, h, font, 1);
+    _ = try snap.update(ed, @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h))), 1);
+    return Layout.compute(w, h, font, snap.total_lines);
+}
+
+fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *editor.Editor, snap: *editor.Snapshot, chord: *const keymap.Chord, w: f32, h: f32) !void {
+    const lay = try refresh(ed, snap, font, w, h);
+    const pos = snap.position;
     const cur_line = pos.line;
-    ed.setViewSize(@intFromFloat(@max(1, @floor(lay.text.h / lay.line_h))));
-    const view = ed.viewport();
 
     canvas.rect(.{ .w = w, .h = h }, .{ .fill = colors.bg });
     canvas.rect(.{ .w = lay.gutter_w, .h = lay.text.h }, .{ .fill = colors.gutter });
 
-    const rows = @min(view.visible + 1, ed.text().lineCount() -| view.top);
     var num: [16]u8 = undefined;
-    for (0..rows) |row| {
-        const n = view.top + row;
+    for (snap.rows(), 0..) |snap_row, row| {
+        const n = snap_row.line;
         const r = lay.lineRect(row);
         if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.current_line });
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
         drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text else colors.dim);
-        const line = ed.text().line(n);
-        const marks = ed.marks(n);
-        for (marks.selected()) |range| {
+        const line = snap_row.text;
+        for (snap_row.ranges) |range| {
             const x0 = r.x + font.measure(line[0..range.start]);
             const x1 = r.x + font.measure(line[0..range.end]);
             canvas.rect(.{ .x = x0, .y = r.y, .w = @max(x1 - x0, 1), .h = r.h }, .{ .fill = colors.selection });
         }
         drawText(canvas, font, line, r, false, colors.text);
-        for (marks.extraCarets()) |at| drawCaret(canvas, font, line, r, at, colors.caret_extra);
-        if (marks.primary) |at| drawCaret(canvas, font, line, r, at, colors.caret);
+        for (snap_row.carets) |at| drawCaret(canvas, font, line, r, at, colors.caret_extra);
+        if (snap_row.primary) |at| drawCaret(canvas, font, line, r, at, colors.caret);
     }
 
     if (chord.active()) drawWhichKey(canvas, font, ed, chord, lay, w);
@@ -222,26 +226,26 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *editor.Editor, chord: *const
     // drawn last: it covers a line cut off at the bottom
     canvas.rect(lay.status, .{ .fill = colors.status });
     var carets_buf: [24]u8 = undefined;
-    const carets = if (ed.selections().len > 1) std.fmt.bufPrint(&carets_buf, "    {d} carets", .{ed.selections().len}) catch "" else "";
+    const carets = if (snap.selection_count > 1) std.fmt.bufPrint(&carets_buf, "    {d} carets", .{snap.selection_count}) catch "" else "";
     var buf: [128]u8 = undefined;
     const info = std.fmt.bufPrint(&buf, "Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}", .{
         pos.line + 1,
         pos.col + 1,
-        ed.text().lineCount(),
+        snap.total_lines,
         carets,
-        if (ed.isSelecting()) "    SELECT" else "",
-        if (ed.isRecording()) "    REC" else "",
+        if (snap.selecting) "    SELECT" else "",
+        if (snap.recording) "    REC" else "",
         if (chord.active()) "    LEADER" else "",
     }) catch "";
     drawText(canvas, font, info, .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h }, false, colors.dim);
 }
 
 /// The line and codepoint column a click at `(x, y)` lands on.
-fn hit(ed: *const editor.Editor, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, col: usize } {
-    const lay = Layout.compute(w, h, font, ed.text().lineCount());
-    if (y >= lay.text.h or y < 0) return null;
-    const n = @min(ed.viewport().top + @as(usize, @intFromFloat(y / lay.line_h)), ed.text().lineCount() - 1);
-    const line = ed.text().line(n);
+fn hit(snap: *const editor.Snapshot, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, col: usize } {
+    const lay = Layout.compute(w, h, font, snap.total_lines);
+    if (y >= lay.text.h or y < 0 or snap.rows().len == 0) return null;
+    const row = snap.rows()[@min(@as(usize, @intFromFloat(y / lay.line_h)), snap.rows().len - 1)];
+    const line = row.text;
     // the first column whose right edge is past the click
     var col: usize = 0;
     var i: usize = 0;
@@ -251,7 +255,7 @@ fn hit(ed: *const editor.Editor, font: gris.Font, w: f32, h: f32, x: f32, y: f32
         if (lay.text.x + font.measure(line[0..j]) > x) break;
         i = j;
     }
-    return .{ .line = n, .col = col };
+    return .{ .line = row.line, .col = col };
 }
 
 // ---- the loop ----
@@ -270,6 +274,8 @@ pub fn main(init: std.process.Init) !void {
     var ed = try editor.Editor.init(gpa);
     defer ed.deinit();
     var chord: keymap.Chord = .{};
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
     var quit = false;
     try ed.load("const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
 
@@ -293,7 +299,8 @@ pub fn main(init: std.process.Init) !void {
             },
             .scroll => |s| try ed.run(.{ .scroll_lines = @intFromFloat(-@round(s.delta.y * 3)) }),
             .button => |b| if (b.pressed and b.button == .left) {
-                if (hit(&ed, font, w, h, b.pos.x, b.pos.y)) |at| {
+                _ = try refresh(&ed, &snap, font, w, h); // the rows as they are now, after the keys in this batch
+                if (hit(&snap, font, w, h, b.pos.x, b.pos.y)) |at| {
                     const to: editor.Motion = .{ .to_line_col = .{ .line = at.line, .col = at.col } };
                     try ed.run(if (b.mods.shift) .{ .extend = to } else .{ .move = to });
                 }
@@ -305,7 +312,7 @@ pub fn main(init: std.process.Init) !void {
 
         var canvas = gpu.begin(&window) orelse continue;
         defer canvas.end();
-        draw(&canvas, font, &ed, &chord, w, h);
+        try draw(&canvas, font, &ed, &snap, &chord, w, h);
     }
 }
 
@@ -349,7 +356,9 @@ test "a selection and the carets are drawn in their own colors (headless)" {
     const frame = window.nextFrame() orelse return error.TestUnexpectedResult;
     var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
     const idle: keymap.Chord = .{};
-    draw(&canvas, font, &ed, &idle, frame.bounds.w, frame.bounds.h);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try draw(&canvas, font, &ed, &snap, &idle, frame.bounds.w, frame.bounds.h);
     canvas.end();
 
     var pixels: [320 * 120 * 4]u8 = undefined;
@@ -448,10 +457,12 @@ test "the which-key list is drawn over the text while the leader is open (headle
     const y = lay.text.h - @as(f32, @floatFromInt(keymap.root.len + 1)) * lay.line_h + 1.5 * lay.line_h;
 
     var pixels: [320 * 420 * 4]u8 = undefined;
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
     for ([_]bool{ false, true }) |open| {
         if (open) chord.begin();
         var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
-        draw(&canvas, font, &ed, &chord, frame.bounds.w, frame.bounds.h);
+        try draw(&canvas, font, &ed, &snap, &chord, frame.bounds.w, frame.bounds.h);
         canvas.end();
         try gpu.readPixels(&window, &pixels);
         const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;

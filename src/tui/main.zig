@@ -55,28 +55,31 @@ fn command(key: vaxis.Key) ?editor.Command {
 }
 
 /// Where the text starts: a gutter wide enough for the line numbers.
-fn gutterWidth(ed: *const editor.Editor) u16 {
-    const digits = @max(3, std.fmt.count("{d}", .{ed.text().lineCount()}));
+fn gutterWidth(total_lines: usize) u16 {
+    const digits = @max(3, std.fmt.count("{d}", .{total_lines}));
     return @intCast(digits + 2);
+}
+
+/// Brings the snapshot up to date for a terminal of this height: all rows but the status bar.
+fn refresh(ed: *editor.Editor, snap: *editor.Snapshot, win_height: u16) !void {
+    _ = try snap.update(ed, win_height -| 1, 0);
 }
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, ed: *editor.Editor, chord: *const keymap.Chord, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, ed: *editor.Editor, snap: *editor.Snapshot, chord: *const keymap.Chord, frame: std.mem.Allocator) !void {
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
     const text_h: u16 = win.height - 1; // the last row is the status bar
-    const pos = ed.position();
+    try refresh(ed, snap, win.height);
+    const pos = snap.position;
     const cur_line = pos.line;
-    ed.setViewSize(text_h);
-    const view = ed.viewport();
-    const gutter = gutterWidth(ed);
-    const rows: u16 = @intCast(@min(@as(usize, text_h), ed.text().lineCount() -| view.top));
+    const gutter = gutterWidth(snap.total_lines);
 
-    for (0..rows) |row_i| {
+    for (snap.rows(), 0..) |snap_row, row_i| {
         const row: i17 = @intCast(row_i);
-        const n = view.top + row_i;
+        const n = snap_row.line;
         const label = try std.fmt.allocPrint(frame, "{d}", .{n + 1});
         const numbers = win.child(.{ .y_off = row, .width = gutter - 1, .height = 1 });
         _ = numbers.print(
@@ -84,12 +87,11 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, chord: *const keymap.Chord, frame
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
-        const content = ed.text().line(n);
-        const marks = ed.marks(n);
+        const content = snap_row.text;
         // the line in pieces: plain text, and the selected ranges in reverse video
         var pieces: std.ArrayList(vaxis.Segment) = .empty;
         var at: usize = 0;
-        for (marks.selected()) |range| {
+        for (snap_row.ranges) |range| {
             if (range.start > at) try pieces.append(frame, .{ .text = content[at..range.start] });
             if (range.end > range.start) try pieces.append(frame, .{ .text = content[range.start..range.end], .style = .{ .reverse = true } });
             at = range.end;
@@ -97,7 +99,7 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, chord: *const keymap.Chord, frame
         if (at < content.len or pieces.items.len == 0) try pieces.append(frame, .{ .text = content[at..] });
         _ = line.print(pieces.items, .{ .wrap = .none });
         // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses)
-        for (marks.extraCarets()) |caret| {
+        for (snap_row.carets) |caret| {
             const next = if (caret < content.len) nextBoundary(content, caret) else caret;
             const cell: []const u8 = if (next > caret) content[caret..next] else " ";
             line.writeCell(win.gwidth(content[0..caret]), 0, .{
@@ -110,14 +112,14 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, chord: *const keymap.Chord, frame
     const status = win.child(.{ .y_off = text_h, .height = 1 });
     const reverse: vaxis.Style = .{ .reverse = true };
     status.fill(.{ .style = reverse });
-    const carets = if (ed.selections().len > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{ed.selections().len}) else "";
+    const carets = if (snap.selection_count > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{snap.selection_count}) else "";
     const info = try std.fmt.allocPrint(frame, " Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
         cur_line + 1,
         pos.col + 1,
-        ed.text().lineCount(),
+        snap.total_lines,
         carets,
-        if (ed.isSelecting()) "    SELECT" else "",
-        if (ed.isRecording()) "    REC" else "",
+        if (snap.selecting) "    SELECT" else "",
+        if (snap.recording) "    REC" else "",
     });
     const shown = if (chord.active()) try std.fmt.allocPrint(frame, "{s}    LEADER", .{info}) else info;
     _ = status.print(&.{.{ .text = shown, .style = reverse }}, .{ .wrap = .none });
@@ -125,9 +127,11 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, chord: *const keymap.Chord, frame
     if (chord.active()) {
         try drawWhichKey(win, ed, chord, text_h, frame);
         win.hideCursor();
-    } else if (cur_line >= view.top and cur_line - view.top < rows) {
-        const line = ed.text().line(cur_line);
-        win.showCursor(gutter + win.gwidth(line[0..pos.byte_in_line]), @intCast(cur_line - view.top));
+    } else for (snap.rows(), 0..) |snap_row, row_i| {
+        if (snap_row.primary) |at| {
+            win.showCursor(gutter + win.gwidth(snap_row.text[0..at]), @intCast(row_i));
+            break;
+        }
     }
 }
 
@@ -225,6 +229,8 @@ pub fn main(init: std.process.Init) !void {
     try ed.load(sample);
 
     var chord: keymap.Chord = .{};
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
 
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
@@ -267,12 +273,13 @@ pub fn main(init: std.process.Init) !void {
                 .left => if (mouse.type == .press and mouse.row >= 0 and mouse.col >= 0) {
                     const win = vx.window();
                     const row: usize = @intCast(mouse.row);
-                    if (row < win.height -| 1) {
-                        const gutter = gutterWidth(&ed);
-                        const l = @min(ed.viewport().top + row, ed.text().lineCount() - 1);
+                    try refresh(&ed, &snap, win.height); // the rows as they are now, after the keys in this batch
+                    if (row < win.height -| 1 and snap.rows().len > 0) {
+                        const gutter = gutterWidth(snap.total_lines);
+                        const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
                         const x: u16 = @intCast(mouse.col);
-                        const col = if (x >= gutter) columnAt(win, ed.text().line(l), x - gutter) else 0;
-                        const to: editor.Motion = .{ .to_line_col = .{ .line = l, .col = col } };
+                        const col = if (x >= gutter) columnAt(win, clicked.text, x - gutter) else 0;
+                        const to: editor.Motion = .{ .to_line_col = .{ .line = clicked.line, .col = col } };
                         try ed.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
                     }
                 },
@@ -286,7 +293,7 @@ pub fn main(init: std.process.Init) !void {
         // nothing to draw on until the first window size has arrived
         if (vx.screen.width == 0) continue;
         _ = frame_arena.reset(.retain_capacity);
-        try draw(vx.window(), &ed, &chord, frame_arena.allocator());
+        try draw(vx.window(), &ed, &snap, &chord, frame_arena.allocator());
         try vx.render(tty.writer());
     }
 }

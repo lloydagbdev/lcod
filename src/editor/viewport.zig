@@ -1,10 +1,9 @@
-//! Which lines of a text a view shows. Not the core (it is how a person sees the text, not the text) and not one
-//! interface's: the TUI and the GUI both need it, so it is shared (roadmap rule 3). Logical lines only; soft wrap will
-//! need to replace it, and the interface owns that decision (roadmap, decision 1).
+//! Which lines of a text a view shows. Pure state and arithmetic: part of the editor, which owns one (`Editor.view`)
+//! and drives it, so no interface has to: `Editor.run` reveals the cursor after a command, the `scroll_lines` command
+//! is the wheel, and `Editor.setViewSize` is the layout. Logical lines only for now; soft wrap and display columns
+//! will grow here.
 //!
-//! The interface calls `reveal` after a command moved the cursor, `scrollBy` for the wheel, and `update` when it
-//! lays out a frame. A wheel scroll is not undone by the next frame: only `reveal` (or a change of size) brings the
-//! cursor back into view.
+//! A wheel scroll is not undone by the next frame: only `reveal` (or a change of size) brings the cursor back.
 const std = @import("std");
 
 pub const Viewport = struct {

@@ -1,10 +1,17 @@
-//! The editor core: the text and what editing it means. No window system, no terminal, no drawing, and nothing
-//! about how a person sees or drives it: no viewport, scrolling, keys, menus or colors.
+//! The editor core: the text, what editing it means, and which part of it a view shows. No window system, no
+//! terminal, no drawing, and nothing about how a person drives it or what it looks like: no keys, menus, colors, fonts
+//! or pixels. A view is measured in rows of text, not in anything a screen has.
 //!
-//! The API is `Command` (do: `Editor.run`), the public fields and `Buffer` queries (read), and, later, events. An
-//! interface (the GUI in `proposal.zig` on gris, the TUI in `tui_proposal.zig` on libvaxis) maps its own input to
-//! commands and draws what it reads. A type from either interface appearing in this file is a leak in the seam.
+//! The API is `Command` (do: `Editor.run`), `Editor.setViewSize`, the read-only accessors (`text`, `position`,
+//! `viewport`), and, later, events. An interface (the desktop editor in `src/desktop/` on gris, the terminal editor in
+//! `src/tui/` on libvaxis) maps its own input to commands, tells the editor how big its view is, and draws what it
+//! reads. A type from either interface appearing in this file is a leak in the seam.
+//!
+//! Everything here is pure: no I/O, clock or threads. What needs the host (language servers, debug adapters, files) is a
+//! different tier and comes later.
 const std = @import("std");
+
+pub const Viewport = @import("viewport.zig").Viewport;
 
 // ---- text ----
 
@@ -98,14 +105,19 @@ pub const Buffer = struct {
 /// Spaces a `tab` inserts. A named constant for now; it becomes a setting the interface passes in.
 pub const tab_width = 4;
 
-/// What the editor can be told to do. Data, so a keymap or a menu is a table in the interface. A move by a page is
-/// `move_lines` by a count the interface knows, since it knows the height of its view.
+/// What the editor can be told to do. Data, so a keymap or a menu is a table in the interface. After every command but
+/// `scroll_lines` the cursor is brought into view.
 pub const Command = union(enum) {
     move_left,
     move_right,
     /// By logical lines, keeping the column the cursor aimed for. Asked to go past the first or the last line from
     /// that line, the cursor goes to the very start or the very end of the text.
     move_lines: isize,
+    /// By the rows the view shows (see `Editor.setViewSize`), like `move_lines`.
+    page_up,
+    page_down,
+    /// Scrolls the view (the wheel) without moving the cursor, clamped to the text.
+    scroll_lines: isize,
     line_start,
     line_end,
     /// To a byte offset (on a codepoint boundary, as the `Buffer` queries return them).
@@ -121,10 +133,61 @@ pub const Command = union(enum) {
 };
 
 pub const Editor = struct {
+    /// Read the text through `text()`; only the editor changes it (through `run` and `load`).
     buf: Buffer,
     cursor: usize = 0,
     /// The column up/down aim for, so a short line in between does not lose it.
     goal_col: usize = 0,
+    /// Which lines are shown. Read it through `viewport()`; the editor keeps it up to date.
+    view: Viewport = .{},
+
+    pub fn init(gpa: std.mem.Allocator) Editor {
+        return .{ .buf = .{ .gpa = gpa } };
+    }
+
+    pub fn deinit(ed: *Editor) void {
+        ed.buf.deinit();
+    }
+
+    /// Replaces the whole text (opening a document) and puts the cursor at the start.
+    pub fn load(ed: *Editor, contents: []const u8) !void {
+        ed.buf.bytes.clearRetainingCapacity();
+        try ed.buf.insert(0, contents);
+        ed.cursor = 0;
+        ed.goal_col = 0;
+        ed.view = .{};
+    }
+
+    /// The text, for reading: lines, positions, columns. It is const, so an interface cannot change it.
+    pub fn text(ed: *const Editor) *const Buffer {
+        return &ed.buf;
+    }
+
+    /// Which lines the view shows: `top` is the first, `visible` how many rows it has. Read-only.
+    pub fn viewport(ed: *const Editor) *const Viewport {
+        return &ed.view;
+    }
+
+    /// Tells the editor how many rows of text the view has (call it when laying out a frame; it is cheap when nothing
+    /// changed). A change of size keeps the cursor in view.
+    pub fn setViewSize(ed: *Editor, rows: usize) void {
+        ed.view.update(rows, ed.buf.lineOf(ed.cursor), ed.buf.lineCount());
+    }
+
+    /// Where the cursor is, in the terms every interface needs for a status line and a caret.
+    pub const Position = struct {
+        /// 0-based.
+        line: usize,
+        /// Codepoints from the start of the line, 0-based.
+        col: usize,
+        /// Bytes from the start of the line: the prefix of the line before the cursor is `line[0..byte_in_line]`.
+        byte_in_line: usize,
+    };
+
+    pub fn position(ed: *const Editor) Position {
+        const line = ed.buf.lineOf(ed.cursor);
+        return .{ .line = line, .col = ed.buf.column(ed.cursor), .byte_in_line = ed.cursor - ed.buf.lineStart(line) };
+    }
 
     pub fn run(ed: *Editor, cmd: Command) void {
         const b = &ed.buf;
@@ -132,6 +195,9 @@ pub const Editor = struct {
             .move_left => ed.moveTo(b.prev(ed.cursor)),
             .move_right => ed.moveTo(b.next(ed.cursor)),
             .move_lines => |n| ed.moveLines(n),
+            .page_up => ed.moveLines(-ed.view.page()),
+            .page_down => ed.moveLines(ed.view.page()),
+            .scroll_lines => |n| ed.view.scrollBy(n, b.lineCount()),
             .line_start => ed.moveTo(b.lineStart(b.lineOf(ed.cursor))),
             .line_end => ed.moveTo(b.lineStart(b.lineOf(ed.cursor)) + b.line(b.lineOf(ed.cursor)).len),
             .move_to => |at| ed.moveTo(@min(at, b.len())),
@@ -139,7 +205,7 @@ pub const Editor = struct {
                 const l = @min(p.line, b.lineCount() - 1);
                 ed.moveTo(b.offsetAt(l, p.col));
             },
-            .insert => |text| ed.insert(text),
+            .insert => |typed| ed.insert(typed),
             .newline => ed.insert("\n"),
             .tab => {
                 const spaces: [tab_width]u8 = @splat(' ');
@@ -152,11 +218,15 @@ pub const Editor = struct {
             },
             .delete_forward => if (ed.cursor < b.len()) b.remove(ed.cursor, b.next(ed.cursor)),
         }
+        switch (cmd) {
+            .scroll_lines => {}, // the wheel leaves the cursor where it is, and the view where the wheel put it
+            else => ed.view.reveal(),
+        }
     }
 
-    fn insert(ed: *Editor, text: []const u8) void {
-        ed.buf.insert(ed.cursor, text) catch return;
-        ed.cursor += text.len;
+    fn insert(ed: *Editor, typed: []const u8) void {
+        ed.buf.insert(ed.cursor, typed) catch return;
+        ed.cursor += typed.len;
         ed.goal_col = ed.buf.column(ed.cursor);
     }
 
@@ -189,8 +259,8 @@ test "inserting and removing keeps offsets on codepoint boundaries" {
 }
 
 test "up and down keep the column the cursor aimed for across a short line" {
-    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator } };
-    defer ed.buf.deinit();
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
     try ed.buf.insert(0, "abcdef\nx\nabcdef");
     ed.run(.{ .move_to_line_col = .{ .line = 0, .col = 4 } });
     ed.run(.{ .move_lines = 1 });
@@ -200,8 +270,8 @@ test "up and down keep the column the cursor aimed for across a short line" {
 }
 
 test "typing, backspace over a multibyte character, and enter" {
-    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator } };
-    defer ed.buf.deinit();
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
     ed.run(.{ .insert = "aé" });
     ed.run(.delete_back);
     try std.testing.expectEqualStrings("a", ed.buf.bytes.items);
@@ -213,8 +283,8 @@ test "typing, backspace over a multibyte character, and enter" {
 }
 
 test "going past the first or the last line ends at the very start or the very end" {
-    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator } };
-    defer ed.buf.deinit();
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
     try ed.buf.insert(0, "abc\nde\nfghij");
     ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 1 } });
 
@@ -238,27 +308,89 @@ test "going past the first or the last line ends at the very start or the very e
     try std.testing.expectEqual(@as(usize, 1), ed.buf.lineOf(ed.cursor));
 }
 
-test "a page that does not fit goes to the line, and the next one to the very start or end" {
-    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator } };
-    defer ed.buf.deinit();
-    try ed.buf.insert(0, "1\n2\n3");
+test "a page is the rows the view shows: one that does not fit goes to the line, and the next to the very start or end" {
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("1\n2\n3");
+    ed.setViewSize(10);
     ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 0 } });
-    ed.run(.{ .move_lines = -10 });
-    try std.testing.expectEqual(@as(usize, 0), ed.buf.lineOf(ed.cursor));
+    ed.run(.page_up);
     try std.testing.expectEqual(@as(usize, 0), ed.cursor);
-    ed.run(.{ .move_lines = 10 });
-    try std.testing.expectEqual(@as(usize, 2), ed.buf.lineOf(ed.cursor));
-    ed.run(.{ .move_lines = 10 });
-    try std.testing.expectEqual(ed.buf.len(), ed.cursor);
+    ed.run(.page_down);
+    try std.testing.expectEqual(@as(usize, 2), ed.text().lineOf(ed.cursor));
+    ed.run(.page_down);
+    try std.testing.expectEqual(ed.text().len(), ed.cursor);
+}
+
+test "a page moves by as many lines as the view has rows" {
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("a\nb\nc\nd\ne\nf\ng\nh\ni\nj");
+    ed.setViewSize(4);
+    ed.run(.page_down);
+    try std.testing.expectEqual(@as(usize, 4), ed.position().line);
+    ed.run(.page_down);
+    try std.testing.expectEqual(@as(usize, 8), ed.position().line);
+    ed.setViewSize(2);
+    ed.run(.page_up);
+    try std.testing.expectEqual(@as(usize, 6), ed.position().line);
+}
+
+test "a command brings the cursor into view, and the wheel does not move the cursor or get undone" {
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("1\n2\n3\n4\n5\n6\n7\n8");
+    ed.setViewSize(3);
+    try std.testing.expectEqual(@as(usize, 0), ed.viewport().top);
+
+    ed.run(.{ .move_lines = 5 }); // line 6, below a view of 3 rows: the view follows
+    ed.setViewSize(3);
+    try std.testing.expectEqual(@as(usize, 3), ed.viewport().top);
+
+    ed.run(.{ .scroll_lines = -100 }); // the wheel: to the top, the cursor stays on line 6
+    ed.setViewSize(3);
+    try std.testing.expectEqual(@as(usize, 0), ed.viewport().top);
+    try std.testing.expectEqual(@as(usize, 5), ed.position().line);
+
+    ed.run(.{ .insert = "x" }); // any other command shows the cursor again
+    ed.setViewSize(3);
+    try std.testing.expectEqual(@as(usize, 3), ed.viewport().top);
 }
 
 test "a single line: up goes to the start, down to the end" {
-    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator } };
-    defer ed.buf.deinit();
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
     ed.run(.{ .insert = "hello" });
     ed.run(.{ .move_to_line_col = .{ .line = 0, .col = 2 } });
     ed.run(.{ .move_lines = -1 });
     try std.testing.expectEqual(@as(usize, 0), ed.cursor);
     ed.run(.{ .move_lines = 1 });
     try std.testing.expectEqual(@as(usize, 5), ed.cursor);
+}
+
+test "loading replaces the text and puts the cursor at the start" {
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("one\ntwo");
+    ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 2 } });
+    try ed.load("héllo");
+    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
+    try std.testing.expectEqualStrings("héllo", ed.text().line(0));
+    try std.testing.expectEqual(@as(usize, 1), ed.text().lineCount());
+}
+
+test "the position is in lines, codepoints and bytes" {
+    var ed = Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("ab\nhéllo");
+    ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 3 } }); // after h, é, l
+    const p = ed.position();
+    try std.testing.expectEqual(@as(usize, 1), p.line);
+    try std.testing.expectEqual(@as(usize, 3), p.col);
+    try std.testing.expectEqual(@as(usize, 4), p.byte_in_line); // é is two bytes
+    try std.testing.expectEqualStrings("hél", ed.text().line(p.line)[0..p.byte_in_line]);
+}
+
+test {
+    _ = @import("viewport.zig");
 }

@@ -26,6 +26,10 @@ pub const Row = @import("snapshot.zig").Row;
 /// Several open buffers, managed by the core: a registry with stable ids, and the commands to move between them.
 pub const Workspace = @import("workspace.zig").Workspace;
 pub const BufferInfo = @import("workspace.zig").Info;
+/// The layer that does the I/O: files, the root directory, watching. Takes `std.Io`; the pure tier above has none.
+pub const Runtime = @import("runtime.zig").Runtime;
+pub const Event = @import("runtime.zig").Event;
+pub const DirEntry = @import("runtime.zig").DirEntry;
 
 // ---- text ----
 
@@ -220,6 +224,27 @@ pub const BufferCommand = union(enum) {
     switch_to: BufferId,
 };
 
+/// Working with files, on a `Runtime` (the layer that does the I/O). A `Workspace` or a `Buffer` on its own has no files
+/// and ignores these. Paths are relative to the runtime's root directory, or absolute.
+pub const FileCommand = union(enum) {
+    /// Opens the file in a buffer, or switches to the buffer that already has it. A path that does not exist opens an
+    /// empty buffer that will create the file when saved. Not in the catalog: the path comes from the moment.
+    open: []const u8,
+    /// Writes the current buffer to its file. If the file changed on disk since it was read, nothing is written and the
+    /// buffer is marked as in conflict: see `save_overwrite`.
+    save,
+    /// Writes the current buffer even though the file changed on disk.
+    save_overwrite,
+    /// Writes the current buffer to this path, which becomes its file. It refuses a path that already exists.
+    save_as: []const u8,
+    /// Reads the file again into the current buffer, if the buffer has no unsaved changes.
+    reload,
+    /// Reads the file again, discarding unsaved changes.
+    revert,
+    /// Changes the root directory. Open buffers keep their files; their names are recomputed.
+    set_root: []const u8,
+};
+
 /// What the editor can be told to do. Data, so a keymap, a menu or a macro is a table or a list of them. After every
 /// command but `scroll_lines` the primary caret is brought into view. Each command that changes the text is one undo
 /// step, however many selections it touched.
@@ -262,6 +287,9 @@ pub const Command = union(enum) {
 
     /// Opening, closing and switching buffers: the workspace's.
     buffer: BufferCommand,
+
+    /// Loading, saving, reloading and the root directory: the runtime's.
+    file: FileCommand,
 
     /// Records the commands that follow, until `record_stop`. Replaces the previous recording.
     record_start,
@@ -457,7 +485,7 @@ pub const Buffer = struct {
             } else false,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
-            .buffer => false, // an editor on its own has no other buffers; a `Workspace` answers for these
+            .buffer, .file => false, // a buffer on its own has no other buffers and no files; a `Workspace` or a `Runtime` answers
             .record_start => !ed.recording,
             .record_stop => ed.recording,
             .replay => !ed.recording and ed.macro.items.len > 0,
@@ -549,7 +577,7 @@ pub const Buffer = struct {
             .sort_lines => |o| try ed.sortLines(o),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
-            .buffer => {}, // the workspace's
+            .buffer, .file => {}, // the workspace's and the runtime's
             .record_start, .record_stop, .replay => {},
         }
     }
@@ -1379,4 +1407,5 @@ test {
     _ = @import("actions.zig");
     _ = @import("snapshot.zig");
     _ = @import("workspace.zig");
+    _ = @import("runtime.zig");
 }

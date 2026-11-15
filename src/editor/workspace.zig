@@ -4,8 +4,9 @@
 //!
 //! What the core does not do is choose or show them: the buffer picker, a tab bar, where the list sits on the screen
 //! are the host's. A host asks for the list (`buffers`), shows it however it likes, and runs `switch_to` with the id of
-//! the one picked. Reading a file into a buffer, and writing it out, are the host's too: `open` takes the bytes,
-//! `Buffer.markSaved` is how the host says it wrote them.
+//! the one picked. Reading a file into a buffer, and writing it out, are not done here either, nor by the host: this is
+//! the pure tier, with no I/O. `open` takes the bytes, a file's path and state are data the `Runtime` (runtime.zig) sets,
+//! and the runtime is what reads, writes and watches.
 //!
 //! There is always at least one buffer. A host fetches `current()` each frame (a command can change it) and keeps ids,
 //! never pointers, across commands.
@@ -22,7 +23,14 @@ pub const Info = struct {
     /// Rises with every time the buffer becomes current, so a host can sort a picker most recently used first.
     last_used: u64,
     current: bool,
+    /// The buffer's file (absolute), if it has one. Borrowed, like `name`.
+    path: ?[]const u8,
+    /// The file changed (or went away) on disk while the buffer had unsaved changes: a save would overwrite it.
+    conflict: bool,
 };
+
+/// What a file looked like when it was last read or written. A change in either means it changed on disk.
+pub const Disk = struct { mtime_ns: i96, size: u64 };
 
 pub const Workspace = struct {
     gpa: std.mem.Allocator,
@@ -32,7 +40,17 @@ pub const Workspace = struct {
     next_id: u32 = 1,
     clock: u64 = 0,
 
-    const Entry = struct { id: core.BufferId, name: []u8, ed: *core.Buffer, last_used: u64 };
+    const Entry = struct {
+        id: core.BufferId,
+        name: []u8,
+        ed: *core.Buffer,
+        last_used: u64,
+        /// The file this buffer is for, once it has one (set by a `Runtime`; this type does no I/O).
+        path: ?[]u8 = null,
+        /// What the file looked like when it was read or written; null for a file that does not exist yet.
+        disk: ?Disk = null,
+        conflict: bool = false,
+    };
 
     /// A workspace with one buffer, holding `contents`.
     pub fn init(gpa: std.mem.Allocator, name: []const u8, contents: []const u8) !Workspace {
@@ -51,6 +69,7 @@ pub const Workspace = struct {
         e.ed.deinit();
         ws.gpa.destroy(e.ed);
         ws.gpa.free(e.name);
+        if (e.path) |p| ws.gpa.free(p);
     }
 
     /// Builds a buffer without adding it, so that whatever fails does so before anything changes.
@@ -115,8 +134,78 @@ pub const Workspace = struct {
             .lines = e.ed.text().lineCount(),
             .last_used = e.last_used,
             .current = i == ws.cur,
+            .path = e.path,
+            .conflict = e.conflict,
         };
         return out;
+    }
+
+    // ---- files: data only, set by the runtime ----
+
+    fn entryOf(ws: *Workspace, id: core.BufferId) ?*Entry {
+        for (ws.entries.items) |*e| if (e.id == id) return e;
+        return null;
+    }
+
+    /// The buffer whose file is `path` (absolute), if one is open.
+    pub fn findByPath(ws: *const Workspace, path: []const u8) ?core.BufferId {
+        for (ws.entries.items) |e| {
+            if (e.path) |p| if (std.mem.eql(u8, p, path)) return e.id;
+        }
+        return null;
+    }
+
+    pub fn bufferOf(ws: *Workspace, id: core.BufferId) ?*core.Buffer {
+        return if (ws.entryOf(id)) |e| e.ed else null;
+    }
+
+    pub fn pathOf(ws: *Workspace, id: core.BufferId) ?[]const u8 {
+        return if (ws.entryOf(id)) |e| e.path else null;
+    }
+
+    pub fn diskOf(ws: *Workspace, id: core.BufferId) ?Disk {
+        return if (ws.entryOf(id)) |e| e.disk else null;
+    }
+
+    pub fn conflictOf(ws: *Workspace, id: core.BufferId) bool {
+        return if (ws.entryOf(id)) |e| e.conflict else false;
+    }
+
+    /// Gives a buffer its file and name. On failure nothing has changed.
+    pub fn setFile(ws: *Workspace, id: core.BufferId, path: []const u8, name: []const u8, disk: ?Disk) !void {
+        const e = ws.entryOf(id) orelse return;
+        const new_path = try ws.gpa.dupe(u8, path);
+        errdefer ws.gpa.free(new_path);
+        const new_name = try ws.gpa.dupe(u8, name);
+        if (e.path) |old| ws.gpa.free(old);
+        ws.gpa.free(e.name);
+        e.path = new_path;
+        e.name = new_name;
+        e.disk = disk;
+        e.conflict = false;
+    }
+
+    pub fn setName(ws: *Workspace, id: core.BufferId, name: []const u8) !void {
+        const e = ws.entryOf(id) orelse return;
+        const new_name = try ws.gpa.dupe(u8, name);
+        ws.gpa.free(e.name);
+        e.name = new_name;
+    }
+
+    pub fn setDisk(ws: *Workspace, id: core.BufferId, disk: ?Disk) void {
+        if (ws.entryOf(id)) |e| e.disk = disk;
+    }
+
+    pub fn setConflict(ws: *Workspace, id: core.BufferId, conflict: bool) void {
+        if (ws.entryOf(id)) |e| e.conflict = conflict;
+    }
+
+    /// Whether the current buffer is the untouched, unnamed one a fresh workspace starts with (a host replaces it when
+    /// the first real file is opened).
+    pub fn isPristineScratch(ws: *const Workspace) bool {
+        if (ws.entries.items.len != 1) return false;
+        const e = ws.entries.items[0];
+        return e.path == null and !e.ed.isDirty() and e.ed.text().len() == 0;
     }
 
     fn indexOf(ws: *const Workspace, id: core.BufferId) ?usize {

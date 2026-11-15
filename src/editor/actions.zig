@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, macro };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, macro };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -75,6 +75,12 @@ pub const catalog = [_]Action{
     .{ .id = "buffer.close", .group = .buffer, .label = "Close buffer", .description = "Close the current buffer; the last one is replaced by an empty one.", .command = .{ .buffer = .close } },
     .{ .id = "buffer.next", .group = .buffer, .label = "Next buffer", .description = "Switch to the next buffer, in the order they were opened.", .command = .{ .buffer = .next } },
     .{ .id = "buffer.previous", .group = .buffer, .label = "Previous buffer", .description = "Switch to the previous buffer, in the order they were opened.", .command = .{ .buffer = .previous } },
+
+    // files (on a Runtime)
+    .{ .id = "file.save", .group = .file, .label = "Save", .description = "Write the current buffer to its file; refuses if the file changed on disk.", .command = .{ .file = .save } },
+    .{ .id = "file.save_overwrite", .group = .file, .label = "Save over changes on disk", .description = "Write the current buffer even though the file changed on disk.", .command = .{ .file = .save_overwrite } },
+    .{ .id = "file.reload", .group = .file, .label = "Reload from disk", .description = "Read the file again, if the buffer has no unsaved changes.", .command = .{ .file = .reload } },
+    .{ .id = "file.revert", .group = .file, .label = "Discard changes and reload", .description = "Read the file again, throwing away unsaved changes.", .command = .{ .file = .revert } },
 
     // macro
     .{ .id = "macro.record", .group = .macro, .label = "Start recording", .description = "Record the commands that follow.", .command = .record_start },

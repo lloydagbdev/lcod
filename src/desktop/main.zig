@@ -3,7 +3,12 @@
 //! `Window.nextFrame` keeps asleep until something changed.
 //!
 //! Keys: arrows, Home/End, PageUp/PageDown, Backspace, Delete, Enter, Tab, Ctrl+Q quits. Type to insert
-//! (including non-ASCII). Click to place the cursor, scroll wheel to scroll. No selection, undo or files yet.
+//! (including non-ASCII). Click to place the cursor, scroll wheel to scroll. Ctrl+S saves, Ctrl+O opens the file picker;
+//! the rest of the file actions are behind the leader (Alt+K f ...). `fugon [files...]` opens the files given.
+//!
+//! Files are the core's, as in the terminal editor: this file only asks (`editor.Runtime`) and shows what comes back. The
+//! pickers, the prompt, the quit guard and the status message are the shared `keymap.Ui`; the runtime looks at the disk
+//! on a timer the window gives (`requestFrameAfter`), with no thread.
 const std = @import("std");
 const gris = @import("gris");
 
@@ -21,6 +26,7 @@ const colors = struct {
     const caret = gris.Color.rgb(86, 156, 214);
     const caret_extra = gris.Color.rgb(224, 146, 78);
     const selection = gris.Color.rgb(52, 74, 120);
+    const warn = gris.Color.rgb(224, 146, 78);
 };
 
 /// The direct bindings: the editor core's command for a gris key. The interface owns them (and the shortcuts, like
@@ -106,60 +112,73 @@ fn letterOf(key: gris.Key, char: u21) ?u21 {
     return if (name.len == 1 and std.ascii.isAlphabetic(name[0])) name[0] else null;
 }
 
-/// Runs what a chord asked for: an editor action if it applies right now, or a shell action.
-fn runBinding(gpa: std.mem.Allocator, ws: *editor.Workspace, picker: *keymap.Picker, binding: keymap.Binding, quit: *bool) !void {
-    switch (binding) {
-        .editor => |id| if (editor.actions.byId(id)) |action| {
-            if (ws.available(action.command)) try ws.run(action.command);
-        },
-        .shell => |s| switch (s) {
-            .quit => quit.* = true,
-            .buffer_list => try picker.show(gpa, ws),
-        },
+/// One key press, by who has the keys: the prompt or a picker, a chord in progress, or the editor. The pickers, the
+/// prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates gris's keys.
+fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: gris.Key, char: u21, mods: gris.Mods) !void {
+    const was_armed = ui.beginKey(isLeader(key, mods));
+    const ws = rt.ws;
+    if (mods.ctrl and key == .q) {
+        try ui.quitKey(gpa, ws, was_armed);
+    } else if (ui.modal()) {
+        // text reaches a picker or the prompt as `.text` events (`handleText`); these are the keys that are not text
+        if (nav(key, mods)) |n| _ = try ui.modalKey(gpa, rt, n);
+    } else if (ui.chord.active()) {
+        if (key == .escape) {
+            ui.chord.cancel();
+        } else if (key == .backspace) {
+            ui.chord.back();
+        } else if (letterOf(key, char)) |letter| {
+            try ui.chordLetter(gpa, rt, letter);
+        } else {
+            ui.chord.cancel();
+        }
+    } else if (isLeader(key, mods)) {
+        ui.chord.begin();
+    } else if (mods.ctrl and key == .s) {
+        try rt.run(.{ .file = .save });
+    } else if (mods.ctrl and key == .o) {
+        try ui.openFilePicker(gpa, rt);
+    } else if (command(key, mods)) |cmd| {
+        try ws.run(cmd);
     }
 }
 
-/// One key press: Ctrl+Q quits; while the buffer picker is open its keys (Up, Down, Enter, Esc) are all that count; the
-/// leader opens the which-key list, and while it is open a letter walks the chord tree (Esc leaves, Backspace goes up
-/// a level); otherwise the direct bindings.
-fn handleKey(gpa: std.mem.Allocator, ws: *editor.Workspace, chord: *keymap.Chord, picker: *keymap.Picker, key: gris.Key, char: u21, mods: gris.Mods, quit: *bool) !void {
-    if (mods.ctrl and key == .q) {
-        quit.* = true;
-        return;
+/// The keys a picker or the prompt understands, from gris's.
+fn nav(key: gris.Key, mods: gris.Mods) ?keymap.Ui.Nav {
+    if (mods.ctrl) return switch (key) {
+        .a => .home,
+        .e => .end,
+        .u => .kill_line,
+        else => null,
+    };
+    return switch (key) {
+        .escape => .escape,
+        .enter => .enter,
+        .backspace => .backspace,
+        .delete => .delete,
+        .up => .up,
+        .down => .down,
+        .left => .left,
+        .right => .right,
+        .home => .home,
+        .end => .end,
+        .page_up => .page_up,
+        .page_down => .page_down,
+        else => null,
+    };
+}
+
+/// Typed text (a `.text` event): into the prompt or the file picker when one is open, else into the buffer. A chord's
+/// letters are not typing.
+fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u21) !void {
+    if (ui.chord.active()) return;
+    var utf8: [4]u8 = undefined;
+    const n = std.unicode.utf8Encode(cp, &utf8) catch return;
+    if (ui.modal()) {
+        _ = try ui.modalKey(gpa, rt, .{ .text = utf8[0..n] });
+    } else {
+        try rt.ws.run(.{ .insert = utf8[0..n] });
     }
-    if (picker.open) {
-        switch (key) {
-            .escape => picker.hide(gpa),
-            .up => picker.move(-1),
-            .down => picker.move(1),
-            .enter => {
-                if (picker.chosen()) |id| try ws.run(.{ .buffer = .{ .switch_to = id } });
-                picker.hide(gpa);
-            },
-            else => {},
-        }
-        return;
-    }
-    if (chord.active()) {
-        if (key == .escape) {
-            chord.cancel();
-        } else if (key == .backspace) {
-            chord.back();
-        } else if (letterOf(key, char)) |letter| {
-            switch (chord.press(letter)) {
-                .pending, .cancelled => {},
-                .run => |binding| try runBinding(gpa, ws, picker, binding, quit),
-            }
-        } else {
-            chord.cancel();
-        }
-        return;
-    }
-    if (isLeader(key, mods)) {
-        chord.begin();
-        return;
-    }
-    if (command(key, mods)) |cmd| try ws.run(cmd);
 }
 
 /// The which-key list: what can follow the leader, at the bottom of the text area. What does not apply right now is dim.
@@ -219,6 +238,37 @@ fn drawPicker(canvas: *gris.Canvas, font: gris.Font, picker: *const keymap.Picke
     }
 }
 
+/// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the
+/// selected one highlighted. Directories end in `/`.
+fn drawFilePicker(canvas: *gris.Canvas, font: gris.Font, rt: *const editor.Runtime, fp: *const keymap.FilePicker, lay: Layout, w: f32) void {
+    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    const rows = @min(@max(fp.shown.items.len, 1) + 1, fit);
+    const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
+    const top = lay.text.h - height;
+    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
+    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
+    canvas.rect(bar, .{ .fill = colors.status });
+    var head: [512]u8 = undefined;
+    const shown_dir = if (std.mem.eql(u8, fp.dir, rt.root)) "." else rt.nameFor(fp.dir);
+    drawText(canvas, font, std.fmt.bufPrint(&head, " Open  {s}/  {s}", .{ shown_dir, fp.filter.items }) catch "", bar, false, colors.text);
+    const visible = rows - 1;
+    if (fp.shown.items.len == 0) {
+        const note = if (fp.filter.items.len > 0) " nothing matches: Enter makes a new file with this name" else " empty";
+        drawText(canvas, font, note, .{ .x = 0, .y = top + lay.line_h, .w = w, .h = lay.line_h }, false, colors.dim);
+        return;
+    }
+    const first = if (fp.selected >= visible) fp.selected + 1 - visible else 0;
+    for (fp.shown.items[first..], first..) |item, i| {
+        const r = i - first;
+        if (r >= visible) break;
+        const row: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * lay.line_h, .w = w, .h = lay.line_h };
+        if (i == fp.selected) canvas.rect(row, .{ .fill = colors.selection });
+        var line: [512]u8 = undefined;
+        const text = std.fmt.bufPrint(&line, " {s}{s}", .{ item.name, if (item.kind == .directory) "/" else "" }) catch "";
+        drawText(canvas, font, text, row, false, if (item.kind == .directory) colors.caret else colors.text);
+    }
+}
+
 /// One line of text in `r`, centered vertically, aligned to its left or right edge.
 fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
     const m = font.metrics();
@@ -235,7 +285,9 @@ fn refresh(ed: *editor.Buffer, snap: *editor.Snapshot, font: gris.Font, w: f32, 
     return Layout.compute(w, h, font, snap.total_lines);
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, ws: *editor.Workspace, snap: *editor.Snapshot, chord: *const keymap.Chord, picker: *const keymap.Picker, w: f32, h: f32) !void {
+fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *const editor.Runtime, ws: *editor.Workspace, snap: *editor.Snapshot, ui: *const keymap.Ui, w: f32, h: f32) !void {
+    const chord = &ui.chord;
+    const picker = &ui.picker;
     const lay = try refresh(ws.current(), snap, font, w, h);
     const pos = snap.position;
     const cur_line = pos.line;
@@ -261,9 +313,11 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ws: *editor.Workspace, snap: *edi
         if (snap_row.primary) |at| drawCaret(canvas, font, line, r, at, colors.caret);
     }
 
-    if (picker.open) {
+    if (ui.files.open) {
+        drawFilePicker(canvas, font, rt, &ui.files, lay, w);
+    } else if (ui.picker.open) {
         drawPicker(canvas, font, picker, lay, w);
-    } else if (chord.active()) {
+    } else if (ui.chord.active()) {
         drawWhichKey(canvas, font, ws, chord, lay, w);
     }
 
@@ -273,9 +327,10 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ws: *editor.Workspace, snap: *edi
     const carets = if (snap.selection_count > 1) std.fmt.bufPrint(&carets_buf, "    {d} carets", .{snap.selection_count}) catch "" else "";
     var which_buf: [96]u8 = undefined;
     var index_buf: [24]u8 = undefined;
-    const which = std.fmt.bufPrint(&which_buf, " {s}{s}{s}  ", .{
+    const which = std.fmt.bufPrint(&which_buf, " {s}{s}{s}{s}  ", .{
         ws.currentName(),
         if (ws.current().isDirty()) "*" else "",
+        if (ws.conflictOf(ws.currentId())) " [CHANGED ON DISK]" else "",
         if (ws.count() > 1) std.fmt.bufPrint(&index_buf, "  [{d}/{d}]", .{ ws.currentIndex() + 1, ws.count() }) catch "" else "",
     }) catch "";
     var buf: [192]u8 = undefined;
@@ -287,9 +342,25 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ws: *editor.Workspace, snap: *edi
         carets,
         if (snap.selecting) "    SELECT" else "",
         if (snap.recording) "    REC" else "",
-        if (chord.active()) "    LEADER" else "",
+        if (ui.chord.active()) "    LEADER" else "",
     }) catch "";
-    drawText(canvas, font, info, .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h }, false, colors.dim);
+    const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
+    if (ui.prompt.open) {
+        // the prompt takes the status row; the caret is drawn in it
+        var head_buf: [64]u8 = undefined;
+        const head = std.fmt.bufPrint(&head_buf, "{s}: ", .{ui.prompt.title()}) catch "";
+        drawText(canvas, font, head, row, false, colors.dim);
+        const text_rect: gris.Rect = .{ .x = row.x + font.measure(head), .y = row.y, .w = row.w, .h = row.h };
+        drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);
+        const cx = text_rect.x + font.measure(ui.prompt.text()[0..ui.prompt.caret]);
+        canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = row.h - 8 }, .{ .fill = colors.caret });
+    } else if (ui.message.items.len > 0) {
+        var msg_buf: [512]u8 = undefined;
+        const msg = std.fmt.bufPrint(&msg_buf, "{s}{s}", .{ which, ui.message.items }) catch "";
+        drawText(canvas, font, msg, row, false, colors.warn);
+    } else {
+        drawText(canvas, font, info, row, false, if (ws.conflictOf(ws.currentId())) colors.warn else colors.dim);
+    }
 }
 
 /// The line and codepoint column a click at `(x, y)` lands on.
@@ -314,6 +385,8 @@ fn hit(snap: *const editor.Snapshot, font: gris.Font, w: f32, h: f32, x: f32, y:
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const files = if (args.len > 1) args[1..] else args[0..0];
 
     var window = try gris.Window.init(gpa, .{ .title = "gris editor", .size = .{ .w = 800, .h = 520 } });
     defer window.deinit();
@@ -323,16 +396,24 @@ pub fn main(init: std.process.Init) !void {
     defer fonts.deinit();
     const font = try fonts.load(.{ .family = "monospace", .size = 13 });
 
-    var ws = try editor.Workspace.init(gpa, "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
+    // with files on the command line the first buffer is empty and gives way to the first file; with none, the sample
+    var ws = if (files.len > 0)
+        try editor.Workspace.init(gpa, "untitled", "")
+    else
+        try editor.Workspace.init(gpa, "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
     defer ws.deinit();
-    var chord: keymap.Chord = .{};
-    var picker: keymap.Picker = .{};
-    defer picker.hide(gpa);
+    var rt = try editor.Runtime.init(gpa, init.io, &ws, ".");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
-    var quit = false;
+
+    for (files) |path| _ = try rt.open(path);
+    try ui.reportEvents(gpa, &rt);
 
     while (window.nextFrame()) |frame| {
+        window.requestFrameAfter(0.25); // the runtime looks at the disk now and then, with the window idle
         const w = frame.bounds.w;
         const h = frame.bounds.h;
         var drop_text = false;
@@ -340,18 +421,13 @@ pub fn main(init: std.process.Init) !void {
             .close => window.close(),
             .key => |k| if (k.action != .release) {
                 // a chord is not typing: drop the text a platform may also report for it
-                const in_chord = chord.active();
-                try handleKey(gpa, &ws, &chord, &picker, k.key, k.char, k.mods, &quit);
-                if (in_chord or chord.active() or picker.open or k.mods.ctrl or k.mods.alt) drop_text = true;
+                const in_chord = ui.chord.active();
+                try handleKey(gpa, &rt, &ui, k.key, k.char, k.mods);
+                if (in_chord or ui.chord.active() or k.mods.ctrl or k.mods.alt) drop_text = true;
             },
-            .text => |cp| {
-                if (drop_text or chord.active() or picker.open) continue;
-                var utf8: [4]u8 = undefined;
-                const n = std.unicode.utf8Encode(cp, &utf8) catch continue;
-                try ws.run(.{ .insert = utf8[0..n] });
-            },
-            .scroll => |s| try ws.run(.{ .scroll_lines = @intFromFloat(-@round(s.delta.y * 3)) }),
-            .button => |b| if (b.pressed and b.button == .left) {
+            .text => |cp| if (!drop_text) try handleText(gpa, &rt, &ui, cp),
+            .scroll => |s| if (!ui.modal()) try ws.run(.{ .scroll_lines = @intFromFloat(-@round(s.delta.y * 3)) }),
+            .button => |b| if (b.pressed and b.button == .left and !ui.modal()) {
                 _ = try refresh(ws.current(), &snap, font, w, h); // the rows as they are now, after the keys in this batch
                 if (hit(&snap, font, w, h, b.pos.x, b.pos.y)) |at| {
                     const to: editor.Motion = .{ .to_line_col = .{ .line = at.line, .col = at.col } };
@@ -361,11 +437,17 @@ pub fn main(init: std.process.Init) !void {
             .preedit, .focus => {},
         };
 
-        if (quit) window.close();
+        try rt.poll();
+        try ui.reportEvents(gpa, &rt);
+        if (!ui.running) window.close();
+
+        // a timer tick with nothing new: nothing to draw
+        const r = frame.reason;
+        if (r.timer and !r.input and !r.expose and !r.resize and !r.requested and !r.woken) continue;
 
         var canvas = gpu.begin(&window) orelse continue;
         defer canvas.end();
-        try draw(&canvas, font, &ws, &snap, &chord, &picker, w, h);
+        try draw(&canvas, font, &rt, &ws, &snap, &ui, w, h);
     }
 }
 
@@ -407,11 +489,12 @@ test "a selection and the carets are drawn in their own colors (headless)" {
 
     const frame = window.nextFrame() orelse return error.TestUnexpectedResult;
     var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
-    const idle: keymap.Chord = .{};
-    const closed: keymap.Picker = .{};
+    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, ".");
+    defer rt.deinit();
+    const idle: keymap.Ui = .{};
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
-    try draw(&canvas, font, &ws, &snap, &idle, &closed, frame.bounds.w, frame.bounds.h);
+    try draw(&canvas, font, &rt, &ws, &snap, &idle, frame.bounds.w, frame.bounds.h);
     canvas.end();
 
     var pixels: [320 * 120 * 4]u8 = undefined;
@@ -436,39 +519,41 @@ fn expectPixel(pixels: []const u8, x: f32, y: f32, want: gris.Color) !void {
 test "the leader walks the chord tree, and an action runs only when it applies" {
     var ws = try editor.Workspace.init(std.testing.allocator, "t", "hello");
     defer ws.deinit();
-    var chord: keymap.Chord = .{};
-    var picker: keymap.Picker = .{};
-    var quit = false;
     const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, ".");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
 
     // upper case with nothing selected: the chord completes and nothing happens
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try std.testing.expect(chord.active());
-    try handleKey(gpa, &ws, &chord, &picker, .c, 'c', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .u, 'u', .{}, &quit);
-    try std.testing.expect(!chord.active());
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try std.testing.expect(ui.chord.active());
+    try handleKey(gpa, &rt, &ui, .c, 'c', .{});
+    try handleKey(gpa, &rt, &ui, .u, 'u', .{});
+    try std.testing.expect(!ui.chord.active());
     try std.testing.expectEqualStrings("hello", ws.current().text().bytes.items);
 
     try ws.run(.select_all);
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .ctrl = true }, &quit); // the fallback leader
-    try handleKey(gpa, &ws, &chord, &picker, .c, 'c', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .u, 'u', .{}, &quit);
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .ctrl = true }); // the fallback leader
+    try handleKey(gpa, &rt, &ui, .c, 'c', .{});
+    try handleKey(gpa, &rt, &ui, .u, 'u', .{});
     try std.testing.expectEqualStrings("HELLO", ws.current().text().bytes.items);
 }
 
 test "a chord goes by the character a key types, so it means the same on another layout" {
     var ws = try editor.Workspace.init(std.testing.allocator, "t", "hi");
     defer ws.deinit();
-    var chord: keymap.Chord = .{};
-    var picker: keymap.Picker = .{};
-    var quit = false;
     const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, ".");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
     try ws.run(.{ .insert = "x" });
     try ws.run(.undo);
 
     // a German layout: the key in the Z position types y. The chord is leader, y: redo.
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .z, 'y', .{}, &quit);
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .z, 'y', .{});
     try std.testing.expectEqualStrings("xhi", ws.current().text().bytes.items);
 }
 
@@ -476,19 +561,20 @@ test "Esc leaves the chord without collapsing the carets, and the leader's quit 
     var ws = try editor.Workspace.init(std.testing.allocator, "t", "a\nb");
     defer ws.deinit();
     try ws.run(.add_cursor_below);
-    var chord: keymap.Chord = .{};
-    var picker: keymap.Picker = .{};
-    var quit = false;
     const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, ".");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
 
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .escape, 0, .{}, &quit);
-    try std.testing.expect(!chord.active());
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .escape, 0, .{});
+    try std.testing.expect(!ui.chord.active());
     try std.testing.expectEqual(@as(usize, 2), ws.current().selections().len); // Esc was the chord's, not the editor's
 
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .q, 'q', .{}, &quit);
-    try std.testing.expect(quit);
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .q, 'q', .{});
+    try std.testing.expect(!ui.running);
 }
 
 test "the which-key list is drawn over the text while the leader is open (headless)" {
@@ -503,8 +589,10 @@ test "the which-key list is drawn over the text while the leader is open (headle
 
     var ws = try editor.Workspace.init(gpa, "t", "abc");
     defer ws.deinit();
-    var chord: keymap.Chord = .{};
-    const closed: keymap.Picker = .{};
+    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, ".");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
     const frame = window.nextFrame() orelse return error.TestUnexpectedResult;
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
     // a point at the far right of the second popup row: no glyph reaches it
@@ -516,9 +604,9 @@ test "the which-key list is drawn over the text while the leader is open (headle
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
     for ([_]bool{ false, true }) |open| {
-        if (open) chord.begin();
+        if (open) ui.chord.begin();
         var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
-        try draw(&canvas, font, &ws, &snap, &chord, &closed, frame.bounds.w, frame.bounds.h);
+        try draw(&canvas, font, &rt, &ws, &snap, &ui, frame.bounds.w, frame.bounds.h);
         canvas.end();
         try gpu.readPixels(&window, &pixels);
         const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
@@ -531,27 +619,28 @@ test "the leader's buffers menu opens, switches and closes buffers" {
     const gpa = std.testing.allocator;
     var ws = try editor.Workspace.init(gpa, "one", "first");
     defer ws.deinit();
-    var chord: keymap.Chord = .{};
-    var picker: keymap.Picker = .{};
-    var quit = false;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, ".");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
 
     // leader, b, c: a new buffer
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .b, 'b', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .c, 'c', .{}, &quit);
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .b, 'b', .{});
+    try handleKey(gpa, &rt, &ui, .c, 'c', .{});
     try std.testing.expectEqual(@as(usize, 2), ws.count());
     try std.testing.expectEqualStrings("untitled", ws.currentName());
 
     // leader, b, p: back to the first
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .b, 'b', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .p, 'p', .{}, &quit);
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .b, 'b', .{});
+    try handleKey(gpa, &rt, &ui, .p, 'p', .{});
     try std.testing.expectEqualStrings("one", ws.currentName());
 
     // leader, b, d: closes it, and the other one is current
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .b, 'b', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .d, 'd', .{}, &quit);
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .b, 'b', .{});
+    try handleKey(gpa, &rt, &ui, .d, 'd', .{});
     try std.testing.expectEqual(@as(usize, 1), ws.count());
     try std.testing.expectEqualStrings("untitled", ws.currentName());
 }
@@ -562,31 +651,202 @@ test "the buffer picker is the host's: it lists, moves, and runs the core's swit
     defer ws.deinit();
     _ = try ws.open("two", "");
     _ = try ws.open("three", ""); // the order of use: one, two, three
-    var chord: keymap.Chord = .{};
-    var picker: keymap.Picker = .{};
-    defer picker.hide(gpa);
-    var quit = false;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, ".");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
 
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .b, 'b', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .l, 'l', .{}, &quit);
-    try std.testing.expect(picker.open);
-    try std.testing.expectEqualStrings("three", picker.items[0].name); // most recently used first
-    try std.testing.expectEqual(@as(usize, 1), picker.selected); // and the previous one selected
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .b, 'b', .{});
+    try handleKey(gpa, &rt, &ui, .l, 'l', .{});
+    try std.testing.expect(ui.picker.open);
+    try std.testing.expectEqualStrings("three", ui.picker.items[0].name); // most recently used first
+    try std.testing.expectEqual(@as(usize, 1), ui.picker.selected); // and the previous one selected
 
     // while it is open, keys are the picker's: a letter does nothing, Down moves, Esc leaves without switching
-    try handleKey(gpa, &ws, &chord, &picker, .x, 'x', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .down, 0, .{}, &quit);
-    try std.testing.expectEqual(@as(usize, 2), picker.selected);
-    try handleKey(gpa, &ws, &chord, &picker, .escape, 0, .{}, &quit);
-    try std.testing.expect(!picker.open);
+    try handleKey(gpa, &rt, &ui, .x, 'x', .{});
+    try handleKey(gpa, &rt, &ui, .down, 0, .{});
+    try std.testing.expectEqual(@as(usize, 2), ui.picker.selected);
+    try handleKey(gpa, &rt, &ui, .escape, 0, .{});
+    try std.testing.expect(!ui.picker.open);
     try std.testing.expectEqualStrings("three", ws.currentName());
 
     // open again and take the previous one with Enter
-    try handleKey(gpa, &ws, &chord, &picker, .k, 'k', .{ .alt = true }, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .b, 'b', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .l, 'l', .{}, &quit);
-    try handleKey(gpa, &ws, &chord, &picker, .enter, 0, .{}, &quit);
-    try std.testing.expect(!picker.open);
+    try handleKey(gpa, &rt, &ui, .k, 'k', .{ .alt = true });
+    try handleKey(gpa, &rt, &ui, .b, 'b', .{});
+    try handleKey(gpa, &rt, &ui, .l, 'l', .{});
+    try handleKey(gpa, &rt, &ui, .enter, 0, .{});
+    try std.testing.expect(!ui.picker.open);
     try std.testing.expectEqualStrings("two", ws.currentName());
+}
+
+const FileFixture = struct {
+    tmp: std.testing.TmpDir,
+    root: [:0]u8,
+    ws: editor.Workspace,
+    rt: editor.Runtime,
+    ui: keymap.Ui = .{},
+
+    fn init(fx: *FileFixture, files: []const [2][]const u8) !void {
+        const gpa = std.testing.allocator;
+        fx.tmp = std.testing.tmpDir(.{ .iterate = true });
+        errdefer fx.tmp.cleanup();
+        for (files) |f| try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = f[0], .data = f[1] });
+        fx.root = try fx.tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+        errdefer gpa.free(fx.root);
+        fx.ws = try editor.Workspace.init(gpa, "untitled", "");
+        errdefer fx.ws.deinit();
+        fx.rt = try editor.Runtime.init(gpa, std.testing.io, &fx.ws, fx.root);
+        fx.ui = .{};
+    }
+
+    fn deinit(fx: *FileFixture) void {
+        const gpa = std.testing.allocator;
+        fx.ui.deinit(gpa);
+        fx.rt.deinit();
+        fx.ws.deinit();
+        gpa.free(fx.root);
+        fx.tmp.cleanup();
+    }
+
+    fn press(fx: *FileFixture, key: gris.Key, mods: gris.Mods) !void {
+        try handleKey(std.testing.allocator, &fx.rt, &fx.ui, key, 0, mods);
+    }
+
+    fn type_(fx: *FileFixture, s: []const u8) !void {
+        for (s) |c| try handleText(std.testing.allocator, &fx.rt, &fx.ui, c);
+    }
+
+    fn expectFile(fx: *FileFixture, name: []const u8, want: []const u8) !void {
+        const got = try fx.tmp.dir.readFileAlloc(std.testing.io, name, std.testing.allocator, .limited(1 << 20));
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(want, got);
+    }
+
+    fn text(fx: *FileFixture) []const u8 {
+        return fx.ws.current().text().bytes.items;
+    }
+};
+
+test "Ctrl+O opens the file picker, typing filters, Enter opens the file, and Ctrl+S saves it" {
+    var fx: FileFixture = undefined;
+    try fx.init(&.{ .{ "alpha.txt", "ALPHA" }, .{ "beta.txt", "BETA" } });
+    defer fx.deinit();
+
+    try fx.press(.o, .{ .ctrl = true });
+    try std.testing.expect(fx.ui.files.open);
+    try fx.type_("bet"); // the keys the picker has are its own: nothing reached the buffer
+    try std.testing.expectEqual(@as(usize, 1), fx.ui.files.shown.items.len);
+    try fx.press(.enter, .{});
+    try std.testing.expect(!fx.ui.files.open);
+    try std.testing.expectEqualStrings("beta.txt", fx.ws.currentName());
+    try std.testing.expectEqualStrings("BETA", fx.text());
+
+    try fx.type_("x");
+    try fx.press(.s, .{ .ctrl = true });
+    try fx.expectFile("beta.txt", "xBETA");
+    try fx.rt.poll();
+    try fx.ui.reportEvents(std.testing.allocator, &fx.rt);
+    try std.testing.expectEqualStrings("saved beta.txt", fx.ui.message.items);
+}
+
+test "Save as takes its name from the prompt, and Esc leaves the prompt alone" {
+    var fx: FileFixture = undefined;
+    try fx.init(&.{});
+    defer fx.deinit();
+    try fx.type_("hello");
+
+    // leader, f, a
+    try fx.press(.k, .{ .alt = true });
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .f, 'f', .{});
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .a, 'a', .{});
+    try std.testing.expect(fx.ui.prompt.open);
+    try fx.type_("n.txt");
+    try fx.press(.escape, .{});
+    try std.testing.expect(!fx.ui.prompt.open);
+    try std.testing.expectEqualStrings("untitled", fx.ws.currentName());
+
+    try fx.press(.k, .{ .alt = true });
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .f, 'f', .{});
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .a, 'a', .{});
+    try fx.type_("n.txt");
+    try fx.press(.enter, .{});
+    try std.testing.expectEqualStrings("n.txt", fx.ws.currentName());
+    try fx.expectFile("n.txt", "hello");
+}
+
+test "a change on disk under unsaved edits is a conflict that the leader's save over resolves" {
+    var fx: FileFixture = undefined;
+    try fx.init(&.{.{ "a.txt", "one" }});
+    defer fx.deinit();
+    _ = try fx.rt.open("a.txt");
+    try fx.type_("mine ");
+    try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "someone else's" });
+    try fx.rt.check();
+    try std.testing.expect(fx.ws.conflictOf(fx.ws.currentId()));
+
+    try fx.press(.s, .{ .ctrl = true }); // refused
+    try fx.expectFile("a.txt", "someone else's");
+    try fx.ui.reportEvents(std.testing.allocator, &fx.rt);
+    try std.testing.expect(std.mem.indexOf(u8, fx.ui.message.items, "changed on disk") != null);
+
+    try fx.press(.k, .{ .alt = true });
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .f, 'f', .{});
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .o, 'o', .{});
+    try fx.expectFile("a.txt", "mine one");
+    try std.testing.expect(!fx.ws.conflictOf(fx.ws.currentId()));
+}
+
+test "quitting with unsaved changes asks twice, with Ctrl+Q or through the leader" {
+    var fx: FileFixture = undefined;
+    try fx.init(&.{});
+    defer fx.deinit();
+    try fx.type_("x");
+    try fx.press(.q, .{ .ctrl = true });
+    try std.testing.expect(fx.ui.running);
+    try fx.press(.q, .{ .ctrl = true });
+    try std.testing.expect(!fx.ui.running);
+
+    fx.ui.running = true;
+    fx.ui.quit_armed = false;
+    try fx.press(.k, .{ .alt = true });
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .q, 'q', .{});
+    try std.testing.expect(fx.ui.running); // asked
+    try fx.press(.k, .{ .alt = true });
+    try handleKey(std.testing.allocator, &fx.rt, &fx.ui, .q, 'q', .{});
+    try std.testing.expect(!fx.ui.running);
+}
+
+test "the file picker and the prompt are drawn (headless)" {
+    const gpa = std.testing.allocator;
+    var window = gris.Window.init(gpa, .{ .headless = true, .size = .{ .w = 320, .h = 220 } }) catch return error.SkipZigTest;
+    defer window.deinit();
+    var gpu = gris.Gpu.init(gpa, &window) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var fonts = gris.Fonts.init(gpa) catch return error.SkipZigTest;
+    defer fonts.deinit();
+    const font = fonts.load(.{ .family = "monospace", .size = 13 }) catch return error.SkipZigTest;
+
+    var fx: FileFixture = undefined;
+    try fx.init(&.{.{ "a.txt", "" }});
+    defer fx.deinit();
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    const frame = window.nextFrame() orelse return error.TestUnexpectedResult;
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+
+    var pixels: [320 * 220 * 4]u8 = undefined;
+    // the far right of the picker's `..` row (no glyph reaches it): the selection color while the picker is open
+    const x = frame.bounds.w - 4;
+    for ([_]bool{ false, true }) |open| {
+        if (open) try fx.press(.o, .{ .ctrl = true });
+        var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
+        try draw(&canvas, font, &fx.rt, &fx.ws, &snap, &fx.ui, frame.bounds.w, frame.bounds.h);
+        canvas.end();
+        try gpu.readPixels(&window, &pixels);
+        const row_y = lay.text.h - 3 * lay.line_h + 1.5 * lay.line_h; // header, `..`, a.txt: the `..` row
+        const i = (@as(usize, @intFromFloat(row_y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
+        const want = if (open) colors.selection else colors.bg; // `..` is the selected row
+        try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
+    }
 }

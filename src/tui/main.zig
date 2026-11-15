@@ -3,7 +3,11 @@
 //! events in and drawing cells.
 //!
 //! Keys: arrows, Home/End, PageUp/PageDown, Backspace, Delete, Enter, Tab, Ctrl+Q quits. Type to insert
-//! (including non-ASCII). Click to place the cursor, wheel to scroll. No selection, undo or files yet.
+//! (including non-ASCII). Click to place the cursor, wheel to scroll. Ctrl+S saves, Ctrl+O opens the file picker; the
+//! rest of the file actions are behind the leader (Alt+K f ...). `fugon-tui [files...]` opens the files given.
+//!
+//! Files are the core's: this file only asks (`editor.Runtime`: open, save, reload, list a directory, watch) and shows
+//! what comes back (the file picker, the prompts, a message in the status bar). It does no file I/O of its own.
 const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
@@ -16,6 +20,21 @@ pub const panic = vaxis.Panic;
 pub const std_options: std.Options = .{
     .log_scope_levels = &.{.{ .scope = .vaxis, .level = .warn }},
 };
+
+/// What the loop hands us: libvaxis's input, and a tick so the runtime can look at the disk while nothing is pressed.
+const Event = union(enum) {
+    key_press: vaxis.Key,
+    mouse: vaxis.Mouse,
+    winsize: vaxis.Winsize,
+    tick,
+};
+
+fn ticker(io: std.Io, loop: *vaxis.Loop(Event), stop: *std.atomic.Value(bool)) void {
+    while (!stop.load(.acquire)) {
+        io.sleep(.fromMilliseconds(250), .awake) catch return;
+        loop.postEvent(.tick) catch return;
+    }
+}
 
 const sample = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n";
 
@@ -67,7 +86,9 @@ fn refresh(ed: *editor.Buffer, snap: *editor.Snapshot, win_height: u16) !void {
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, ws: *editor.Workspace, snap: *editor.Snapshot, chord: *const keymap.Chord, picker: *const keymap.Picker, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, rt: *const editor.Runtime, ws: *editor.Workspace, snap: *editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator) !void {
+    const chord = &ui.chord;
+    const picker = &ui.picker;
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
@@ -113,9 +134,10 @@ fn draw(win: vaxis.Window, ws: *editor.Workspace, snap: *editor.Snapshot, chord:
     const reverse: vaxis.Style = .{ .reverse = true };
     status.fill(.{ .style = reverse });
     const carets = if (snap.selection_count > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{snap.selection_count}) else "";
-    const which = try std.fmt.allocPrint(frame, " {s}{s}{s}  ", .{
+    const which = try std.fmt.allocPrint(frame, " {s}{s}{s}{s}  ", .{
         ws.currentName(),
         if (ws.current().isDirty()) "*" else "",
+        if (ws.conflictOf(ws.currentId())) " [CHANGED ON DISK]" else "",
         if (ws.count() > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ ws.currentIndex() + 1, ws.count() }) else "",
     });
     const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
@@ -127,10 +149,21 @@ fn draw(win: vaxis.Window, ws: *editor.Workspace, snap: *editor.Snapshot, chord:
         if (snap.selecting) "    SELECT" else "",
         if (snap.recording) "    REC" else "",
     });
-    const shown = if (chord.active()) try std.fmt.allocPrint(frame, "{s}    LEADER", .{info}) else info;
+    const shown = if (ui.message.items.len > 0)
+        try std.fmt.allocPrint(frame, "{s}{s}", .{ which, ui.message.items })
+    else if (chord.active()) try std.fmt.allocPrint(frame, "{s}    LEADER", .{info}) else info;
     _ = status.print(&.{.{ .text = shown, .style = reverse }}, .{ .wrap = .none });
 
-    if (picker.open) {
+    if (ui.prompt.open) {
+        // the prompt takes the status row; the caret is the terminal's cursor
+        status.fill(.{ .style = reverse });
+        const head = try std.fmt.allocPrint(frame, " {s}: ", .{ui.prompt.title()});
+        _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
+        win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
+    } else if (ui.files.open) {
+        try drawFilePicker(win, rt, &ui.files, text_h, frame);
+        win.hideCursor();
+    } else if (picker.open) {
         try drawPicker(win, picker, text_h, frame);
         win.hideCursor();
     } else if (chord.active()) {
@@ -153,19 +186,6 @@ fn isLeader(key: vaxis.Key) bool {
 fn typedLetter(key: vaxis.Key) ?u21 {
     const cp: u21 = if (key.text) |t| (if (t.len == 1) t[0] else return null) else key.codepoint;
     return if (cp < 128 and std.ascii.isAlphabetic(@intCast(cp))) cp else null;
-}
-
-/// Runs what a chord asked for: an editor action if it applies right now, or a shell action.
-fn runBinding(gpa: std.mem.Allocator, ws: *editor.Workspace, picker: *keymap.Picker, binding: keymap.Binding, running: *bool) !void {
-    switch (binding) {
-        .editor => |id| if (editor.actions.byId(id)) |action| {
-            if (ws.available(action.command)) try ws.run(action.command);
-        },
-        .shell => |s| switch (s) {
-            .quit => running.* = false,
-            .buffer_list => try picker.show(gpa, ws),
-        },
-    }
 }
 
 /// The which-key list: what can follow, at the bottom of the text area. What does not apply right now is dim.
@@ -213,6 +233,36 @@ fn drawPicker(win: vaxis.Window, picker: *const keymap.Picker, text_h: u16, fram
     }
 }
 
+/// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the
+/// selected one in reverse video. Directories end in `/`.
+fn drawFilePicker(win: vaxis.Window, rt: *const editor.Runtime, fp: *const keymap.FilePicker, text_h: u16, frame: std.mem.Allocator) !void {
+    const height: u16 = @intCast(@min(@max(fp.shown.items.len, 1) + 1, text_h));
+    const pop = win.child(.{ .y_off = text_h - height, .height = height });
+    pop.clear();
+    const reverse: vaxis.Style = .{ .reverse = true };
+    const shown_dir = if (std.mem.eql(u8, fp.dir, rt.root)) "." else rt.nameFor(fp.dir);
+    const head = try std.fmt.allocPrint(frame, " Open  {s}/  {s}", .{ shown_dir, fp.filter.items });
+    pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
+    _ = pop.print(&.{.{ .text = head, .style = reverse }}, .{ .wrap = .none });
+    const rows: usize = height - 1;
+    const first = if (fp.selected >= rows) fp.selected + 1 - rows else 0;
+    if (fp.shown.items.len == 0) {
+        const note = if (fp.filter.items.len > 0) " nothing matches: Enter makes a new file with this name" else " empty";
+        _ = pop.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = note, .style = .{ .dim = true } }}, .{ .wrap = .none });
+        return;
+    }
+    for (fp.shown.items[first..], first..) |item, i| {
+        const r = i - first;
+        if (r >= rows) break;
+        const line = try std.fmt.allocPrint(frame, " {s}{s}", .{ item.name, if (item.kind == .directory) "/" else "" });
+        const selected = i == fp.selected;
+        const style: vaxis.Style = if (selected) reverse else .{ .bold = item.kind == .directory };
+        const row = pop.child(.{ .y_off = @intCast(r + 1), .height = 1 });
+        if (selected) row.fill(.{ .style = reverse });
+        _ = row.print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
+    }
+}
+
 /// The offset just after the codepoint that starts at `at`.
 fn nextBoundary(line: []const u8, at: usize) usize {
     var i = at + 1;
@@ -234,9 +284,73 @@ fn columnAt(win: vaxis.Window, line: []const u8, x: u16) usize {
     return col;
 }
 
+/// A printable key with no shortcut modifier: the text it types.
+fn typedText(key: vaxis.Key) ?[]const u8 {
+    const text = key.text orelse return null;
+    if (key.mods.ctrl or key.mods.alt or key.mods.super or text.len == 0 or text[0] < 0x20 or text[0] == 0x7f) return null;
+    return text;
+}
+
+/// One key press, by who has the keys: the prompt, the file picker, the buffer picker, a chord in progress, or the editor.
+/// The pickers, the prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates libvaxis's keys.
+fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: vaxis.Key) !void {
+    const was_armed = ui.beginKey(isLeader(key));
+    const ws = rt.ws;
+
+    if (key.matches('q', .{ .ctrl = true })) {
+        try ui.quitKey(gpa, ws, was_armed);
+    } else if (ui.modal()) {
+        _ = try ui.modalKey(gpa, rt, nav(key) orelse return);
+    } else if (ui.chord.active()) {
+        // after the leader: Esc leaves, Backspace goes up a level, a letter walks the tree
+        if (key.matches(vaxis.Key.escape, .{})) {
+            ui.chord.cancel();
+        } else if (key.matches(vaxis.Key.backspace, .{})) {
+            ui.chord.back();
+        } else if (typedLetter(key)) |letter| {
+            try ui.chordLetter(gpa, rt, letter);
+        } else {
+            ui.chord.cancel();
+        }
+    } else if (isLeader(key)) {
+        ui.chord.begin();
+    } else if (key.matches('s', .{ .ctrl = true })) {
+        try rt.run(.{ .file = .save });
+    } else if (key.matches('o', .{ .ctrl = true })) {
+        try ui.openFilePicker(gpa, rt);
+    } else if (command(key)) |cmd| {
+        try ws.run(cmd);
+    } else if (typedText(key)) |text| {
+        try ws.run(.{ .insert = text });
+    }
+}
+
+/// The keys a picker or the prompt understands, from libvaxis's.
+fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
+    const none: vaxis.Key.Modifiers = .{};
+    if (key.matches(vaxis.Key.escape, none)) return .escape;
+    if (key.matches(vaxis.Key.enter, none)) return .enter;
+    if (key.matches(vaxis.Key.backspace, none)) return .backspace;
+    if (key.matches(vaxis.Key.delete, none)) return .delete;
+    if (key.matches(vaxis.Key.up, none)) return .up;
+    if (key.matches(vaxis.Key.down, none)) return .down;
+    if (key.matches(vaxis.Key.left, none)) return .left;
+    if (key.matches(vaxis.Key.right, none)) return .right;
+    if (key.matches(vaxis.Key.home, none) or key.matches('a', .{ .ctrl = true })) return .home;
+    if (key.matches(vaxis.Key.end, none) or key.matches('e', .{ .ctrl = true })) return .end;
+    if (key.matches(vaxis.Key.page_up, none)) return .page_up;
+    if (key.matches(vaxis.Key.page_down, none)) return .page_down;
+    if (key.matches('u', .{ .ctrl = true })) return .kill_line;
+    if (typedText(key)) |t| return .{ .text = t };
+    return null;
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
+
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const files = if (args.len > 1) args[1..] else args[0..0];
 
     var tty_buffer: [4096]u8 = undefined;
     var tty = try vaxis.Tty.init(io, &tty_buffer);
@@ -244,7 +358,7 @@ pub fn main(init: std.process.Init) !void {
     var vx = try vaxis.init(io, gpa, init.environ_map, .{});
     defer vx.deinit(gpa, tty.writer());
 
-    var loop: vaxis.Loop(vaxis.Event) = .init(io, &tty, &vx);
+    var loop: vaxis.Loop(Event) = .init(io, &tty, &vx);
     try loop.installResizeHandler();
     defer loop.uninstallResizeHandler();
     try loop.start();
@@ -254,63 +368,35 @@ pub fn main(init: std.process.Init) !void {
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
     try vx.setMouseMode(tty.writer(), true);
 
-    var ws = try editor.Workspace.init(gpa, "sample.zig", sample);
+    // with files on the command line the first buffer is empty and gives way to the first file; with none, the sample
+    var ws = if (files.len > 0) try editor.Workspace.init(gpa, "untitled", "") else try editor.Workspace.init(gpa, "sample.zig", sample);
     defer ws.deinit();
+    var rt = try editor.Runtime.init(gpa, io, &ws, ".");
+    defer rt.deinit();
 
-    var picker: keymap.Picker = .{};
-    defer picker.hide(gpa);
-    var chord: keymap.Chord = .{};
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
 
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
 
-    var running = true;
-    while (running) {
+    var stop: std.atomic.Value(bool) = .init(false);
+    const tick_thread = try std.Thread.spawn(.{}, ticker, .{ io, &loop, &stop });
+    defer {
+        stop.store(true, .release);
+        tick_thread.join();
+    }
+
+    for (files) |path| _ = try rt.open(path);
+    try ui.reportEvents(gpa, &rt);
+
+    while (ui.running) {
         const event = loop.nextEvent() catch break;
         switch (event) {
-            .key_press => |key| {
-                if (key.matches('q', .{ .ctrl = true })) {
-                    running = false;
-                } else if (picker.open) {
-                    // the buffer picker: Up and Down move, Enter switches to the selected buffer, Esc leaves
-                    if (key.matches(vaxis.Key.escape, .{})) {
-                        picker.hide(gpa);
-                    } else if (key.matches(vaxis.Key.up, .{})) {
-                        picker.move(-1);
-                    } else if (key.matches(vaxis.Key.down, .{})) {
-                        picker.move(1);
-                    } else if (key.matches(vaxis.Key.enter, .{})) {
-                        if (picker.chosen()) |id| try ws.run(.{ .buffer = .{ .switch_to = id } });
-                        picker.hide(gpa);
-                    }
-                } else if (chord.active()) {
-                    // after the leader: Esc leaves, Backspace goes up a level, a letter walks the tree
-                    if (key.matches(vaxis.Key.escape, .{})) {
-                        chord.cancel();
-                    } else if (key.matches(vaxis.Key.backspace, .{})) {
-                        chord.back();
-                    } else if (typedLetter(key)) |letter| {
-                        switch (chord.press(letter)) {
-                            .pending, .cancelled => {},
-                            .run => |binding| try runBinding(gpa, &ws, &picker, binding, &running),
-                        }
-                    } else {
-                        chord.cancel();
-                    }
-                } else if (isLeader(key)) {
-                    chord.begin();
-                } else if (command(key)) |cmd| {
-                    try ws.run(cmd);
-                } else if (key.text) |text| {
-                    // a printable key with no shortcut modifier: the text it types
-                    if (!key.mods.ctrl and !key.mods.alt and !key.mods.super and text.len > 0 and text[0] >= 0x20 and text[0] != 0x7f) {
-                        try ws.run(.{ .insert = text });
-                    }
-                }
-            },
-            .mouse => |mouse| switch (mouse.button) {
+            .key_press => |key| try handleKey(gpa, &rt, &ui, key),
+            .mouse => |mouse| if (!ui.modal()) switch (mouse.button) {
                 .wheel_up => try ws.run(.{ .scroll_lines = -3 }),
                 .wheel_down => try ws.run(.{ .scroll_lines = 3 }),
                 .left => if (mouse.type == .press and mouse.row >= 0 and mouse.col >= 0) {
@@ -329,14 +415,18 @@ pub fn main(init: std.process.Init) !void {
                 else => {},
             },
             .winsize => |size| try vx.resize(gpa, tty.writer(), size),
-            else => {},
+            .tick => {
+                try rt.poll();
+                if (rt.events().len == 0) continue; // nothing changed: nothing to draw
+            },
         }
-        if (!running) break;
+        try ui.reportEvents(gpa, &rt);
+        if (!ui.running) break;
 
         // nothing to draw on until the first window size has arrived
         if (vx.screen.width == 0) continue;
         _ = frame_arena.reset(.retain_capacity);
-        try draw(vx.window(), &ws, &snap, &chord, &picker, frame_arena.allocator());
+        try draw(vx.window(), &rt, &ws, &snap, &ui, frame_arena.allocator());
         try vx.render(tty.writer());
     }
 }

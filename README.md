@@ -15,7 +15,7 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how the
 
 ## Keys
 
-`zig build run` is the desktop editor, `zig build run-tui` the terminal one. Ctrl+Q quits.
+`zig build run` is the desktop editor, `zig build run-tui` the terminal one (`zig build run-tui -- a.txt src/b.zig` and `zig build run -- a.txt` open those files). Ctrl+Q quits; with unsaved changes it asks once more first.
 
 Both: arrows, Home, End, PageUp, PageDown move, and Shift extends the selection. Esc goes back to one caret. Alt+Up and Alt+Down add a caret above or below. Typing, Backspace, Delete, Enter and Tab act on every caret, and a command is one undo step: Ctrl+Z, Ctrl+Y. Ctrl+A selects all.
 
@@ -32,8 +32,13 @@ Both: arrows, Home, End, PageUp, PageDown move, and Shift extends the selection.
 | `u` `y` | undo, redo |
 | `a` `x` | select all, collapse to one caret |
 | `b` then `l` `n` `p` `c` `d` | list buffers (a picker), next, previous, new, close |
+| `f` then `f` | file picker (see below) |
+| `f` then `p` `a` `d` | open a path, save as, change the root directory: each asks in a prompt on the status row |
+| `f` then `s` `o` `r` `v` | save, save over a changed file, reload, discard changes and reload |
 | `q` | quit |
 
 Several buffers can be open: the status line shows the current one's name (`*` when modified) and `[2/3]`. The buffer picker lists them most recently used first with the previous one selected, so Leader, `b`, `l`, Enter goes back to it; Up and Down move, Esc leaves.
 
-An action that does not apply right now (upper case with nothing selected) is dim in the list and does nothing. The chords are shared host code (`src/keymap/`), so the two editors cannot drift; each host detects the leader, draws the list and runs the shell actions (quit). The editor core only provides the commands and their catalog.
+**Files, in both editors.** Ctrl+S saves and Ctrl+O opens the file picker, the same as Alt+K `f` `s` and `f` `f`. The picker lists a directory (the current file's, or the root): type to filter, Up and Down move, Enter opens a file or goes into a directory, Backspace on an empty filter goes up, Esc leaves; when nothing matches, Enter makes a new file with the name you typed. Save asks nothing for a file that has a name, and the prompt (`f` `a`) names one that does not. The files are watched: one that changes on disk is loaded by itself if the buffer has no unsaved changes; with unsaved changes it is left alone and the status bar says `[CHANGED ON DISK]`, saving then refuses until you choose `f` `o` (save over it) or `f` `v` (discard your changes and reload). Names are relative to the root, which is where you started the editor.
+
+An action that does not apply right now (upper case with nothing selected) is dim in the list and does nothing. The chords, the pickers, the prompt and the quit guard are shared host code (`src/keymap/`), so the two editors cannot drift; each host translates its keys, detects the leader and draws. The editor core only provides the commands and their catalog.

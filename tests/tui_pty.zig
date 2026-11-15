@@ -10,6 +10,7 @@ extern "c" fn forkpty(amaster: *c_int, name: ?[*]u8, termp: ?*const anyopaque, w
 extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern "c" fn close(fd: c_int) c_int;
+extern "c" fn chdir(path: [*:0]const u8) c_int;
 extern "c" fn prctl(option: c_int, ...) c_int;
 
 const pr_set_pdeathsig = 1;
@@ -150,7 +151,24 @@ const Session = struct {
     exited: ?u8 = null,
 
     fn start(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
+        return startIn(gpa, rows, cols, null, &.{});
+    }
+
+    /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
+    fn startIn(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
+        return startExpecting(gpa, rows, cols, dir, args, "Ln 1, Col 1");
+    }
+
+    /// Like `startIn`, waiting for `ready` on the screen (a message takes the place of the position in the status bar).
+    fn startExpecting(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8) !Session {
         var master: c_int = -1;
+        // the editor's path may be relative to here, and the child changes directory before it runs it
+        const cwd = try std.process.currentPathAlloc(std.testing.io, gpa);
+        defer gpa.free(cwd);
+        const exe = try std.fs.path.resolveAlloc(gpa, &.{ cwd, std.mem.span(tui_path) });
+        defer gpa.free(exe);
+        const exe_z = try gpa.dupeSentinel(u8, exe, 0);
+        defer gpa.free(exe_z);
         const size: std.posix.winsize = .{ .row = rows, .col = cols, .xpixel = 0, .ypixel = 0 };
         const pid = forkpty(&master, null, null, &size);
         if (pid < 0) return error.ForkptyFailed;
@@ -158,13 +176,15 @@ const Session = struct {
             // if this test process dies (a crash, a timeout kill), the editor must not outlive it
             if (builtin.os.tag == .linux) _ = prctl(pr_set_pdeathsig, @as(c_ulong, 9));
             _ = setenv("TERM", "xterm-256color", 1);
-            const argv = [_:null]?[*:0]const u8{ tui_path, null };
-            _ = std.c.execve(tui_path, &argv, std.c.environ);
+            if (dir) |d| if (chdir(d) != 0) std.c._exit(126);
+            var argv = [_:null]?[*:0]const u8{ exe_z, null, null, null, null };
+            for (args, 1..) |a, i| argv[i] = a;
+            _ = std.c.execve(exe_z, &argv, std.c.environ);
             std.c._exit(127);
         }
         var s: Session = .{ .gpa = gpa, .pid = pid, .master = master, .rows = rows, .cols = cols };
         errdefer s.deinit();
-        try s.waitForText("Ln 1, Col 1");
+        try s.waitForText(ready);
         return s;
     }
 
@@ -610,4 +630,166 @@ test "it follows a resize: the status bar moves to the new last row" {
     const old = try s.rowText(status_row);
     defer s.gpa.free(old);
     try std.testing.expectEqualStrings("", old);
+}
+
+// ---- files: the core's runtime, shown by the terminal ----
+
+const key_ctrl_s = "\x13";
+const key_ctrl_o = "\x0f";
+const key_enter = "\r";
+
+/// A scratch directory holding the given files, and its absolute path (a sentinel string, for the child's chdir).
+const Dir = struct {
+    tmp: std.testing.TmpDir,
+    path: [:0]u8,
+
+    fn init(files: []const [2][]const u8) !Dir {
+        var tmp = std.testing.tmpDir(.{ .iterate = true });
+        errdefer tmp.cleanup();
+        for (files) |f| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = f[0], .data = f[1] });
+        const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+        return .{ .tmp = tmp, .path = path };
+    }
+
+    fn deinit(d: *Dir) void {
+        std.testing.allocator.free(d.path);
+        d.tmp.cleanup();
+    }
+
+    fn write(d: *Dir, name: []const u8, data: []const u8) !void {
+        try d.tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = data });
+    }
+
+    fn read(d: *Dir, name: []const u8) ![]u8 {
+        return d.tmp.dir.readFileAlloc(std.testing.io, name, std.testing.allocator, .limited(1 << 20));
+    }
+
+    fn expectFile(d: *Dir, name: []const u8, want: []const u8) !void {
+        const got = try d.read(name);
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(want, got);
+    }
+};
+
+test "files on the command line are opened, and Ctrl+S saves them" {
+    var d = try Dir.init(&.{.{ "a.txt", "hello from a" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.waitForText("a.txt");
+    try expectRow(&s, 0, "1 hello from a");
+    try std.testing.expect(!try s.screenHas("untitled"));
+
+    try s.send("X");
+    try s.waitForText("a.txt*");
+    try s.send(key_ctrl_s);
+    try s.waitForText("saved a.txt");
+    try d.expectFile("a.txt", "Xhello from a");
+    try std.testing.expect(!try s.screenHas("a.txt*"));
+}
+
+test "Alt+K f f: the file picker filters, goes into directories, opens a file, and Esc leaves" {
+    var d = try Dir.init(&.{ .{ "alpha.txt", "ALPHA" }, .{ "beta.txt", "BETA" } });
+    defer d.deinit();
+    try d.tmp.dir.createDir(std.testing.io, "sub", .default_dir);
+    try d.write("sub/inner.txt", "INNER");
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"alpha.txt"});
+    defer s.deinit();
+    try s.waitForText("alpha.txt");
+
+    try s.send(key.leader ++ "ff");
+    try s.waitForText("Open  ./");
+    try std.testing.expect(try s.screenHas("beta.txt"));
+    try std.testing.expect(try s.screenHas("sub/"));
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Open  ./"));
+
+    // filter, then Enter opens the match
+    try s.send(key.leader ++ "ff");
+    try s.send("bet");
+    try s.waitForText("Open  ./  bet");
+    try std.testing.expect(!try s.screenHas("sub/")); // filtered out
+    try s.send(key_enter);
+    try s.waitForText("beta.txt");
+    try expectRow(&s, 0, "1 BETA");
+
+    // into a directory, and up again with Backspace
+    try s.send(key_ctrl_o);
+    try s.send("sub");
+    try s.send(key_enter);
+    try s.waitForText("Open  sub/");
+    try std.testing.expect(try s.screenHas("inner.txt"));
+    try s.send(key.backspace);
+    try s.waitForText("Open  ./");
+    try s.send("inn"); // nothing here matches: Enter names a new file
+    try s.send(key_enter);
+    try s.waitForText("inn"); // a new, empty buffer for ./inn
+    try expectRow(&s, 0, "1");
+}
+
+test "a change on disk is loaded into a clean buffer by itself" {
+    var d = try Dir.init(&.{.{ "a.txt", "one" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.waitForText("1 one");
+    try d.write("a.txt", "two, from outside");
+    try s.waitForText("1 two, from outside");
+    try s.waitForText("a.txt reloaded from disk");
+}
+
+test "a change on disk under unsaved edits is a conflict: save refuses, save over does it" {
+    var d = try Dir.init(&.{.{ "a.txt", "one" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.waitForText("1 one");
+    try s.send("mine ");
+    try d.write("a.txt", "someone else's text");
+    try s.waitForText("[CHANGED ON DISK]");
+    try expectRow(&s, 0, "1 mine one"); // the buffer was left alone
+
+    try s.send(key_ctrl_s);
+    try s.waitForText("save failed");
+    try d.expectFile("a.txt", "someone else's text");
+
+    try s.send(key.leader ++ "fo");
+    try s.waitForText("saved a.txt");
+    try d.expectFile("a.txt", "mine one");
+    try std.testing.expect(!try s.screenHas("[CHANGED ON DISK]"));
+}
+
+test "Save as asks for a name in a prompt, and the buffer becomes that file" {
+    var d = try Dir.init(&.{});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{});
+    defer s.deinit();
+    try s.send("text");
+    try s.send(key_ctrl_s); // sample.zig has no file: nowhere to write
+    try s.waitForText("the buffer has no file");
+    try s.send(key.leader ++ "fa");
+    try s.waitForText("Save as:");
+    try s.send("notes.txt");
+    try s.waitForText("Save as: notes.txt");
+    try s.send(key_enter);
+    try s.waitForText("saved notes.txt");
+    try d.expectFile("notes.txt", "textconst std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n");
+}
+
+test "quitting with unsaved changes asks twice" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send("x");
+    try s.send(key.ctrl_q);
+    try s.waitForText("quit again to discard");
+    try s.send(key.ctrl_q);
+    try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
+}
+
+test "a file that is not text is refused with a message, and nothing opens" {
+    var d = try Dir.init(&.{.{ "bin.dat", "ok\xff\xfe" }});
+    defer d.deinit();
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"bin.dat"}, "the file is not UTF-8 text");
+    defer s.deinit();
+    try std.testing.expect(try s.screenHas("untitled")); // the first, empty buffer is all there is
 }

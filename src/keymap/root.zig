@@ -12,12 +12,25 @@ const editor = @import("editor");
 
 /// The picker over the open buffers: its state, shared by the hosts, each of which draws it.
 pub const Picker = @import("picker.zig").Picker;
+/// The file picker over a directory, and the one-line prompt: state shared by the hosts, each of which draws them.
+pub const FilePicker = @import("file_picker.zig").FilePicker;
+pub const Prompt = @import("prompt.zig").Prompt;
+/// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
+pub const Ui = @import("ui.zig").Ui;
 
 /// Things a host shell does that the editor core knows nothing about.
 pub const Shell = enum {
     quit,
     /// Show the list of buffers to pick one from: the host draws and runs the picker.
     buffer_list,
+    /// The file picker, on the current file's directory (or the root).
+    file_open,
+    /// A prompt for a path to open.
+    file_open_path,
+    /// A prompt for a name to save the current buffer as.
+    file_save_as,
+    /// A prompt for a new root directory.
+    file_set_root,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -62,6 +75,16 @@ pub const root: []const Entry = &.{
         .{ .key = 'p', .node = .{ .run = .{ .editor = "buffer.previous" } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "buffer.new" } } },
         .{ .key = 'd', .node = .{ .run = .{ .editor = "buffer.close" } } },
+    } } },
+    .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
+        .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },
+        .{ .key = 'p', .label = "open path...", .node = .{ .run = .{ .shell = .file_open_path } } },
+        .{ .key = 's', .node = .{ .run = .{ .editor = "file.save" } } },
+        .{ .key = 'a', .label = "save as...", .node = .{ .run = .{ .shell = .file_save_as } } },
+        .{ .key = 'o', .node = .{ .run = .{ .editor = "file.save_overwrite" } } },
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "file.reload" } } },
+        .{ .key = 'v', .node = .{ .run = .{ .editor = "file.revert" } } },
+        .{ .key = 'd', .label = "change root directory...", .node = .{ .run = .{ .shell = .file_set_root } } },
     } } },
     .{ .key = 'u', .node = .{ .run = .{ .editor = "history.undo" } } },
     .{ .key = 'y', .node = .{ .run = .{ .editor = "history.redo" } } },
@@ -225,6 +248,19 @@ test "labels come from the catalog unless the entry has its own" {
     try std.testing.expectEqualStrings("case", labelOf(root[1]));
 }
 
+test "the file chords are where the leader's files menu says" {
+    var c: Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(Chord.Result.pending, c.press('f'));
+    try std.testing.expectEqual(Shell.file_open, c.press('f').run.shell);
+    c.begin();
+    _ = c.press('f');
+    try std.testing.expectEqualStrings("file.save", c.press('s').run.editor);
+}
+
 test {
     _ = @import("picker.zig");
+    _ = @import("file_picker.zig");
+    _ = @import("prompt.zig");
+    _ = @import("ui.zig");
 }

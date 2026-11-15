@@ -116,9 +116,13 @@ pub const Editor = struct {
         ed.goal_col = ed.buf.column(at);
     }
 
+    /// Moves `delta` lines, keeping the column the cursor aimed for. Asked to go past the first or the last line
+    /// from that line, the cursor goes to the very start or the very end of the text.
     pub fn moveLines(ed: *Editor, delta: isize) void {
         const cur: isize = @intCast(ed.buf.lineOf(ed.cursor));
         const last: isize = @intCast(ed.buf.lineCount() - 1);
+        if (delta < 0 and cur == 0) return ed.moveTo(0);
+        if (delta > 0 and cur == last) return ed.moveTo(ed.buf.len());
         const target: usize = @intCast(std.math.clamp(cur + delta, 0, last));
         ed.cursor = ed.buf.offsetAt(target, ed.goal_col);
     }
@@ -216,4 +220,55 @@ test "the view follows the cursor and scrolling is clamped" {
     try std.testing.expectEqual(@as(usize, 0), ed.top);
     ed.scrollBy(100);
     try std.testing.expectEqual(@as(usize, 4), ed.top);
+}
+
+test "going past the first or the last line ends at the very start or the very end" {
+    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator }, .visible = 2 };
+    defer ed.buf.deinit();
+    try ed.buf.insert(0, "abc\nde\nfghij");
+    ed.moveToLineCol(1, 1);
+
+    ed.key(.up); // to the first line, same column
+    try std.testing.expectEqual(@as(usize, 1), ed.cursor);
+    ed.key(.up); // nowhere further: the very start
+    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
+    ed.key(.up); // and it stays there
+    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
+
+    ed.key(.down);
+    ed.key(.down);
+    try std.testing.expectEqual(@as(usize, 2), ed.buf.lineOf(ed.cursor));
+    ed.key(.down); // past the last line: the very end
+    try std.testing.expectEqual(ed.buf.len(), ed.cursor);
+    ed.key(.down);
+    try std.testing.expectEqual(ed.buf.len(), ed.cursor);
+
+    // after the jump the column aim is the new place, so the next move up starts from there
+    ed.key(.up);
+    try std.testing.expectEqual(@as(usize, 1), ed.buf.lineOf(ed.cursor));
+}
+
+test "a page that does not fit goes to the line, and the next one to the very start or end" {
+    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator }, .visible = 10 };
+    defer ed.buf.deinit();
+    try ed.buf.insert(0, "1\n2\n3");
+    ed.moveToLineCol(1, 0);
+    ed.key(.page_up);
+    try std.testing.expectEqual(@as(usize, 0), ed.buf.lineOf(ed.cursor));
+    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
+    ed.key(.page_down);
+    try std.testing.expectEqual(@as(usize, 2), ed.buf.lineOf(ed.cursor));
+    ed.key(.page_down);
+    try std.testing.expectEqual(ed.buf.len(), ed.cursor);
+}
+
+test "a single line: up goes to the start, down to the end" {
+    var ed: Editor = .{ .buf = .{ .gpa = std.testing.allocator } };
+    defer ed.buf.deinit();
+    ed.insert("hello");
+    ed.moveToLineCol(0, 2);
+    ed.key(.up);
+    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
+    ed.key(.down);
+    try std.testing.expectEqual(@as(usize, 5), ed.cursor);
 }

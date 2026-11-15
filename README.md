@@ -8,3 +8,7 @@ The editor core (`src/core.zig`) has no window system or terminal in it. Two fro
 
 - the desktop GUI, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris) (`src/desktop/`, and `src/proposal.zig` as a runnable skeleton: `zig build proposal`);
 - a TUI on [libvaxis](https://github.com/rockorager/libvaxis) (`src/tui_proposal.zig`: `zig build tui_proposal`). It is not the main focus; it is kept working to check that the core does not depend on either frontend.
+
+## Tests
+
+`zig build test` runs everything. The editor core has unit tests (`src/core.zig`). The TUI is also tested as a user would use it: `tests/tui_pty.zig` starts the real binary in a pseudo-terminal, sends keys and mouse reports, reads the screen back through a small terminal emulator, and checks it and the exit status (`zig build test-tui` for just those; POSIX only).

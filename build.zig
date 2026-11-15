@@ -56,6 +56,21 @@ pub fn build(b: *std.Build) void {
     run_tui_proposal.addPassthruArgs();
     b.step("tui_proposal", "Run the TUI editor skeleton (libvaxis)").dependOn(&run_tui_proposal.step);
 
+    // the TUI driven through a pseudo-terminal (POSIX only: no pty on Windows)
+    const tui_options = b.addOptions();
+    tui_options.addOptionPath("tui_bin", tui_proposal.getEmittedBin());
+    const run_tui_tests = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/tui_pty.zig"),
+            .target = target,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "options", .module = tui_options.createModule() },
+            },
+        }),
+    }));
+    b.step("test-tui", "Run the TUI tests (the editor in a pseudo-terminal)").dependOn(&run_tui_tests.step);
+
     const run_core_tests = b.addRunArtifact(b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/core.zig"),
@@ -67,4 +82,5 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&run_core_tests.step);
+    if (target.result.os.tag != .windows) test_step.dependOn(&run_tui_tests.step);
 }

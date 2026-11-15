@@ -1,0 +1,377 @@
+//! Drives the TUI through a pseudo-terminal: starts the real binary in a pty, sends keystrokes and mouse reports,
+//! reads back what it drew through a small terminal emulator, and checks the screen and the exit status. POSIX only
+//! (no pty on Windows). Each test starts the editor afresh, which takes a moment: libvaxis waits for the
+//! terminal's answer to its capability queries before it starts, and nothing answers here.
+const std = @import("std");
+const builtin = @import("builtin");
+const options = @import("options");
+
+extern "c" fn forkpty(amaster: *c_int, name: ?[*]u8, termp: ?*const anyopaque, winp: ?*const std.posix.winsize) c_int;
+extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn close(fd: c_int) c_int;
+extern "c" fn prctl(option: c_int, ...) c_int;
+
+const pr_set_pdeathsig = 1;
+
+const tui_path: [*:0]const u8 = (options.tui_bin ++ "\x00")[0..options.tui_bin.len :0];
+
+// ---- keys, as a terminal sends them ----
+
+const key = struct {
+    const up = "\x1b[A";
+    const down = "\x1b[B";
+    const right = "\x1b[C";
+    const left = "\x1b[D";
+    const home = "\x1b[H";
+    const end = "\x1b[F";
+    const page_up = "\x1b[5~";
+    const page_down = "\x1b[6~";
+    const backspace = "\x7f";
+    const ctrl_q = "\x11";
+    /// A mouse report in SGR form: button 0 is left, 65 the wheel down; `col` and `row` are 1-based cells.
+    fn click(comptime col: u16, comptime row: u16) []const u8 {
+        return std.fmt.comptimePrint("\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{ col, row, col, row });
+    }
+    fn wheel_down(comptime col: u16, comptime row: u16) []const u8 {
+        return std.fmt.comptimePrint("\x1b[<65;{d};{d}M", .{ col, row });
+    }
+};
+
+// ---- a tiny terminal: cursor addressing, text, clears ----
+
+const Screen = struct {
+    rows: usize,
+    cols: usize,
+    cells: []u21,
+    r: usize = 0,
+    c: usize = 0,
+
+    fn init(gpa: std.mem.Allocator, rows: usize, cols: usize) !Screen {
+        const cells = try gpa.alloc(u21, rows * cols);
+        @memset(cells, ' ');
+        return .{ .rows = rows, .cols = cols, .cells = cells };
+    }
+
+    fn deinit(sc: *Screen, gpa: std.mem.Allocator) void {
+        gpa.free(sc.cells);
+    }
+
+    fn feed(sc: *Screen, bytes: []const u8) void {
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const b = bytes[i];
+            if (b == 0x1b) {
+                i = sc.escape(bytes, i);
+            } else if (b == '\r') {
+                sc.c = 0;
+                i += 1;
+            } else if (b < ' ' or b == 0x7f) {
+                i += 1;
+            } else {
+                const n = std.unicode.utf8ByteSequenceLength(b) catch 1;
+                const end = @min(i + n, bytes.len);
+                const cp = std.unicode.utf8Decode(bytes[i..end]) catch '?';
+                if (sc.r < sc.rows and sc.c < sc.cols) sc.cells[sc.r * sc.cols + sc.c] = cp;
+                sc.c += 1;
+                i = end;
+            }
+        }
+    }
+
+    /// Handles the escape sequence starting at `i` and returns where the text resumes.
+    fn escape(sc: *Screen, bytes: []const u8, i: usize) usize {
+        if (i + 1 >= bytes.len) return bytes.len;
+        switch (bytes[i + 1]) {
+            '[' => {
+                var j = i + 2;
+                while (j < bytes.len and !(bytes[j] >= 0x40 and bytes[j] <= 0x7e)) j += 1;
+                if (j >= bytes.len) return bytes.len;
+                const params = bytes[i + 2 .. j];
+                switch (bytes[j]) {
+                    'H' => {
+                        var it = std.mem.splitScalar(u8, params, ';');
+                        const to_row = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 1;
+                        const to_col = std.fmt.parseInt(usize, it.next() orelse "", 10) catch 1;
+                        sc.r = to_row -| 1;
+                        sc.c = to_col -| 1;
+                    },
+                    'J' => @memset(sc.cells, ' '),
+                    else => {},
+                }
+                return j + 1;
+            },
+            ']', '_', 'P' => { // OSC, APC, DCS: up to the string terminator
+                var j = i + 2;
+                while (j < bytes.len) : (j += 1) {
+                    if (bytes[j] == 0x07) return j + 1;
+                    if (bytes[j] == 0x1b and j + 1 < bytes.len and bytes[j + 1] == '\\') return j + 2;
+                }
+                return bytes.len;
+            },
+            else => return i + 2,
+        }
+    }
+
+    /// Row `n` (0-based) as UTF-8 without trailing spaces. Caller frees.
+    fn row(sc: *const Screen, gpa: std.mem.Allocator, n: usize) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        for (sc.cells[n * sc.cols ..][0..sc.cols]) |cp| {
+            var buf: [4]u8 = undefined;
+            const len = try std.unicode.utf8Encode(cp, &buf);
+            try out.appendSlice(gpa, buf[0..len]);
+        }
+        const trimmed = std.mem.trimEnd(u8, out.items, " ");
+        out.shrinkRetainingCapacity(trimmed.len);
+        return out.toOwnedSlice(gpa);
+    }
+};
+
+// ---- a session: the editor in a pty ----
+
+const Session = struct {
+    gpa: std.mem.Allocator,
+    pid: std.c.pid_t,
+    master: c_int,
+    rows: u16,
+    cols: u16,
+    out: std.ArrayList(u8) = .empty,
+    exited: ?u8 = null,
+
+    fn start(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
+        var master: c_int = -1;
+        const size: std.posix.winsize = .{ .row = rows, .col = cols, .xpixel = 0, .ypixel = 0 };
+        const pid = forkpty(&master, null, null, &size);
+        if (pid < 0) return error.ForkptyFailed;
+        if (pid == 0) {
+            // if this test process dies (a crash, a timeout kill), the editor must not outlive it
+            if (builtin.os.tag == .linux) _ = prctl(pr_set_pdeathsig, @as(c_ulong, 9));
+            _ = setenv("TERM", "xterm-256color", 1);
+            const argv = [_:null]?[*:0]const u8{ tui_path, null };
+            _ = std.c.execve(tui_path, &argv, std.c.environ);
+            std.c._exit(127);
+        }
+        var s: Session = .{ .gpa = gpa, .pid = pid, .master = master, .rows = rows, .cols = cols };
+        errdefer s.deinit();
+        try s.waitForText("Ln 1, Col 1");
+        return s;
+    }
+
+    fn deinit(s: *Session) void {
+        if (s.exited == null) {
+            _ = std.c.kill(s.pid, .KILL);
+            var status: c_int = 0;
+            _ = std.c.waitpid(s.pid, &status, 0);
+        }
+        _ = close(s.master);
+        s.out.deinit(s.gpa);
+    }
+
+    fn nowMs() i64 {
+        var ts: std.c.timespec = undefined;
+        _ = std.c.clock_gettime(.MONOTONIC, &ts);
+        return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
+    }
+
+    /// Reads whatever the editor has written, for up to `ms`. False when the editor has closed its end.
+    fn pump(s: *Session, ms: i64) !bool {
+        const deadline = nowMs() + ms;
+        while (true) {
+            const left = deadline - nowMs();
+            if (left <= 0) return true;
+            var fds = [_]std.c.pollfd{.{ .fd = s.master, .events = std.c.POLL.IN, .revents = 0 }};
+            const ready = std.c.poll(&fds, 1, @intCast(@min(left, 50)));
+            if (ready <= 0) continue;
+            var buf: [4096]u8 = undefined;
+            const n = std.c.read(s.master, &buf, buf.len);
+            if (n <= 0) return false;
+            try s.out.appendSlice(s.gpa, buf[0..@intCast(n)]);
+        }
+    }
+
+    fn write(s: *Session, bytes: []const u8) !void {
+        var rest = bytes;
+        while (rest.len > 0) {
+            const n = std.c.write(s.master, rest.ptr, rest.len);
+            if (n <= 0) return error.WriteFailed;
+            rest = rest[@intCast(n)..];
+        }
+    }
+
+    /// Sends `bytes` and lets the editor react.
+    fn send(s: *Session, bytes: []const u8) !void {
+        try s.write(bytes);
+        _ = try s.pump(150);
+    }
+
+    /// The screen as it is now. Caller calls `deinit`.
+    fn screen(s: *Session) !Screen {
+        var sc = try Screen.init(s.gpa, s.rows, s.cols);
+        sc.feed(s.out.items);
+        return sc;
+    }
+
+    fn rowText(s: *Session, n: usize) ![]u8 {
+        var sc = try s.screen();
+        defer sc.deinit(s.gpa);
+        return sc.row(s.gpa, n);
+    }
+
+    fn screenHas(s: *Session, needle: []const u8) !bool {
+        var sc = try s.screen();
+        defer sc.deinit(s.gpa);
+        for (0..sc.rows) |n| {
+            const text = try sc.row(s.gpa, n);
+            defer s.gpa.free(text);
+            if (std.mem.indexOf(u8, text, needle) != null) return true;
+        }
+        return false;
+    }
+
+    /// Waits until `needle` is on the screen; the failure shows the screen.
+    fn waitForText(s: *Session, needle: []const u8) !void {
+        const deadline = nowMs() + 8000;
+        while (nowMs() < deadline) {
+            if (try s.screenHas(needle)) return;
+            if (!try s.pump(50)) break;
+        }
+        s.dump();
+        std.debug.print("waiting for: {s}\n", .{needle});
+        return error.TextNeverAppeared;
+    }
+
+    fn dump(s: *Session) void {
+        var sc = s.screen() catch return;
+        defer sc.deinit(s.gpa);
+        std.debug.print("---- screen ----\n", .{});
+        for (0..sc.rows) |n| {
+            const text = sc.row(s.gpa, n) catch return;
+            defer s.gpa.free(text);
+            std.debug.print("{d:>2}|{s}\n", .{ n + 1, text });
+        }
+    }
+
+    /// Waits for the editor to exit and returns its exit status.
+    fn waitExit(s: *Session) !u8 {
+        const deadline = nowMs() + 8000;
+        while (nowMs() < deadline) {
+            var status: c_int = 0;
+            const done = std.c.waitpid(s.pid, &status, std.c.W.NOHANG);
+            if (done == s.pid) {
+                s.exited = std.c.W.EXITSTATUS(@bitCast(status));
+                return s.exited.?;
+            }
+            _ = try s.pump(50);
+        }
+        return error.DidNotExit;
+    }
+
+    fn resize(s: *Session, rows: u16, cols: u16) !void {
+        const size: std.posix.winsize = .{ .row = rows, .col = cols, .xpixel = 0, .ypixel = 0 };
+        if (ioctl(s.master, std.posix.T.IOCSWINSZ, &size) != 0) return error.ResizeFailed;
+        // the emulator keeps its original size: the editor clears it and redraws at the new one
+    }
+};
+
+fn expectRow(s: *Session, n: usize, contains: []const u8) !void {
+    const text = try s.rowText(n);
+    defer s.gpa.free(text);
+    if (std.mem.indexOf(u8, text, contains) == null) {
+        s.dump();
+        std.debug.print("row {d} should contain: {s}\n", .{ n + 1, contains });
+        return error.RowMismatch;
+    }
+}
+
+// ---- the tests ----
+
+const status_row = 23; // the last row of a 24-row terminal
+
+test "it draws the text and the status, and Ctrl+Q ends it cleanly" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try expectRow(&s, 0, "1 const std = @import(\"std\");");
+    try expectRow(&s, 2, "3 pub fn main() void {");
+    try expectRow(&s, 3, "héllo, tui");
+    try expectRow(&s, status_row, "Ln 1, Col 1    6 lines");
+
+    try s.send(key.ctrl_q);
+    try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
+}
+
+test "typed text goes in, non-ASCII counts as one column, and backspace takes it back" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send("hé");
+    try s.waitForText("Ln 1, Col 3");
+    try expectRow(&s, 0, "héconst std");
+    try s.send(key.backspace);
+    try s.waitForText("Ln 1, Col 2");
+    try expectRow(&s, 0, "hconst std");
+}
+
+test "arrows move, and Home and End go to the ends of the line" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.down ++ key.down ++ key.right ++ key.right);
+    try s.waitForText("Ln 3, Col 3");
+    try s.send(key.end);
+    try s.waitForText("Ln 3, Col 21"); // "pub fn main() void {" is 20 characters: the cursor goes after the last
+    try s.send(key.home);
+    try s.waitForText("Ln 3, Col 1");
+}
+
+test "going past the first line ends at the very start, and past the last line at the very end" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+
+    // on the first line, Up goes to its very first position
+    try s.send(key.right ++ key.right ++ key.right);
+    try s.waitForText("Ln 1, Col 4");
+    try s.send(key.up);
+    try s.waitForText("Ln 1, Col 1");
+
+    // Down keeps going to the last line (the empty one after the final newline) and stays there
+    for (0..12) |_| try s.write(key.down);
+    _ = try s.pump(150);
+    try s.waitForText("Ln 6, Col 1");
+
+    // with text on the last line, Down on it goes to the very end of the text
+    try s.send(key.backspace); // joins the last line to "}"
+    try s.waitForText("Ln 5, Col 2");
+    try s.send(key.home);
+    try s.waitForText("Ln 5, Col 1");
+    try s.send(key.down);
+    try s.waitForText("Ln 5, Col 2");
+    try s.send(key.page_up);
+    try s.send(key.page_up);
+    try s.waitForText("Ln 1, Col 1");
+}
+
+test "a click places the cursor and the wheel scrolls" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.click(20, 4));
+    try s.waitForText("Ln 4, Col 15");
+
+    try s.send(key.wheel_down(10, 5));
+    try s.waitForText("   4     std.debug.print"); // line 4 is now the first row
+    try expectRow(&s, 0, "4     std.debug.print");
+}
+
+test "it follows a resize: the status bar moves to the new last row" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.resize(10, 50);
+    const deadline = Session.nowMs() + 5000;
+    while (Session.nowMs() < deadline) {
+        _ = try s.pump(100);
+        const row = try s.rowText(9);
+        defer s.gpa.free(row);
+        if (std.mem.indexOf(u8, row, "Ln 1, Col 1") != null) break;
+    } else return error.StatusNeverMoved;
+    const old = try s.rowText(status_row);
+    defer s.gpa.free(old);
+    try std.testing.expectEqualStrings("", old);
+}

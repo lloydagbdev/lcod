@@ -4,7 +4,7 @@ A code editor aimed at a gap: non-modal, with the useful parts of modal editors 
 
 ## Frontends
 
-The editor core (`src/editor/`, the `editor` module) knows nothing about how the text is drawn or driven: no window system, terminal, keys, menus, fonts or pixels. It does keep the view of the text (which lines are shown). It exposes a `Command` and `Editor.run`. Two frontends sit on it, each with its own keymap and painting:
+The editor core (`src/editor/`, the `editor` module) knows nothing about how the text is drawn or driven: no window system, terminal, keys, menus, fonts or pixels. It does keep the view of the text (which lines are shown). It exposes a `Command` and `Buffer.run`. Two frontends sit on it, each with its own keymap and painting:
 
 - the desktop GUI, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris) (`src/desktop/`: `zig build run`);
 - a TUI on [libvaxis](https://github.com/rockorager/libvaxis) (`src/tui/`: `zig build run-tui`). It may be the first to become usable; both must keep working on the same core.
@@ -31,6 +31,9 @@ Both: arrows, Home, End, PageUp, PageDown move, and Shift extends the selection.
 | `r` then `r` `s` `p` | start, stop, play a recording |
 | `u` `y` | undo, redo |
 | `a` `x` | select all, collapse to one caret |
+| `b` then `l` `n` `p` `c` `d` | list buffers (a picker), next, previous, new, close |
 | `q` | quit |
+
+Several buffers can be open: the status line shows the current one's name (`*` when modified) and `[2/3]`. The buffer picker lists them most recently used first with the previous one selected, so Leader, `b`, `l`, Enter goes back to it; Up and Down move, Esc leaves.
 
 An action that does not apply right now (upper case with nothing selected) is dim in the list and does nothing. The chords are shared host code (`src/keymap/`), so the two editors cannot drift; each host detects the leader, draws the list and runs the shell actions (quit). The editor core only provides the commands and their catalog.

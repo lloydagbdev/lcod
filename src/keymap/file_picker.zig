@@ -163,9 +163,7 @@ test "walking a directory: filter, go into a directory, go up, and name a new fi
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
     defer gpa.free(root);
 
-    var ws = try editor.Workspace.init(gpa, "scratch", "");
-    defer ws.deinit();
-    var rt = try editor.Runtime.init(gpa, std.testing.io, &ws, root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "scratch", "");
     defer rt.deinit();
 
     var p: FilePicker = .{};

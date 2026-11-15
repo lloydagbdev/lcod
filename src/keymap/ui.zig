@@ -68,14 +68,14 @@ pub const Ui = struct {
     }
 
     /// The direct quit shortcut (Ctrl+Q), after `beginKey`.
-    pub fn quitKey(ui: *Ui, gpa: std.mem.Allocator, ws: *editor.Workspace, was_armed: bool) !void {
+    pub fn quitKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, was_armed: bool) !void {
         ui.quit_armed = was_armed;
-        try ui.requestQuit(gpa, ws);
+        try ui.requestQuit(gpa, rt);
     }
 
     /// Quitting with unsaved work asks once more first.
-    pub fn requestQuit(ui: *Ui, gpa: std.mem.Allocator, ws: *editor.Workspace) !void {
-        const infos = try ws.buffers(gpa);
+    pub fn requestQuit(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        const infos = try rt.buffers(gpa);
         defer gpa.free(infos);
         var dirty: usize = 0;
         for (infos) |info| {
@@ -96,7 +96,7 @@ pub const Ui = struct {
         } else if (ui.files.open) {
             try ui.filesKey(gpa, rt, nav);
         } else if (ui.picker.open) {
-            try ui.bufferKey(gpa, rt.ws, nav);
+            try ui.bufferKey(gpa, rt, nav);
         } else return false;
         return true;
     }
@@ -149,13 +149,13 @@ pub const Ui = struct {
     }
 
     /// The buffer picker: Up and Down move, Enter switches to the selected buffer, Esc leaves.
-    fn bufferKey(ui: *Ui, gpa: std.mem.Allocator, ws: *editor.Workspace, nav: Nav) !void {
+    fn bufferKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !void {
         switch (nav) {
             .escape => ui.picker.hide(gpa),
             .up => ui.picker.move(-1),
             .down => ui.picker.move(1),
             .enter => {
-                if (ui.picker.chosen()) |id| try ws.run(.{ .buffer = .{ .switch_to = id } });
+                if (ui.picker.chosen()) |id| try rt.run(.{ .buffer = .{ .switch_to = id } });
                 ui.picker.hide(gpa);
             },
             else => {},
@@ -183,11 +183,11 @@ pub const Ui = struct {
                 if (rt.available(action.command)) try rt.run(action.command);
             },
             .shell => |s| switch (s) {
-                .quit => try ui.requestQuit(gpa, rt.ws),
-                .buffer_list => try ui.picker.show(gpa, rt.ws),
+                .quit => try ui.requestQuit(gpa, rt),
+                .buffer_list => ui.picker.show(gpa, try rt.buffers(gpa)),
                 .file_open => try ui.openFilePicker(gpa, rt),
                 .file_open_path => try ui.prompt.show(gpa, .open_path, ""),
-                .file_save_as => try ui.prompt.show(gpa, .save_as, rt.ws.pathOf(rt.ws.currentId()) orelse ""),
+                .file_save_as => try ui.prompt.show(gpa, .save_as, rt.currentPath() orelse ""),
                 .file_set_root => try ui.prompt.show(gpa, .set_root, rt.root),
             },
         }
@@ -195,7 +195,7 @@ pub const Ui = struct {
 
     /// Opens the file picker on the directory of the current file, or the root.
     pub fn openFilePicker(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        const here = if (rt.ws.pathOf(rt.ws.currentId())) |path| std.fs.path.dirname(path) orelse rt.root else rt.root;
+        const here = if (rt.currentPath()) |path| std.fs.path.dirname(path) orelse rt.root else rt.root;
         _ = try ui.files.show(gpa, rt, here);
     }
 
@@ -205,7 +205,7 @@ pub const Ui = struct {
     pub fn reportEvents(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         defer rt.clearEvents();
         if (rt.events().len == 0) return;
-        const infos = try rt.ws.buffers(gpa);
+        const infos = try rt.buffers(gpa);
         defer gpa.free(infos);
         ui.message.clearRetainingCapacity();
         for (rt.events()) |event| {
@@ -242,16 +242,20 @@ pub fn reasonText(reason: editor.Event.Reason) []const u8 {
     };
 }
 
+fn runtime() !editor.Runtime {
+    return editor.Runtime.init(std.testing.allocator, std.testing.io, ".", "t", "");
+}
+
 test "quitting with unsaved changes asks twice, and the leader keeps the ask armed" {
     const gpa = std.testing.allocator;
-    var ws = try editor.Workspace.init(gpa, "t", "");
-    defer ws.deinit();
-    try ws.run(.{ .insert = "x" });
+    var rt = try runtime();
+    defer rt.deinit();
+    try rt.run(.{ .insert = "x" });
     var ui: Ui = .{};
     defer ui.deinit(gpa);
 
     var armed = ui.beginKey(false);
-    try ui.quitKey(gpa, &ws, armed);
+    try ui.quitKey(gpa, &rt, armed);
     try std.testing.expect(ui.running and ui.quit_armed);
     try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "quit again") != null);
 
@@ -260,21 +264,21 @@ test "quitting with unsaved changes asks twice, and the leader keeps the ask arm
     ui.chord.begin();
     armed = ui.beginKey(false); // a letter of the chord
     try std.testing.expect(ui.quit_armed);
-    try ui.requestQuit(gpa, &ws);
+    try ui.requestQuit(gpa, &rt);
     try std.testing.expect(!ui.running);
 }
 
 test "any other key disarms the quit" {
     const gpa = std.testing.allocator;
-    var ws = try editor.Workspace.init(gpa, "t", "");
-    defer ws.deinit();
-    try ws.run(.{ .insert = "x" });
+    var rt = try runtime();
+    defer rt.deinit();
+    try rt.run(.{ .insert = "x" });
     var ui: Ui = .{};
     defer ui.deinit(gpa);
-    try ui.requestQuit(gpa, &ws);
+    try ui.requestQuit(gpa, &rt);
     try std.testing.expect(ui.quit_armed);
     _ = ui.beginKey(false);
     try std.testing.expect(!ui.quit_armed);
-    try ui.requestQuit(gpa, &ws);
+    try ui.requestQuit(gpa, &rt);
     try std.testing.expect(ui.running);
 }

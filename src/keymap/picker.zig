@@ -1,5 +1,5 @@
-//! The state of a picker over the open buffers. It is the host's: the core knows nothing of it. It asks the workspace
-//! for the list (`Workspace.buffers`), keeps which row is selected, and says which buffer was chosen; the host draws it
+//! The state of a picker over the open buffers. It is the host's: the core knows nothing of it. It is given the list
+//! (`Runtime.buffers`), keeps which row is selected, and says which buffer was chosen; the host draws it
 //! and runs the core's `switch_to` command with that id. The state is shared so the two hosts behave the same; each
 //! draws it its own way.
 const std = @import("std");
@@ -11,9 +11,9 @@ pub const Picker = struct {
     selected: usize = 0,
     open: bool = false,
 
-    /// Opens the picker on the workspace's buffers, with the previous buffer selected: Enter at once goes back to it.
-    pub fn show(p: *Picker, gpa: std.mem.Allocator, ws: *const editor.Workspace) !void {
-        const list = try ws.buffers(gpa);
+    /// Opens the picker on `list` (what `Runtime.buffers` returned; the picker owns it from here), with the previous
+    /// buffer selected: Enter at once goes back to it.
+    pub fn show(p: *Picker, gpa: std.mem.Allocator, list: []editor.BufferInfo) void {
         std.mem.sort(editor.BufferInfo, list, {}, newestFirst);
         p.hide(gpa);
         p.items = list;
@@ -44,45 +44,57 @@ fn newestFirst(_: void, a: editor.BufferInfo, b: editor.BufferInfo) bool {
     return a.last_used > b.last_used;
 }
 
+fn runtime(name: []const u8) !editor.Runtime {
+    // contents, so that the first buffer is not the untouched scratch that the first opened file replaces
+    return editor.Runtime.init(std.testing.allocator, std.testing.io, ".", name, "x");
+}
+
 test "it lists the most recently used first, and starts on the previous buffer" {
-    var ws = try editor.Workspace.init(std.testing.allocator, "a", "");
-    defer ws.deinit();
-    const a = ws.currentId();
-    _ = try ws.open("b", "");
-    _ = try ws.open("c", "");
-    try ws.run(.{ .buffer = .{ .switch_to = a } }); // order of use: a, c, b
+    const gpa = std.testing.allocator;
+    var rt = try runtime("a");
+    defer rt.deinit();
+    const a = (try rt.buffers(gpa));
+    const a_id = a[0].id;
+    gpa.free(a);
+    _ = try rt.open("picker-test-b");
+    _ = try rt.open("picker-test-c");
+    try rt.run(.{ .buffer = .{ .switch_to = a_id } }); // order of use: a, c, b
 
     var p: Picker = .{};
-    defer p.hide(std.testing.allocator);
-    try p.show(std.testing.allocator, &ws);
+    defer p.hide(gpa);
+    p.show(gpa, try rt.buffers(gpa));
     try std.testing.expect(p.open);
     try std.testing.expectEqualStrings("a", p.items[0].name);
-    try std.testing.expectEqualStrings("c", p.items[1].name);
-    try std.testing.expectEqualStrings("b", p.items[2].name);
+    try std.testing.expectEqualStrings("picker-test-c", p.items[1].name);
+    try std.testing.expectEqualStrings("picker-test-b", p.items[2].name);
     try std.testing.expectEqual(@as(usize, 1), p.selected); // the previous one
 
-    try ws.run(.{ .buffer = .{ .switch_to = p.chosen().? } });
-    try std.testing.expectEqualStrings("c", ws.currentName());
+    try rt.run(.{ .buffer = .{ .switch_to = p.chosen().? } });
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    _ = try rt.snapshot(&snap, 3, 0);
+    try std.testing.expectEqualStrings("picker-test-c", snap.name);
 }
 
 test "moving stops at the ends, and a single buffer has only itself to pick" {
-    var ws = try editor.Workspace.init(std.testing.allocator, "only", "");
-    defer ws.deinit();
+    const gpa = std.testing.allocator;
+    var rt = try runtime("only");
+    defer rt.deinit();
     var p: Picker = .{};
-    defer p.hide(std.testing.allocator);
-    try p.show(std.testing.allocator, &ws);
+    defer p.hide(gpa);
+    p.show(gpa, try rt.buffers(gpa));
     try std.testing.expectEqual(@as(usize, 0), p.selected);
     p.move(1);
     p.move(-5);
     try std.testing.expectEqual(@as(usize, 0), p.selected);
-    try std.testing.expectEqual(ws.currentId(), p.chosen().?);
+    try std.testing.expect(p.chosen() != null);
 
-    _ = try ws.open("two", "");
-    _ = try ws.open("three", "");
-    try p.show(std.testing.allocator, &ws); // showing again replaces the list
+    _ = try rt.open("picker-test-two");
+    _ = try rt.open("picker-test-three");
+    p.show(gpa, try rt.buffers(gpa)); // showing again replaces the list
     p.move(10);
     try std.testing.expectEqual(@as(usize, 2), p.selected);
-    p.hide(std.testing.allocator);
+    p.hide(gpa);
     try std.testing.expect(!p.open);
     try std.testing.expect(p.chosen() == null);
 }

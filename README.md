@@ -11,7 +11,7 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how the
 
 ## Tests
 
-`zig build test` runs everything. The editor core has unit tests (`src/editor/`). The TUI is also tested as a user would use it: `tests/tui_pty.zig` starts the real binary in a pseudo-terminal, sends keys and mouse reports, reads the screen back through a small terminal emulator, and checks it and the exit status (`zig build test-tui` for just those; POSIX only).
+`zig build test` runs everything. The editor core has unit tests (`src/editor/`), and a conformance suite (`src/editor/conformance.zig`) that runs the same checks on every text storage (a flat array and a gap buffer today) and on the editor over each, so a new storage is right when it passes them. `tests/seam_check.zig` fails the build if a host or the keymap module reaches below the `Runtime`. The TUI is also tested as a user would use it: `tests/tui_pty.zig` starts the real binary in a pseudo-terminal, sends keys and mouse reports, reads the screen back through a small terminal emulator, and checks it and the exit status (`zig build test-tui` for just those; POSIX only).
 
 ## Keys
 

@@ -72,6 +72,17 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);
 
+    // the seam: hosts reach the editor only through its runtime (reads the sources, so it runs from the repository root)
+    const run_seam = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/seam_check.zig"),
+            .target = target,
+        }),
+    }));
+    run_seam.setCwd(b.path("."));
+    run_seam.has_side_effects = true; // it reads the sources at run time, which the cache cannot see: always run it
+    test_step.dependOn(&run_seam.step);
+
     // the terminal editor driven through a pseudo-terminal (POSIX only: no pty on Windows)
     const tui_options = b.addOptions();
     tui_options.addOptionPath("tui_bin", tui.getEmittedBin());

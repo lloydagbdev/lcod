@@ -80,20 +80,61 @@ fn gutterWidth(total_lines: usize) u16 {
 }
 
 /// Brings the snapshot up to date for a terminal of this height: all rows but the status bar.
-fn refresh(ed: *editor.Buffer, snap: *editor.Snapshot, win_height: u16) !void {
-    _ = try snap.update(ed, win_height -| 1, 0);
+fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
+    _ = try rt.snapshot(snap, win_height -| 1, 0);
+}
+
+/// How a segment of a row looks: the host's theme. Selection is reverse video; syntax classes, diagnostics and search
+/// matches are the editor's data, colored here.
+fn segmentStyle(seg: editor.Segment) vaxis.Style {
+    var style: vaxis.Style = .{};
+    if (seg.syntax) |class| switch (class) {
+        .plain, .variable, .punctuation => {},
+        .keyword => style.fg = .{ .index = 5 },
+        .string => style.fg = .{ .index = 2 },
+        .number => style.fg = .{ .index = 3 },
+        .comment => {
+            style.fg = .{ .index = 8 };
+            style.italic = true;
+        },
+        .function => style.fg = .{ .index = 4 },
+        .type => style.fg = .{ .index = 6 },
+        .operator => style.fg = .{ .index = 1 },
+    };
+    if (seg.mark) |kind| switch (kind) {
+        .syntax => {},
+        .match => style.bg = .{ .index = 238 },
+        .match_current => {
+            style.bg = .{ .index = 3 };
+            style.fg = .{ .index = 0 };
+        },
+        .diagnostic_error => {
+            style.ul_style = .curly;
+            style.ul = .{ .index = 1 };
+        },
+        .diagnostic_warning => {
+            style.ul_style = .curly;
+            style.ul = .{ .index = 3 };
+        },
+        .diagnostic_info, .diagnostic_hint => {
+            style.ul_style = .dotted;
+            style.ul = .{ .index = 4 };
+        },
+    };
+    if (seg.selected) style.reverse = true;
+    return style;
 }
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, rt: *const editor.Runtime, ws: *editor.Workspace, snap: *editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator) !void {
     const chord = &ui.chord;
     const picker = &ui.picker;
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
     const text_h: u16 = win.height - 1; // the last row is the status bar
-    try refresh(ws.current(), snap, win.height);
+    try refresh(rt, snap, win.height);
     const pos = snap.position;
     const cur_line = pos.line;
     const gutter = gutterWidth(snap.total_lines);
@@ -109,15 +150,12 @@ fn draw(win: vaxis.Window, rt: *const editor.Runtime, ws: *editor.Workspace, sna
         );
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
         const content = snap_row.text;
-        // the line in pieces: plain text, and the selected ranges in reverse video
+        // the line in pieces, where the selection, a syntax class or a mark starts or ends (`editor.segments`)
+        var cuts: std.ArrayList(editor.Segment) = .empty;
+        try editor.segments(snap_row, frame, &cuts);
         var pieces: std.ArrayList(vaxis.Segment) = .empty;
-        var at: usize = 0;
-        for (snap_row.ranges) |range| {
-            if (range.start > at) try pieces.append(frame, .{ .text = content[at..range.start] });
-            if (range.end > range.start) try pieces.append(frame, .{ .text = content[range.start..range.end], .style = .{ .reverse = true } });
-            at = range.end;
-        }
-        if (at < content.len or pieces.items.len == 0) try pieces.append(frame, .{ .text = content[at..] });
+        for (cuts.items) |seg| try pieces.append(frame, .{ .text = content[seg.start..seg.end], .style = segmentStyle(seg) });
+        if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content });
         _ = line.print(pieces.items, .{ .wrap = .none });
         // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses)
         for (snap_row.carets) |caret| {
@@ -135,10 +173,10 @@ fn draw(win: vaxis.Window, rt: *const editor.Runtime, ws: *editor.Workspace, sna
     status.fill(.{ .style = reverse });
     const carets = if (snap.selection_count > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{snap.selection_count}) else "";
     const which = try std.fmt.allocPrint(frame, " {s}{s}{s}{s}  ", .{
-        ws.currentName(),
-        if (ws.current().isDirty()) "*" else "",
-        if (ws.conflictOf(ws.currentId())) " [CHANGED ON DISK]" else "",
-        if (ws.count() > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ ws.currentIndex() + 1, ws.count() }) else "",
+        snap.name,
+        if (snap.dirty) "*" else "",
+        if (snap.conflict) " [CHANGED ON DISK]" else "",
+        if (snap.buffer_count > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) else "",
     });
     const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
         which,
@@ -167,7 +205,7 @@ fn draw(win: vaxis.Window, rt: *const editor.Runtime, ws: *editor.Workspace, sna
         try drawPicker(win, picker, text_h, frame);
         win.hideCursor();
     } else if (chord.active()) {
-        try drawWhichKey(win, ws, chord, text_h, frame);
+        try drawWhichKey(win, rt, chord, text_h, frame);
         win.hideCursor();
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
@@ -189,7 +227,7 @@ fn typedLetter(key: vaxis.Key) ?u21 {
 }
 
 /// The which-key list: what can follow, at the bottom of the text area. What does not apply right now is dim.
-fn drawWhichKey(win: vaxis.Window, ws: *const editor.Workspace, chord: *const keymap.Chord, text_h: u16, frame: std.mem.Allocator) !void {
+fn drawWhichKey(win: vaxis.Window, rt: *const editor.Runtime, chord: *const keymap.Chord, text_h: u16, frame: std.mem.Allocator) !void {
     const entries = chord.entries();
     const height: u16 = @intCast(@min(entries.len + 1, text_h));
     const pop = win.child(.{ .y_off = text_h - height, .height = height });
@@ -205,7 +243,7 @@ fn drawWhichKey(win: vaxis.Window, ws: *const editor.Workspace, chord: *const ke
     _ = pop.print(&.{.{ .text = header.items, .style = reverse }}, .{ .wrap = .none });
     for (entries, 0..) |e, i| {
         if (i + 1 >= height) break;
-        const applies = if (keymap.actionOf(e)) |a| ws.available(a.command) else true;
+        const applies = if (keymap.actionOf(e)) |a| rt.available(a.command) else true;
         const style: vaxis.Style = .{ .dim = !applies };
         const arrow = if (e.node == .menu) " >" else "";
         const line = try std.fmt.allocPrint(frame, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), arrow });
@@ -295,10 +333,9 @@ fn typedText(key: vaxis.Key) ?[]const u8 {
 /// The pickers, the prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates libvaxis's keys.
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: vaxis.Key) !void {
     const was_armed = ui.beginKey(isLeader(key));
-    const ws = rt.ws;
 
     if (key.matches('q', .{ .ctrl = true })) {
-        try ui.quitKey(gpa, ws, was_armed);
+        try ui.quitKey(gpa, rt, was_armed);
     } else if (ui.modal()) {
         _ = try ui.modalKey(gpa, rt, nav(key) orelse return);
     } else if (ui.chord.active()) {
@@ -319,9 +356,9 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
     } else if (key.matches('o', .{ .ctrl = true })) {
         try ui.openFilePicker(gpa, rt);
     } else if (command(key)) |cmd| {
-        try ws.run(cmd);
+        try rt.run(cmd);
     } else if (typedText(key)) |text| {
-        try ws.run(.{ .insert = text });
+        try rt.run(.{ .insert = text });
     }
 }
 
@@ -369,9 +406,10 @@ pub fn main(init: std.process.Init) !void {
     try vx.setMouseMode(tty.writer(), true);
 
     // with files on the command line the first buffer is empty and gives way to the first file; with none, the sample
-    var ws = if (files.len > 0) try editor.Workspace.init(gpa, "untitled", "") else try editor.Workspace.init(gpa, "sample.zig", sample);
-    defer ws.deinit();
-    var rt = try editor.Runtime.init(gpa, io, &ws, ".");
+    var rt = if (files.len > 0)
+        try editor.Runtime.init(gpa, io, ".", "untitled", "")
+    else
+        try editor.Runtime.init(gpa, io, ".", "sample.zig", sample);
     defer rt.deinit();
 
     var ui: keymap.Ui = .{};
@@ -397,19 +435,19 @@ pub fn main(init: std.process.Init) !void {
         switch (event) {
             .key_press => |key| try handleKey(gpa, &rt, &ui, key),
             .mouse => |mouse| if (!ui.modal()) switch (mouse.button) {
-                .wheel_up => try ws.run(.{ .scroll_lines = -3 }),
-                .wheel_down => try ws.run(.{ .scroll_lines = 3 }),
+                .wheel_up => try rt.run(.{ .scroll_lines = -3 }),
+                .wheel_down => try rt.run(.{ .scroll_lines = 3 }),
                 .left => if (mouse.type == .press and mouse.row >= 0 and mouse.col >= 0) {
                     const win = vx.window();
                     const row: usize = @intCast(mouse.row);
-                    try refresh(ws.current(), &snap, win.height); // the rows as they are now, after the keys in this batch
+                    try refresh(&rt, &snap, win.height); // the rows as they are now, after the keys in this batch
                     if (row < win.height -| 1 and snap.rows().len > 0) {
                         const gutter = gutterWidth(snap.total_lines);
                         const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
                         const x: u16 = @intCast(mouse.col);
                         const col = if (x >= gutter) columnAt(win, clicked.text, x - gutter) else 0;
                         const to: editor.Motion = .{ .to_line_col = .{ .line = clicked.line, .col = col } };
-                        try ws.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
+                        try rt.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
                     }
                 },
                 else => {},
@@ -426,7 +464,7 @@ pub fn main(init: std.process.Init) !void {
         // nothing to draw on until the first window size has arrived
         if (vx.screen.width == 0) continue;
         _ = frame_arena.reset(.retain_capacity);
-        try draw(vx.window(), &rt, &ws, &snap, &ui, frame_arena.allocator());
+        try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator());
         try vx.render(tty.writer());
     }
 }

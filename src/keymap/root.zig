@@ -1,14 +1,16 @@
-//! The terminal editor's chords: what follows the leader, as a tree, and a small state machine that walks it. This is
-//! the host's: the core exposes commands and a catalog of them (`editor.actions`), and says what applies right now
-//! (`Editor.available`); which chord runs which command, and the shell's own actions beside them, are decided here.
+//! The chords the hosts share: what follows the leader, as a tree, and a small state machine that walks it. This is host
+//! code, not the core's: the core exposes commands and a catalog of them (`editor.actions`), and says what applies right
+//! now (`Editor.available`); which chord runs which command, and the shell's own actions beside them, are decided here.
+//! It lives in one place so the terminal and the desktop editors cannot drift apart; each host still owns what it is
+//! bound to (detecting the leader key, drawing the which-key list, running the shell actions).
 //!
 //! Only plain letters follow the leader, so nothing depends on a layout that has to type a symbol (the author types
-//! Spanish, where brackets and backslash are AltGr combinations). The leader itself is Alt+K, with Ctrl+K as a fallback
-//! for terminals where Alt is awkward (see `main.zig`).
+//! Spanish, where brackets and backslash are AltGr combinations). The leader itself is Alt+K, with Ctrl+K as a
+//! fallback where Alt is awkward; each host recognizes it.
 const std = @import("std");
 const editor = @import("editor");
 
-/// Things the terminal shell does that the editor core knows nothing about.
+/// Things a host shell does that the editor core knows nothing about.
 pub const Shell = enum { quit };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.

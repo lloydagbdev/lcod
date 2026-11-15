@@ -7,7 +7,7 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
-const keymap = @import("keymap.zig");
+const keymap = @import("keymap");
 
 /// Restores the terminal before the default panic handler runs.
 pub const panic = vaxis.Panic;
@@ -289,8 +289,4 @@ pub fn main(init: std.process.Init) !void {
         try draw(vx.window(), &ed, &chord, frame_arena.allocator());
         try vx.render(tty.writer());
     }
-}
-
-test {
-    _ = @import("keymap.zig");
 }

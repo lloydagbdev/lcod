@@ -14,6 +14,15 @@ pub fn build(b: *std.Build) void {
         .target = target,
     });
 
+    // The chords both hosts share: host code that depends on the core's catalog, never the other way round.
+    const keymap = b.createModule(.{
+        .root_source_file = b.path("src/keymap/root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+        },
+    });
+
     // The desktop editor, on gris.
     const desktop = b.addExecutable(.{
         .name = "fugon",
@@ -24,6 +33,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "gris", .module = gris },
                 .{ .name = "editor", .module = editor },
+                .{ .name = "keymap", .module = keymap },
             },
         }),
     });
@@ -42,6 +52,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "vaxis", .module = vaxis },
                 .{ .name = "editor", .module = editor },
+                .{ .name = "keymap", .module = keymap },
             },
         }),
     });
@@ -57,6 +68,7 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = editor })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);
 

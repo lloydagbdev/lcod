@@ -8,11 +8,13 @@ const std = @import("std");
 const gris = @import("gris");
 
 const editor = @import("editor");
+const keymap = @import("keymap");
 
 const colors = struct {
     const bg = gris.Color.rgb(28, 30, 38);
     const gutter = gris.Color.rgb(24, 26, 33);
     const status = gris.Color.rgb(34, 36, 44);
+    const popup = gris.Color.rgb(20, 22, 28);
     const current_line = gris.Color.rgb(36, 39, 49);
     const text = gris.Color.rgb(200, 205, 215);
     const dim = gris.Color.rgb(110, 115, 128);
@@ -21,9 +23,9 @@ const colors = struct {
     const selection = gris.Color.rgb(52, 74, 120);
 };
 
-/// The keymap: the editor core's command for a gris key. The interface owns it (and the shortcuts, like Ctrl+Q);
-/// pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and Alt+Down add a
-/// caret. The Alt+letter keys are TEMPORARY, until the leader chord exists: they reach the text tools.
+/// The direct bindings: the editor core's command for a gris key. The interface owns them (and the shortcuts, like
+/// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and
+/// Alt+Down add a caret. Everything else is behind the leader (`src/keymap/`).
 fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
     const motion: ?editor.Motion = switch (key) {
         .left => .left,
@@ -39,17 +41,6 @@ fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
     if (mods.alt) switch (key) {
         .up => return .add_cursor_above,
         .down => return .add_cursor_below,
-        .u => return .{ .change_case = .upper },
-        .l => return .{ .change_case = .lower },
-        .c => return .{ .change_case = .title },
-        .t => return .trim_trailing,
-        .s => return .{ .sort_lines = .{} },
-        .n => return .{ .insert_sequence = .{} },
-        .a => return .{ .insert_sequence = .{ .kind = .letters_upper } },
-        .v => return .toggle_selecting,
-        .r => return .record_start,
-        .e => return .record_stop,
-        .p => return .replay,
         else => return null,
     };
     if (mods.ctrl) return switch (key) {
@@ -102,6 +93,92 @@ fn drawCaret(canvas: *gris.Canvas, font: gris.Font, line: []const u8, r: gris.Re
     canvas.rect(.{ .x = r.x + font.measure(line[0..at]), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
 }
 
+/// The leader: Alt+K, or Ctrl+K as a fallback.
+fn isLeader(key: gris.Key, mods: gris.Mods) bool {
+    return key == .k and (mods.alt or mods.ctrl);
+}
+
+/// The letter a key types, for a chord after the leader: what it types on the user's layout (`char`), so a chord means
+/// the same on a Spanish or a German keyboard; the key's own name only when the platform reports no character.
+fn letterOf(key: gris.Key, char: u21) ?u21 {
+    if (char < 128 and std.ascii.isAlphabetic(@intCast(char))) return char;
+    const name = @tagName(key);
+    return if (name.len == 1 and std.ascii.isAlphabetic(name[0])) name[0] else null;
+}
+
+/// Runs what a chord asked for: an editor action if it applies right now, or a shell action.
+fn runBinding(ed: *editor.Editor, binding: keymap.Binding, quit: *bool) !void {
+    switch (binding) {
+        .editor => |id| if (editor.actions.byId(id)) |action| {
+            if (ed.available(action.command)) try ed.run(action.command);
+        },
+        .shell => |s| switch (s) {
+            .quit => quit.* = true,
+        },
+    }
+}
+
+/// One key press: Ctrl+Q quits; the leader opens the which-key list; while it is open a letter walks the chord tree
+/// (Esc leaves, Backspace goes up a level); otherwise the direct bindings.
+fn handleKey(ed: *editor.Editor, chord: *keymap.Chord, key: gris.Key, char: u21, mods: gris.Mods, quit: *bool) !void {
+    if (mods.ctrl and key == .q) {
+        quit.* = true;
+        return;
+    }
+    if (chord.active()) {
+        if (key == .escape) {
+            chord.cancel();
+        } else if (key == .backspace) {
+            chord.back();
+        } else if (letterOf(key, char)) |letter| {
+            switch (chord.press(letter)) {
+                .pending, .cancelled => {},
+                .run => |binding| try runBinding(ed, binding, quit),
+            }
+        } else {
+            chord.cancel();
+        }
+        return;
+    }
+    if (isLeader(key, mods)) {
+        chord.begin();
+        return;
+    }
+    if (command(key, mods)) |cmd| try ed.run(cmd);
+}
+
+/// The which-key list: what can follow the leader, at the bottom of the text area. What does not apply right now is dim.
+fn drawWhichKey(canvas: *gris.Canvas, font: gris.Font, ed: *const editor.Editor, chord: *const keymap.Chord, lay: Layout, w: f32) void {
+    const entries = chord.entries();
+    const rows = @min(entries.len + 1, @as(usize, @intFromFloat(@floor(lay.text.h / lay.line_h))));
+    const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
+    const top = lay.text.h - height;
+    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
+
+    var header: [48]u8 = undefined;
+    var len: usize = 0;
+    const lead = " Alt+K";
+    @memcpy(header[0..lead.len], lead);
+    len = lead.len;
+    for (chord.path()) |k| {
+        header[len] = ' ';
+        header[len + 1] = k;
+        len += 2;
+    }
+    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
+    canvas.rect(bar, .{ .fill = colors.status });
+    drawText(canvas, font, header[0..len], bar, false, colors.text);
+
+    for (entries, 0..) |e, i| {
+        if (i + 1 >= rows) break;
+        const applies = if (keymap.actionOf(e)) |a| ed.available(a.command) else true;
+        var line: [96]u8 = undefined;
+        const text = std.fmt.bufPrint(&line, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), if (e.node == .menu) " >" else "" }) catch "";
+        const row: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(i + 1)) * lay.line_h, .w = w, .h = lay.line_h };
+        drawText(canvas, font, text, row, false, if (applies) colors.text else colors.dim);
+    }
+}
+
 /// One line of text in `r`, centered vertically, aligned to its left or right edge.
 fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
     const m = font.metrics();
@@ -110,7 +187,7 @@ fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, 
     _ = canvas.text(font, s, .{ .x = x, .y = baseline }, color);
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *editor.Editor, w: f32, h: f32) void {
+fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *editor.Editor, chord: *const keymap.Chord, w: f32, h: f32) void {
     const lay = Layout.compute(w, h, font, ed.text().lineCount());
     const pos = ed.position();
     const cur_line = pos.line;
@@ -140,18 +217,21 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *editor.Editor, w: f32, h: f3
         if (marks.primary) |at| drawCaret(canvas, font, line, r, at, colors.caret);
     }
 
+    if (chord.active()) drawWhichKey(canvas, font, ed, chord, lay, w);
+
     // drawn last: it covers a line cut off at the bottom
     canvas.rect(lay.status, .{ .fill = colors.status });
     var carets_buf: [24]u8 = undefined;
     const carets = if (ed.selections().len > 1) std.fmt.bufPrint(&carets_buf, "    {d} carets", .{ed.selections().len}) catch "" else "";
     var buf: [128]u8 = undefined;
-    const info = std.fmt.bufPrint(&buf, "Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
+    const info = std.fmt.bufPrint(&buf, "Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}", .{
         pos.line + 1,
         pos.col + 1,
         ed.text().lineCount(),
         carets,
         if (ed.isSelecting()) "    SELECT" else "",
         if (ed.isRecording()) "    REC" else "",
+        if (chord.active()) "    LEADER" else "",
     }) catch "";
     drawText(canvas, font, info, .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h }, false, colors.dim);
 }
@@ -189,24 +269,24 @@ pub fn main(init: std.process.Init) !void {
 
     var ed = try editor.Editor.init(gpa);
     defer ed.deinit();
+    var chord: keymap.Chord = .{};
+    var quit = false;
     try ed.load("const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
 
     while (window.nextFrame()) |frame| {
         const w = frame.bounds.w;
         const h = frame.bounds.h;
-        var chord = false;
+        var drop_text = false;
         for (frame.events) |ev| switch (ev) {
             .close => window.close(),
             .key => |k| if (k.action != .release) {
-                if (k.mods.ctrl or k.mods.alt) chord = true; // a chord is not typing: drop the text it may also report
-                if (k.mods.ctrl and k.key == .q) {
-                    window.close();
-                } else if (command(k.key, k.mods)) |cmd| {
-                    try ed.run(cmd);
-                }
+                // a chord is not typing: drop the text a platform may also report for it
+                const in_chord = chord.active();
+                try handleKey(&ed, &chord, k.key, k.char, k.mods, &quit);
+                if (in_chord or chord.active() or k.mods.ctrl or k.mods.alt) drop_text = true;
             },
             .text => |cp| {
-                if (chord) continue;
+                if (drop_text or chord.active()) continue;
                 var utf8: [4]u8 = undefined;
                 const n = std.unicode.utf8Encode(cp, &utf8) catch continue;
                 try ed.run(.{ .insert = utf8[0..n] });
@@ -221,9 +301,11 @@ pub fn main(init: std.process.Init) !void {
             .preedit, .focus => {},
         };
 
+        if (quit) window.close();
+
         var canvas = gpu.begin(&window) orelse continue;
         defer canvas.end();
-        draw(&canvas, font, &ed, w, h);
+        draw(&canvas, font, &ed, &chord, w, h);
     }
 }
 
@@ -266,7 +348,8 @@ test "a selection and the carets are drawn in their own colors (headless)" {
 
     const frame = window.nextFrame() orelse return error.TestUnexpectedResult;
     var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
-    draw(&canvas, font, &ed, frame.bounds.w, frame.bounds.h);
+    const idle: keymap.Chord = .{};
+    draw(&canvas, font, &ed, &idle, frame.bounds.w, frame.bounds.h);
     canvas.end();
 
     var pixels: [320 * 120 * 4]u8 = undefined;
@@ -286,4 +369,93 @@ test "a selection and the carets are drawn in their own colors (headless)" {
 fn expectPixel(pixels: []const u8, x: f32, y: f32, want: gris.Color) !void {
     const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
     try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
+}
+
+test "the leader walks the chord tree, and an action runs only when it applies" {
+    var ed = try editor.Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("hello");
+    var chord: keymap.Chord = .{};
+    var quit = false;
+
+    // upper case with nothing selected: the chord completes and nothing happens
+    try handleKey(&ed, &chord, .k, 'k', .{ .alt = true }, &quit);
+    try std.testing.expect(chord.active());
+    try handleKey(&ed, &chord, .c, 'c', .{}, &quit);
+    try handleKey(&ed, &chord, .u, 'u', .{}, &quit);
+    try std.testing.expect(!chord.active());
+    try std.testing.expectEqualStrings("hello", ed.text().bytes.items);
+
+    try ed.run(.select_all);
+    try handleKey(&ed, &chord, .k, 'k', .{ .ctrl = true }, &quit); // the fallback leader
+    try handleKey(&ed, &chord, .c, 'c', .{}, &quit);
+    try handleKey(&ed, &chord, .u, 'u', .{}, &quit);
+    try std.testing.expectEqualStrings("HELLO", ed.text().bytes.items);
+}
+
+test "a chord goes by the character a key types, so it means the same on another layout" {
+    var ed = try editor.Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("hi");
+    var chord: keymap.Chord = .{};
+    var quit = false;
+    try ed.run(.{ .insert = "x" });
+    try ed.run(.undo);
+
+    // a German layout: the key in the Z position types y. The chord is leader, y: redo.
+    try handleKey(&ed, &chord, .k, 'k', .{ .alt = true }, &quit);
+    try handleKey(&ed, &chord, .z, 'y', .{}, &quit);
+    try std.testing.expectEqualStrings("xhi", ed.text().bytes.items);
+}
+
+test "Esc leaves the chord without collapsing the carets, and the leader's quit is a shell action" {
+    var ed = try editor.Editor.init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("a\nb");
+    try ed.run(.add_cursor_below);
+    var chord: keymap.Chord = .{};
+    var quit = false;
+
+    try handleKey(&ed, &chord, .k, 'k', .{ .alt = true }, &quit);
+    try handleKey(&ed, &chord, .escape, 0, .{}, &quit);
+    try std.testing.expect(!chord.active());
+    try std.testing.expectEqual(@as(usize, 2), ed.selections().len); // Esc was the chord's, not the editor's
+
+    try handleKey(&ed, &chord, .k, 'k', .{ .alt = true }, &quit);
+    try handleKey(&ed, &chord, .q, 'q', .{}, &quit);
+    try std.testing.expect(quit);
+}
+
+test "the which-key list is drawn over the text while the leader is open (headless)" {
+    const gpa = std.testing.allocator;
+    var window = gris.Window.init(gpa, .{ .headless = true, .size = .{ .w = 320, .h = 420 } }) catch return error.SkipZigTest;
+    defer window.deinit();
+    var gpu = gris.Gpu.init(gpa, &window) catch return error.SkipZigTest;
+    defer gpu.deinit();
+    var fonts = gris.Fonts.init(gpa) catch return error.SkipZigTest;
+    defer fonts.deinit();
+    const font = fonts.load(.{ .family = "monospace", .size = 13 }) catch return error.SkipZigTest;
+
+    var ed = try editor.Editor.init(gpa);
+    defer ed.deinit();
+    try ed.load("abc");
+    var chord: keymap.Chord = .{};
+    const frame = window.nextFrame() orelse return error.TestUnexpectedResult;
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+    // a point at the far right of the second popup row: no glyph reaches it
+    const x = frame.bounds.w - 4;
+    // the list is a header row and one row per entry, bottom-aligned above the status bar
+    const y = lay.text.h - @as(f32, @floatFromInt(keymap.root.len + 1)) * lay.line_h + 1.5 * lay.line_h;
+
+    var pixels: [320 * 420 * 4]u8 = undefined;
+    for ([_]bool{ false, true }) |open| {
+        if (open) chord.begin();
+        var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
+        draw(&canvas, font, &ed, &chord, frame.bounds.w, frame.bounds.h);
+        canvas.end();
+        try gpu.readPixels(&window, &pixels);
+        const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
+        const want = if (open) colors.popup else colors.bg;
+        try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
+    }
 }

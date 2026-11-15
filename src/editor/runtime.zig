@@ -1,7 +1,17 @@
-//! The layer that does the I/O: it opens, saves and reloads files, knows the root directory, lists directories, and
-//! watches the open files for changes made by someone else. It sits above the pure tier (`Buffer`, `Workspace`), which
-//! it drives, and below the hosts, which then only do UI: a file picker or a tree asks for `listDir`, picks a path and
-//! runs `.file = .{ .open = path }`; a status line shows `Info.conflict`; a toast shows the `events`.
+//! The editor core as a host sees it: one handle with a few verbs, and nothing else of the core is for a host to touch.
+//!
+//!   - `run(command)` changes things, and `available(command)` says whether a command would do anything now;
+//!   - `snapshot(&snap, rows, extra)` is how a host reads the editor, to paint it;
+//!   - `poll()` and `events()` are how the editor says what happened on its own (a file reloaded, a conflict);
+//!   - `buffers()`, `listDir(path)` and `currentPath()` are the lists a picker or a tree shows.
+//! Every one is data in and data out, with ids and no pointers, so each is one request and one reply the day the core is
+//! its own process. A host never holds a `Buffer` or a `Workspace`: this owns them.
+//!
+//! Underneath it is the layer that does the I/O: it opens, saves and reloads files, knows the root directory, lists
+//! directories, and watches the open files for changes made by someone else. It sits above the pure tier (`Buffer`,
+//! `Workspace`), which it drives, and below the hosts, which then only do UI: a file picker or a tree asks for `listDir`,
+//! picks a path and runs `.file = .{ .open = path }`; a status line shows what the snapshot says (`conflict`); a toast
+//! shows the `events`.
 //!
 //! It takes the `std.Io` from whoever builds it and owns no thread and no loop. Watching is polling: the host calls
 //! `poll` every frame or tick and the runtime does the work at most every `poll_interval_ms`. A change to a file whose
@@ -65,7 +75,8 @@ pub const max_file_size: usize = 256 * 1024 * 1024;
 pub const Runtime = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
-    ws: *Workspace,
+    /// Owned here. Not for hosts: they go through the methods below.
+    ws: Workspace,
     /// Absolute, normalized, no trailing separator. Relative paths in commands are relative to it.
     root: []u8,
     pending: std.ArrayList(Event) = .empty,
@@ -76,15 +87,55 @@ pub const Runtime = struct {
     pub const Error = error{OutOfMemory};
 
     /// `root` is a directory path, absolute or relative to the process's working directory. It is not touched until
-    /// something is opened, so a root that does not exist is only noticed then.
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, ws: *Workspace, root: []const u8) !Runtime {
+    /// something is opened, so a root that does not exist is only noticed then. The workspace starts with one buffer, named
+    /// `name` and holding `contents`; the first file opened replaces it if nothing was typed into it.
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, root: []const u8, name: []const u8, contents: []const u8) !Runtime {
+        var ws = try Workspace.init(gpa, name, contents);
+        errdefer ws.deinit();
         const abs = try absolute(gpa, io, root);
         return .{ .gpa = gpa, .io = io, .ws = ws, .root = abs };
     }
 
     pub fn deinit(rt: *Runtime) void {
+        rt.ws.deinit();
         rt.gpa.free(rt.root);
         rt.pending.deinit(rt.gpa);
+    }
+
+    // ---- reading ----
+
+    /// Brings `snap` up to date for a view of `visible` rows (and `extra` partly visible ones): the current buffer's rows,
+    /// carets and modes, and its name, file and state. True if anything changed since the last call.
+    pub fn snapshot(rt: *Runtime, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
+        const ed = rt.ws.current();
+        const rows_changed = try snap.update(ed, visible, extra);
+        const id = rt.ws.currentId();
+        const meta_changed = try snap.setMeta(.{
+            .name = rt.ws.currentName(),
+            .path = rt.ws.pathOf(id),
+            .dirty = ed.isDirty(),
+            .conflict = rt.ws.conflictOf(id),
+            .index = rt.ws.currentIndex(),
+            .count = rt.ws.count(),
+        });
+        return rows_changed or meta_changed;
+    }
+
+    /// The open buffers in the order they were opened, for a picker or a tab bar. The caller frees the slice; the names and
+    /// paths in it are borrowed and valid until the next command.
+    pub fn buffers(rt: *const Runtime, gpa: std.mem.Allocator) ![]core.BufferInfo {
+        return rt.ws.buffers(gpa);
+    }
+
+    /// The current buffer's file (absolute), if it has one. Valid until the next command.
+    pub fn currentPath(rt: *const Runtime) ?[]const u8 {
+        return rt.ws.pathOf(rt.ws.currentId());
+    }
+
+    /// What a service (tree-sitter, the language server, search) says about a buffer's text: see `decoration.zig`. A
+    /// buffer that is gone ignores it.
+    pub fn setDecorations(rt: *Runtime, id: core.BufferId, owner: core.DecorationOwner, items: []const core.Decoration) !void {
+        if (rt.ws.bufferOf(id)) |ed| try ed.setDecorations(owner, items);
     }
 
     // ---- doing ----
@@ -191,9 +242,13 @@ pub const Runtime = struct {
     /// Writes the buffer to `path`; if `new_path` is given it becomes the buffer's file.
     fn write(rt: *Runtime, op: Event.Op, id: core.BufferId, path: []const u8, new_path: ?[]const u8) Error!void {
         const ed = rt.ws.bufferOf(id) orelse return;
-        std.Io.Dir.cwd().writeFile(rt.io, .{ .sub_path = path, .data = ed.text().bytes.items }) catch |err| {
-            return rt.fail(op, mapWriteError(err), id);
-        };
+        // the text is written piece by piece: it is not necessarily one slice
+        var file = std.Io.Dir.cwd().createFile(rt.io, path, .{}) catch |err| return rt.fail(op, mapWriteError(err), id);
+        defer file.close(rt.io);
+        var parts = ed.text().chunks(0, ed.text().len());
+        while (parts.next()) |part| {
+            file.writeStreamingAll(rt.io, part) catch |err| return rt.fail(op, mapWriteError(err), id);
+        }
         const disk = rt.statOf(path) catch null; // written, so a failed stat only means the next poll sees a change
         if (new_path) |p| {
             try rt.ws.setFile(id, p, rt.nameFor(p), disk);
@@ -447,7 +502,6 @@ const testing = std.testing;
 
 const Fixture = struct {
     tmp: testing.TmpDir,
-    ws: Workspace,
     rt: Runtime,
     root: [:0]u8,
 
@@ -456,14 +510,11 @@ const Fixture = struct {
         errdefer fx.tmp.cleanup();
         fx.root = try fx.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
         errdefer testing.allocator.free(fx.root);
-        fx.ws = try Workspace.init(testing.allocator, "scratch", "");
-        errdefer fx.ws.deinit();
-        fx.rt = try Runtime.init(testing.allocator, testing.io, &fx.ws, fx.root);
+        fx.rt = try Runtime.init(testing.allocator, testing.io, fx.root, "scratch", "");
     }
 
     fn deinit(fx: *Fixture) void {
         fx.rt.deinit();
-        fx.ws.deinit();
         testing.allocator.free(fx.root);
         fx.tmp.cleanup();
     }
@@ -476,8 +527,8 @@ const Fixture = struct {
         return fx.tmp.dir.readFileAlloc(testing.io, name, testing.allocator, .limited(1 << 20));
     }
 
-    fn text(fx: *Fixture) []const u8 {
-        return fx.ws.current().text().bytes.items;
+    fn expectText(fx: *Fixture, want: []const u8) !void {
+        try core.expectText(fx.rt.ws.current().text(), want);
     }
 
     fn type_(fx: *Fixture, s: []const u8) !void {
@@ -507,15 +558,15 @@ test "opening a file replaces the untouched scratch buffer, and names the buffer
     try fx.put("a.txt", "hello");
 
     const id = (try fx.rt.open("a.txt")).?;
-    try testing.expectEqual(@as(usize, 1), fx.ws.count());
-    try testing.expectEqual(id, fx.ws.currentId());
-    try testing.expectEqualStrings("a.txt", fx.ws.currentName());
-    try testing.expectEqualStrings("hello", fx.text());
-    try testing.expect(!fx.ws.current().isDirty());
+    try testing.expectEqual(@as(usize, 1), fx.rt.ws.count());
+    try testing.expectEqual(id, fx.rt.ws.currentId());
+    try testing.expectEqualStrings("a.txt", fx.rt.ws.currentName());
+    try fx.expectText("hello");
+    try testing.expect(!fx.rt.ws.current().isDirty());
 
     // opening it again switches to it instead of opening a second buffer
     _ = try fx.rt.open("./a.txt");
-    try testing.expectEqual(@as(usize, 1), fx.ws.count());
+    try testing.expectEqual(@as(usize, 1), fx.rt.ws.count());
 }
 
 test "a second file gets its own buffer; the same path in another spelling finds the first" {
@@ -527,9 +578,9 @@ test "a second file gets its own buffer; the same path in another spelling finds
     const a = (try fx.rt.open("a.txt")).?;
     const b = (try fx.rt.open("b.txt")).?;
     try testing.expect(a != b);
-    try testing.expectEqual(@as(usize, 2), fx.ws.count());
+    try testing.expectEqual(@as(usize, 2), fx.rt.ws.count());
     try testing.expectEqual(a, (try fx.rt.open("x/../a.txt")).?);
-    try testing.expectEqual(a, fx.ws.currentId());
+    try testing.expectEqual(a, fx.rt.ws.currentId());
 }
 
 test "a path that does not exist opens an empty buffer that creates the file on save" {
@@ -537,13 +588,13 @@ test "a path that does not exist opens an empty buffer that creates the file on 
     try fx.init();
     defer fx.deinit();
     _ = try fx.rt.open("new.txt");
-    try testing.expectEqualStrings("", fx.text());
+    try fx.expectText("");
     try fx.type_("fresh");
     try fx.rt.run(.{ .file = .save });
     const got = try fx.get("new.txt");
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("fresh", got);
-    try testing.expect(!fx.ws.current().isDirty());
+    try testing.expect(!fx.rt.ws.current().isDirty());
     try testing.expect(fx.last().? == .saved);
 }
 
@@ -557,8 +608,8 @@ test "binary files, directories and too-big files are refused with a reason, and
     try fx.tmp.dir.createDir(testing.io, "sub", .default_dir);
     try testing.expectEqual(@as(?core.BufferId, null), try fx.rt.open("sub"));
     try testing.expectEqual(Event.Reason.is_directory, fx.lastFailure().?);
-    try testing.expectEqual(@as(usize, 1), fx.ws.count());
-    try testing.expect(fx.ws.isPristineScratch());
+    try testing.expectEqual(@as(usize, 1), fx.rt.ws.count());
+    try testing.expect(fx.rt.ws.isPristineScratch());
 }
 
 test "save refuses when the file changed on disk, save_overwrite does not" {
@@ -572,8 +623,8 @@ test "save refuses when the file changed on disk, save_overwrite does not" {
 
     try fx.rt.run(.{ .file = .save });
     try testing.expectEqual(Event.Reason.changed_on_disk, fx.lastFailure().?);
-    try testing.expect(fx.ws.conflictOf(fx.ws.currentId()));
-    try testing.expect(fx.ws.current().isDirty());
+    try testing.expect(fx.rt.ws.conflictOf(fx.rt.ws.currentId()));
+    try testing.expect(fx.rt.ws.current().isDirty());
     {
         const got = try fx.get("a.txt");
         defer testing.allocator.free(got);
@@ -587,8 +638,8 @@ test "save refuses when the file changed on disk, save_overwrite does not" {
         defer testing.allocator.free(got);
         try testing.expectEqualStrings("mine one", got);
     }
-    try testing.expect(!fx.ws.conflictOf(fx.ws.currentId()));
-    try testing.expect(!fx.ws.current().isDirty());
+    try testing.expect(!fx.rt.ws.conflictOf(fx.rt.ws.currentId()));
+    try testing.expect(!fx.rt.ws.current().isDirty());
 }
 
 test "polling reloads a clean buffer whose file changed, and marks a dirty one in conflict" {
@@ -610,9 +661,9 @@ test "polling reloads a clean buffer whose file changed, and marks a dirty one i
     try testing.expectEqual(@as(usize, 2), ev.len);
     try testing.expectEqual(a, ev[0].reloaded);
     try testing.expectEqual(b, ev[1].conflict);
-    try testing.expectEqualStrings("edit two", fx.text()); // b untouched
-    try testing.expectEqualStrings("one, changed", fx.ws.bufferOf(a).?.text().bytes.items);
-    try testing.expect(fx.ws.conflictOf(b));
+    try fx.expectText("edit two"); // b untouched
+    try core.expectText(fx.rt.ws.bufferOf(a).?.text(), "one, changed");
+    try testing.expect(fx.rt.ws.conflictOf(b));
 
     // told once, not on every poll
     fx.rt.clearEvents();
@@ -651,10 +702,10 @@ test "reload keeps unsaved changes; revert throws them away" {
     try testing.expect(!fx.rt.available(.{ .file = .reload }));
     try fx.rt.run(.{ .file = .reload });
     try testing.expectEqual(Event.Reason.unsaved_changes, fx.lastFailure().?);
-    try testing.expectEqualStrings("xone", fx.text());
+    try fx.expectText("xone");
     try fx.rt.run(.{ .file = .revert });
-    try testing.expectEqualStrings("one", fx.text());
-    try testing.expect(!fx.ws.current().isDirty());
+    try fx.expectText("one");
+    try testing.expect(!fx.rt.ws.current().isDirty());
 }
 
 test "save_as names the buffer and refuses an existing file; a buffer with no file cannot save" {
@@ -670,8 +721,8 @@ test "save_as names the buffer and refuses an existing file; a buffer with no fi
     try fx.rt.run(.{ .file = .{ .save_as = "taken.txt" } });
     try testing.expectEqual(Event.Reason.exists, fx.lastFailure().?);
     try fx.rt.run(.{ .file = .{ .save_as = "sub.txt" } });
-    try testing.expectEqualStrings("sub.txt", fx.ws.currentName());
-    try testing.expect(fx.ws.pathOf(fx.ws.currentId()) != null);
+    try testing.expectEqualStrings("sub.txt", fx.rt.ws.currentName());
+    try testing.expect(fx.rt.ws.pathOf(fx.rt.ws.currentId()) != null);
     const got = try fx.get("sub.txt");
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("text", got);
@@ -703,12 +754,12 @@ test "set_root renames the open buffers and resolves later paths against the new
     try fx.tmp.dir.createDir(testing.io, "sub", .default_dir);
     try fx.put("sub/c.txt", "C");
     _ = try fx.rt.open("sub/c.txt");
-    try testing.expectEqualStrings("sub/c.txt", fx.ws.currentName());
+    try testing.expectEqualStrings("sub/c.txt", fx.rt.ws.currentName());
     try fx.rt.run(.{ .file = .{ .set_root = "sub" } });
-    try testing.expectEqualStrings("c.txt", fx.ws.currentName());
+    try testing.expectEqualStrings("c.txt", fx.rt.ws.currentName());
     try fx.rt.run(.{ .file = .{ .set_root = "missing" } });
     try testing.expectEqual(Event.Reason.not_found, fx.lastFailure().?);
-    try testing.expectEqualStrings("c.txt", fx.ws.currentName());
+    try testing.expectEqualStrings("c.txt", fx.rt.ws.currentName());
 }
 
 test "commands that are not file commands go to the workspace" {
@@ -716,6 +767,6 @@ test "commands that are not file commands go to the workspace" {
     try fx.init();
     defer fx.deinit();
     try fx.rt.run(.{ .buffer = .new });
-    try testing.expectEqual(@as(usize, 2), fx.ws.count());
+    try testing.expectEqual(@as(usize, 2), fx.rt.ws.count());
     try testing.expect(fx.rt.available(.{ .buffer = .next }));
 }

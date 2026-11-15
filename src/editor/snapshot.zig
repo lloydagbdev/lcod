@@ -1,16 +1,22 @@
 //! The snapshot: everything a host needs to paint one frame of the editor, in one value, so a host does not ask for it
-//! piece by piece. It is rows of text with annotations (which parts are selected, where the carets are) plus the few
-//! numbers a status line shows. Nothing in it is a color, a cell or a pixel: the host decides how to draw it.
+//! piece by piece. It is rows of text with annotations (which parts are selected, where the carets are, what the services
+//! have said about a range) plus the few numbers and names a status line shows. Nothing in it is a color, a cell or a
+//! pixel: the host decides how to draw it. It is the one channel the hosts read the editor through.
 //!
-//! It is built to cost little and to carry over to a separate process:
+//! It is built to cost little and to cross a process boundary as it is:
 //!   - It holds only the rows the view shows (and a few extra the host asks for), never the whole text.
+//!   - It owns everything in it, text and names included: nothing points into the editor, so it stays valid whatever
+//!     commands run next, and a protocol would send it (or the part that changed) as it stands.
 //!   - A `Snapshot` is a reusable buffer: `update` keeps its capacity, so once it has grown to the frame's size a frame
 //!     allocates nothing.
 //!   - `update` returns false, and does no work, when the editor has not changed since the last one (`Buffer.version`).
 //!   - The rows are built by walking lines from the first visible one, not by asking for each line from the start.
-//!   - The text of a row is borrowed from the editor: it is valid until the next command. A protocol would copy it.
-//!   - Annotations per row are bounded (`root.max_marks`), so a frame's size is bounded too.
-//! Highlight spans and diagnostics will be more per-row annotations, in the same pools.
+//!   - Annotations per row are bounded where they come from the carets (`root.max_marks`); decorations are as many as the
+//!     services set.
+//!
+//! What is about the buffer comes from `update` (text, carets, modes, view). What is about the document's place in the
+//! workspace (its name and file, whether it is modified or in conflict, which of how many buffers it is) comes from
+//! `setMeta`, which the runtime calls with what only it knows; `Runtime.snapshot` does both.
 const std = @import("std");
 const core = @import("root.zig");
 
@@ -18,7 +24,7 @@ const core = @import("root.zig");
 pub const Row = struct {
     /// 0-based line number in the whole text.
     line: usize,
-    /// The line without its newline. Borrowed from the editor: valid until the next command.
+    /// The line without its newline. Owned by the snapshot: valid until its next `update`.
     text: []const u8,
     /// The selected ranges on this line, in bytes from the start of the line.
     ranges: []const core.Range,
@@ -26,6 +32,80 @@ pub const Row = struct {
     carets: []const usize,
     /// The primary caret, when it is on this line.
     primary: ?usize,
+    /// What services said about ranges of this line (syntax classes, diagnostics, search matches), in bytes from the start
+    /// of the line, in the order the owners set them. Empty until a service sets some.
+    decorations: []const core.Decoration,
+};
+
+/// A stretch of a row that is drawn one way: the selection, a syntax class and a mark (a diagnostic or a search match)
+/// each apply to all of it or none. Hosts turn these into styled text, so they all agree where one style ends and the next
+/// begins.
+pub const Segment = struct {
+    /// Bytes from the start of the line.
+    start: usize,
+    end: usize,
+    selected: bool,
+    /// The class of the syntax decoration over it, if any.
+    syntax: ?core.SyntaxClass,
+    /// The strongest non-syntax decoration over it, if any: errors before warnings before hints, then the current match.
+    mark: ?core.DecorationKind,
+};
+
+fn markRank(k: core.DecorationKind) u8 {
+    return switch (k) {
+        .syntax => 0,
+        .match => 1,
+        .match_current => 2,
+        .diagnostic_hint => 3,
+        .diagnostic_info => 4,
+        .diagnostic_warning => 5,
+        .diagnostic_error => 6,
+    };
+}
+
+/// Splits `row` into segments, in order and covering the whole line (an empty line has none). Appends to `out`.
+pub fn segments(row: Row, gpa: std.mem.Allocator, out: *std.ArrayList(Segment)) !void {
+    const n = row.text.len;
+    if (n == 0) return;
+    var cuts: std.ArrayList(usize) = .empty;
+    defer cuts.deinit(gpa);
+    try cuts.appendSlice(gpa, &.{ 0, n });
+    for (row.ranges) |r| try cuts.appendSlice(gpa, &.{ @min(r.start, n), @min(r.end, n) });
+    for (row.decorations) |d| try cuts.appendSlice(gpa, &.{ @min(d.start, n), @min(d.end, n) });
+    std.mem.sort(usize, cuts.items, {}, std.sort.asc(usize));
+    var prev: usize = 0;
+    for (cuts.items) |c| {
+        if (c <= prev) continue;
+        var seg: Segment = .{ .start = prev, .end = c, .selected = false, .syntax = null, .mark = null };
+        for (row.ranges) |r| {
+            if (r.start <= prev and r.end >= c) seg.selected = true;
+        }
+        for (row.decorations) |d| {
+            if (d.start > prev or d.end < c) continue;
+            if (d.kind == .syntax) {
+                if (seg.syntax == null) seg.syntax = d.class;
+            } else if (seg.mark == null or markRank(d.kind) > markRank(seg.mark.?)) {
+                seg.mark = d.kind;
+            }
+        }
+        try out.append(gpa, seg);
+        prev = c;
+    }
+}
+
+/// What the runtime knows about the current document that the buffer does not: where it sits in the workspace.
+pub const Meta = struct {
+    /// The buffer's name, as a tab or a picker shows it.
+    name: []const u8,
+    /// Its file (absolute), if it has one.
+    path: ?[]const u8,
+    /// Whether the text has changed since it was loaded or last saved.
+    dirty: bool,
+    /// The file changed on disk while this had unsaved changes: saving would overwrite it.
+    conflict: bool,
+    /// Which of how many buffers this is (0-based, in tab order).
+    index: usize,
+    count: usize,
 };
 
 pub const Snapshot = struct {
@@ -41,20 +121,34 @@ pub const Snapshot = struct {
     /// Lines in the whole text.
     total_lines: usize = 0,
     /// Where the primary caret is.
-    position: core.Buffer.Position = .{ .line = 0, .col = 0, .byte_in_line = 0 },
+    position: core.Position = .{ .line = 0, .col = 0, .byte_in_line = 0 },
     selection_count: usize = 1,
     selecting: bool = false,
     recording: bool = false,
 
+    // from `setMeta`
+    name: []const u8 = "",
+    path: ?[]const u8 = null,
+    dirty: bool = false,
+    conflict: bool = false,
+    buffer_index: usize = 0,
+    buffer_count: usize = 1,
+
     rows_list: std.ArrayList(Row) = .empty,
+    text_pool: std.ArrayList(u8) = .empty,
     ranges_pool: std.ArrayList(core.Range) = .empty,
     carets_pool: std.ArrayList(usize) = .empty,
+    decos_pool: std.ArrayList(core.Decoration) = .empty,
+    /// The name and the path, owned (`path_len` is how much of it is the path; `has_path` whether there is one).
+    meta_pool: std.ArrayList(u8) = .empty,
+    name_len: usize = 0,
+    has_path: bool = false,
     /// How many rows were asked for the last time, so a different request rebuilds even when nothing else changed.
     asked: usize = std.math.maxInt(usize),
-    /// Per row, where its annotations start in the pools, while the rows are being built.
+    /// Per row, where its pieces start in the pools, while the rows are being built.
     drafts: std.ArrayList(Draft) = .empty,
 
-    const Draft = struct { line: usize, text: []const u8, r0: usize, r1: usize, c0: usize, c1: usize, primary: ?usize };
+    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize };
 
     pub fn init(gpa: std.mem.Allocator) Snapshot {
         return .{ .gpa = gpa };
@@ -62,8 +156,11 @@ pub const Snapshot = struct {
 
     pub fn deinit(s: *Snapshot) void {
         s.rows_list.deinit(s.gpa);
+        s.text_pool.deinit(s.gpa);
         s.ranges_pool.deinit(s.gpa);
         s.carets_pool.deinit(s.gpa);
+        s.decos_pool.deinit(s.gpa);
+        s.meta_pool.deinit(s.gpa);
         s.drafts.deinit(s.gpa);
     }
 
@@ -73,9 +170,10 @@ pub const Snapshot = struct {
     }
 
     /// Brings the snapshot up to date: lays the view out for `visible` rows, then holds those and `extra` more below (a
-    /// partly visible row), as far as the text goes. False, and nothing done, when nothing has changed since the last
-    /// update. Fails only when memory runs out; the snapshot is then empty, and the next update builds it again.
-    pub fn update(s: *Snapshot, ed: *core.Buffer, visible: usize, extra: usize) !bool {
+    /// partly visible row), as far as the text goes. `ed` is any buffer (any storage). False, and nothing done, when
+    /// nothing has changed since the last update. Fails only when memory runs out; the snapshot is then empty, and the
+    /// next update builds it again.
+    pub fn update(s: *Snapshot, ed: anytype, visible: usize, extra: usize) !bool {
         ed.setViewSize(visible); // may move the view, which counts as a change
         const wanted = visible + extra;
         if (s.version == ed.version() and s.buffer == ed.id and s.asked == wanted) return false;
@@ -94,28 +192,37 @@ pub const Snapshot = struct {
 
         // build into the drafts and the pools first, and fit them to the rows only when nothing more can fail
         s.drafts.clearRetainingCapacity();
+        s.text_pool.clearRetainingCapacity();
         s.ranges_pool.clearRetainingCapacity();
         s.carets_pool.clearRetainingCapacity();
+        s.decos_pool.clearRetainingCapacity();
         try s.drafts.ensureTotalCapacity(s.gpa, count);
         var ls = buf.lineStart(first);
         for (0..count) |i| {
             const line = first + i;
-            const text = buf.line(line);
-            const marks = ed.marksBetween(ls, ls + text.len);
+            const t0 = s.text_pool.items.len;
+            try s.text_pool.appendSlice(s.gpa, buf.line(line)); // copied: nothing here points into the editor
+            const text_len = s.text_pool.items.len - t0;
+            const marks = ed.marksBetween(ls, ls + text_len);
             const r0 = s.ranges_pool.items.len;
             try s.ranges_pool.appendSlice(s.gpa, marks.selected());
             const c0 = s.carets_pool.items.len;
             try s.carets_pool.appendSlice(s.gpa, marks.extraCarets());
+            const d0 = s.decos_pool.items.len;
+            try ed.decorationsBetween(s.gpa, ls, ls + text_len, &s.decos_pool);
             s.drafts.appendAssumeCapacity(.{
                 .line = line,
-                .text = text,
+                .t0 = t0,
+                .t1 = t0 + text_len,
                 .r0 = r0,
                 .r1 = s.ranges_pool.items.len,
                 .c0 = c0,
                 .c1 = s.carets_pool.items.len,
+                .d0 = d0,
+                .d1 = s.decos_pool.items.len,
                 .primary = marks.primary,
             });
-            ls += text.len + 1;
+            ls += text_len + 1;
         }
         try s.rows_list.ensureTotalCapacity(s.gpa, count);
 
@@ -123,10 +230,11 @@ pub const Snapshot = struct {
         s.rows_list.clearRetainingCapacity();
         for (s.drafts.items) |d| s.rows_list.appendAssumeCapacity(.{
             .line = d.line,
-            .text = d.text,
+            .text = s.text_pool.items[d.t0..d.t1],
             .ranges = s.ranges_pool.items[d.r0..d.r1],
             .carets = s.carets_pool.items[d.c0..d.c1],
             .primary = d.primary,
+            .decorations = s.decos_pool.items[d.d0..d.d1],
         });
         s.top = view.top;
         s.visible = view.visible;
@@ -138,6 +246,32 @@ pub const Snapshot = struct {
         s.version = ed.version();
         s.buffer = ed.id;
         s.asked = wanted;
+        return true;
+    }
+
+    /// Sets what is about the document's place in the workspace. True if anything changed (the host redraws its status).
+    /// Fails only when memory runs out, and then nothing has changed.
+    pub fn setMeta(s: *Snapshot, m: Meta) !bool {
+        const path_now: ?[]const u8 = if (s.has_path) s.meta_pool.items[s.name_len..] else null;
+        const same_path = (m.path == null and path_now == null) or
+            (m.path != null and path_now != null and std.mem.eql(u8, m.path.?, path_now.?));
+        if (same_path and std.mem.eql(u8, m.name, s.name) and m.dirty == s.dirty and m.conflict == s.conflict and
+            m.index == s.buffer_index and m.count == s.buffer_count) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.ensureTotalCapacity(s.gpa, m.name.len + (if (m.path) |p| p.len else 0));
+        fresh.appendSliceAssumeCapacity(m.name);
+        if (m.path) |p| fresh.appendSliceAssumeCapacity(p);
+        s.meta_pool.deinit(s.gpa);
+        s.meta_pool = fresh;
+        s.name_len = m.name.len;
+        s.has_path = m.path != null;
+        s.name = s.meta_pool.items[0..s.name_len];
+        s.path = if (s.has_path) s.meta_pool.items[s.name_len..] else null;
+        s.dirty = m.dirty;
+        s.conflict = m.conflict;
+        s.buffer_index = m.index;
+        s.buffer_count = m.count;
         return true;
     }
 };
@@ -273,4 +407,76 @@ test "running out of memory while updating leaves the snapshot empty, and the ne
     try std.testing.expect(try snap.update(&ed, 3, 0));
     try std.testing.expectEqual(@as(usize, 3), snap.rows().len);
     try std.testing.expectEqualSlices(usize, &.{0}, snap.rows()[0].carets);
+}
+
+test "the snapshot owns its text and names: they outlive the commands that follow" {
+    var ed = try make("abc\ndef");
+    defer ed.deinit();
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    _ = try snap.update(&ed, 2, 0);
+    try std.testing.expect(try snap.setMeta(.{ .name = "a.zig", .path = "/p/a.zig", .dirty = true, .conflict = false, .index = 1, .count = 3 }));
+    try std.testing.expect(!try snap.setMeta(.{ .name = "a.zig", .path = "/p/a.zig", .dirty = true, .conflict = false, .index = 1, .count = 3 }));
+    const row = snap.rows()[0];
+    try ed.run(.{ .insert = "ZZZ" }); // the buffer changes; the snapshot still holds what it took
+    try std.testing.expectEqualStrings("abc", row.text);
+    try std.testing.expectEqualStrings("a.zig", snap.name);
+    try std.testing.expectEqualStrings("/p/a.zig", snap.path.?);
+    try std.testing.expect(snap.dirty and !snap.conflict);
+    try std.testing.expectEqual(@as(usize, 3), snap.buffer_count);
+    try std.testing.expect(try snap.setMeta(.{ .name = "b", .path = null, .dirty = false, .conflict = true, .index = 0, .count = 1 }));
+    try std.testing.expectEqual(@as(?[]const u8, null), snap.path);
+    try std.testing.expectEqualStrings("b", snap.name);
+}
+
+test "decorations reach the rows clipped to each line, and any text change clears them" {
+    var ed = try make("let x = 1\nlet y");
+    defer ed.deinit();
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    try ed.setDecorations(.syntax, &.{
+        .{ .start = 0, .end = 3, .kind = .syntax, .class = .keyword },
+        .{ .start = 10, .end = 13, .kind = .syntax, .class = .keyword },
+    });
+    try ed.setDecorations(.diagnostics, &.{.{ .start = 8, .end = 12, .kind = .diagnostic_error }}); // across the newline
+    try std.testing.expect(try snap.update(&ed, 2, 0));
+    const r0 = snap.rows()[0];
+    const r1 = snap.rows()[1];
+    try std.testing.expectEqual(@as(usize, 2), r0.decorations.len);
+    try std.testing.expectEqual(core.SyntaxClass.keyword, r0.decorations[0].class);
+    try std.testing.expectEqual(core.Decoration{ .start = 8, .end = 9, .kind = .diagnostic_error }, r0.decorations[1]); // clipped
+    try std.testing.expectEqual(@as(usize, 2), r1.decorations.len);
+    try std.testing.expectEqual(core.Decoration{ .start = 0, .end = 2, .kind = .diagnostic_error }, r1.decorations[1]);
+
+    var segs: std.ArrayList(Segment) = .empty;
+    defer segs.deinit(std.testing.allocator);
+    try segments(r0, std.testing.allocator, &segs);
+    try std.testing.expectEqual(@as(usize, 3), segs.items.len); // "let" | " x = " | "1"
+    try std.testing.expectEqual(@as(?core.SyntaxClass, .keyword), segs.items[0].syntax);
+    try std.testing.expectEqual(@as(?core.SyntaxClass, null), segs.items[1].syntax);
+    try std.testing.expectEqual(@as(?core.DecorationKind, .diagnostic_error), segs.items[2].mark);
+
+    try ed.run(.{ .insert = "x" }); // a text change: the ranges would be stale
+    try std.testing.expect(try snap.update(&ed, 2, 0));
+    try std.testing.expectEqual(@as(usize, 0), snap.rows()[0].decorations.len);
+}
+
+test "a selection and a decoration split a row into segments where either starts or ends" {
+    var ed = try make("abcdefgh");
+    defer ed.deinit();
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    try ed.run(.{ .move = .{ .to = 2 } });
+    try ed.run(.{ .extend = .{ .to = 5 } }); // "cde" selected
+    try ed.setDecorations(.search, &.{.{ .start = 4, .end = 7, .kind = .match }}); // "efg"
+    _ = try snap.update(&ed, 1, 0);
+    var segs: std.ArrayList(Segment) = .empty;
+    defer segs.deinit(std.testing.allocator);
+    try segments(snap.rows()[0], std.testing.allocator, &segs);
+    // ab | cd (selected) | e (selected, match) | fg (match) | h
+    try std.testing.expectEqual(@as(usize, 5), segs.items.len);
+    try std.testing.expect(segs.items[1].selected and segs.items[1].mark == null);
+    try std.testing.expect(segs.items[2].selected and segs.items[2].mark == .match);
+    try std.testing.expect(!segs.items[3].selected and segs.items[3].mark == .match);
+    try std.testing.expectEqual(@as(usize, 8), segs.items[4].end);
 }

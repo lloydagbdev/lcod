@@ -102,7 +102,7 @@ pub const Workspace = struct {
 
     /// The current buffer, to run commands on and take a snapshot of. A command can change which one it is: fetch it again
     /// after running one.
-    pub fn current(ws: *Workspace) *core.Buffer {
+    pub fn current(ws: *const Workspace) *core.Buffer {
         return ws.entries.items[ws.cur].ed;
     }
 
@@ -142,7 +142,7 @@ pub const Workspace = struct {
 
     // ---- files: data only, set by the runtime ----
 
-    fn entryOf(ws: *Workspace, id: core.BufferId) ?*Entry {
+    fn entryOf(ws: *const Workspace, id: core.BufferId) ?*Entry {
         for (ws.entries.items) |*e| if (e.id == id) return e;
         return null;
     }
@@ -155,19 +155,19 @@ pub const Workspace = struct {
         return null;
     }
 
-    pub fn bufferOf(ws: *Workspace, id: core.BufferId) ?*core.Buffer {
+    pub fn bufferOf(ws: *const Workspace, id: core.BufferId) ?*core.Buffer {
         return if (ws.entryOf(id)) |e| e.ed else null;
     }
 
-    pub fn pathOf(ws: *Workspace, id: core.BufferId) ?[]const u8 {
+    pub fn pathOf(ws: *const Workspace, id: core.BufferId) ?[]const u8 {
         return if (ws.entryOf(id)) |e| e.path else null;
     }
 
-    pub fn diskOf(ws: *Workspace, id: core.BufferId) ?Disk {
+    pub fn diskOf(ws: *const Workspace, id: core.BufferId) ?Disk {
         return if (ws.entryOf(id)) |e| e.disk else null;
     }
 
-    pub fn conflictOf(ws: *Workspace, id: core.BufferId) bool {
+    pub fn conflictOf(ws: *const Workspace, id: core.BufferId) bool {
         return if (ws.entryOf(id)) |e| e.conflict else false;
     }
 
@@ -288,7 +288,7 @@ test "it starts with one buffer, and opening another makes it the current one" {
     try std.testing.expectEqual(@as(usize, 2), ws.count());
     try expectCurrent(&ws, "two.zig");
     try std.testing.expectEqual(second, ws.currentId());
-    try std.testing.expectEqualStrings("beta", ws.current().text().bytes.items);
+    try core.expectText(ws.current().text(), "beta");
 }
 
 test "the list is in tab order, with what a picker needs" {
@@ -354,15 +354,15 @@ test "each buffer keeps its own text, carets and undo history" {
     try ws.run(.{ .insert = "A" });
     _ = try ws.open("b", "two");
     try ws.run(.{ .insert = "B" });
-    try std.testing.expectEqualStrings("Btwo", ws.current().text().bytes.items);
+    try core.expectText(ws.current().text(), "Btwo");
 
     try ws.run(.{ .buffer = .previous });
-    try std.testing.expectEqualStrings("Aone", ws.current().text().bytes.items);
+    try core.expectText(ws.current().text(), "Aone");
     try ws.run(.undo); // undoes the edit made in this buffer, not the one made in the other
-    try std.testing.expectEqualStrings("one", ws.current().text().bytes.items);
+    try core.expectText(ws.current().text(), "one");
 
     try ws.run(.{ .buffer = .next });
-    try std.testing.expectEqualStrings("Btwo", ws.current().text().bytes.items);
+    try core.expectText(ws.current().text(), "Btwo");
 }
 
 test "a new buffer is empty, and ids are never reused" {
@@ -372,7 +372,7 @@ test "a new buffer is empty, and ids are never reused" {
     try ws.run(.{ .buffer = .new });
     try std.testing.expectEqual(@as(usize, 2), ws.count());
     try expectCurrent(&ws, "untitled");
-    try std.testing.expectEqualStrings("", ws.current().text().bytes.items);
+    try core.expectText(ws.current().text(), "");
     const b = ws.currentId();
 
     try ws.run(.{ .buffer = .close });

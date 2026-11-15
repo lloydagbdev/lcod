@@ -1,0 +1,280 @@
+//! What every storage behind the seam must pass, and what the editor must do on any of them. Two suites, each run for
+//! each implementation (`Text`, the flat one, and `GapText`, a gap buffer), so a new storage is correct when it joins
+//! the list at the bottom and these pass:
+//!
+//!   - `textSuite(T)`: the contract in `text.zig`, checked against a plain byte array that is trivially right: a long,
+//!     deterministic run of random edits (with multi-byte characters, newlines and the empty text), and after each one
+//!     every query is compared.
+//!   - `bufferSuite(B)`: the editor's behaviour through `run`, on a `BufferOf(T)`: carets, undo, the text tools, columns
+//!     and the view, all written against the public interface and nothing in the storage.
+const std = @import("std");
+const core = @import("root.zig");
+const text_mod = @import("text.zig");
+
+const testing = std.testing;
+
+/// Every name the contract lists is there. (Their shapes are checked by using them.)
+pub fn checkContract(comptime T: type) void {
+    inline for (text_mod.Contract) |name| {
+        if (!@hasDecl(T, name)) @compileError(@typeName(T) ++ " does not provide `" ++ name ++ "`");
+    }
+}
+
+// ---- the storage contract ----
+
+/// The model: a plain array and the obvious way of answering each query.
+const Model = struct {
+    bytes: std.ArrayList(u8) = .empty,
+
+    fn deinit(m: *Model) void {
+        m.bytes.deinit(testing.allocator);
+    }
+
+    fn lineCount(m: *const Model) usize {
+        return std.mem.count(u8, m.bytes.items, "\n") + 1;
+    }
+
+    fn lineStart(m: *const Model, n: usize) usize {
+        var at: usize = 0;
+        var k: usize = 0;
+        while (k < n) : (k += 1) at = (std.mem.indexOfScalarPos(u8, m.bytes.items, at, '\n') orelse return m.bytes.items.len) + 1;
+        return at;
+    }
+
+    fn line(m: *const Model, n: usize) []const u8 {
+        const s = m.lineStart(n);
+        const e = std.mem.indexOfScalarPos(u8, m.bytes.items, s, '\n') orelse m.bytes.items.len;
+        return m.bytes.items[s..e];
+    }
+};
+
+fn isBoundary(bytes: []const u8, at: usize) bool {
+    return at == bytes.len or bytes[at] & 0xC0 != 0x80;
+}
+
+fn compare(t: anytype, m: *const Model) !void {
+    const want = m.bytes.items;
+    try testing.expectEqual(want.len, t.len());
+    try text_mod.expectEqual(t, want);
+    try testing.expectEqual(m.lineCount(), t.lineCount());
+    for (0..m.lineCount()) |n| {
+        try testing.expectEqual(m.lineStart(n), t.lineStart(n));
+        try testing.expectEqualStrings(m.line(n), t.line(n));
+    }
+    try testing.expectEqual(want.len, t.lineStart(m.lineCount() + 3)); // past the last line: the end
+    var at: usize = 0;
+    while (at <= want.len) : (at += 1) {
+        if (at < want.len) try testing.expectEqual(want[at], t.byteAt(at));
+        const n = std.mem.count(u8, want[0..at], "\n");
+        try testing.expectEqual(n, t.lineOf(at));
+        if (!isBoundary(want, at)) continue;
+        const ls = m.lineStart(n);
+        const cols = std.unicode.utf8CountCodepoints(want[ls..at]) catch unreachable;
+        try testing.expectEqual(cols, t.column(at));
+        try testing.expectEqual(at, t.offsetAt(n, cols));
+        var p = at;
+        if (p > 0) {
+            p -= 1;
+            while (!isBoundary(want, p)) p -= 1;
+        }
+        try testing.expectEqual(p, t.prev(at));
+        var q = at;
+        if (q < want.len) {
+            q += 1;
+            while (!isBoundary(want, q)) q += 1;
+        }
+        try testing.expectEqual(q, t.next(at));
+    }
+    // the pieces, joined, are the text, whatever the range
+    var s: usize = 0;
+    while (s <= want.len) : (s += @max(1, want.len / 5)) {
+        const e = @min(want.len, s + 7);
+        const copy = try t.copyRange(testing.allocator, s, e);
+        defer testing.allocator.free(copy);
+        try testing.expectEqualStrings(want[s..e], copy);
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(testing.allocator);
+        var it = t.chunks(s, e);
+        while (it.next()) |part| try joined.appendSlice(testing.allocator, part);
+        try testing.expectEqualStrings(want[s..e], joined.items);
+    }
+}
+
+pub fn textSuite(comptime T: type) !void {
+    comptime checkContract(T);
+    var t: T = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    var m: Model = .{};
+    defer m.deinit();
+    try compare(&t, &m); // empty
+
+    try t.setAll("héllo\nwörld\n\nlast");
+    try m.bytes.appendSlice(testing.allocator, "héllo\nwörld\n\nlast");
+    try compare(&t, &m);
+
+    // a long deterministic run of edits at random places, so the gap (or whatever the storage keeps) moves around
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const rnd = prng.random();
+    const pieces = [_][]const u8{ "a", "é", "\n", "xyz\n", "日本", "", "line one\nline two", "\n\n" };
+    for (0..400) |_| {
+        // edit on codepoint boundaries, as the editor does
+        var start = rnd.uintAtMost(usize, m.bytes.items.len);
+        while (!isBoundary(m.bytes.items, start)) start -= 1;
+        var end = @min(m.bytes.items.len, start + rnd.uintAtMost(usize, 5));
+        while (!isBoundary(m.bytes.items, end)) end += 1;
+        const piece = pieces[rnd.uintLessThan(usize, pieces.len)];
+        // `reserve` is the promise that an edit that adds at most this much cannot fail
+        if (piece.len > end - start) try t.reserve(piece.len - (end - start));
+        try t.replace(start, end, piece);
+        try m.bytes.replaceRange(testing.allocator, start, end - start, piece);
+        if (rnd.uintLessThan(u8, 8) == 0) try compare(&t, &m);
+    }
+    try compare(&t, &m);
+
+    // the two special cases of `replace`
+    try t.insert(0, "[");
+    try m.bytes.insertSlice(testing.allocator, 0, "[");
+    t.remove(0, 1);
+    m.bytes.replaceRangeAssumeCapacity(0, 1, &.{});
+    try compare(&t, &m);
+
+    try t.setAll("");
+    m.bytes.clearRetainingCapacity();
+    try compare(&t, &m);
+    try t.setAll("one\ntwo");
+    m.bytes.clearRetainingCapacity();
+    try m.bytes.appendSlice(testing.allocator, "one\ntwo");
+    try compare(&t, &m);
+}
+
+// ---- the editor on any storage ----
+
+fn made(comptime B: type, contents: []const u8) !B {
+    var ed = try B.init(testing.allocator);
+    errdefer ed.deinit();
+    try ed.load(contents);
+    return ed;
+}
+
+fn expectDoc(ed: anytype, want: []const u8) !void {
+    try text_mod.expectEqual(ed.text(), want);
+}
+
+pub fn bufferSuite(comptime B: type) !void {
+    // typing at three carets is one undo step, and redo puts it back
+    {
+        var ed = try made(B, "a\nb\nc");
+        defer ed.deinit();
+        try ed.run(.add_cursor_below);
+        try ed.run(.add_cursor_below);
+        try ed.run(.{ .insert = "x" });
+        try expectDoc(&ed, "xa\nxb\nxc");
+        try ed.run(.undo);
+        try expectDoc(&ed, "a\nb\nc");
+        try ed.run(.redo);
+        try expectDoc(&ed, "xa\nxb\nxc");
+        try testing.expect(ed.isDirty());
+        ed.markSaved();
+        try testing.expect(!ed.isDirty());
+    }
+    // multi-byte text: columns count codepoints, deletion removes a whole one
+    {
+        var ed = try made(B, "héllo wörld");
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 3 } });
+        try testing.expectEqual(@as(usize, 2), ed.position().col);
+        try ed.run(.delete_back);
+        try expectDoc(&ed, "hllo wörld");
+        try ed.run(.{ .move = .line_end });
+        try testing.expectEqual(@as(usize, 10), ed.position().col);
+        try testing.expectEqual(@as(usize, 11), ed.position().byte_in_line);
+    }
+    // the text tools act on the selection, whatever the storage does with it
+    {
+        var ed = try made(B, "hello big world");
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.{ .change_case = .upper });
+        try expectDoc(&ed, "HELLO BIG WORLD");
+        try ed.run(.{ .change_case = .title });
+        try expectDoc(&ed, "Hello Big World");
+    }
+    {
+        var ed = try made(B, "b\nc\na");
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.{ .sort_lines = .{} });
+        try expectDoc(&ed, "a\nb\nc");
+        try ed.run(.{ .sort_lines = .{ .descending = true } });
+        try expectDoc(&ed, "c\nb\na");
+        try ed.run(.undo);
+        try expectDoc(&ed, "a\nb\nc");
+    }
+    {
+        var ed = try made(B, "a  \nb\t \nc");
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.trim_trailing);
+        try expectDoc(&ed, "a\nb\nc");
+        try ed.run(.{ .insert_sequence = .{ .kind = .numbers } });
+        try expectDoc(&ed, "1"); // the sequence replaces what is selected
+    }
+    // up and down keep the column across a short line; the view follows the caret
+    {
+        var ed = try made(B, "abcdef\nx\nabcdef");
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 4 } });
+        try ed.run(.{ .move = .{ .lines = 1 } });
+        try testing.expectEqual(@as(usize, 1), ed.position().col);
+        try ed.run(.{ .move = .{ .lines = 1 } });
+        try testing.expectEqual(@as(usize, 4), ed.position().col);
+        ed.setViewSize(2);
+        try ed.run(.{ .move = .{ .to = ed.text().len() } });
+        try testing.expect(ed.viewport().top >= 1);
+    }
+    // load resets everything; a reload of the same text leaves the buffer clean
+    {
+        var ed = try made(B, "one");
+        defer ed.deinit();
+        try ed.run(.{ .insert = "x" });
+        try ed.load("fresh\ntext");
+        try expectDoc(&ed, "fresh\ntext");
+        try testing.expect(!ed.isDirty());
+        try ed.run(.undo); // no history survives a load
+        try expectDoc(&ed, "fresh\ntext");
+    }
+    // marks: the selected range and the carets of a line, in bytes from its start
+    {
+        var ed = try made(B, "abcdef\nabcdef");
+        defer ed.deinit();
+        try ed.run(.{ .move = .right });
+        try ed.run(.{ .extend = .right });
+        try ed.run(.{ .extend = .right });
+        const m = ed.marks(0);
+        try testing.expectEqual(@as(usize, 1), m.selected().len);
+        try testing.expectEqual(@as(usize, 1), m.selected()[0].start);
+        try testing.expectEqual(@as(usize, 3), m.selected()[0].end);
+        try testing.expectEqual(@as(?usize, 3), m.primary);
+    }
+}
+
+test "the contract is checked for every storage" {
+    comptime checkContract(core.Text);
+    comptime checkContract(core.GapText);
+}
+
+test "text conformance: flat" {
+    try textSuite(core.Text);
+}
+
+test "text conformance: gap buffer" {
+    try textSuite(core.GapText);
+}
+
+test "buffer conformance: on the flat storage" {
+    try bufferSuite(core.BufferOf(core.Text));
+}
+
+test "buffer conformance: on the gap buffer" {
+    try bufferSuite(core.BufferOf(core.GapText));
+}

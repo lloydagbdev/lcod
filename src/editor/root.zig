@@ -2,126 +2,63 @@
 //! terminal, no drawing, and nothing about how a person drives it or what it looks like: no keys, menus, colors, fonts
 //! or pixels. A view is measured in rows of text, not in anything a screen has.
 //!
-//! The API is `Command` (do: `Buffer.run`), `Buffer.setViewSize`, and the read-only accessors (`text`, `position`,
-//! `selections`, `marks`, `viewport`), and, later, events and a render snapshot. An interface (the desktop editor in
-//! `src/desktop/` on gris, the terminal editor in `src/tui/` on libvaxis) maps its own input to commands, tells the
-//! editor how big its view is, and draws what it reads. A type from either interface appearing in this file is a leak
-//! in the seam.
+//! A host sees the core as one `Runtime` and the data that goes in and out of it, and nothing else:
+//!   in:  `Command` (`Runtime.run`; `Runtime.available` asks whether one would do anything);
+//!   out: `Snapshot` (`Runtime.snapshot`: rows, carets, decorations, name and state), `Event` (`Runtime.poll`, `events`),
+//!        `BufferInfo` (`Runtime.buffers`), `DirEntry` (`Runtime.listDir`), and the catalog of `actions`.
+//! An interface (the desktop editor in `src/desktop/` on gris, the terminal editor in `src/tui/` on libvaxis) maps its own
+//! input to commands, tells the editor how big its view is, and draws what it reads. A type from either interface
+//! appearing in this file is a leak in the seam, and so is a host naming anything below the `Runtime`: `tests/seam_check.zig`
+//! fails when one does.
 //!
 //! Multiple selections are first-class: the editor always holds N >= 1 selections, every command is written for N, and
 //! one command is one undo step however many carets it touched. Commands are data (a union with no callbacks), so they
 //! serialize, and recording a macro is storing them.
 //!
-//! Everything here is pure: no I/O, clock or threads. What needs the host (language servers, debug adapters, files) is a
-//! different tier and comes later. The implementation behind this API (a flat buffer, whole-text scans, ASCII-only case
-//! mapping) is a placeholder; the API is what is being shaped.
+//! The core is two tiers: the pure one (`Buffer`, `Workspace`, `Snapshot`, `Text`: no I/O, clock or threads) and the
+//! `Runtime` above it, which does the files and, later, the language servers and debug adapters. The implementation behind
+//! the seams (a flat buffer or a gap buffer, whole-text scans, ASCII-only case mapping, polling for changes) is a
+//! placeholder; the seams are what is being shaped, and `conformance.zig` is what any storage has to pass.
 const std = @import("std");
 
-pub const Viewport = @import("viewport.zig").Viewport;
-/// The catalog of named actions a host can bind or list: ids, labels, descriptions.
-pub const actions = @import("actions.zig");
-/// Everything a host needs to paint one frame, in one reusable value.
-pub const Snapshot = @import("snapshot.zig").Snapshot;
-pub const Row = @import("snapshot.zig").Row;
-/// Several open buffers, managed by the core: a registry with stable ids, and the commands to move between them.
-pub const Workspace = @import("workspace.zig").Workspace;
-pub const BufferInfo = @import("workspace.zig").Info;
-/// The layer that does the I/O: files, the root directory, watching. Takes `std.Io`; the pure tier above has none.
+// ---- the seam: what a host uses ----
+
+/// The core as a host sees it: `run`, `available`, `snapshot`, `poll`, `events`, `buffers`, `listDir`. See `runtime.zig`.
 pub const Runtime = @import("runtime.zig").Runtime;
+/// What the runtime reports on its own: a file saved, reloaded, changed under unsaved edits, deleted, a command that failed.
 pub const Event = @import("runtime.zig").Event;
 pub const DirEntry = @import("runtime.zig").DirEntry;
+/// The catalog of named actions a host can bind or list: ids, labels, descriptions.
+pub const actions = @import("actions.zig");
+/// Everything a host needs to paint one frame, in one reusable value that owns what is in it.
+pub const Snapshot = @import("snapshot.zig").Snapshot;
+pub const Row = @import("snapshot.zig").Row;
+pub const Segment = @import("snapshot.zig").Segment;
+/// Splits a snapshot row into stretches that are drawn one way (selected, syntax class, mark).
+pub const segments = @import("snapshot.zig").segments;
+/// What a picker or a tab bar shows for one open buffer (`Runtime.buffers`).
+pub const BufferInfo = @import("workspace.zig").Info;
+
+// ---- below the seam: the editor's own pieces (hosts do not name these) ----
+
+pub const Viewport = @import("viewport.zig").Viewport;
+/// Several open buffers: a registry with stable ids, and the commands to move between them. The runtime owns one.
+pub const Workspace = @import("workspace.zig").Workspace;
 
 // ---- text ----
 
-/// The text and nothing else. Offsets are bytes; every offset that leaves this type is on a codepoint boundary.
-/// A real buffer wants a line index and a gap buffer or rope; this scans, which is fine for a skeleton.
-pub const Text = struct {
-    gpa: std.mem.Allocator,
-    bytes: std.ArrayList(u8) = .empty,
-
-    pub fn deinit(b: *Text) void {
-        b.bytes.deinit(b.gpa);
-    }
-
-    pub fn insert(b: *Text, at: usize, text: []const u8) !void {
-        try b.bytes.insertSlice(b.gpa, at, text);
-    }
-
-    pub fn remove(b: *Text, start: usize, end: usize) void {
-        b.bytes.replaceRange(b.gpa, start, end - start, &.{}) catch unreachable; // shrinking cannot fail
-    }
-
-    /// Replaces `[start, end)` with `text`. The one mutation the editor's edits go through.
-    pub fn replace(b: *Text, start: usize, end: usize, text: []const u8) !void {
-        try b.bytes.replaceRange(b.gpa, start, end - start, text);
-    }
-
-    pub fn len(b: *const Text) usize {
-        return b.bytes.items.len;
-    }
-
-    pub fn prev(b: *const Text, at: usize) usize {
-        var i = at;
-        while (i > 0) {
-            i -= 1;
-            if (b.bytes.items[i] & 0xC0 != 0x80) break;
-        }
-        return i;
-    }
-
-    pub fn next(b: *const Text, at: usize) usize {
-        var i = at;
-        if (i >= b.len()) return i;
-        i += 1;
-        while (i < b.len() and b.bytes.items[i] & 0xC0 == 0x80) i += 1;
-        return i;
-    }
-
-    pub fn lineCount(b: *const Text) usize {
-        return std.mem.count(u8, b.bytes.items, "\n") + 1;
-    }
-
-    /// Offset of the first byte of line `n` (0-based), or the end of the text past the last line.
-    pub fn lineStart(b: *const Text, n: usize) usize {
-        var at: usize = 0;
-        var passed: usize = 0;
-        while (passed < n) : (passed += 1) {
-            at = std.mem.indexOfScalarPos(u8, b.bytes.items, at, '\n') orelse return b.len();
-            at += 1;
-        }
-        return at;
-    }
-
-    /// The line without its newline.
-    pub fn line(b: *const Text, n: usize) []const u8 {
-        const start = b.lineStart(n);
-        const end = std.mem.indexOfScalarPos(u8, b.bytes.items, start, '\n') orelse b.len();
-        return b.bytes.items[start..end];
-    }
-
-    pub fn lineOf(b: *const Text, at: usize) usize {
-        return std.mem.count(u8, b.bytes.items[0..at], "\n");
-    }
-
-    /// Codepoints between the start of the line `at` is on and `at`.
-    pub fn column(b: *const Text, at: usize) usize {
-        const start = b.lineStart(b.lineOf(at));
-        return std.unicode.utf8CountCodepoints(b.bytes.items[start..at]) catch at - start;
-    }
-
-    /// The offset `col` codepoints into line `n`, or the end of that line when it is shorter.
-    pub fn offsetAt(b: *const Text, n: usize, col: usize) usize {
-        const start = b.lineStart(n);
-        const text = b.line(n);
-        var i: usize = 0;
-        var c: usize = 0;
-        while (c < col and i < text.len) : (c += 1) {
-            i += 1;
-            while (i < text.len and text[i] & 0xC0 == 0x80) i += 1;
-        }
-        return start + i;
-    }
-};
+/// The text and nothing else: the storage seam. `text.zig` has the contract and the flat implementation; `text_gap.zig`
+/// is a second one, and `conformance.zig` is what both must pass.
+pub const Text = @import("text.zig").Text;
+const decoration = @import("decoration.zig");
+pub const Decoration = decoration.Decoration;
+pub const DecorationOwner = decoration.Owner;
+pub const DecorationKind = decoration.Kind;
+pub const SyntaxClass = decoration.Class;
+const text_mod = @import("text.zig");
+/// For tests, here and in the hosts: the text equals this, with a readable diff when it does not.
+pub const expectText = text_mod.expectEqual;
+pub const GapText = @import("text_gap.zig").GapText;
 
 // ---- selections ----
 
@@ -323,9 +260,24 @@ const Transaction = struct {
     primary_after: usize,
 };
 
-pub const Buffer = struct {
+/// Where the primary caret is, in the terms every interface needs for a status line.
+pub const Position = struct {
+    /// 0-based.
+    line: usize,
+    /// Codepoints from the start of the line, 0-based.
+    col: usize,
+    /// Bytes from the start of the line: the prefix of the line before the caret is `line[0..byte_in_line]`.
+    byte_in_line: usize,
+};
+
+/// An editor buffer over any storage that meets the contract in `text.zig` (`Text`, `GapText`). `Buffer` is the one the
+/// editor uses; the others exist to prove the seam (`conformance.zig`).
+pub fn BufferOf(comptime Store: type) type {
+    return struct {
+    const Self = @This();
+
     /// Read the text through `text()`; only the editor changes it (through `run` and `load`).
-    store: Text,
+    store: Store,
     sels: std.ArrayList(Selection) = .empty,
     /// The selection the status line, the view and `position()` follow.
     primary: usize = 0,
@@ -345,15 +297,17 @@ pub const Buffer = struct {
     macro: std.ArrayList(Command) = .empty,
     /// Owns the text of recorded `insert` commands.
     macro_arena: std.heap.ArenaAllocator,
+    /// What services say about ranges of text (syntax, diagnostics, search), per owner: see `decoration.zig`.
+    decos: std.EnumArray(decoration.Owner, std.ArrayList(Decoration)) = .initFill(.empty),
 
-    pub fn init(gpa: std.mem.Allocator) !Buffer {
-        var ed: Buffer = .{ .store = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
+    pub fn init(gpa: std.mem.Allocator) !Self {
+        var ed: Self = .{ .store = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
         errdefer ed.deinit();
         try ed.sels.append(gpa, .{ .anchor = 0, .head = 0 });
         return ed;
     }
 
-    pub fn deinit(ed: *Buffer) void {
+    pub fn deinit(ed: *Self) void {
         const gpa = ed.store.gpa;
         for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
         ed.undo_stack.deinit(gpa);
@@ -362,15 +316,63 @@ pub const Buffer = struct {
         ed.macro.deinit(gpa);
         ed.macro_arena.deinit();
         ed.sels.deinit(gpa);
+        for (&ed.decos.values) |*list| list.deinit(gpa);
         ed.store.deinit();
     }
 
-    /// Replaces the whole text (opening a document): one caret at the start, no history, a fresh view.
-    pub fn load(ed: *Buffer, contents: []const u8) !void {
+    /// Replaces what `owner` has said about the text: ranges in bytes from the start of the text, on codepoint boundaries.
+    /// Empty ranges are dropped, the rest clipped to the text and sorted by start. Nothing changes if it runs out of memory.
+    pub fn setDecorations(ed: *Self, owner: decoration.Owner, items: []const Decoration) !void {
         const gpa = ed.store.gpa;
-        try ed.store.bytes.ensureTotalCapacity(gpa, contents.len);
-        ed.store.bytes.clearRetainingCapacity();
-        ed.store.bytes.appendSliceAssumeCapacity(contents);
+        const list = ed.decos.getPtr(owner);
+        try list.ensureTotalCapacity(gpa, items.len);
+        list.clearRetainingCapacity();
+        const total = ed.store.len();
+        for (items) |d| {
+            const end = @min(d.end, total);
+            if (d.start >= end) continue;
+            var clipped = d;
+            clipped.end = end;
+            list.appendAssumeCapacity(clipped);
+        }
+        std.mem.sort(Decoration, list.items, {}, decoration.lessThan);
+        ed.version_counter +%= 1;
+    }
+
+    /// Drops every decoration. Every change to the text does it, until decorations are mapped through edits.
+    pub fn clearDecorations(ed: *Self) void {
+        var any = false;
+        for (&ed.decos.values) |*list| {
+            if (list.items.len > 0) any = true;
+            list.clearRetainingCapacity();
+        }
+        if (any) ed.version_counter +%= 1;
+    }
+
+    /// Changes whenever the text does (not for carets, view or modes): an owner of decorations asks when to recompute.
+    pub fn textVersion(ed: *const Self) u64 {
+        return ed.text_version;
+    }
+
+    /// Appends the decorations that touch the line `[ls, le]` to `out`, clipped to it and relative to `ls`. A scan of every
+    /// range for now: the real store is searched.
+    pub fn decorationsBetween(ed: *const Self, gpa: std.mem.Allocator, ls: usize, le: usize, out: *std.ArrayList(Decoration)) !void {
+        for (ed.decos.values) |list| {
+            for (list.items) |d| {
+                if (d.start > le) break; // sorted by start: nothing after this one reaches the line
+                if (d.end <= ls) continue;
+                var rel = d;
+                rel.start = @max(d.start, ls) - ls;
+                rel.end = @min(d.end, le) - ls;
+                if (rel.end > rel.start) try out.append(gpa, rel);
+            }
+        }
+    }
+
+    /// Replaces the whole text (opening a document): one caret at the start, no history, a fresh view.
+    pub fn load(ed: *Self, contents: []const u8) !void {
+        const gpa = ed.store.gpa;
+        try ed.store.setAll(contents);
         ed.sels.clearRetainingCapacity();
         ed.sels.appendAssumeCapacity(.{ .anchor = 0, .head = 0 }); // capacity was kept
         ed.primary = 0;
@@ -378,6 +380,7 @@ pub const Buffer = struct {
         ed.view = .{};
         ed.version_counter +%= 1;
         ed.text_version +%= 1;
+        ed.clearDecorations();
         ed.saved_text_version = ed.text_version;
         for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
         ed.undo_stack.clearRetainingCapacity();
@@ -388,54 +391,44 @@ pub const Buffer = struct {
     // ---- reading ----
 
     /// The text, for reading: lines, positions, columns. It is const, so an interface cannot change it.
-    pub fn text(ed: *const Buffer) *const Text {
+    pub fn text(ed: *const Self) *const Store {
         return &ed.store;
     }
 
     /// Every selection, sorted by position and never overlapping. Read-only; there is always at least one.
-    pub fn selections(ed: *const Buffer) []const Selection {
+    pub fn selections(ed: *const Self) []const Selection {
         return ed.sels.items;
     }
 
     /// Whether moves extend the selection (selection mode is on).
-    pub fn isSelecting(ed: *const Buffer) bool {
+    pub fn isSelecting(ed: *const Self) bool {
         return ed.selecting;
     }
 
     /// Whether commands are being recorded.
-    pub fn isRecording(ed: *const Buffer) bool {
+    pub fn isRecording(ed: *const Self) bool {
         return ed.recording;
     }
 
     /// Which lines the view shows: `top` is the first, `visible` how many rows it has. Read-only.
-    pub fn viewport(ed: *const Buffer) *const Viewport {
+    pub fn viewport(ed: *const Self) *const Viewport {
         return &ed.view;
     }
 
-    /// Where the primary caret is, in the terms every interface needs for a status line.
-    pub const Position = struct {
-        /// 0-based.
-        line: usize,
-        /// Codepoints from the start of the line, 0-based.
-        col: usize,
-        /// Bytes from the start of the line: the prefix of the line before the caret is `line[0..byte_in_line]`.
-        byte_in_line: usize,
-    };
-
-    pub fn position(ed: *const Buffer) Position {
+    pub fn position(ed: *const Self) Position {
         const head = ed.sels.items[ed.primary].head;
         const line = ed.store.lineOf(head);
         return .{ .line = line, .col = ed.store.column(head), .byte_in_line = head - ed.store.lineStart(line) };
     }
 
     /// What to draw on `line`: the selected ranges and the carets.
-    pub fn marks(ed: *const Buffer, line: usize) Marks {
+    pub fn marks(ed: *const Self, line: usize) Marks {
         const ls = ed.store.lineStart(line);
         return ed.marksBetween(ls, ls + ed.store.line(line).len);
     }
 
     /// `marks` for the line that spans `[ls, le]` (without its newline), when the caller already knows where it is.
-    pub fn marksBetween(ed: *const Buffer, ls: usize, le: usize) Marks {
+    pub fn marksBetween(ed: *const Self, ls: usize, le: usize) Marks {
         var m: Marks = .{};
         for (ed.sels.items, 0..) |s, i| {
             if (s.start() > le or s.end() < ls) continue;
@@ -457,19 +450,19 @@ pub const Buffer = struct {
 
     /// Whether the text has changed since it was loaded or last marked saved. Undoing back to the saved text still counts
     /// as modified: the placeholder cannot tell (a content hash or a history mark could).
-    pub fn isDirty(ed: *const Buffer) bool {
+    pub fn isDirty(ed: *const Self) bool {
         return ed.text_version != ed.saved_text_version;
     }
 
     /// The host has written the text out.
-    pub fn markSaved(ed: *Buffer) void {
+    pub fn markSaved(ed: *Self) void {
         ed.saved_text_version = ed.text_version;
         ed.version_counter +%= 1;
     }
 
     /// Whether `cmd` would do something right now. A host greys out, or leaves out, what does not apply in a menu, a
     /// which-key list or a palette; running it anyway is harmless.
-    pub fn available(ed: *const Buffer, cmd: Command) bool {
+    pub fn available(ed: *const Self, cmd: Command) bool {
         const head_line = ed.store.lineOf(ed.sels.items[ed.primary].head);
         return switch (cmd) {
             .move, .extend, .scroll_lines, .insert, .newline, .tab, .delete_back, .delete_forward => true,
@@ -494,7 +487,7 @@ pub const Buffer = struct {
 
     /// Tells the editor how many rows of text the view has (call it when laying out a frame; it is cheap when nothing
     /// changed). A change of size keeps the primary caret in view.
-    pub fn setViewSize(ed: *Buffer, rows: usize) void {
+    pub fn setViewSize(ed: *Self, rows: usize) void {
         // the same size and no caret to bring into view: nothing to lay out, and no need to count lines to find out
         if (@max(rows, 1) == ed.view.visible and !ed.view.reveal_pending) return;
         const before_top = ed.view.top;
@@ -505,19 +498,19 @@ pub const Buffer = struct {
 
     /// Changes whenever anything a host shows may have changed (a command ran, the text was loaded, the view moved).
     /// A host that sees the same value twice has nothing new to draw from the editor.
-    pub fn version(ed: *const Buffer) u64 {
+    pub fn version(ed: *const Self) u64 {
         return ed.version_counter;
     }
 
     // ---- doing ----
 
     /// Runs a command. It fails only when memory runs out, and then nothing has changed.
-    pub fn run(ed: *Buffer, cmd: Command) error{OutOfMemory}!void {
+    pub fn run(ed: *Self, cmd: Command) error{OutOfMemory}!void {
         try ed.runCommand(cmd);
         ed.version_counter +%= 1;
     }
 
-    fn runCommand(ed: *Buffer, cmd: Command) error{OutOfMemory}!void {
+    fn runCommand(ed: *Self, cmd: Command) error{OutOfMemory}!void {
         switch (cmd) {
             .record_start => return ed.startRecording(),
             .record_stop => {
@@ -542,7 +535,7 @@ pub const Buffer = struct {
         }
     }
 
-    fn exec(ed: *Buffer, cmd: Command) !void {
+    fn exec(ed: *Self, cmd: Command) !void {
         const b = &ed.store;
         switch (cmd) {
             .move => |m| try ed.moveAll(m, false),
@@ -584,14 +577,14 @@ pub const Buffer = struct {
 
     // ---- recording ----
 
-    fn startRecording(ed: *Buffer) !void {
+    fn startRecording(ed: *Self) !void {
         ed.recording = false;
         ed.macro.clearRetainingCapacity();
         _ = ed.macro_arena.reset(.retain_capacity);
         ed.recording = true;
     }
 
-    fn record(ed: *Buffer, cmd: Command) !void {
+    fn record(ed: *Self, cmd: Command) !void {
         var owned = cmd;
         switch (cmd) {
             .insert => |typed| owned = .{ .insert = try ed.macro_arena.allocator().dupe(u8, typed) },
@@ -604,7 +597,7 @@ pub const Buffer = struct {
 
     const Target = struct { head: usize, keeps_goal: bool };
 
-    fn target(ed: *const Buffer, s: Selection, m: Motion) Target {
+    fn target(ed: *const Self, s: Selection, m: Motion) Target {
         const b = &ed.store;
         switch (m) {
             .left => return .{ .head = b.prev(s.head), .keeps_goal = false },
@@ -625,7 +618,7 @@ pub const Buffer = struct {
         }
     }
 
-    fn targetLines(ed: *const Buffer, s: Selection, delta: isize) Target {
+    fn targetLines(ed: *const Self, s: Selection, delta: isize) Target {
         const b = &ed.store;
         const cur: isize = @intCast(b.lineOf(s.head));
         const last: isize = @intCast(b.lineCount() - 1);
@@ -635,7 +628,7 @@ pub const Buffer = struct {
         return .{ .head = b.offsetAt(line, s.goal_col), .keeps_goal = true };
     }
 
-    fn moveAll(ed: *Buffer, m: Motion, extend: bool) !void {
+    fn moveAll(ed: *Self, m: Motion, extend: bool) !void {
         const ext = extend or ed.selecting;
         switch (m) {
             .to, .to_line_col => { // a click: one caret, or the primary selection extended to it
@@ -664,7 +657,7 @@ pub const Buffer = struct {
         ed.normalize();
     }
 
-    fn addCursor(ed: *Buffer, delta: isize) !void {
+    fn addCursor(ed: *Self, delta: isize) !void {
         const p = ed.sels.items[ed.primary];
         const line: isize = @as(isize, @intCast(ed.store.lineOf(p.head))) + delta;
         if (line < 0 or line >= @as(isize, @intCast(ed.store.lineCount()))) return;
@@ -680,7 +673,7 @@ pub const Buffer = struct {
 
     /// Sorts the selections by position and merges the ones that overlap or are the same caret, keeping `primary` on
     /// the selection that holds the primary caret.
-    fn normalize(ed: *Buffer) void {
+    fn normalize(ed: *Self) void {
         const items = ed.sels.items;
         const primary_head = items[ed.primary].head;
         std.mem.sort(Selection, items, {}, lessThan);
@@ -713,14 +706,14 @@ pub const Buffer = struct {
 
     // ---- editing: every edit goes through `transact` ----
 
-    fn insertEverywhere(ed: *Buffer, typed: []const u8) !void {
+    fn insertEverywhere(ed: *Self, typed: []const u8) !void {
         var edits = try ed.store.gpa.alloc(Edit, ed.sels.items.len);
         defer ed.store.gpa.free(edits);
         for (ed.sels.items, 0..) |s, i| edits[i] = .{ .start = s.start(), .end = s.end(), .text = typed };
         try ed.transact(edits, .cursor_after);
     }
 
-    fn deleteEverywhere(ed: *Buffer, forward: bool) !void {
+    fn deleteEverywhere(ed: *Self, forward: bool) !void {
         const gpa = ed.store.gpa;
         var edits: std.ArrayList(Edit) = .empty;
         defer edits.deinit(gpa);
@@ -746,14 +739,14 @@ pub const Buffer = struct {
         try ed.transact(edits.items, .cursor_after);
     }
 
-    fn changeCase(ed: *Buffer, kind: CaseKind) !void {
+    fn changeCase(ed: *Self, kind: CaseKind) !void {
         var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         var edits: std.ArrayList(Edit) = .empty;
         for (ed.sels.items) |s| {
             if (s.isEmpty()) continue;
-            const src = ed.store.bytes.items[s.start()..s.end()];
+            const src = try ed.store.copyRange(a, s.start(), s.end());
             const out = try a.alloc(u8, src.len);
             var word_start = true;
             for (src, out) |c, *o| {
@@ -769,7 +762,7 @@ pub const Buffer = struct {
         try ed.transact(edits.items, .keep);
     }
 
-    fn insertSequence(ed: *Buffer, q: Sequence) !void {
+    fn insertSequence(ed: *Self, q: Sequence) !void {
         var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -781,7 +774,7 @@ pub const Buffer = struct {
         try ed.transact(edits, .cursor_after);
     }
 
-    fn trimTrailing(ed: *Buffer) !void {
+    fn trimTrailing(ed: *Self) !void {
         var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -792,10 +785,10 @@ pub const Buffer = struct {
             var line = @max(first, next_line);
             const last = ed.store.lineOf(lastByte(&ed.store, s));
             while (line <= last) : (line += 1) {
+                const ls = ed.store.lineStart(line);
                 const text_line = ed.store.line(line);
                 const kept = std.mem.trimEnd(u8, text_line, " \t");
                 if (kept.len != text_line.len) {
-                    const ls = ed.store.lineStart(line);
                     try edits.append(a, .{ .start = ls + kept.len, .end = ls + text_line.len, .text = "" });
                 }
             }
@@ -804,7 +797,7 @@ pub const Buffer = struct {
         try ed.transact(edits.items, .keep);
     }
 
-    fn sortLines(ed: *Buffer, opts: SortOptions) !void {
+    fn sortLines(ed: *Self, opts: SortOptions) !void {
         var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -815,7 +808,7 @@ pub const Buffer = struct {
             const last = ed.store.lineOf(lastByte(&ed.store, s));
             if (last == first or first < next_line) continue; // within one line there is nothing to sort
             const lines = try a.alloc([]const u8, last - first + 1);
-            for (lines, first..) |*l, n| l.* = ed.store.line(n);
+            for (lines, first..) |*l, n| l.* = try a.dupe(u8, ed.store.line(n)); // copied: `line` lends one at a time
             std.mem.sort([]const u8, lines, opts.descending, lineLess);
             var joined: std.ArrayList(u8) = .empty;
             for (lines, 0..) |l, i| {
@@ -835,16 +828,16 @@ pub const Buffer = struct {
     }
 
     /// The last byte a selection covers: one that ends at the start of a line does not touch that line.
-    fn lastByte(b: *const Text, s: Selection) usize {
+    fn lastByte(b: *const Store, s: Selection) usize {
         const e = s.end();
-        return if (e > s.start() and b.bytes.items[e - 1] == '\n') e - 1 else e;
+        return if (e > s.start() and b.byteAt(e - 1) == '\n') e - 1 else e;
     }
 
     // ---- the one place text changes ----
 
     /// Applies `edits` (ascending and not overlapping) as one undo step. Everything that can fail is done before
     /// anything changes, so on an error nothing has.
-    fn transact(ed: *Buffer, edits: []const Edit, after: After) !void {
+    fn transact(ed: *Self, edits: []const Edit, after: After) !void {
         if (edits.len == 0) return;
         const gpa = ed.store.gpa;
 
@@ -863,7 +856,7 @@ pub const Buffer = struct {
             gpa.free(records);
         }
         for (edits, records) |e, *r| {
-            const removed = try gpa.dupe(u8, ed.store.bytes.items[e.start..e.end]);
+            const removed = try ed.store.copyRange(gpa, e.start, e.end);
             errdefer gpa.free(removed);
             const inserted = try gpa.dupe(u8, e.text);
             r.* = .{ .pre_start = e.start, .removed = removed, .inserted = inserted };
@@ -875,7 +868,7 @@ pub const Buffer = struct {
         };
         const after_buf = try gpa.alloc(Selection, new_len);
         errdefer gpa.free(after_buf);
-        try ed.store.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.store.reserve(growth);
         try ed.sels.ensureTotalCapacity(gpa, new_len);
         try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
 
@@ -916,6 +909,7 @@ pub const Buffer = struct {
         @memcpy(after_buf[0..ed.sels.items.len], ed.sels.items);
 
         ed.text_version +%= 1;
+        ed.clearDecorations();
         ed.undo_stack.appendAssumeCapacity(.{
             .edits = records,
             .before = before,
@@ -954,13 +948,13 @@ pub const Buffer = struct {
         return @intCast(@as(isize, @intCast(off)) + delta);
     }
 
-    fn undo(ed: *Buffer) !void {
+    fn undo(ed: *Self) !void {
         const gpa = ed.store.gpa;
         if (ed.undo_stack.items.len == 0) return;
         const t = ed.undo_stack.items[ed.undo_stack.items.len - 1];
         var growth: usize = 0;
         for (t.edits) |r| growth += r.removed.len -| r.inserted.len;
-        try ed.store.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.store.reserve(growth);
         try ed.sels.ensureTotalCapacity(gpa, t.before.len);
         try ed.redo_stack.ensureUnusedCapacity(gpa, 1);
         // from here nothing fails
@@ -975,16 +969,17 @@ pub const Buffer = struct {
         ed.sels.appendSliceAssumeCapacity(t.before);
         ed.primary = t.primary_before;
         ed.text_version +%= 1;
+        ed.clearDecorations();
         ed.redo_stack.appendAssumeCapacity(t);
     }
 
-    fn redo(ed: *Buffer) !void {
+    fn redo(ed: *Self) !void {
         const gpa = ed.store.gpa;
         if (ed.redo_stack.items.len == 0) return;
         const t = ed.redo_stack.items[ed.redo_stack.items.len - 1];
         var growth: usize = 0;
         for (t.edits) |r| growth += r.inserted.len -| r.removed.len;
-        try ed.store.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.store.reserve(growth);
         try ed.sels.ensureTotalCapacity(gpa, t.after_len);
         try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
         _ = ed.redo_stack.pop();
@@ -998,6 +993,7 @@ pub const Buffer = struct {
         ed.sels.appendSliceAssumeCapacity(t.after[0..t.after_len]);
         ed.primary = t.primary_after;
         ed.text_version +%= 1;
+        ed.clearDecorations();
         ed.undo_stack.appendAssumeCapacity(t);
     }
 
@@ -1007,7 +1003,10 @@ pub const Buffer = struct {
         for (edits[0..i]) |r| delta += @as(isize, @intCast(r.inserted.len)) - @as(isize, @intCast(r.removed.len));
         return @intCast(@as(isize, @intCast(edits[i].pre_start)) + delta);
     }
-};
+    };
+}
+
+pub const Buffer = BufferOf(Text);
 
 fn freeTransaction(gpa: std.mem.Allocator, t: Transaction) void {
     for (t.edits) |r| {
@@ -1048,8 +1047,8 @@ fn make(contents: []const u8) !Buffer {
     return ed;
 }
 
-fn expectText(ed: *const Buffer, want: []const u8) !void {
-    try std.testing.expectEqualStrings(want, ed.text().bytes.items);
+fn expectBufferText(ed: *const Buffer, want: []const u8) !void {
+    try text_mod.expectEqual(ed.text(), want);
 }
 
 fn expectHeads(ed: *const Buffer, want: []const usize) !void {
@@ -1085,10 +1084,10 @@ test "typing, backspace over a multibyte character, and enter" {
     defer ed.deinit();
     try ed.run(.{ .insert = "aé" });
     try ed.run(.delete_back);
-    try expectText(&ed, "a");
+    try expectBufferText(&ed, "a");
     try ed.run(.newline);
     try ed.run(.{ .insert = "b" });
-    try expectText(&ed, "a\nb");
+    try expectBufferText(&ed, "a\nb");
     try ed.run(.{ .move = .line_start });
     try expectHeads(&ed, &.{2});
 }
@@ -1180,9 +1179,9 @@ test "loading replaces the text and puts one caret at the start, with no history
     try ed.run(.{ .insert = "x" });
     try ed.load("héllo");
     try expectHeads(&ed, &.{0});
-    try expectText(&ed, "héllo");
+    try expectBufferText(&ed, "héllo");
     try ed.run(.undo); // nothing to undo: the history went with the old text
-    try expectText(&ed, "héllo");
+    try expectBufferText(&ed, "héllo");
 }
 
 test "the position is in lines, codepoints and bytes" {
@@ -1204,14 +1203,14 @@ test "a caret on each line: typing goes to all of them, and it is one undo step"
     try expectHeads(&ed, &.{ 0, 2, 4 });
 
     try ed.run(.{ .insert = "x" });
-    try expectText(&ed, "xa\nxb\nxc");
+    try expectBufferText(&ed, "xa\nxb\nxc");
     try expectHeads(&ed, &.{ 1, 4, 7 });
 
     try ed.run(.undo); // one step for all three
-    try expectText(&ed, "a\nb\nc");
+    try expectBufferText(&ed, "a\nb\nc");
     try expectHeads(&ed, &.{ 0, 2, 4 });
     try ed.run(.redo);
-    try expectText(&ed, "xa\nxb\nxc");
+    try expectBufferText(&ed, "xa\nxb\nxc");
     try expectHeads(&ed, &.{ 1, 4, 7 });
 }
 
@@ -1234,10 +1233,10 @@ test "backspace with carets next to each other deletes each once, and undo bring
     ed.sels.clearRetainingCapacity();
     try ed.sels.appendSlice(std.testing.allocator, &.{ .{ .anchor = 1, .head = 1 }, .{ .anchor = 2, .head = 2 } });
     try ed.run(.delete_back);
-    try expectText(&ed, "c");
+    try expectBufferText(&ed, "c");
     try expectHeads(&ed, &.{0}); // the two carets met
     try ed.run(.undo);
-    try expectText(&ed, "abc");
+    try expectBufferText(&ed, "abc");
     try expectHeads(&ed, &.{ 1, 2 });
 }
 
@@ -1249,7 +1248,7 @@ test "selection mode extends, a plain move collapses to the edge, and typing rep
     try std.testing.expectEqual(@as(usize, 0), ed.selections()[0].anchor);
     try std.testing.expectEqual(@as(usize, 5), ed.selections()[0].head);
     try ed.run(.{ .insert = "X" });
-    try expectText(&ed, "X world");
+    try expectBufferText(&ed, "X world");
     try expectHeads(&ed, &.{1});
 
     try ed.run(.toggle_selecting); // off: moves move again
@@ -1276,14 +1275,14 @@ test "change case acts on what is selected and keeps the selection" {
     defer ed.deinit();
     try ed.run(.select_all);
     try ed.run(.{ .change_case = .upper });
-    try expectText(&ed, "HELLO BIG WORLD");
+    try expectBufferText(&ed, "HELLO BIG WORLD");
     try ed.run(.{ .change_case = .title });
-    try expectText(&ed, "Hello Big World");
+    try expectBufferText(&ed, "Hello Big World");
     try ed.run(.{ .change_case = .lower });
-    try expectText(&ed, "hello big world");
+    try expectBufferText(&ed, "hello big world");
     try std.testing.expectEqual(@as(usize, 15), ed.selections()[0].end()); // still selected
     try ed.run(.undo);
-    try expectText(&ed, "Hello Big World");
+    try expectBufferText(&ed, "Hello Big World");
 }
 
 test "a sequence goes one value to each caret, top to bottom" {
@@ -1292,15 +1291,15 @@ test "a sequence goes one value to each caret, top to bottom" {
     try ed.run(.add_cursor_below);
     try ed.run(.add_cursor_below);
     try ed.run(.{ .insert_sequence = .{} });
-    try expectText(&ed, "1\n2\n3");
+    try expectBufferText(&ed, "1\n2\n3");
     try ed.run(.undo);
-    try expectText(&ed, "\n\n");
+    try expectBufferText(&ed, "\n\n");
 
     try ed.run(.{ .insert_sequence = .{ .kind = .letters_upper } });
-    try expectText(&ed, "A\nB\nC");
+    try expectBufferText(&ed, "A\nB\nC");
     try ed.run(.undo);
     try ed.run(.{ .insert_sequence = .{ .start = 10, .step = -5 } });
-    try expectText(&ed, "10\n5\n0");
+    try expectBufferText(&ed, "10\n5\n0");
 }
 
 test "sequence values: numbers and spreadsheet-style letters" {
@@ -1320,10 +1319,10 @@ test "trimming takes the trailing spaces off every line a selection touches, onc
     defer ed.deinit();
     try ed.run(.select_all);
     try ed.run(.trim_trailing);
-    try expectText(&ed, "a\nb\nc");
+    try expectBufferText(&ed, "a\nb\nc");
     try std.testing.expectEqual(@as(usize, 5), ed.selections()[0].end());
     try ed.run(.undo);
-    try expectText(&ed, "a  \nb\t \nc");
+    try expectBufferText(&ed, "a  \nb\t \nc");
 }
 
 test "sorting orders the lines a selection spans, and leaves a one-line selection alone" {
@@ -1331,13 +1330,13 @@ test "sorting orders the lines a selection spans, and leaves a one-line selectio
     defer ed.deinit();
     try ed.run(.select_all);
     try ed.run(.{ .sort_lines = .{} });
-    try expectText(&ed, "a\nb\nc");
+    try expectBufferText(&ed, "a\nb\nc");
     try ed.run(.{ .sort_lines = .{ .descending = true } });
-    try expectText(&ed, "c\nb\na");
+    try expectBufferText(&ed, "c\nb\na");
 
     try ed.run(.collapse);
     try ed.run(.{ .sort_lines = .{} }); // a caret: nothing to sort
-    try expectText(&ed, "c\nb\na");
+    try expectBufferText(&ed, "c\nb\na");
 }
 
 test "a recording replays the commands, and a new recording replaces it" {
@@ -1347,16 +1346,18 @@ test "a recording replays the commands, and a new recording replaces it" {
     try ed.run(.{ .insert = "x" });
     try ed.run(.{ .move = .{ .lines = 1 } });
     try ed.run(.record_stop);
-    try expectText(&ed, "xa\nb\nc");
+    try expectBufferText(&ed, "xa\nb\nc");
 
     try ed.run(.replay);
-    try expectText(&ed, "xa\nbx\nc");
+    try expectBufferText(&ed, "xa\nbx\nc");
 
     try ed.run(.record_start);
     try ed.run(.{ .insert = "-" });
     try ed.run(.record_stop);
     try ed.run(.replay);
-    try std.testing.expect(std.mem.indexOf(u8, ed.text().bytes.items, "--") != null);
+    const whole = try ed.text().toOwned(std.testing.allocator);
+    defer std.testing.allocator.free(whole);
+    try std.testing.expect(std.mem.indexOf(u8, whole, "--") != null);
 }
 
 test "what to draw on a line: the selected ranges, the extra carets and the primary caret" {
@@ -1408,4 +1409,5 @@ test {
     _ = @import("snapshot.zig");
     _ = @import("workspace.zig");
     _ = @import("runtime.zig");
+    _ = @import("conformance.zig");
 }

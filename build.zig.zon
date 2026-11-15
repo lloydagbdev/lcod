@@ -8,6 +8,10 @@
             .url = "git+https://code.nukli.dev/fugon-dev/fugon-gris.git#b9e9e9c7e3a572092f84aa96b2010763cd042834",
             .hash = "gris-0.0.0-ihXWqQ1UCADWKnZlaA7qxkVpIcsWXhpRJTF1QyiGs1FP",
         },
+        .vaxis = .{
+            .url = "git+https://github.com/rockorager/libvaxis.git#25b4bd7371cc3c32049e103ab292a525a1ecb7a7",
+            .hash = "vaxis-0.6.0-BWNV_G8gDgCNWI48cFKWal2NROjTRQXumw3ssMDeD6jt",
+        },
     },
     .paths = .{
         "build.zig",

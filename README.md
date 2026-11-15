@@ -15,9 +15,24 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how the
 
 ## Keys
 
-Both editors share them (`zig build run` for the desktop, `zig build run-tui` for the terminal). Ctrl+Q quits.
+`zig build run` is the desktop editor, `zig build run-tui` the terminal one. Ctrl+Q quits.
 
-- Arrows, Home, End, PageUp, PageDown move; add Shift to extend the selection. Esc goes back to one caret.
-- Alt+Up and Alt+Down add a caret above or below. Typing, Backspace, Delete, Enter and Tab act on every caret, and a command is one undo step: Ctrl+Z, Ctrl+Y. Ctrl+A selects all.
-- Temporary, until the leader chord exists: Alt+V selection mode; Alt+U, Alt+L, Alt+C upper, lower, title case; Alt+T trim trailing spaces; Alt+S sort the selected lines; Alt+N and Alt+A insert 1, 2, 3 or A, B, C at the carets; Alt+R, Alt+E, Alt+P record, stop and play back.
+Both: arrows, Home, End, PageUp, PageDown move, and Shift extends the selection. Esc goes back to one caret. Alt+Up and Alt+Down add a caret above or below. Typing, Backspace, Delete, Enter and Tab act on every caret, and a command is one undo step: Ctrl+Z, Ctrl+Y. Ctrl+A selects all.
 
+**Terminal editor: the leader.** Alt+K (or Ctrl+K) opens a which-key list at the bottom; then plain letters walk it, Backspace goes up a level, Esc leaves:
+
+| after the leader | |
+|---|---|
+| `v` | selection mode |
+| `c` then `u` `l` `t` | upper, lower, title case |
+| `s` then `a` `d` | sort lines ascending, descending |
+| `n` then `n` `l` | insert 1, 2, 3 or A, B, C at the carets |
+| `t` | trim trailing spaces |
+| `r` then `r` `s` `p` | start, stop, play a recording |
+| `u` `y` | undo, redo |
+| `a` `x` | select all, collapse to one caret |
+| `q` | quit |
+
+An action that does not apply right now (upper case with nothing selected) is dim in the list and does nothing. The chords are the terminal host's (`src/tui/keymap.zig`); the editor core only provides the commands and their catalog.
+
+**Desktop editor:** the leader is not there yet. Until it is, the text tools are on temporary Alt keys: Alt+V selection mode; Alt+U, Alt+L, Alt+C upper, lower, title case; Alt+T trim; Alt+S sort; Alt+N and Alt+A insert 1, 2, 3 or A, B, C; Alt+R, Alt+E, Alt+P record, stop, play.

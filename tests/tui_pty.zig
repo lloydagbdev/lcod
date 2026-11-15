@@ -28,7 +28,18 @@ const key = struct {
     const page_up = "\x1b[5~";
     const page_down = "\x1b[6~";
     const backspace = "\x7f";
+    const escape = "\x1b";
     const ctrl_q = "\x11";
+    const ctrl_a = "\x01";
+    const ctrl_y = "\x19";
+    const ctrl_z = "\x1a";
+    const alt_up = "\x1b[1;3A";
+    const alt_down = "\x1b[1;3B";
+    const shift_right = "\x1b[1;2C";
+    /// Alt plus a letter: an escape, then the letter.
+    fn alt(comptime letter: u8) []const u8 {
+        return "\x1b" ++ [1]u8{letter};
+    }
     /// A mouse report in SGR form: button 0 is left, 65 the wheel down; `col` and `row` are 1-based cells.
     fn click(comptime col: u16, comptime row: u16) []const u8 {
         return std.fmt.comptimePrint("\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{ col, row, col, row });
@@ -375,6 +386,99 @@ test "a page moves by a screenful: the screen is taller than the text, so Page D
     try s.waitForText("Ln 6, Col 1"); // and past it nothing moves further
     try s.send(key.page_up);
     try s.waitForText("Ln 1, Col 1");
+}
+
+test "a caret on each of three lines: typing goes to all, and undo takes it back in one step" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.alt_down ++ key.alt_down);
+    try s.waitForText("3 carets");
+    try s.send("x");
+    try s.waitForText("Ln 3, Col 2");
+    try expectRow(&s, 0, "1 xconst std");
+    try expectRow(&s, 1, "2 x");
+    try expectRow(&s, 2, "3 xpub fn main");
+
+    try s.send(key.ctrl_z); // one step for all three carets
+    try s.waitForText("3 carets");
+    try expectRow(&s, 0, "1 const std");
+    try expectRow(&s, 2, "3 pub fn main");
+    try s.send(key.ctrl_y);
+    try expectRow(&s, 0, "1 xconst std");
+    try expectRow(&s, 2, "3 xpub fn main");
+
+    try s.send(key.escape); // back to one caret
+    try s.send("y");
+    try s.waitForText("Ln 3, Col 3");
+}
+
+test "selection mode extends, and a text tool acts on the selection" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.alt('v'));
+    try s.waitForText("SELECT");
+    for (0..5) |_| try s.write(key.right);
+    _ = try s.pump(150);
+    try s.send(key.alt('u'));
+    try expectRow(&s, 0, "1 CONST std");
+    try s.send(key.alt('l'));
+    try expectRow(&s, 0, "1 const std");
+
+    try s.send(key.alt('v')); // off again, and shift extends by itself
+    try s.send(key.home);
+    try s.send(key.shift_right ++ key.shift_right ++ key.shift_right);
+    try s.send(key.alt('c'));
+    try expectRow(&s, 0, "1 Const std");
+}
+
+test "a sequence goes into each caret, and a recording runs again" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.alt_down ++ key.alt_down);
+    try s.waitForText("3 carets");
+    try s.send(key.alt('n'));
+    try expectRow(&s, 0, "1 1const std");
+    try expectRow(&s, 1, "2 2");
+    try expectRow(&s, 2, "3 3pub fn main");
+    try s.send(key.ctrl_z);
+    try s.send(key.alt('a')); // letters this time
+    try expectRow(&s, 0, "1 Aconst std");
+    try expectRow(&s, 2, "3 Cpub fn main");
+    try s.send(key.ctrl_z);
+    try s.send(key.escape); // one caret again: the newest one, on line 3
+    try s.send(key.up ++ key.up);
+    try s.waitForText("Ln 1, Col 1");
+
+    try s.send(key.alt('r'));
+    try s.waitForText("REC");
+    try s.send("z");
+    try s.send(key.alt('e'));
+    try expectRow(&s, 0, "1 zconst std");
+    try s.send(key.alt('p'));
+    try expectRow(&s, 0, "1 zzconst std");
+    try std.testing.expect(!try s.screenHas("REC"));
+}
+
+test "sorting orders the selected lines, and trimming takes trailing spaces off" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.ctrl_a);
+    try s.send(key.alt('s'));
+    // the empty last line, after the final newline, is not part of a selection that ends where it starts
+    try expectRow(&s, 1, "2     std.debug.print");
+    try expectRow(&s, 2, "3 const std");
+    try expectRow(&s, 3, "4 pub fn main() void {");
+    try expectRow(&s, 4, "5 }");
+    try s.send(key.ctrl_z);
+    try expectRow(&s, 0, "1 const std");
+
+    try s.send(key.escape); // the caret is where the selection ended: the end of the text
+    try s.send(key.page_up ++ key.page_up); // a page up, and then to the very start
+    try s.waitForText("Ln 1, Col 1");
+    try s.send(key.end ++ "  ");
+    try s.waitForText("Col 30"); // 27 characters and two spaces
+    try s.send(key.alt('t'));
+    try s.waitForText("Col 28"); // the caret goes back to where the line now ends
 }
 
 test "a click places the cursor and the wheel scrolls" {

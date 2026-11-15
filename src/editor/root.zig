@@ -2,13 +2,19 @@
 //! terminal, no drawing, and nothing about how a person drives it or what it looks like: no keys, menus, colors, fonts
 //! or pixels. A view is measured in rows of text, not in anything a screen has.
 //!
-//! The API is `Command` (do: `Editor.run`), `Editor.setViewSize`, the read-only accessors (`text`, `position`,
-//! `viewport`), and, later, events. An interface (the desktop editor in `src/desktop/` on gris, the terminal editor in
-//! `src/tui/` on libvaxis) maps its own input to commands, tells the editor how big its view is, and draws what it
-//! reads. A type from either interface appearing in this file is a leak in the seam.
+//! The API is `Command` (do: `Editor.run`), `Editor.setViewSize`, and the read-only accessors (`text`, `position`,
+//! `selections`, `marks`, `viewport`), and, later, events and a render snapshot. An interface (the desktop editor in
+//! `src/desktop/` on gris, the terminal editor in `src/tui/` on libvaxis) maps its own input to commands, tells the
+//! editor how big its view is, and draws what it reads. A type from either interface appearing in this file is a leak
+//! in the seam.
+//!
+//! Multiple selections are first-class: the editor always holds N >= 1 selections, every command is written for N, and
+//! one command is one undo step however many carets it touched. Commands are data (a union with no callbacks), so they
+//! serialize, and recording a macro is storing them.
 //!
 //! Everything here is pure: no I/O, clock or threads. What needs the host (language servers, debug adapters, files) is a
-//! different tier and comes later.
+//! different tier and comes later. The implementation behind this API (a flat buffer, whole-text scans, ASCII-only case
+//! mapping) is a placeholder; the API is what is being shaped.
 const std = @import("std");
 
 pub const Viewport = @import("viewport.zig").Viewport;
@@ -31,6 +37,11 @@ pub const Buffer = struct {
 
     pub fn remove(b: *Buffer, start: usize, end: usize) void {
         b.bytes.replaceRange(b.gpa, start, end - start, &.{}) catch unreachable; // shrinking cannot fail
+    }
+
+    /// Replaces `[start, end)` with `text`. The one mutation the editor's edits go through.
+    pub fn replace(b: *Buffer, start: usize, end: usize, text: []const u8) !void {
+        try b.bytes.replaceRange(b.gpa, start, end - start, text);
     }
 
     pub fn len(b: *const Buffer) usize {
@@ -100,67 +111,234 @@ pub const Buffer = struct {
     }
 };
 
-// ---- editing ----
+// ---- selections ----
+
+/// A selection: `anchor` stays put, `head` is the end that moves (the caret). Empty when they are equal, which is a plain
+/// caret.
+pub const Selection = struct {
+    anchor: usize,
+    head: usize,
+    /// The column (in codepoints) vertical moves aim for, so a short line in between does not lose it.
+    goal_col: usize = 0,
+
+    pub fn start(s: Selection) usize {
+        return @min(s.anchor, s.head);
+    }
+
+    pub fn end(s: Selection) usize {
+        return @max(s.anchor, s.head);
+    }
+
+    pub fn isEmpty(s: Selection) bool {
+        return s.anchor == s.head;
+    }
+};
+
+/// A byte range inside one line.
+pub const Range = struct { start: usize, end: usize };
+
+/// The most selected ranges or carets `marks` reports for one line; more are dropped (a line cannot show them anyway).
+pub const max_marks = 32;
+
+/// What to draw on one line: the selected ranges, the extra carets, and the primary caret. Offsets are bytes from the
+/// start of the line, so an interface measures `line[0..offset]` to place them.
+pub const Marks = struct {
+    ranges: [max_marks]Range = undefined,
+    n_ranges: usize = 0,
+    carets: [max_marks]usize = undefined,
+    n_carets: usize = 0,
+    primary: ?usize = null,
+
+    pub fn selected(m: *const Marks) []const Range {
+        return m.ranges[0..m.n_ranges];
+    }
+
+    pub fn extraCarets(m: *const Marks) []const usize {
+        return m.carets[0..m.n_carets];
+    }
+};
+
+// ---- commands ----
 
 /// Spaces a `tab` inserts. A named constant for now; it becomes a setting the interface passes in.
 pub const tab_width = 4;
 
-/// What the editor can be told to do. Data, so a keymap or a menu is a table in the interface. After every command but
-/// `scroll_lines` the cursor is brought into view.
-pub const Command = union(enum) {
-    move_left,
-    move_right,
-    /// By logical lines, keeping the column the cursor aimed for. Asked to go past the first or the last line from
-    /// that line, the cursor goes to the very start or the very end of the text.
-    move_lines: isize,
-    /// By the rows the view shows (see `Editor.setViewSize`), like `move_lines`.
+/// Where a caret goes. `to` and `to_line_col` (a click) leave one caret; the others act on every selection.
+pub const Motion = union(enum) {
+    left,
+    right,
+    /// By logical lines, keeping the column the caret aimed for. Asked to go past the first or the last line from that
+    /// line, it goes to the very start or the very end of the text.
+    lines: isize,
+    /// By the rows the view shows (see `Editor.setViewSize`), like `lines`.
     page_up,
     page_down,
-    /// Scrolls the view (the wheel) without moving the cursor, clamped to the text.
-    scroll_lines: isize,
     line_start,
     line_end,
     /// To a byte offset (on a codepoint boundary, as the `Buffer` queries return them).
-    move_to: usize,
+    to: usize,
     /// To `line` at `col` codepoints, clamped to the text (a click).
-    move_to_line_col: struct { line: usize, col: usize },
-    /// Typed or pasted text, at the cursor.
+    to_line_col: struct { line: usize, col: usize },
+};
+
+pub const CaseKind = enum { upper, lower, title };
+
+pub const SequenceKind = enum { numbers, letters_upper, letters_lower };
+
+/// What `insert_sequence` writes at each selection, top to bottom: `start`, `start + step`, ... Letters count like a
+/// spreadsheet (A, B, ... Z, AA, ...); a value below 1 gives nothing.
+pub const Sequence = struct {
+    kind: SequenceKind = .numbers,
+    start: i64 = 1,
+    step: i64 = 1,
+};
+
+pub const SortOptions = struct { descending: bool = false };
+
+/// What the editor can be told to do. Data, so a keymap, a menu or a macro is a table or a list of them. After every
+/// command but `scroll_lines` the primary caret is brought into view. Each command that changes the text is one undo
+/// step, however many selections it touched.
+pub const Command = union(enum) {
+    /// Move every caret. While `toggle_selecting` is on, this extends instead.
+    move: Motion,
+    /// Move the head of every selection, keeping the anchor (shift + a move).
+    extend: Motion,
+    /// Scrolls the view (the wheel) without moving any caret, clamped to the text.
+    scroll_lines: isize,
+
+    /// Typed or pasted text, at every selection (replacing what it selects).
     insert: []const u8,
     newline,
     tab,
     delete_back,
     delete_forward,
+
+    /// A caret on the line above or below the primary one.
+    add_cursor_above,
+    add_cursor_below,
+    /// Back to the primary caret alone, with nothing selected.
+    collapse,
+    select_all,
+    /// Selection mode: moves extend until it is toggled off.
+    toggle_selecting,
+
+    // text tools: each is one command for N selections
+    /// The text each non-empty selection covers, in this case (ASCII only for now).
+    change_case: CaseKind,
+    /// A sequence of numbers or letters, one per selection.
+    insert_sequence: Sequence,
+    /// Trailing spaces and tabs, on every line a selection touches.
+    trim_trailing,
+    /// The lines a selection spans, sorted (a selection within one line has nothing to sort).
+    sort_lines: SortOptions,
+
+    undo,
+    redo,
+
+    /// Records the commands that follow, until `record_stop`. Replaces the previous recording.
+    record_start,
+    record_stop,
+    /// Runs the recorded commands again.
+    replay,
+};
+
+// ---- the editor ----
+
+/// A replacement: `[start, end)` becomes `text`.
+const Edit = struct { start: usize, end: usize, text: []const u8 };
+
+/// What the selections are afterwards.
+const After = enum {
+    /// One caret after the text each edit wrote (typing, deleting, sequences).
+    cursor_after,
+    /// The selections stay around what they covered, mapped through the edits (trimming, sorting, case).
+    keep,
+};
+
+const EditRecord = struct { pre_start: usize, removed: []u8, inserted: []u8 };
+
+const Transaction = struct {
+    edits: []EditRecord,
+    before: []Selection,
+    /// Allocated for as many selections as the edit started with; the first `after_len` are the end state.
+    after: []Selection,
+    after_len: usize,
+    primary_before: usize,
+    primary_after: usize,
 };
 
 pub const Editor = struct {
     /// Read the text through `text()`; only the editor changes it (through `run` and `load`).
     buf: Buffer,
-    cursor: usize = 0,
-    /// The column up/down aim for, so a short line in between does not lose it.
-    goal_col: usize = 0,
+    sels: std.ArrayList(Selection) = .empty,
+    /// The selection the status line, the view and `position()` follow.
+    primary: usize = 0,
+    selecting: bool = false,
     /// Which lines are shown. Read it through `viewport()`; the editor keeps it up to date.
     view: Viewport = .{},
+    undo_stack: std.ArrayList(Transaction) = .empty,
+    redo_stack: std.ArrayList(Transaction) = .empty,
+    recording: bool = false,
+    macro: std.ArrayList(Command) = .empty,
+    /// Owns the text of recorded `insert` commands.
+    macro_arena: std.heap.ArenaAllocator,
 
-    pub fn init(gpa: std.mem.Allocator) Editor {
-        return .{ .buf = .{ .gpa = gpa } };
+    pub fn init(gpa: std.mem.Allocator) !Editor {
+        var ed: Editor = .{ .buf = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
+        errdefer ed.deinit();
+        try ed.sels.append(gpa, .{ .anchor = 0, .head = 0 });
+        return ed;
     }
 
     pub fn deinit(ed: *Editor) void {
+        const gpa = ed.buf.gpa;
+        for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
+        ed.undo_stack.deinit(gpa);
+        for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
+        ed.redo_stack.deinit(gpa);
+        ed.macro.deinit(gpa);
+        ed.macro_arena.deinit();
+        ed.sels.deinit(gpa);
         ed.buf.deinit();
     }
 
-    /// Replaces the whole text (opening a document) and puts the cursor at the start.
+    /// Replaces the whole text (opening a document): one caret at the start, no history, a fresh view.
     pub fn load(ed: *Editor, contents: []const u8) !void {
+        const gpa = ed.buf.gpa;
+        try ed.buf.bytes.ensureTotalCapacity(gpa, contents.len);
         ed.buf.bytes.clearRetainingCapacity();
-        try ed.buf.insert(0, contents);
-        ed.cursor = 0;
-        ed.goal_col = 0;
+        ed.buf.bytes.appendSliceAssumeCapacity(contents);
+        ed.sels.clearRetainingCapacity();
+        ed.sels.appendAssumeCapacity(.{ .anchor = 0, .head = 0 }); // capacity was kept
+        ed.primary = 0;
+        ed.selecting = false;
         ed.view = .{};
+        for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
+        ed.undo_stack.clearRetainingCapacity();
+        for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
+        ed.redo_stack.clearRetainingCapacity();
     }
+
+    // ---- reading ----
 
     /// The text, for reading: lines, positions, columns. It is const, so an interface cannot change it.
     pub fn text(ed: *const Editor) *const Buffer {
         return &ed.buf;
+    }
+
+    /// Every selection, sorted by position and never overlapping. Read-only; there is always at least one.
+    pub fn selections(ed: *const Editor) []const Selection {
+        return ed.sels.items;
+    }
+
+    /// Whether moves extend the selection (selection mode is on).
+    pub fn isSelecting(ed: *const Editor) bool {
+        return ed.selecting;
+    }
+
+    /// Whether commands are being recorded.
+    pub fn isRecording(ed: *const Editor) bool {
+        return ed.recording;
     }
 
     /// Which lines the view shows: `top` is the first, `visible` how many rows it has. Read-only.
@@ -168,82 +346,589 @@ pub const Editor = struct {
         return &ed.view;
     }
 
-    /// Tells the editor how many rows of text the view has (call it when laying out a frame; it is cheap when nothing
-    /// changed). A change of size keeps the cursor in view.
-    pub fn setViewSize(ed: *Editor, rows: usize) void {
-        ed.view.update(rows, ed.buf.lineOf(ed.cursor), ed.buf.lineCount());
-    }
-
-    /// Where the cursor is, in the terms every interface needs for a status line and a caret.
+    /// Where the primary caret is, in the terms every interface needs for a status line.
     pub const Position = struct {
         /// 0-based.
         line: usize,
         /// Codepoints from the start of the line, 0-based.
         col: usize,
-        /// Bytes from the start of the line: the prefix of the line before the cursor is `line[0..byte_in_line]`.
+        /// Bytes from the start of the line: the prefix of the line before the caret is `line[0..byte_in_line]`.
         byte_in_line: usize,
     };
 
     pub fn position(ed: *const Editor) Position {
-        const line = ed.buf.lineOf(ed.cursor);
-        return .{ .line = line, .col = ed.buf.column(ed.cursor), .byte_in_line = ed.cursor - ed.buf.lineStart(line) };
+        const head = ed.sels.items[ed.primary].head;
+        const line = ed.buf.lineOf(head);
+        return .{ .line = line, .col = ed.buf.column(head), .byte_in_line = head - ed.buf.lineStart(line) };
     }
 
-    pub fn run(ed: *Editor, cmd: Command) void {
-        const b = &ed.buf;
-        switch (cmd) {
-            .move_left => ed.moveTo(b.prev(ed.cursor)),
-            .move_right => ed.moveTo(b.next(ed.cursor)),
-            .move_lines => |n| ed.moveLines(n),
-            .page_up => ed.moveLines(-ed.view.page()),
-            .page_down => ed.moveLines(ed.view.page()),
-            .scroll_lines => |n| ed.view.scrollBy(n, b.lineCount()),
-            .line_start => ed.moveTo(b.lineStart(b.lineOf(ed.cursor))),
-            .line_end => ed.moveTo(b.lineStart(b.lineOf(ed.cursor)) + b.line(b.lineOf(ed.cursor)).len),
-            .move_to => |at| ed.moveTo(@min(at, b.len())),
-            .move_to_line_col => |p| {
-                const l = @min(p.line, b.lineCount() - 1);
-                ed.moveTo(b.offsetAt(l, p.col));
-            },
-            .insert => |typed| ed.insert(typed),
-            .newline => ed.insert("\n"),
-            .tab => {
-                const spaces: [tab_width]u8 = @splat(' ');
-                ed.insert(&spaces);
-            },
-            .delete_back => if (ed.cursor > 0) {
-                const from = b.prev(ed.cursor);
-                b.remove(from, ed.cursor);
-                ed.moveTo(from);
-            },
-            .delete_forward => if (ed.cursor < b.len()) b.remove(ed.cursor, b.next(ed.cursor)),
+    /// What to draw on `line`: the selected ranges and the carets.
+    pub fn marks(ed: *const Editor, line: usize) Marks {
+        var m: Marks = .{};
+        const ls = ed.buf.lineStart(line);
+        const le = ls + ed.buf.line(line).len;
+        for (ed.sels.items, 0..) |s, i| {
+            if (s.start() > le or s.end() < ls) continue;
+            if (!s.isEmpty() and m.n_ranges < max_marks) {
+                m.ranges[m.n_ranges] = .{ .start = @max(s.start(), ls) - ls, .end = @min(s.end(), le) - ls };
+                m.n_ranges += 1;
+            }
+            if (s.head >= ls and s.head <= le) {
+                if (i == ed.primary) {
+                    m.primary = s.head - ls;
+                } else if (m.n_carets < max_marks) {
+                    m.carets[m.n_carets] = s.head - ls;
+                    m.n_carets += 1;
+                }
+            }
         }
+        return m;
+    }
+
+    /// Tells the editor how many rows of text the view has (call it when laying out a frame; it is cheap when nothing
+    /// changed). A change of size keeps the primary caret in view.
+    pub fn setViewSize(ed: *Editor, rows: usize) void {
+        ed.view.update(rows, ed.buf.lineOf(ed.sels.items[ed.primary].head), ed.buf.lineCount());
+    }
+
+    // ---- doing ----
+
+    /// Runs a command. It fails only when memory runs out, and then nothing has changed.
+    pub fn run(ed: *Editor, cmd: Command) error{OutOfMemory}!void {
         switch (cmd) {
-            .scroll_lines => {}, // the wheel leaves the cursor where it is, and the view where the wheel put it
+            .record_start => return ed.startRecording(),
+            .record_stop => {
+                ed.recording = false;
+                return;
+            },
+            .replay => {
+                // a copy of the list: running the commands must not see a list that changes under it
+                const commands = try ed.buf.gpa.dupe(Command, ed.macro.items);
+                defer ed.buf.gpa.free(commands);
+                for (commands) |c| try ed.exec(c);
+                ed.view.reveal();
+                return;
+            },
+            else => {},
+        }
+        if (ed.recording) try ed.record(cmd);
+        try ed.exec(cmd);
+        switch (cmd) {
+            .scroll_lines => {}, // the wheel leaves the carets where they are, and the view where the wheel put it
             else => ed.view.reveal(),
         }
     }
 
-    fn insert(ed: *Editor, typed: []const u8) void {
-        ed.buf.insert(ed.cursor, typed) catch return;
-        ed.cursor += typed.len;
-        ed.goal_col = ed.buf.column(ed.cursor);
+    fn exec(ed: *Editor, cmd: Command) !void {
+        const b = &ed.buf;
+        switch (cmd) {
+            .move => |m| try ed.moveAll(m, false),
+            .extend => |m| try ed.moveAll(m, true),
+            .scroll_lines => |n| ed.view.scrollBy(n, b.lineCount()),
+            .insert => |typed| try ed.insertEverywhere(typed),
+            .newline => try ed.insertEverywhere("\n"),
+            .tab => {
+                const spaces: [tab_width]u8 = @splat(' ');
+                try ed.insertEverywhere(&spaces);
+            },
+            .delete_back => try ed.deleteEverywhere(false),
+            .delete_forward => try ed.deleteEverywhere(true),
+            .add_cursor_above => try ed.addCursor(-1),
+            .add_cursor_below => try ed.addCursor(1),
+            .collapse => {
+                const p = ed.sels.items[ed.primary];
+                ed.sels.items[0] = .{ .anchor = p.head, .head = p.head, .goal_col = p.goal_col };
+                ed.sels.shrinkRetainingCapacity(1);
+                ed.primary = 0;
+                ed.selecting = false;
+            },
+            .select_all => {
+                ed.sels.items[0] = .{ .anchor = 0, .head = b.len(), .goal_col = b.column(b.len()) };
+                ed.sels.shrinkRetainingCapacity(1);
+                ed.primary = 0;
+            },
+            .toggle_selecting => ed.selecting = !ed.selecting,
+            .change_case => |k| try ed.changeCase(k),
+            .insert_sequence => |q| try ed.insertSequence(q),
+            .trim_trailing => try ed.trimTrailing(),
+            .sort_lines => |o| try ed.sortLines(o),
+            .undo => try ed.undo(),
+            .redo => try ed.redo(),
+            .record_start, .record_stop, .replay => {},
+        }
     }
 
-    fn moveTo(ed: *Editor, at: usize) void {
-        ed.cursor = at;
-        ed.goal_col = ed.buf.column(at);
+    // ---- recording ----
+
+    fn startRecording(ed: *Editor) !void {
+        ed.recording = false;
+        ed.macro.clearRetainingCapacity();
+        _ = ed.macro_arena.reset(.retain_capacity);
+        ed.recording = true;
     }
 
-    fn moveLines(ed: *Editor, delta: isize) void {
-        const cur: isize = @intCast(ed.buf.lineOf(ed.cursor));
-        const last: isize = @intCast(ed.buf.lineCount() - 1);
-        if (delta < 0 and cur == 0) return ed.moveTo(0);
-        if (delta > 0 and cur == last) return ed.moveTo(ed.buf.len());
-        const target: usize = @intCast(std.math.clamp(cur + delta, 0, last));
-        ed.cursor = ed.buf.offsetAt(target, ed.goal_col);
+    fn record(ed: *Editor, cmd: Command) !void {
+        var owned = cmd;
+        switch (cmd) {
+            .insert => |typed| owned = .{ .insert = try ed.macro_arena.allocator().dupe(u8, typed) },
+            else => {},
+        }
+        try ed.macro.append(ed.buf.gpa, owned);
+    }
+
+    // ---- moving ----
+
+    const Target = struct { head: usize, keeps_goal: bool };
+
+    fn target(ed: *const Editor, s: Selection, m: Motion) Target {
+        const b = &ed.buf;
+        switch (m) {
+            .left => return .{ .head = b.prev(s.head), .keeps_goal = false },
+            .right => return .{ .head = b.next(s.head), .keeps_goal = false },
+            .lines => |n| return ed.targetLines(s, n),
+            .page_up => return ed.targetLines(s, -@as(isize, @intCast(ed.view.visible))),
+            .page_down => return ed.targetLines(s, @intCast(ed.view.visible)),
+            .line_start => return .{ .head = b.lineStart(b.lineOf(s.head)), .keeps_goal = false },
+            .line_end => {
+                const l = b.lineOf(s.head);
+                return .{ .head = b.lineStart(l) + b.line(l).len, .keeps_goal = false };
+            },
+            .to => |at| return .{ .head = @min(at, b.len()), .keeps_goal = false },
+            .to_line_col => |p| {
+                const l = @min(p.line, b.lineCount() - 1);
+                return .{ .head = b.offsetAt(l, p.col), .keeps_goal = false };
+            },
+        }
+    }
+
+    fn targetLines(ed: *const Editor, s: Selection, delta: isize) Target {
+        const b = &ed.buf;
+        const cur: isize = @intCast(b.lineOf(s.head));
+        const last: isize = @intCast(b.lineCount() - 1);
+        if (delta < 0 and cur == 0) return .{ .head = 0, .keeps_goal = false };
+        if (delta > 0 and cur == last) return .{ .head = b.len(), .keeps_goal = false };
+        const line: usize = @intCast(std.math.clamp(cur + delta, 0, last));
+        return .{ .head = b.offsetAt(line, s.goal_col), .keeps_goal = true };
+    }
+
+    fn moveAll(ed: *Editor, m: Motion, extend: bool) !void {
+        const ext = extend or ed.selecting;
+        switch (m) {
+            .to, .to_line_col => { // a click: one caret, or the primary selection extended to it
+                const p = ed.sels.items[ed.primary];
+                const t = ed.target(p, m);
+                const col = ed.buf.column(t.head);
+                ed.sels.items[0] = .{ .anchor = if (ext) p.anchor else t.head, .head = t.head, .goal_col = col };
+                ed.sels.shrinkRetainingCapacity(1);
+                ed.primary = 0;
+                return;
+            },
+            else => {},
+        }
+        for (ed.sels.items) |*s| {
+            // a plain move left or right from a selection goes to its edge instead of one step past it
+            if (!ext and !s.isEmpty() and (m == .left or m == .right)) {
+                const at = if (m == .left) s.start() else s.end();
+                s.* = .{ .anchor = at, .head = at, .goal_col = ed.buf.column(at) };
+                continue;
+            }
+            const t = ed.target(s.*, m);
+            s.head = t.head;
+            if (!t.keeps_goal) s.goal_col = ed.buf.column(t.head);
+            if (!ext) s.anchor = s.head;
+        }
+        ed.normalize();
+    }
+
+    fn addCursor(ed: *Editor, delta: isize) !void {
+        const p = ed.sels.items[ed.primary];
+        const line: isize = @as(isize, @intCast(ed.buf.lineOf(p.head))) + delta;
+        if (line < 0 or line >= @as(isize, @intCast(ed.buf.lineCount()))) return;
+        const head = ed.buf.offsetAt(@intCast(line), p.goal_col);
+        try ed.sels.append(ed.buf.gpa, .{ .anchor = head, .head = head, .goal_col = p.goal_col });
+        ed.primary = ed.sels.items.len - 1;
+        ed.normalize();
+    }
+
+    fn lessThan(_: void, a: Selection, b: Selection) bool {
+        return a.start() < b.start();
+    }
+
+    /// Sorts the selections by position and merges the ones that overlap or are the same caret, keeping `primary` on
+    /// the selection that holds the primary caret.
+    fn normalize(ed: *Editor) void {
+        const items = ed.sels.items;
+        const primary_head = items[ed.primary].head;
+        std.mem.sort(Selection, items, {}, lessThan);
+        var n: usize = 0;
+        for (items) |s| {
+            if (n > 0) {
+                const last = &items[n - 1];
+                const touching = s.start() < last.end() or (s.start() == last.end() and (s.isEmpty() or last.isEmpty()));
+                if (touching) {
+                    // the union; the head end of the one that came later wins, so the caret does not jump
+                    const lo = @min(last.start(), s.start());
+                    const hi = @max(last.end(), s.end());
+                    last.* = .{ .anchor = lo, .head = hi, .goal_col = s.goal_col };
+                    if (s.isEmpty() and last.isEmpty()) last.anchor = last.head;
+                    continue;
+                }
+            }
+            items[n] = s;
+            n += 1;
+        }
+        ed.sels.shrinkRetainingCapacity(n);
+        ed.primary = 0;
+        for (ed.sels.items, 0..) |s, i| {
+            if (primary_head >= s.start() and primary_head <= s.end()) {
+                ed.primary = i;
+                break;
+            }
+        }
+    }
+
+    // ---- editing: every edit goes through `transact` ----
+
+    fn insertEverywhere(ed: *Editor, typed: []const u8) !void {
+        var edits = try ed.buf.gpa.alloc(Edit, ed.sels.items.len);
+        defer ed.buf.gpa.free(edits);
+        for (ed.sels.items, 0..) |s, i| edits[i] = .{ .start = s.start(), .end = s.end(), .text = typed };
+        try ed.transact(edits, .cursor_after);
+    }
+
+    fn deleteEverywhere(ed: *Editor, forward: bool) !void {
+        const gpa = ed.buf.gpa;
+        var edits: std.ArrayList(Edit) = .empty;
+        defer edits.deinit(gpa);
+        for (ed.sels.items) |s| {
+            var e: Edit = .{ .start = s.start(), .end = s.end(), .text = "" };
+            if (s.isEmpty()) {
+                if (forward) {
+                    if (s.head >= ed.buf.len()) continue;
+                    e.end = ed.buf.next(s.head);
+                } else {
+                    if (s.head == 0) continue;
+                    e.start = ed.buf.prev(s.head);
+                }
+            }
+            // carets next to each other can ask for overlapping ranges: one deletion over the union
+            if (edits.items.len > 0 and e.start < edits.items[edits.items.len - 1].end) {
+                const last = &edits.items[edits.items.len - 1];
+                last.end = @max(last.end, e.end);
+                continue;
+            }
+            try edits.append(gpa, e);
+        }
+        try ed.transact(edits.items, .cursor_after);
+    }
+
+    fn changeCase(ed: *Editor, kind: CaseKind) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var edits: std.ArrayList(Edit) = .empty;
+        for (ed.sels.items) |s| {
+            if (s.isEmpty()) continue;
+            const src = ed.buf.bytes.items[s.start()..s.end()];
+            const out = try a.alloc(u8, src.len);
+            var word_start = true;
+            for (src, out) |c, *o| {
+                o.* = switch (kind) {
+                    .upper => std.ascii.toUpper(c),
+                    .lower => std.ascii.toLower(c),
+                    .title => if (word_start) std.ascii.toUpper(c) else std.ascii.toLower(c),
+                };
+                word_start = !std.ascii.isAlphanumeric(c);
+            }
+            if (!std.mem.eql(u8, src, out)) try edits.append(a, .{ .start = s.start(), .end = s.end(), .text = out });
+        }
+        try ed.transact(edits.items, .keep);
+    }
+
+    fn insertSequence(ed: *Editor, q: Sequence) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const edits = try a.alloc(Edit, ed.sels.items.len);
+        for (ed.sels.items, edits, 0..) |s, *e, i| {
+            const value = q.start + q.step * @as(i64, @intCast(i));
+            e.* = .{ .start = s.start(), .end = s.end(), .text = try sequenceText(a, q.kind, value) };
+        }
+        try ed.transact(edits, .cursor_after);
+    }
+
+    fn trimTrailing(ed: *Editor) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var edits: std.ArrayList(Edit) = .empty;
+        var next_line: usize = 0; // the first line not yet looked at: two carets on a line trim it once
+        for (ed.sels.items) |s| {
+            const first = ed.buf.lineOf(s.start());
+            var line = @max(first, next_line);
+            const last = ed.buf.lineOf(lastByte(&ed.buf, s));
+            while (line <= last) : (line += 1) {
+                const text_line = ed.buf.line(line);
+                const kept = std.mem.trimEnd(u8, text_line, " \t");
+                if (kept.len != text_line.len) {
+                    const ls = ed.buf.lineStart(line);
+                    try edits.append(a, .{ .start = ls + kept.len, .end = ls + text_line.len, .text = "" });
+                }
+            }
+            next_line = last + 1;
+        }
+        try ed.transact(edits.items, .keep);
+    }
+
+    fn sortLines(ed: *Editor, opts: SortOptions) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var edits: std.ArrayList(Edit) = .empty;
+        var next_line: usize = 0;
+        for (ed.sels.items) |s| {
+            const first = ed.buf.lineOf(s.start());
+            const last = ed.buf.lineOf(lastByte(&ed.buf, s));
+            if (last == first or first < next_line) continue; // within one line there is nothing to sort
+            const lines = try a.alloc([]const u8, last - first + 1);
+            for (lines, first..) |*l, n| l.* = ed.buf.line(n);
+            std.mem.sort([]const u8, lines, opts.descending, lineLess);
+            var joined: std.ArrayList(u8) = .empty;
+            for (lines, 0..) |l, i| {
+                if (i > 0) try joined.append(a, '\n');
+                try joined.appendSlice(a, l);
+            }
+            const start = ed.buf.lineStart(first);
+            const end = ed.buf.lineStart(last) + ed.buf.line(last).len;
+            try edits.append(a, .{ .start = start, .end = end, .text = joined.items });
+            next_line = last + 1;
+        }
+        try ed.transact(edits.items, .keep);
+    }
+
+    fn lineLess(descending: bool, x: []const u8, y: []const u8) bool {
+        return if (descending) std.mem.lessThan(u8, y, x) else std.mem.lessThan(u8, x, y);
+    }
+
+    /// The last byte a selection covers: one that ends at the start of a line does not touch that line.
+    fn lastByte(b: *const Buffer, s: Selection) usize {
+        const e = s.end();
+        return if (e > s.start() and b.bytes.items[e - 1] == '\n') e - 1 else e;
+    }
+
+    // ---- the one place text changes ----
+
+    /// Applies `edits` (ascending and not overlapping) as one undo step. Everything that can fail is done before
+    /// anything changes, so on an error nothing has.
+    fn transact(ed: *Editor, edits: []const Edit, after: After) !void {
+        if (edits.len == 0) return;
+        const gpa = ed.buf.gpa;
+
+        var growth: usize = 0;
+        for (edits) |e| growth += e.text.len -| (e.end - e.start);
+
+        const before = try gpa.dupe(Selection, ed.sels.items);
+        errdefer gpa.free(before);
+        const records = try gpa.alloc(EditRecord, edits.len);
+        var made: usize = 0;
+        errdefer {
+            for (records[0..made]) |r| {
+                gpa.free(r.removed);
+                gpa.free(r.inserted);
+            }
+            gpa.free(records);
+        }
+        for (edits, records) |e, *r| {
+            const removed = try gpa.dupe(u8, ed.buf.bytes.items[e.start..e.end]);
+            errdefer gpa.free(removed);
+            const inserted = try gpa.dupe(u8, e.text);
+            r.* = .{ .pre_start = e.start, .removed = removed, .inserted = inserted };
+            made += 1;
+        }
+        const new_len = switch (after) {
+            .cursor_after => edits.len,
+            .keep => ed.sels.items.len,
+        };
+        const after_buf = try gpa.alloc(Selection, new_len);
+        errdefer gpa.free(after_buf);
+        try ed.buf.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.sels.ensureTotalCapacity(gpa, new_len);
+        try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
+
+        // from here nothing fails
+        const old_primary = ed.sels.items[ed.primary];
+        const primary_before = ed.primary;
+        var i = edits.len;
+        while (i > 0) {
+            i -= 1;
+            ed.buf.replace(edits[i].start, edits[i].end, edits[i].text) catch unreachable;
+        }
+        var primary: usize = 0;
+        switch (after) {
+            .cursor_after => {
+                var delta: isize = 0;
+                for (edits, after_buf, 0..) |e, *s, k| {
+                    const pos: usize = @intCast(@as(isize, @intCast(e.start)) + delta + @as(isize, @intCast(e.text.len)));
+                    delta += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
+                    s.* = .{ .anchor = pos, .head = pos, .goal_col = ed.buf.column(pos) };
+                    if (e.start <= old_primary.start()) primary = k;
+                }
+            },
+            .keep => {
+                for (before, after_buf) |old, *s| {
+                    const lo = mapStart(edits, old.start());
+                    const hi = mapEnd(edits, old.end());
+                    const forward = old.anchor <= old.head;
+                    const head = if (forward) hi else lo;
+                    s.* = .{ .anchor = if (forward) lo else hi, .head = head, .goal_col = ed.buf.column(head) };
+                }
+                primary = ed.primary;
+            },
+        }
+        ed.sels.clearRetainingCapacity();
+        ed.sels.appendSliceAssumeCapacity(after_buf);
+        ed.primary = primary;
+        ed.normalize();
+        @memcpy(after_buf[0..ed.sels.items.len], ed.sels.items);
+
+        ed.undo_stack.appendAssumeCapacity(.{
+            .edits = records,
+            .before = before,
+            .after = after_buf,
+            .after_len = ed.sels.items.len,
+            .primary_before = primary_before,
+            .primary_after = ed.primary,
+        });
+        for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
+        ed.redo_stack.clearRetainingCapacity();
+    }
+
+    fn mapStart(edits: []const Edit, off: usize) usize {
+        var delta: isize = 0;
+        for (edits) |e| {
+            if (off < e.start) break;
+            if (off >= e.end) {
+                delta += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
+                continue;
+            }
+            return @intCast(@as(isize, @intCast(e.start)) + delta); // inside a replaced range: its start
+        }
+        return @intCast(@as(isize, @intCast(off)) + delta);
+    }
+
+    fn mapEnd(edits: []const Edit, off: usize) usize {
+        var delta: isize = 0;
+        for (edits) |e| {
+            if (off <= e.start) break;
+            if (off >= e.end) {
+                delta += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
+                continue;
+            }
+            return @intCast(@as(isize, @intCast(e.start)) + delta + @as(isize, @intCast(e.text.len))); // inside: its end
+        }
+        return @intCast(@as(isize, @intCast(off)) + delta);
+    }
+
+    fn undo(ed: *Editor) !void {
+        const gpa = ed.buf.gpa;
+        if (ed.undo_stack.items.len == 0) return;
+        const t = ed.undo_stack.items[ed.undo_stack.items.len - 1];
+        var growth: usize = 0;
+        for (t.edits) |r| growth += r.removed.len -| r.inserted.len;
+        try ed.buf.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.sels.ensureTotalCapacity(gpa, t.before.len);
+        try ed.redo_stack.ensureUnusedCapacity(gpa, 1);
+        // from here nothing fails
+        _ = ed.undo_stack.pop();
+        var i = t.edits.len;
+        while (i > 0) {
+            i -= 1;
+            const at = postStart(t.edits, i);
+            ed.buf.replace(at, at + t.edits[i].inserted.len, t.edits[i].removed) catch unreachable;
+        }
+        ed.sels.clearRetainingCapacity();
+        ed.sels.appendSliceAssumeCapacity(t.before);
+        ed.primary = t.primary_before;
+        ed.redo_stack.appendAssumeCapacity(t);
+    }
+
+    fn redo(ed: *Editor) !void {
+        const gpa = ed.buf.gpa;
+        if (ed.redo_stack.items.len == 0) return;
+        const t = ed.redo_stack.items[ed.redo_stack.items.len - 1];
+        var growth: usize = 0;
+        for (t.edits) |r| growth += r.inserted.len -| r.removed.len;
+        try ed.buf.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.sels.ensureTotalCapacity(gpa, t.after_len);
+        try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
+        _ = ed.redo_stack.pop();
+        var i = t.edits.len;
+        while (i > 0) {
+            i -= 1;
+            const r = t.edits[i];
+            ed.buf.replace(r.pre_start, r.pre_start + r.removed.len, r.inserted) catch unreachable;
+        }
+        ed.sels.clearRetainingCapacity();
+        ed.sels.appendSliceAssumeCapacity(t.after[0..t.after_len]);
+        ed.primary = t.primary_after;
+        ed.undo_stack.appendAssumeCapacity(t);
+    }
+
+    /// Where edit `i` of a transaction starts in the text after the transaction.
+    fn postStart(edits: []const EditRecord, i: usize) usize {
+        var delta: isize = 0;
+        for (edits[0..i]) |r| delta += @as(isize, @intCast(r.inserted.len)) - @as(isize, @intCast(r.removed.len));
+        return @intCast(@as(isize, @intCast(edits[i].pre_start)) + delta);
     }
 };
+
+fn freeTransaction(gpa: std.mem.Allocator, t: Transaction) void {
+    for (t.edits) |r| {
+        gpa.free(r.removed);
+        gpa.free(r.inserted);
+    }
+    gpa.free(t.edits);
+    gpa.free(t.before);
+    gpa.free(t.after);
+}
+
+/// The text of a sequence value: a decimal number, or a spreadsheet-style name (A, B, ... Z, AA, ...).
+fn sequenceText(a: std.mem.Allocator, kind: SequenceKind, value: i64) ![]const u8 {
+    switch (kind) {
+        .numbers => return std.fmt.allocPrint(a, "{d}", .{value}),
+        .letters_upper, .letters_lower => {
+            if (value < 1) return "";
+            const base: u8 = if (kind == .letters_upper) 'A' else 'a';
+            var digits: std.ArrayList(u8) = .empty;
+            var n: u64 = @intCast(value);
+            while (n > 0) {
+                n -= 1;
+                try digits.append(a, base + @as(u8, @intCast(n % 26)));
+                n /= 26;
+            }
+            std.mem.reverse(u8, digits.items);
+            return digits.items;
+        },
+    }
+}
+
+// ---- tests ----
+
+fn make(contents: []const u8) !Editor {
+    var ed = try Editor.init(std.testing.allocator);
+    errdefer ed.deinit();
+    try ed.load(contents);
+    return ed;
+}
+
+fn expectText(ed: *const Editor, want: []const u8) !void {
+    try std.testing.expectEqualStrings(want, ed.text().bytes.items);
+}
+
+fn expectHeads(ed: *const Editor, want: []const usize) !void {
+    try std.testing.expectEqual(want.len, ed.selections().len);
+    for (want, ed.selections()) |w, s| try std.testing.expectEqual(w, s.head);
+}
 
 test "inserting and removing keeps offsets on codepoint boundaries" {
     var b: Buffer = .{ .gpa = std.testing.allocator };
@@ -258,137 +943,336 @@ test "inserting and removing keeps offsets on codepoint boundaries" {
     try std.testing.expectEqualStrings("hllo", b.line(0));
 }
 
-test "up and down keep the column the cursor aimed for across a short line" {
-    var ed = Editor.init(std.testing.allocator);
+test "up and down keep the column the caret aimed for across a short line" {
+    var ed = try make("abcdef\nx\nabcdef");
     defer ed.deinit();
-    try ed.buf.insert(0, "abcdef\nx\nabcdef");
-    ed.run(.{ .move_to_line_col = .{ .line = 0, .col = 4 } });
-    ed.run(.{ .move_lines = 1 });
-    try std.testing.expectEqual(@as(usize, 1), ed.buf.lineOf(ed.cursor)); // clamped to the short line
-    ed.run(.{ .move_lines = 1 });
-    try std.testing.expectEqual(@as(usize, 4), ed.buf.column(ed.cursor)); // and the aim is back
+    try ed.run(.{ .move = .{ .to_line_col = .{ .line = 0, .col = 4 } } });
+    try ed.run(.{ .move = .{ .lines = 1 } });
+    try std.testing.expectEqual(@as(usize, 1), ed.position().line); // clamped to the short line
+    try ed.run(.{ .move = .{ .lines = 1 } });
+    try std.testing.expectEqual(@as(usize, 4), ed.position().col); // and the aim is back
 }
 
 test "typing, backspace over a multibyte character, and enter" {
-    var ed = Editor.init(std.testing.allocator);
+    var ed = try make("");
     defer ed.deinit();
-    ed.run(.{ .insert = "aé" });
-    ed.run(.delete_back);
-    try std.testing.expectEqualStrings("a", ed.buf.bytes.items);
-    ed.run(.newline);
-    ed.run(.{ .insert = "b" });
-    try std.testing.expectEqualStrings("a\nb", ed.buf.bytes.items);
-    ed.run(.line_start);
-    try std.testing.expectEqual(@as(usize, 2), ed.cursor);
+    try ed.run(.{ .insert = "aé" });
+    try ed.run(.delete_back);
+    try expectText(&ed, "a");
+    try ed.run(.newline);
+    try ed.run(.{ .insert = "b" });
+    try expectText(&ed, "a\nb");
+    try ed.run(.{ .move = .line_start });
+    try expectHeads(&ed, &.{2});
 }
 
 test "going past the first or the last line ends at the very start or the very end" {
-    var ed = Editor.init(std.testing.allocator);
+    var ed = try make("abc\nde\nfghij");
     defer ed.deinit();
-    try ed.buf.insert(0, "abc\nde\nfghij");
-    ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 1 } });
+    try ed.run(.{ .move = .{ .to_line_col = .{ .line = 1, .col = 1 } } });
 
-    ed.run(.{ .move_lines = -1 }); // to the first line, same column
-    try std.testing.expectEqual(@as(usize, 1), ed.cursor);
-    ed.run(.{ .move_lines = -1 }); // nowhere further: the very start
-    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
-    ed.run(.{ .move_lines = -1 }); // and it stays there
-    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
+    try ed.run(.{ .move = .{ .lines = -1 } }); // to the first line, same column
+    try expectHeads(&ed, &.{1});
+    try ed.run(.{ .move = .{ .lines = -1 } }); // nowhere further: the very start
+    try expectHeads(&ed, &.{0});
+    try ed.run(.{ .move = .{ .lines = -1 } });
+    try expectHeads(&ed, &.{0});
 
-    ed.run(.{ .move_lines = 1 });
-    ed.run(.{ .move_lines = 1 });
-    try std.testing.expectEqual(@as(usize, 2), ed.buf.lineOf(ed.cursor));
-    ed.run(.{ .move_lines = 1 }); // past the last line: the very end
-    try std.testing.expectEqual(ed.buf.len(), ed.cursor);
-    ed.run(.{ .move_lines = 1 });
-    try std.testing.expectEqual(ed.buf.len(), ed.cursor);
+    try ed.run(.{ .move = .{ .lines = 1 } });
+    try ed.run(.{ .move = .{ .lines = 1 } });
+    try std.testing.expectEqual(@as(usize, 2), ed.position().line);
+    try ed.run(.{ .move = .{ .lines = 1 } }); // past the last line: the very end
+    try expectHeads(&ed, &.{ed.text().len()});
+    try ed.run(.{ .move = .{ .lines = 1 } });
+    try expectHeads(&ed, &.{ed.text().len()});
 
-    // after the jump the column aim is the new place, so the next move up starts from there
-    ed.run(.{ .move_lines = -1 });
-    try std.testing.expectEqual(@as(usize, 1), ed.buf.lineOf(ed.cursor));
+    try ed.run(.{ .move = .{ .lines = -1 } }); // after the jump the aim is the new place
+    try std.testing.expectEqual(@as(usize, 1), ed.position().line);
 }
 
 test "a page is the rows the view shows: one that does not fit goes to the line, and the next to the very start or end" {
-    var ed = Editor.init(std.testing.allocator);
+    var ed = try make("1\n2\n3");
     defer ed.deinit();
-    try ed.load("1\n2\n3");
     ed.setViewSize(10);
-    ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 0 } });
-    ed.run(.page_up);
-    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
-    ed.run(.page_down);
-    try std.testing.expectEqual(@as(usize, 2), ed.text().lineOf(ed.cursor));
-    ed.run(.page_down);
-    try std.testing.expectEqual(ed.text().len(), ed.cursor);
+    try ed.run(.{ .move = .{ .to_line_col = .{ .line = 1, .col = 0 } } });
+    try ed.run(.{ .move = .page_up });
+    try expectHeads(&ed, &.{0});
+    try ed.run(.{ .move = .page_down });
+    try std.testing.expectEqual(@as(usize, 2), ed.position().line);
+    try ed.run(.{ .move = .page_down });
+    try expectHeads(&ed, &.{ed.text().len()});
 }
 
 test "a page moves by as many lines as the view has rows" {
-    var ed = Editor.init(std.testing.allocator);
+    var ed = try make("a\nb\nc\nd\ne\nf\ng\nh\ni\nj");
     defer ed.deinit();
-    try ed.load("a\nb\nc\nd\ne\nf\ng\nh\ni\nj");
     ed.setViewSize(4);
-    ed.run(.page_down);
+    try ed.run(.{ .move = .page_down });
     try std.testing.expectEqual(@as(usize, 4), ed.position().line);
-    ed.run(.page_down);
+    try ed.run(.{ .move = .page_down });
     try std.testing.expectEqual(@as(usize, 8), ed.position().line);
     ed.setViewSize(2);
-    ed.run(.page_up);
+    try ed.run(.{ .move = .page_up });
     try std.testing.expectEqual(@as(usize, 6), ed.position().line);
 }
 
-test "a command brings the cursor into view, and the wheel does not move the cursor or get undone" {
-    var ed = Editor.init(std.testing.allocator);
+test "a command brings the caret into view, and the wheel does not move it or get undone" {
+    var ed = try make("1\n2\n3\n4\n5\n6\n7\n8");
     defer ed.deinit();
-    try ed.load("1\n2\n3\n4\n5\n6\n7\n8");
     ed.setViewSize(3);
     try std.testing.expectEqual(@as(usize, 0), ed.viewport().top);
 
-    ed.run(.{ .move_lines = 5 }); // line 6, below a view of 3 rows: the view follows
+    try ed.run(.{ .move = .{ .lines = 5 } }); // line 6, below a view of 3 rows: the view follows
     ed.setViewSize(3);
     try std.testing.expectEqual(@as(usize, 3), ed.viewport().top);
 
-    ed.run(.{ .scroll_lines = -100 }); // the wheel: to the top, the cursor stays on line 6
+    try ed.run(.{ .scroll_lines = -100 }); // the wheel: to the top, the caret stays on line 6
     ed.setViewSize(3);
     try std.testing.expectEqual(@as(usize, 0), ed.viewport().top);
     try std.testing.expectEqual(@as(usize, 5), ed.position().line);
 
-    ed.run(.{ .insert = "x" }); // any other command shows the cursor again
+    try ed.run(.{ .insert = "x" }); // any other command shows the caret again
     ed.setViewSize(3);
     try std.testing.expectEqual(@as(usize, 3), ed.viewport().top);
 }
 
 test "a single line: up goes to the start, down to the end" {
-    var ed = Editor.init(std.testing.allocator);
+    var ed = try make("hello");
     defer ed.deinit();
-    ed.run(.{ .insert = "hello" });
-    ed.run(.{ .move_to_line_col = .{ .line = 0, .col = 2 } });
-    ed.run(.{ .move_lines = -1 });
-    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
-    ed.run(.{ .move_lines = 1 });
-    try std.testing.expectEqual(@as(usize, 5), ed.cursor);
+    try ed.run(.{ .move = .{ .to_line_col = .{ .line = 0, .col = 2 } } });
+    try ed.run(.{ .move = .{ .lines = -1 } });
+    try expectHeads(&ed, &.{0});
+    try ed.run(.{ .move = .{ .lines = 1 } });
+    try expectHeads(&ed, &.{5});
 }
 
-test "loading replaces the text and puts the cursor at the start" {
-    var ed = Editor.init(std.testing.allocator);
+test "loading replaces the text and puts one caret at the start, with no history" {
+    var ed = try make("one\ntwo");
     defer ed.deinit();
-    try ed.load("one\ntwo");
-    ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 2 } });
+    try ed.run(.add_cursor_below);
+    try ed.run(.{ .insert = "x" });
     try ed.load("héllo");
-    try std.testing.expectEqual(@as(usize, 0), ed.cursor);
-    try std.testing.expectEqualStrings("héllo", ed.text().line(0));
-    try std.testing.expectEqual(@as(usize, 1), ed.text().lineCount());
+    try expectHeads(&ed, &.{0});
+    try expectText(&ed, "héllo");
+    try ed.run(.undo); // nothing to undo: the history went with the old text
+    try expectText(&ed, "héllo");
 }
 
 test "the position is in lines, codepoints and bytes" {
-    var ed = Editor.init(std.testing.allocator);
+    var ed = try make("ab\nhéllo");
     defer ed.deinit();
-    try ed.load("ab\nhéllo");
-    ed.run(.{ .move_to_line_col = .{ .line = 1, .col = 3 } }); // after h, é, l
+    try ed.run(.{ .move = .{ .to_line_col = .{ .line = 1, .col = 3 } } }); // after h, é, l
     const p = ed.position();
     try std.testing.expectEqual(@as(usize, 1), p.line);
     try std.testing.expectEqual(@as(usize, 3), p.col);
     try std.testing.expectEqual(@as(usize, 4), p.byte_in_line); // é is two bytes
     try std.testing.expectEqualStrings("hél", ed.text().line(p.line)[0..p.byte_in_line]);
+}
+
+test "a caret on each line: typing goes to all of them, and it is one undo step" {
+    var ed = try make("a\nb\nc");
+    defer ed.deinit();
+    try ed.run(.add_cursor_below);
+    try ed.run(.add_cursor_below);
+    try expectHeads(&ed, &.{ 0, 2, 4 });
+
+    try ed.run(.{ .insert = "x" });
+    try expectText(&ed, "xa\nxb\nxc");
+    try expectHeads(&ed, &.{ 1, 4, 7 });
+
+    try ed.run(.undo); // one step for all three
+    try expectText(&ed, "a\nb\nc");
+    try expectHeads(&ed, &.{ 0, 2, 4 });
+    try ed.run(.redo);
+    try expectText(&ed, "xa\nxb\nxc");
+    try expectHeads(&ed, &.{ 1, 4, 7 });
+}
+
+test "carets that land in the same place become one, and a click leaves a single caret" {
+    var ed = try make("ab\nab");
+    defer ed.deinit();
+    try ed.run(.add_cursor_below);
+    try std.testing.expectEqual(@as(usize, 2), ed.selections().len);
+    try ed.run(.{ .move = .{ .lines = -1 } }); // both go to the start of the text
+    try expectHeads(&ed, &.{0});
+
+    try ed.run(.add_cursor_below);
+    try ed.run(.{ .move = .{ .to = 4 } });
+    try expectHeads(&ed, &.{4});
+}
+
+test "backspace with carets next to each other deletes each once, and undo brings them back" {
+    var ed = try make("abc");
+    defer ed.deinit();
+    ed.sels.clearRetainingCapacity();
+    try ed.sels.appendSlice(std.testing.allocator, &.{ .{ .anchor = 1, .head = 1 }, .{ .anchor = 2, .head = 2 } });
+    try ed.run(.delete_back);
+    try expectText(&ed, "c");
+    try expectHeads(&ed, &.{0}); // the two carets met
+    try ed.run(.undo);
+    try expectText(&ed, "abc");
+    try expectHeads(&ed, &.{ 1, 2 });
+}
+
+test "selection mode extends, a plain move collapses to the edge, and typing replaces the selection" {
+    var ed = try make("hello world");
+    defer ed.deinit();
+    try ed.run(.toggle_selecting);
+    for (0..5) |_| try ed.run(.{ .move = .right });
+    try std.testing.expectEqual(@as(usize, 0), ed.selections()[0].anchor);
+    try std.testing.expectEqual(@as(usize, 5), ed.selections()[0].head);
+    try ed.run(.{ .insert = "X" });
+    try expectText(&ed, "X world");
+    try expectHeads(&ed, &.{1});
+
+    try ed.run(.toggle_selecting); // off: moves move again
+    try ed.run(.{ .extend = .right }); // shift + a move extends anyway
+    try ed.run(.{ .extend = .right });
+    try std.testing.expectEqual(@as(usize, 3), ed.selections()[0].end());
+    try ed.run(.{ .move = .left }); // a plain move from a selection goes to its edge
+    try expectHeads(&ed, &.{1});
+}
+
+test "collapse keeps the primary caret alone, and select all covers the text" {
+    var ed = try make("a\nb");
+    defer ed.deinit();
+    try ed.run(.add_cursor_below);
+    try ed.run(.collapse);
+    try std.testing.expectEqual(@as(usize, 1), ed.selections().len);
+    try ed.run(.select_all);
+    try std.testing.expectEqual(@as(usize, 0), ed.selections()[0].start());
+    try std.testing.expectEqual(@as(usize, 3), ed.selections()[0].end());
+}
+
+test "change case acts on what is selected and keeps the selection" {
+    var ed = try make("hello big world");
+    defer ed.deinit();
+    try ed.run(.select_all);
+    try ed.run(.{ .change_case = .upper });
+    try expectText(&ed, "HELLO BIG WORLD");
+    try ed.run(.{ .change_case = .title });
+    try expectText(&ed, "Hello Big World");
+    try ed.run(.{ .change_case = .lower });
+    try expectText(&ed, "hello big world");
+    try std.testing.expectEqual(@as(usize, 15), ed.selections()[0].end()); // still selected
+    try ed.run(.undo);
+    try expectText(&ed, "Hello Big World");
+}
+
+test "a sequence goes one value to each caret, top to bottom" {
+    var ed = try make("\n\n");
+    defer ed.deinit();
+    try ed.run(.add_cursor_below);
+    try ed.run(.add_cursor_below);
+    try ed.run(.{ .insert_sequence = .{} });
+    try expectText(&ed, "1\n2\n3");
+    try ed.run(.undo);
+    try expectText(&ed, "\n\n");
+
+    try ed.run(.{ .insert_sequence = .{ .kind = .letters_upper } });
+    try expectText(&ed, "A\nB\nC");
+    try ed.run(.undo);
+    try ed.run(.{ .insert_sequence = .{ .start = 10, .step = -5 } });
+    try expectText(&ed, "10\n5\n0");
+}
+
+test "sequence values: numbers and spreadsheet-style letters" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("-3", try sequenceText(a, .numbers, -3));
+    try std.testing.expectEqualStrings("A", try sequenceText(a, .letters_upper, 1));
+    try std.testing.expectEqualStrings("Z", try sequenceText(a, .letters_upper, 26));
+    try std.testing.expectEqualStrings("AA", try sequenceText(a, .letters_upper, 27));
+    try std.testing.expectEqualStrings("ab", try sequenceText(a, .letters_lower, 28));
+    try std.testing.expectEqualStrings("", try sequenceText(a, .letters_upper, 0));
+}
+
+test "trimming takes the trailing spaces off every line a selection touches, once" {
+    var ed = try make("a  \nb\t \nc");
+    defer ed.deinit();
+    try ed.run(.select_all);
+    try ed.run(.trim_trailing);
+    try expectText(&ed, "a\nb\nc");
+    try std.testing.expectEqual(@as(usize, 5), ed.selections()[0].end());
+    try ed.run(.undo);
+    try expectText(&ed, "a  \nb\t \nc");
+}
+
+test "sorting orders the lines a selection spans, and leaves a one-line selection alone" {
+    var ed = try make("c\na\nb");
+    defer ed.deinit();
+    try ed.run(.select_all);
+    try ed.run(.{ .sort_lines = .{} });
+    try expectText(&ed, "a\nb\nc");
+    try ed.run(.{ .sort_lines = .{ .descending = true } });
+    try expectText(&ed, "c\nb\na");
+
+    try ed.run(.collapse);
+    try ed.run(.{ .sort_lines = .{} }); // a caret: nothing to sort
+    try expectText(&ed, "c\nb\na");
+}
+
+test "a recording replays the commands, and a new recording replaces it" {
+    var ed = try make("a\nb\nc");
+    defer ed.deinit();
+    try ed.run(.record_start);
+    try ed.run(.{ .insert = "x" });
+    try ed.run(.{ .move = .{ .lines = 1 } });
+    try ed.run(.record_stop);
+    try expectText(&ed, "xa\nb\nc");
+
+    try ed.run(.replay);
+    try expectText(&ed, "xa\nbx\nc");
+
+    try ed.run(.record_start);
+    try ed.run(.{ .insert = "-" });
+    try ed.run(.record_stop);
+    try ed.run(.replay);
+    try std.testing.expect(std.mem.indexOf(u8, ed.text().bytes.items, "--") != null);
+}
+
+test "what to draw on a line: the selected ranges, the extra carets and the primary caret" {
+    var ed = try make("abcd\nef");
+    defer ed.deinit();
+    try ed.run(.{ .move = .right });
+    try ed.run(.{ .extend = .right });
+    try ed.run(.{ .extend = .right }); // selects "bc"
+    try ed.run(.add_cursor_below); // a caret at the end of "ef", the new primary
+
+    const first = ed.marks(0);
+    try std.testing.expectEqual(@as(usize, 1), first.selected().len);
+    try std.testing.expectEqual(Range{ .start = 1, .end = 3 }, first.selected()[0]);
+    try std.testing.expectEqual(@as(?usize, null), first.primary);
+    try std.testing.expectEqualSlices(usize, &.{3}, first.extraCarets());
+
+    const second = ed.marks(1);
+    try std.testing.expectEqual(@as(?usize, 2), second.primary);
+    try std.testing.expectEqual(@as(usize, 0), second.selected().len);
+}
+
+fn everythingOnce(gpa: std.mem.Allocator) !void {
+    var ed = try Editor.init(gpa);
+    defer ed.deinit();
+    try ed.load("b\na\nc  ");
+    try ed.run(.add_cursor_below);
+    try ed.run(.add_cursor_below);
+    try ed.run(.{ .insert = "x" });
+    try ed.run(.undo);
+    try ed.run(.redo);
+    try ed.run(.select_all);
+    try ed.run(.{ .sort_lines = .{} });
+    try ed.run(.trim_trailing);
+    try ed.run(.{ .change_case = .upper });
+    try ed.run(.record_start);
+    try ed.run(.{ .insert = "y" });
+    try ed.run(.record_stop);
+    try ed.run(.replay);
+    try ed.run(.undo);
+}
+
+test "running out of memory at any point leaves nothing leaked and the editor usable" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, everythingOnce, .{});
 }
 
 test {

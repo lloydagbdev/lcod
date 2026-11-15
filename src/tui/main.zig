@@ -19,21 +19,48 @@ pub const std_options: std.Options = .{
 const sample = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n";
 
 /// The keymap: the editor core's command for a libvaxis key. The interface owns it (and the shortcuts, like Ctrl+Q);
-/// pages and the scroll are the editor's, which knows the view.
+/// pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and Alt+Down add a
+/// caret. The Alt+letter keys are TEMPORARY, until the leader chord exists: they reach the text tools.
 fn command(key: vaxis.Key) ?editor.Command {
     const none: vaxis.Key.Modifiers = .{};
-    if (key.matches(vaxis.Key.left, none)) return .move_left;
-    if (key.matches(vaxis.Key.right, none)) return .move_right;
-    if (key.matches(vaxis.Key.up, none)) return .{ .move_lines = -1 };
-    if (key.matches(vaxis.Key.down, none)) return .{ .move_lines = 1 };
-    if (key.matches(vaxis.Key.page_up, none)) return .page_up;
-    if (key.matches(vaxis.Key.page_down, none)) return .page_down;
-    if (key.matches(vaxis.Key.home, none)) return .line_start;
-    if (key.matches(vaxis.Key.end, none)) return .line_end;
+    const shift: vaxis.Key.Modifiers = .{ .shift = true };
+    const alt: vaxis.Key.Modifiers = .{ .alt = true };
+    const ctrl: vaxis.Key.Modifiers = .{ .ctrl = true };
+    const motions = [_]struct { cp: u21, motion: editor.Motion }{
+        .{ .cp = vaxis.Key.left, .motion = .left },
+        .{ .cp = vaxis.Key.right, .motion = .right },
+        .{ .cp = vaxis.Key.up, .motion = .{ .lines = -1 } },
+        .{ .cp = vaxis.Key.down, .motion = .{ .lines = 1 } },
+        .{ .cp = vaxis.Key.page_up, .motion = .page_up },
+        .{ .cp = vaxis.Key.page_down, .motion = .page_down },
+        .{ .cp = vaxis.Key.home, .motion = .line_start },
+        .{ .cp = vaxis.Key.end, .motion = .line_end },
+    };
+    for (motions) |m| {
+        if (key.matches(m.cp, none)) return .{ .move = m.motion };
+        if (key.matches(m.cp, shift)) return .{ .extend = m.motion };
+    }
+    if (key.matches(vaxis.Key.up, alt)) return .add_cursor_above;
+    if (key.matches(vaxis.Key.down, alt)) return .add_cursor_below;
+    if (key.matches('u', alt)) return .{ .change_case = .upper };
+    if (key.matches('l', alt)) return .{ .change_case = .lower };
+    if (key.matches('c', alt)) return .{ .change_case = .title };
+    if (key.matches('t', alt)) return .trim_trailing;
+    if (key.matches('s', alt)) return .{ .sort_lines = .{} };
+    if (key.matches('n', alt)) return .{ .insert_sequence = .{} };
+    if (key.matches('a', alt)) return .{ .insert_sequence = .{ .kind = .letters_upper } };
+    if (key.matches('v', alt)) return .toggle_selecting;
+    if (key.matches('r', alt)) return .record_start;
+    if (key.matches('e', alt)) return .record_stop;
+    if (key.matches('p', alt)) return .replay;
+    if (key.matches('z', ctrl)) return .undo;
+    if (key.matches('y', ctrl)) return .redo;
+    if (key.matches('a', ctrl)) return .select_all;
     if (key.matches(vaxis.Key.backspace, none)) return .delete_back;
     if (key.matches(vaxis.Key.delete, none)) return .delete_forward;
     if (key.matches(vaxis.Key.enter, none)) return .newline;
     if (key.matches(vaxis.Key.tab, none)) return .tab;
+    if (key.matches(vaxis.Key.escape, none)) return .collapse;
     return null;
 }
 
@@ -67,16 +94,40 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, frame: std.mem.Allocator) !void {
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
-        _ = line.print(&.{.{ .text = ed.text().line(n) }}, .{ .wrap = .none });
+        const content = ed.text().line(n);
+        const marks = ed.marks(n);
+        // the line in pieces: plain text, and the selected ranges in reverse video
+        var pieces: std.ArrayList(vaxis.Segment) = .empty;
+        var at: usize = 0;
+        for (marks.selected()) |range| {
+            if (range.start > at) try pieces.append(frame, .{ .text = content[at..range.start] });
+            if (range.end > range.start) try pieces.append(frame, .{ .text = content[range.start..range.end], .style = .{ .reverse = true } });
+            at = range.end;
+        }
+        if (at < content.len or pieces.items.len == 0) try pieces.append(frame, .{ .text = content[at..] });
+        _ = line.print(pieces.items, .{ .wrap = .none });
+        // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses)
+        for (marks.extraCarets()) |caret| {
+            const next = if (caret < content.len) nextBoundary(content, caret) else caret;
+            const cell: []const u8 = if (next > caret) content[caret..next] else " ";
+            line.writeCell(win.gwidth(content[0..caret]), 0, .{
+                .char = .{ .grapheme = cell, .width = 1 },
+                .style = .{ .bg = .{ .index = 3 }, .fg = .{ .index = 0 } },
+            });
+        }
     }
 
     const status = win.child(.{ .y_off = text_h, .height = 1 });
     const reverse: vaxis.Style = .{ .reverse = true };
     status.fill(.{ .style = reverse });
-    const info = try std.fmt.allocPrint(frame, " Ln {d}, Col {d}    {d} lines", .{
+    const carets = if (ed.selections().len > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{ed.selections().len}) else "";
+    const info = try std.fmt.allocPrint(frame, " Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
         cur_line + 1,
         pos.col + 1,
         ed.text().lineCount(),
+        carets,
+        if (ed.isSelecting()) "    SELECT" else "",
+        if (ed.isRecording()) "    REC" else "",
     });
     _ = status.print(&.{.{ .text = info, .style = reverse }}, .{ .wrap = .none });
 
@@ -84,6 +135,13 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, frame: std.mem.Allocator) !void {
         const line = ed.text().line(cur_line);
         win.showCursor(gutter + win.gwidth(line[0..pos.byte_in_line]), @intCast(cur_line - view.top));
     }
+}
+
+/// The offset just after the codepoint that starts at `at`.
+fn nextBoundary(line: []const u8, at: usize) usize {
+    var i = at + 1;
+    while (i < line.len and line[i] & 0xC0 == 0x80) i += 1;
+    return i;
 }
 
 /// The codepoint column a click at cell `x` lands on, in `line`.
@@ -120,7 +178,7 @@ pub fn main(init: std.process.Init) !void {
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
     try vx.setMouseMode(tty.writer(), true);
 
-    var ed = editor.Editor.init(gpa);
+    var ed = try editor.Editor.init(gpa);
     defer ed.deinit();
     try ed.load(sample);
 
@@ -135,17 +193,17 @@ pub fn main(init: std.process.Init) !void {
                 if (key.matches('q', .{ .ctrl = true })) {
                     running = false;
                 } else if (command(key)) |cmd| {
-                    ed.run(cmd);
+                    try ed.run(cmd);
                 } else if (key.text) |text| {
                     // a printable key with no shortcut modifier: the text it types
                     if (!key.mods.ctrl and !key.mods.alt and !key.mods.super and text.len > 0 and text[0] >= 0x20 and text[0] != 0x7f) {
-                        ed.run(.{ .insert = text });
+                        try ed.run(.{ .insert = text });
                     }
                 }
             },
             .mouse => |mouse| switch (mouse.button) {
-                .wheel_up => ed.run(.{ .scroll_lines = -3 }),
-                .wheel_down => ed.run(.{ .scroll_lines = 3 }),
+                .wheel_up => try ed.run(.{ .scroll_lines = -3 }),
+                .wheel_down => try ed.run(.{ .scroll_lines = 3 }),
                 .left => if (mouse.type == .press and mouse.row >= 0 and mouse.col >= 0) {
                     const win = vx.window();
                     const row: usize = @intCast(mouse.row);
@@ -154,7 +212,8 @@ pub fn main(init: std.process.Init) !void {
                         const l = @min(ed.viewport().top + row, ed.text().lineCount() - 1);
                         const x: u16 = @intCast(mouse.col);
                         const col = if (x >= gutter) columnAt(win, ed.text().line(l), x - gutter) else 0;
-                        ed.run(.{ .move_to_line_col = .{ .line = l, .col = col } });
+                        const to: editor.Motion = .{ .to_line_col = .{ .line = l, .col = col } };
+                        try ed.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
                     }
                 },
                 else => {},

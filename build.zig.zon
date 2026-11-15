@@ -3,11 +3,15 @@
     .version = "0.0.0",
     .fingerprint = 0x8946c3ccb883971b,
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        .gris = .{
+            .url = "git+https://code.nukli.dev/fugon-dev/fugon-gris.git#b9e9e9c7e3a572092f84aa96b2010763cd042834",
+            .hash = "gris-0.0.0-ihXWqQ1UCADWKnZlaA7qxkVpIcsWXhpRJTF1QyiGs1FP",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
-        "build",
     },
 }

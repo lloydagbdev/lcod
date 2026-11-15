@@ -1,16 +1,10 @@
 const std = @import("std");
-const system = @import("build/system.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const gris = b.createModule(.{
-        .root_source_file = b.path("src/gris/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    system.configure(b, gris, target, optimize);
+    const gris = b.dependency("gris", .{ .target = target, .optimize = optimize }).module("gris");
 
     const exe = b.addExecutable(.{
         .name = "fugon",
@@ -46,10 +40,8 @@ pub fn build(b: *std.Build) void {
     run_proposal.addPassthruArgs();
     b.step("proposal", "Run the gris API proposal (a small editor)").dependOn(&run_proposal.step);
 
-    const run_gris_tests = b.addRunArtifact(b.addTest(.{ .root_module = gris }));
     const run_exe_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
 
     const test_step = b.step("test", "Run tests");
-    test_step.dependOn(&run_gris_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 }

@@ -4,7 +4,6 @@ zig-cache/
 zig-out/
 /release/
 /debug/
-/build/
 /build-*/
 /docgen_tmp/
 
@@ -48,3 +47,6 @@ Thumbs.db
 
 # Experiments and explorations
 x/
+
+# Fetched dependencies
+zig-pkg/

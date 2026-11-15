@@ -19,7 +19,7 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how the
 
 Both: arrows, Home, End, PageUp, PageDown move, and Shift extends the selection. Esc goes back to one caret. Alt+Up and Alt+Down add a caret above or below. Typing, Backspace, Delete, Enter and Tab act on every caret, and a command is one undo step: Ctrl+Z, Ctrl+Y. Ctrl+A selects all.
 
-**Terminal editor: the leader.** Alt+K (or Ctrl+K) opens a which-key list at the bottom; then plain letters walk it, Backspace goes up a level, Esc leaves:
+**The leader, in both editors.** Alt+K (or Ctrl+K) opens a which-key list at the bottom; then plain letters walk it, Backspace goes up a level, Esc leaves. Letters mean what the key types on your layout, so the same chords work on a Spanish or a German keyboard:
 
 | after the leader | |
 |---|---|
@@ -33,6 +33,4 @@ Both: arrows, Home, End, PageUp, PageDown move, and Shift extends the selection.
 | `a` `x` | select all, collapse to one caret |
 | `q` | quit |
 
-An action that does not apply right now (upper case with nothing selected) is dim in the list and does nothing. The chords are the terminal host's (`src/tui/keymap.zig`); the editor core only provides the commands and their catalog.
-
-**Desktop editor:** the leader is not there yet. Until it is, the text tools are on temporary Alt keys: Alt+V selection mode; Alt+U, Alt+L, Alt+C upper, lower, title case; Alt+T trim; Alt+S sort; Alt+N and Alt+A insert 1, 2, 3 or A, B, C; Alt+R, Alt+E, Alt+P record, stop, play.
+An action that does not apply right now (upper case with nothing selected) is dim in the list and does nothing. The chords are shared host code (`src/keymap/`), so the two editors cannot drift; each host detects the leader, draws the list and runs the shell actions (quit). The editor core only provides the commands and their catalog.

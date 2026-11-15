@@ -1,6 +1,6 @@
 //! The chords the hosts share: what follows the leader, as a tree, and a small state machine that walks it. This is host
 //! code, not the core's: the core exposes commands and a catalog of them (`editor.actions`), and says what applies right
-//! now (`Editor.available`); which chord runs which command, and the shell's own actions beside them, are decided here.
+//! now (`Buffer.available`); which chord runs which command, and the shell's own actions beside them, are decided here.
 //! It lives in one place so the terminal and the desktop editors cannot drift apart; each host still owns what it is
 //! bound to (detecting the leader key, drawing the which-key list, running the shell actions).
 //!
@@ -10,8 +10,15 @@
 const std = @import("std");
 const editor = @import("editor");
 
+/// The picker over the open buffers: its state, shared by the hosts, each of which draws it.
+pub const Picker = @import("picker.zig").Picker;
+
 /// Things a host shell does that the editor core knows nothing about.
-pub const Shell = enum { quit };
+pub const Shell = enum {
+    quit,
+    /// Show the list of buffers to pick one from: the host draws and runs the picker.
+    buffer_list,
+};
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
 pub const Binding = union(enum) { editor: []const u8, shell: Shell };
@@ -48,6 +55,13 @@ pub const root: []const Entry = &.{
         .{ .key = 'r', .node = .{ .run = .{ .editor = "macro.record" } } },
         .{ .key = 's', .node = .{ .run = .{ .editor = "macro.stop" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "macro.replay" } } },
+    } } },
+    .{ .key = 'b', .label = "buffers", .node = .{ .menu = &.{
+        .{ .key = 'l', .label = "list buffers", .node = .{ .run = .{ .shell = .buffer_list } } },
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "buffer.next" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "buffer.previous" } } },
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "buffer.new" } } },
+        .{ .key = 'd', .node = .{ .run = .{ .editor = "buffer.close" } } },
     } } },
     .{ .key = 'u', .node = .{ .run = .{ .editor = "history.undo" } } },
     .{ .key = 'y', .node = .{ .run = .{ .editor = "history.redo" } } },
@@ -209,4 +223,8 @@ test "a shell action is a binding like any other" {
 test "labels come from the catalog unless the entry has its own" {
     try std.testing.expectEqualStrings("Selection mode", labelOf(root[0]));
     try std.testing.expectEqualStrings("case", labelOf(root[1]));
+}
+
+test {
+    _ = @import("picker.zig");
 }

@@ -2,7 +2,7 @@
 //! terminal, no drawing, and nothing about how a person drives it or what it looks like: no keys, menus, colors, fonts
 //! or pixels. A view is measured in rows of text, not in anything a screen has.
 //!
-//! The API is `Command` (do: `Editor.run`), `Editor.setViewSize`, and the read-only accessors (`text`, `position`,
+//! The API is `Command` (do: `Buffer.run`), `Buffer.setViewSize`, and the read-only accessors (`text`, `position`,
 //! `selections`, `marks`, `viewport`), and, later, events and a render snapshot. An interface (the desktop editor in
 //! `src/desktop/` on gris, the terminal editor in `src/tui/` on libvaxis) maps its own input to commands, tells the
 //! editor how big its view is, and draws what it reads. A type from either interface appearing in this file is a leak
@@ -23,37 +23,40 @@ pub const actions = @import("actions.zig");
 /// Everything a host needs to paint one frame, in one reusable value.
 pub const Snapshot = @import("snapshot.zig").Snapshot;
 pub const Row = @import("snapshot.zig").Row;
+/// Several open buffers, managed by the core: a registry with stable ids, and the commands to move between them.
+pub const Workspace = @import("workspace.zig").Workspace;
+pub const BufferInfo = @import("workspace.zig").Info;
 
 // ---- text ----
 
 /// The text and nothing else. Offsets are bytes; every offset that leaves this type is on a codepoint boundary.
 /// A real buffer wants a line index and a gap buffer or rope; this scans, which is fine for a skeleton.
-pub const Buffer = struct {
+pub const Text = struct {
     gpa: std.mem.Allocator,
     bytes: std.ArrayList(u8) = .empty,
 
-    pub fn deinit(b: *Buffer) void {
+    pub fn deinit(b: *Text) void {
         b.bytes.deinit(b.gpa);
     }
 
-    pub fn insert(b: *Buffer, at: usize, text: []const u8) !void {
+    pub fn insert(b: *Text, at: usize, text: []const u8) !void {
         try b.bytes.insertSlice(b.gpa, at, text);
     }
 
-    pub fn remove(b: *Buffer, start: usize, end: usize) void {
+    pub fn remove(b: *Text, start: usize, end: usize) void {
         b.bytes.replaceRange(b.gpa, start, end - start, &.{}) catch unreachable; // shrinking cannot fail
     }
 
     /// Replaces `[start, end)` with `text`. The one mutation the editor's edits go through.
-    pub fn replace(b: *Buffer, start: usize, end: usize, text: []const u8) !void {
+    pub fn replace(b: *Text, start: usize, end: usize, text: []const u8) !void {
         try b.bytes.replaceRange(b.gpa, start, end - start, text);
     }
 
-    pub fn len(b: *const Buffer) usize {
+    pub fn len(b: *const Text) usize {
         return b.bytes.items.len;
     }
 
-    pub fn prev(b: *const Buffer, at: usize) usize {
+    pub fn prev(b: *const Text, at: usize) usize {
         var i = at;
         while (i > 0) {
             i -= 1;
@@ -62,7 +65,7 @@ pub const Buffer = struct {
         return i;
     }
 
-    pub fn next(b: *const Buffer, at: usize) usize {
+    pub fn next(b: *const Text, at: usize) usize {
         var i = at;
         if (i >= b.len()) return i;
         i += 1;
@@ -70,12 +73,12 @@ pub const Buffer = struct {
         return i;
     }
 
-    pub fn lineCount(b: *const Buffer) usize {
+    pub fn lineCount(b: *const Text) usize {
         return std.mem.count(u8, b.bytes.items, "\n") + 1;
     }
 
     /// Offset of the first byte of line `n` (0-based), or the end of the text past the last line.
-    pub fn lineStart(b: *const Buffer, n: usize) usize {
+    pub fn lineStart(b: *const Text, n: usize) usize {
         var at: usize = 0;
         var passed: usize = 0;
         while (passed < n) : (passed += 1) {
@@ -86,24 +89,24 @@ pub const Buffer = struct {
     }
 
     /// The line without its newline.
-    pub fn line(b: *const Buffer, n: usize) []const u8 {
+    pub fn line(b: *const Text, n: usize) []const u8 {
         const start = b.lineStart(n);
         const end = std.mem.indexOfScalarPos(u8, b.bytes.items, start, '\n') orelse b.len();
         return b.bytes.items[start..end];
     }
 
-    pub fn lineOf(b: *const Buffer, at: usize) usize {
+    pub fn lineOf(b: *const Text, at: usize) usize {
         return std.mem.count(u8, b.bytes.items[0..at], "\n");
     }
 
     /// Codepoints between the start of the line `at` is on and `at`.
-    pub fn column(b: *const Buffer, at: usize) usize {
+    pub fn column(b: *const Text, at: usize) usize {
         const start = b.lineStart(b.lineOf(at));
         return std.unicode.utf8CountCodepoints(b.bytes.items[start..at]) catch at - start;
     }
 
     /// The offset `col` codepoints into line `n`, or the end of that line when it is shorter.
-    pub fn offsetAt(b: *const Buffer, n: usize, col: usize) usize {
+    pub fn offsetAt(b: *const Text, n: usize, col: usize) usize {
         const start = b.lineStart(n);
         const text = b.line(n);
         var i: usize = 0;
@@ -175,12 +178,12 @@ pub const Motion = union(enum) {
     /// By logical lines, keeping the column the caret aimed for. Asked to go past the first or the last line from that
     /// line, it goes to the very start or the very end of the text.
     lines: isize,
-    /// By the rows the view shows (see `Editor.setViewSize`), like `lines`.
+    /// By the rows the view shows (see `Buffer.setViewSize`), like `lines`.
     page_up,
     page_down,
     line_start,
     line_end,
-    /// To a byte offset (on a codepoint boundary, as the `Buffer` queries return them).
+    /// To a byte offset (on a codepoint boundary, as the `Text` queries return them).
     to: usize,
     /// To `line` at `col` codepoints, clamped to the text (a click).
     to_line_col: struct { line: usize, col: usize },
@@ -199,6 +202,23 @@ pub const Sequence = struct {
 };
 
 pub const SortOptions = struct { descending: bool = false };
+
+/// A buffer's stable id: handed out by the `Workspace`, never reused. A host keeps these (in a picker, a tab bar), not
+/// pointers.
+pub const BufferId = enum(u32) { _ };
+
+/// Moving between the open buffers. Run on a `Workspace`; an `Buffer` on its own has no other buffers and ignores them.
+pub const BufferCommand = union(enum) {
+    /// A new, empty buffer, made the current one.
+    new,
+    /// Closes the current buffer, and the most recently used of the rest becomes current. The last one is replaced by an
+    /// empty buffer: there is always one.
+    close,
+    next,
+    previous,
+    /// The buffer with this id. Not in the catalog: the id comes from the moment, a picker's choice.
+    switch_to: BufferId,
+};
 
 /// What the editor can be told to do. Data, so a keymap, a menu or a macro is a table or a list of them. After every
 /// command but `scroll_lines` the primary caret is brought into view. Each command that changes the text is one undo
@@ -240,6 +260,9 @@ pub const Command = union(enum) {
     undo,
     redo,
 
+    /// Opening, closing and switching buffers: the workspace's.
+    buffer: BufferCommand,
+
     /// Records the commands that follow, until `record_stop`. Replaces the previous recording.
     record_start,
     record_stop,
@@ -272,9 +295,9 @@ const Transaction = struct {
     primary_after: usize,
 };
 
-pub const Editor = struct {
+pub const Buffer = struct {
     /// Read the text through `text()`; only the editor changes it (through `run` and `load`).
-    buf: Buffer,
+    store: Text,
     sels: std.ArrayList(Selection) = .empty,
     /// The selection the status line, the view and `position()` follow.
     primary: usize = 0,
@@ -283,6 +306,11 @@ pub const Editor = struct {
     view: Viewport = .{},
     /// Changes whenever anything a host shows may have changed: the text, the carets, the view, the modes.
     version_counter: u64 = 1,
+    /// This buffer's id in its `Workspace` (0 for an editor on its own).
+    id: BufferId = @fromBackingInt(@intCast(0)),
+    /// Counts changes to the text only, so a host can tell a modified buffer from one that merely scrolled.
+    text_version: u64 = 1,
+    saved_text_version: u64 = 1,
     undo_stack: std.ArrayList(Transaction) = .empty,
     redo_stack: std.ArrayList(Transaction) = .empty,
     recording: bool = false,
@@ -290,15 +318,15 @@ pub const Editor = struct {
     /// Owns the text of recorded `insert` commands.
     macro_arena: std.heap.ArenaAllocator,
 
-    pub fn init(gpa: std.mem.Allocator) !Editor {
-        var ed: Editor = .{ .buf = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
+    pub fn init(gpa: std.mem.Allocator) !Buffer {
+        var ed: Buffer = .{ .store = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
         errdefer ed.deinit();
         try ed.sels.append(gpa, .{ .anchor = 0, .head = 0 });
         return ed;
     }
 
-    pub fn deinit(ed: *Editor) void {
-        const gpa = ed.buf.gpa;
+    pub fn deinit(ed: *Buffer) void {
+        const gpa = ed.store.gpa;
         for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
         ed.undo_stack.deinit(gpa);
         for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
@@ -306,21 +334,23 @@ pub const Editor = struct {
         ed.macro.deinit(gpa);
         ed.macro_arena.deinit();
         ed.sels.deinit(gpa);
-        ed.buf.deinit();
+        ed.store.deinit();
     }
 
     /// Replaces the whole text (opening a document): one caret at the start, no history, a fresh view.
-    pub fn load(ed: *Editor, contents: []const u8) !void {
-        const gpa = ed.buf.gpa;
-        try ed.buf.bytes.ensureTotalCapacity(gpa, contents.len);
-        ed.buf.bytes.clearRetainingCapacity();
-        ed.buf.bytes.appendSliceAssumeCapacity(contents);
+    pub fn load(ed: *Buffer, contents: []const u8) !void {
+        const gpa = ed.store.gpa;
+        try ed.store.bytes.ensureTotalCapacity(gpa, contents.len);
+        ed.store.bytes.clearRetainingCapacity();
+        ed.store.bytes.appendSliceAssumeCapacity(contents);
         ed.sels.clearRetainingCapacity();
         ed.sels.appendAssumeCapacity(.{ .anchor = 0, .head = 0 }); // capacity was kept
         ed.primary = 0;
         ed.selecting = false;
         ed.view = .{};
         ed.version_counter +%= 1;
+        ed.text_version +%= 1;
+        ed.saved_text_version = ed.text_version;
         for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
         ed.undo_stack.clearRetainingCapacity();
         for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
@@ -330,27 +360,27 @@ pub const Editor = struct {
     // ---- reading ----
 
     /// The text, for reading: lines, positions, columns. It is const, so an interface cannot change it.
-    pub fn text(ed: *const Editor) *const Buffer {
-        return &ed.buf;
+    pub fn text(ed: *const Buffer) *const Text {
+        return &ed.store;
     }
 
     /// Every selection, sorted by position and never overlapping. Read-only; there is always at least one.
-    pub fn selections(ed: *const Editor) []const Selection {
+    pub fn selections(ed: *const Buffer) []const Selection {
         return ed.sels.items;
     }
 
     /// Whether moves extend the selection (selection mode is on).
-    pub fn isSelecting(ed: *const Editor) bool {
+    pub fn isSelecting(ed: *const Buffer) bool {
         return ed.selecting;
     }
 
     /// Whether commands are being recorded.
-    pub fn isRecording(ed: *const Editor) bool {
+    pub fn isRecording(ed: *const Buffer) bool {
         return ed.recording;
     }
 
     /// Which lines the view shows: `top` is the first, `visible` how many rows it has. Read-only.
-    pub fn viewport(ed: *const Editor) *const Viewport {
+    pub fn viewport(ed: *const Buffer) *const Viewport {
         return &ed.view;
     }
 
@@ -364,20 +394,20 @@ pub const Editor = struct {
         byte_in_line: usize,
     };
 
-    pub fn position(ed: *const Editor) Position {
+    pub fn position(ed: *const Buffer) Position {
         const head = ed.sels.items[ed.primary].head;
-        const line = ed.buf.lineOf(head);
-        return .{ .line = line, .col = ed.buf.column(head), .byte_in_line = head - ed.buf.lineStart(line) };
+        const line = ed.store.lineOf(head);
+        return .{ .line = line, .col = ed.store.column(head), .byte_in_line = head - ed.store.lineStart(line) };
     }
 
     /// What to draw on `line`: the selected ranges and the carets.
-    pub fn marks(ed: *const Editor, line: usize) Marks {
-        const ls = ed.buf.lineStart(line);
-        return ed.marksBetween(ls, ls + ed.buf.line(line).len);
+    pub fn marks(ed: *const Buffer, line: usize) Marks {
+        const ls = ed.store.lineStart(line);
+        return ed.marksBetween(ls, ls + ed.store.line(line).len);
     }
 
     /// `marks` for the line that spans `[ls, le]` (without its newline), when the caller already knows where it is.
-    pub fn marksBetween(ed: *const Editor, ls: usize, le: usize) Marks {
+    pub fn marksBetween(ed: *const Buffer, ls: usize, le: usize) Marks {
         var m: Marks = .{};
         for (ed.sels.items, 0..) |s, i| {
             if (s.start() > le or s.end() < ls) continue;
@@ -397,24 +427,37 @@ pub const Editor = struct {
         return m;
     }
 
+    /// Whether the text has changed since it was loaded or last marked saved. Undoing back to the saved text still counts
+    /// as modified: the placeholder cannot tell (a content hash or a history mark could).
+    pub fn isDirty(ed: *const Buffer) bool {
+        return ed.text_version != ed.saved_text_version;
+    }
+
+    /// The host has written the text out.
+    pub fn markSaved(ed: *Buffer) void {
+        ed.saved_text_version = ed.text_version;
+        ed.version_counter +%= 1;
+    }
+
     /// Whether `cmd` would do something right now. A host greys out, or leaves out, what does not apply in a menu, a
     /// which-key list or a palette; running it anyway is harmless.
-    pub fn available(ed: *const Editor, cmd: Command) bool {
-        const head_line = ed.buf.lineOf(ed.sels.items[ed.primary].head);
+    pub fn available(ed: *const Buffer, cmd: Command) bool {
+        const head_line = ed.store.lineOf(ed.sels.items[ed.primary].head);
         return switch (cmd) {
             .move, .extend, .scroll_lines, .insert, .newline, .tab, .delete_back, .delete_forward => true,
             .select_all, .toggle_selecting, .insert_sequence, .trim_trailing => true,
             .add_cursor_above => head_line > 0,
-            .add_cursor_below => head_line + 1 < ed.buf.lineCount(),
+            .add_cursor_below => head_line + 1 < ed.store.lineCount(),
             .collapse => ed.sels.items.len > 1 or !ed.sels.items[0].isEmpty(),
             .change_case => for (ed.sels.items) |s| {
                 if (!s.isEmpty()) break true;
             } else false,
             .sort_lines => for (ed.sels.items) |s| {
-                if (ed.buf.lineOf(s.start()) != ed.buf.lineOf(lastByte(&ed.buf, s))) break true;
+                if (ed.store.lineOf(s.start()) != ed.store.lineOf(lastByte(&ed.store, s))) break true;
             } else false,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
+            .buffer => false, // an editor on its own has no other buffers; a `Workspace` answers for these
             .record_start => !ed.recording,
             .record_stop => ed.recording,
             .replay => !ed.recording and ed.macro.items.len > 0,
@@ -423,30 +466,30 @@ pub const Editor = struct {
 
     /// Tells the editor how many rows of text the view has (call it when laying out a frame; it is cheap when nothing
     /// changed). A change of size keeps the primary caret in view.
-    pub fn setViewSize(ed: *Editor, rows: usize) void {
+    pub fn setViewSize(ed: *Buffer, rows: usize) void {
         // the same size and no caret to bring into view: nothing to lay out, and no need to count lines to find out
         if (@max(rows, 1) == ed.view.visible and !ed.view.reveal_pending) return;
         const before_top = ed.view.top;
         const before_rows = ed.view.visible;
-        ed.view.update(rows, ed.buf.lineOf(ed.sels.items[ed.primary].head), ed.buf.lineCount());
+        ed.view.update(rows, ed.store.lineOf(ed.sels.items[ed.primary].head), ed.store.lineCount());
         if (ed.view.top != before_top or ed.view.visible != before_rows) ed.version_counter +%= 1;
     }
 
     /// Changes whenever anything a host shows may have changed (a command ran, the text was loaded, the view moved).
     /// A host that sees the same value twice has nothing new to draw from the editor.
-    pub fn version(ed: *const Editor) u64 {
+    pub fn version(ed: *const Buffer) u64 {
         return ed.version_counter;
     }
 
     // ---- doing ----
 
     /// Runs a command. It fails only when memory runs out, and then nothing has changed.
-    pub fn run(ed: *Editor, cmd: Command) error{OutOfMemory}!void {
+    pub fn run(ed: *Buffer, cmd: Command) error{OutOfMemory}!void {
         try ed.runCommand(cmd);
         ed.version_counter +%= 1;
     }
 
-    fn runCommand(ed: *Editor, cmd: Command) error{OutOfMemory}!void {
+    fn runCommand(ed: *Buffer, cmd: Command) error{OutOfMemory}!void {
         switch (cmd) {
             .record_start => return ed.startRecording(),
             .record_stop => {
@@ -455,8 +498,8 @@ pub const Editor = struct {
             },
             .replay => {
                 // a copy of the list: running the commands must not see a list that changes under it
-                const commands = try ed.buf.gpa.dupe(Command, ed.macro.items);
-                defer ed.buf.gpa.free(commands);
+                const commands = try ed.store.gpa.dupe(Command, ed.macro.items);
+                defer ed.store.gpa.free(commands);
                 for (commands) |c| try ed.exec(c);
                 ed.view.reveal();
                 return;
@@ -471,8 +514,8 @@ pub const Editor = struct {
         }
     }
 
-    fn exec(ed: *Editor, cmd: Command) !void {
-        const b = &ed.buf;
+    fn exec(ed: *Buffer, cmd: Command) !void {
+        const b = &ed.store;
         switch (cmd) {
             .move => |m| try ed.moveAll(m, false),
             .extend => |m| try ed.moveAll(m, true),
@@ -506,34 +549,35 @@ pub const Editor = struct {
             .sort_lines => |o| try ed.sortLines(o),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
+            .buffer => {}, // the workspace's
             .record_start, .record_stop, .replay => {},
         }
     }
 
     // ---- recording ----
 
-    fn startRecording(ed: *Editor) !void {
+    fn startRecording(ed: *Buffer) !void {
         ed.recording = false;
         ed.macro.clearRetainingCapacity();
         _ = ed.macro_arena.reset(.retain_capacity);
         ed.recording = true;
     }
 
-    fn record(ed: *Editor, cmd: Command) !void {
+    fn record(ed: *Buffer, cmd: Command) !void {
         var owned = cmd;
         switch (cmd) {
             .insert => |typed| owned = .{ .insert = try ed.macro_arena.allocator().dupe(u8, typed) },
             else => {},
         }
-        try ed.macro.append(ed.buf.gpa, owned);
+        try ed.macro.append(ed.store.gpa, owned);
     }
 
     // ---- moving ----
 
     const Target = struct { head: usize, keeps_goal: bool };
 
-    fn target(ed: *const Editor, s: Selection, m: Motion) Target {
-        const b = &ed.buf;
+    fn target(ed: *const Buffer, s: Selection, m: Motion) Target {
+        const b = &ed.store;
         switch (m) {
             .left => return .{ .head = b.prev(s.head), .keeps_goal = false },
             .right => return .{ .head = b.next(s.head), .keeps_goal = false },
@@ -553,8 +597,8 @@ pub const Editor = struct {
         }
     }
 
-    fn targetLines(ed: *const Editor, s: Selection, delta: isize) Target {
-        const b = &ed.buf;
+    fn targetLines(ed: *const Buffer, s: Selection, delta: isize) Target {
+        const b = &ed.store;
         const cur: isize = @intCast(b.lineOf(s.head));
         const last: isize = @intCast(b.lineCount() - 1);
         if (delta < 0 and cur == 0) return .{ .head = 0, .keeps_goal = false };
@@ -563,13 +607,13 @@ pub const Editor = struct {
         return .{ .head = b.offsetAt(line, s.goal_col), .keeps_goal = true };
     }
 
-    fn moveAll(ed: *Editor, m: Motion, extend: bool) !void {
+    fn moveAll(ed: *Buffer, m: Motion, extend: bool) !void {
         const ext = extend or ed.selecting;
         switch (m) {
             .to, .to_line_col => { // a click: one caret, or the primary selection extended to it
                 const p = ed.sels.items[ed.primary];
                 const t = ed.target(p, m);
-                const col = ed.buf.column(t.head);
+                const col = ed.store.column(t.head);
                 ed.sels.items[0] = .{ .anchor = if (ext) p.anchor else t.head, .head = t.head, .goal_col = col };
                 ed.sels.shrinkRetainingCapacity(1);
                 ed.primary = 0;
@@ -581,23 +625,23 @@ pub const Editor = struct {
             // a plain move left or right from a selection goes to its edge instead of one step past it
             if (!ext and !s.isEmpty() and (m == .left or m == .right)) {
                 const at = if (m == .left) s.start() else s.end();
-                s.* = .{ .anchor = at, .head = at, .goal_col = ed.buf.column(at) };
+                s.* = .{ .anchor = at, .head = at, .goal_col = ed.store.column(at) };
                 continue;
             }
             const t = ed.target(s.*, m);
             s.head = t.head;
-            if (!t.keeps_goal) s.goal_col = ed.buf.column(t.head);
+            if (!t.keeps_goal) s.goal_col = ed.store.column(t.head);
             if (!ext) s.anchor = s.head;
         }
         ed.normalize();
     }
 
-    fn addCursor(ed: *Editor, delta: isize) !void {
+    fn addCursor(ed: *Buffer, delta: isize) !void {
         const p = ed.sels.items[ed.primary];
-        const line: isize = @as(isize, @intCast(ed.buf.lineOf(p.head))) + delta;
-        if (line < 0 or line >= @as(isize, @intCast(ed.buf.lineCount()))) return;
-        const head = ed.buf.offsetAt(@intCast(line), p.goal_col);
-        try ed.sels.append(ed.buf.gpa, .{ .anchor = head, .head = head, .goal_col = p.goal_col });
+        const line: isize = @as(isize, @intCast(ed.store.lineOf(p.head))) + delta;
+        if (line < 0 or line >= @as(isize, @intCast(ed.store.lineCount()))) return;
+        const head = ed.store.offsetAt(@intCast(line), p.goal_col);
+        try ed.sels.append(ed.store.gpa, .{ .anchor = head, .head = head, .goal_col = p.goal_col });
         ed.primary = ed.sels.items.len - 1;
         ed.normalize();
     }
@@ -608,7 +652,7 @@ pub const Editor = struct {
 
     /// Sorts the selections by position and merges the ones that overlap or are the same caret, keeping `primary` on
     /// the selection that holds the primary caret.
-    fn normalize(ed: *Editor) void {
+    fn normalize(ed: *Buffer) void {
         const items = ed.sels.items;
         const primary_head = items[ed.primary].head;
         std.mem.sort(Selection, items, {}, lessThan);
@@ -641,26 +685,26 @@ pub const Editor = struct {
 
     // ---- editing: every edit goes through `transact` ----
 
-    fn insertEverywhere(ed: *Editor, typed: []const u8) !void {
-        var edits = try ed.buf.gpa.alloc(Edit, ed.sels.items.len);
-        defer ed.buf.gpa.free(edits);
+    fn insertEverywhere(ed: *Buffer, typed: []const u8) !void {
+        var edits = try ed.store.gpa.alloc(Edit, ed.sels.items.len);
+        defer ed.store.gpa.free(edits);
         for (ed.sels.items, 0..) |s, i| edits[i] = .{ .start = s.start(), .end = s.end(), .text = typed };
         try ed.transact(edits, .cursor_after);
     }
 
-    fn deleteEverywhere(ed: *Editor, forward: bool) !void {
-        const gpa = ed.buf.gpa;
+    fn deleteEverywhere(ed: *Buffer, forward: bool) !void {
+        const gpa = ed.store.gpa;
         var edits: std.ArrayList(Edit) = .empty;
         defer edits.deinit(gpa);
         for (ed.sels.items) |s| {
             var e: Edit = .{ .start = s.start(), .end = s.end(), .text = "" };
             if (s.isEmpty()) {
                 if (forward) {
-                    if (s.head >= ed.buf.len()) continue;
-                    e.end = ed.buf.next(s.head);
+                    if (s.head >= ed.store.len()) continue;
+                    e.end = ed.store.next(s.head);
                 } else {
                     if (s.head == 0) continue;
-                    e.start = ed.buf.prev(s.head);
+                    e.start = ed.store.prev(s.head);
                 }
             }
             // carets next to each other can ask for overlapping ranges: one deletion over the union
@@ -674,14 +718,14 @@ pub const Editor = struct {
         try ed.transact(edits.items, .cursor_after);
     }
 
-    fn changeCase(ed: *Editor, kind: CaseKind) !void {
-        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+    fn changeCase(ed: *Buffer, kind: CaseKind) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         var edits: std.ArrayList(Edit) = .empty;
         for (ed.sels.items) |s| {
             if (s.isEmpty()) continue;
-            const src = ed.buf.bytes.items[s.start()..s.end()];
+            const src = ed.store.bytes.items[s.start()..s.end()];
             const out = try a.alloc(u8, src.len);
             var word_start = true;
             for (src, out) |c, *o| {
@@ -697,8 +741,8 @@ pub const Editor = struct {
         try ed.transact(edits.items, .keep);
     }
 
-    fn insertSequence(ed: *Editor, q: Sequence) !void {
-        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+    fn insertSequence(ed: *Buffer, q: Sequence) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         const edits = try a.alloc(Edit, ed.sels.items.len);
@@ -709,21 +753,21 @@ pub const Editor = struct {
         try ed.transact(edits, .cursor_after);
     }
 
-    fn trimTrailing(ed: *Editor) !void {
-        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+    fn trimTrailing(ed: *Buffer) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         var edits: std.ArrayList(Edit) = .empty;
         var next_line: usize = 0; // the first line not yet looked at: two carets on a line trim it once
         for (ed.sels.items) |s| {
-            const first = ed.buf.lineOf(s.start());
+            const first = ed.store.lineOf(s.start());
             var line = @max(first, next_line);
-            const last = ed.buf.lineOf(lastByte(&ed.buf, s));
+            const last = ed.store.lineOf(lastByte(&ed.store, s));
             while (line <= last) : (line += 1) {
-                const text_line = ed.buf.line(line);
+                const text_line = ed.store.line(line);
                 const kept = std.mem.trimEnd(u8, text_line, " \t");
                 if (kept.len != text_line.len) {
-                    const ls = ed.buf.lineStart(line);
+                    const ls = ed.store.lineStart(line);
                     try edits.append(a, .{ .start = ls + kept.len, .end = ls + text_line.len, .text = "" });
                 }
             }
@@ -732,26 +776,26 @@ pub const Editor = struct {
         try ed.transact(edits.items, .keep);
     }
 
-    fn sortLines(ed: *Editor, opts: SortOptions) !void {
-        var arena: std.heap.ArenaAllocator = .init(ed.buf.gpa);
+    fn sortLines(ed: *Buffer, opts: SortOptions) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
         defer arena.deinit();
         const a = arena.allocator();
         var edits: std.ArrayList(Edit) = .empty;
         var next_line: usize = 0;
         for (ed.sels.items) |s| {
-            const first = ed.buf.lineOf(s.start());
-            const last = ed.buf.lineOf(lastByte(&ed.buf, s));
+            const first = ed.store.lineOf(s.start());
+            const last = ed.store.lineOf(lastByte(&ed.store, s));
             if (last == first or first < next_line) continue; // within one line there is nothing to sort
             const lines = try a.alloc([]const u8, last - first + 1);
-            for (lines, first..) |*l, n| l.* = ed.buf.line(n);
+            for (lines, first..) |*l, n| l.* = ed.store.line(n);
             std.mem.sort([]const u8, lines, opts.descending, lineLess);
             var joined: std.ArrayList(u8) = .empty;
             for (lines, 0..) |l, i| {
                 if (i > 0) try joined.append(a, '\n');
                 try joined.appendSlice(a, l);
             }
-            const start = ed.buf.lineStart(first);
-            const end = ed.buf.lineStart(last) + ed.buf.line(last).len;
+            const start = ed.store.lineStart(first);
+            const end = ed.store.lineStart(last) + ed.store.line(last).len;
             try edits.append(a, .{ .start = start, .end = end, .text = joined.items });
             next_line = last + 1;
         }
@@ -763,7 +807,7 @@ pub const Editor = struct {
     }
 
     /// The last byte a selection covers: one that ends at the start of a line does not touch that line.
-    fn lastByte(b: *const Buffer, s: Selection) usize {
+    fn lastByte(b: *const Text, s: Selection) usize {
         const e = s.end();
         return if (e > s.start() and b.bytes.items[e - 1] == '\n') e - 1 else e;
     }
@@ -772,9 +816,9 @@ pub const Editor = struct {
 
     /// Applies `edits` (ascending and not overlapping) as one undo step. Everything that can fail is done before
     /// anything changes, so on an error nothing has.
-    fn transact(ed: *Editor, edits: []const Edit, after: After) !void {
+    fn transact(ed: *Buffer, edits: []const Edit, after: After) !void {
         if (edits.len == 0) return;
-        const gpa = ed.buf.gpa;
+        const gpa = ed.store.gpa;
 
         var growth: usize = 0;
         for (edits) |e| growth += e.text.len -| (e.end - e.start);
@@ -791,7 +835,7 @@ pub const Editor = struct {
             gpa.free(records);
         }
         for (edits, records) |e, *r| {
-            const removed = try gpa.dupe(u8, ed.buf.bytes.items[e.start..e.end]);
+            const removed = try gpa.dupe(u8, ed.store.bytes.items[e.start..e.end]);
             errdefer gpa.free(removed);
             const inserted = try gpa.dupe(u8, e.text);
             r.* = .{ .pre_start = e.start, .removed = removed, .inserted = inserted };
@@ -803,7 +847,7 @@ pub const Editor = struct {
         };
         const after_buf = try gpa.alloc(Selection, new_len);
         errdefer gpa.free(after_buf);
-        try ed.buf.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.store.bytes.ensureUnusedCapacity(gpa, growth);
         try ed.sels.ensureTotalCapacity(gpa, new_len);
         try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
 
@@ -813,7 +857,7 @@ pub const Editor = struct {
         var i = edits.len;
         while (i > 0) {
             i -= 1;
-            ed.buf.replace(edits[i].start, edits[i].end, edits[i].text) catch unreachable;
+            ed.store.replace(edits[i].start, edits[i].end, edits[i].text) catch unreachable;
         }
         var primary: usize = 0;
         switch (after) {
@@ -822,7 +866,7 @@ pub const Editor = struct {
                 for (edits, after_buf, 0..) |e, *s, k| {
                     const pos: usize = @intCast(@as(isize, @intCast(e.start)) + delta + @as(isize, @intCast(e.text.len)));
                     delta += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
-                    s.* = .{ .anchor = pos, .head = pos, .goal_col = ed.buf.column(pos) };
+                    s.* = .{ .anchor = pos, .head = pos, .goal_col = ed.store.column(pos) };
                     if (e.start <= old_primary.start()) primary = k;
                 }
             },
@@ -832,7 +876,7 @@ pub const Editor = struct {
                     const hi = mapEnd(edits, old.end());
                     const forward = old.anchor <= old.head;
                     const head = if (forward) hi else lo;
-                    s.* = .{ .anchor = if (forward) lo else hi, .head = head, .goal_col = ed.buf.column(head) };
+                    s.* = .{ .anchor = if (forward) lo else hi, .head = head, .goal_col = ed.store.column(head) };
                 }
                 primary = ed.primary;
             },
@@ -843,6 +887,7 @@ pub const Editor = struct {
         ed.normalize();
         @memcpy(after_buf[0..ed.sels.items.len], ed.sels.items);
 
+        ed.text_version +%= 1;
         ed.undo_stack.appendAssumeCapacity(.{
             .edits = records,
             .before = before,
@@ -881,13 +926,13 @@ pub const Editor = struct {
         return @intCast(@as(isize, @intCast(off)) + delta);
     }
 
-    fn undo(ed: *Editor) !void {
-        const gpa = ed.buf.gpa;
+    fn undo(ed: *Buffer) !void {
+        const gpa = ed.store.gpa;
         if (ed.undo_stack.items.len == 0) return;
         const t = ed.undo_stack.items[ed.undo_stack.items.len - 1];
         var growth: usize = 0;
         for (t.edits) |r| growth += r.removed.len -| r.inserted.len;
-        try ed.buf.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.store.bytes.ensureUnusedCapacity(gpa, growth);
         try ed.sels.ensureTotalCapacity(gpa, t.before.len);
         try ed.redo_stack.ensureUnusedCapacity(gpa, 1);
         // from here nothing fails
@@ -896,21 +941,22 @@ pub const Editor = struct {
         while (i > 0) {
             i -= 1;
             const at = postStart(t.edits, i);
-            ed.buf.replace(at, at + t.edits[i].inserted.len, t.edits[i].removed) catch unreachable;
+            ed.store.replace(at, at + t.edits[i].inserted.len, t.edits[i].removed) catch unreachable;
         }
         ed.sels.clearRetainingCapacity();
         ed.sels.appendSliceAssumeCapacity(t.before);
         ed.primary = t.primary_before;
+        ed.text_version +%= 1;
         ed.redo_stack.appendAssumeCapacity(t);
     }
 
-    fn redo(ed: *Editor) !void {
-        const gpa = ed.buf.gpa;
+    fn redo(ed: *Buffer) !void {
+        const gpa = ed.store.gpa;
         if (ed.redo_stack.items.len == 0) return;
         const t = ed.redo_stack.items[ed.redo_stack.items.len - 1];
         var growth: usize = 0;
         for (t.edits) |r| growth += r.inserted.len -| r.removed.len;
-        try ed.buf.bytes.ensureUnusedCapacity(gpa, growth);
+        try ed.store.bytes.ensureUnusedCapacity(gpa, growth);
         try ed.sels.ensureTotalCapacity(gpa, t.after_len);
         try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
         _ = ed.redo_stack.pop();
@@ -918,11 +964,12 @@ pub const Editor = struct {
         while (i > 0) {
             i -= 1;
             const r = t.edits[i];
-            ed.buf.replace(r.pre_start, r.pre_start + r.removed.len, r.inserted) catch unreachable;
+            ed.store.replace(r.pre_start, r.pre_start + r.removed.len, r.inserted) catch unreachable;
         }
         ed.sels.clearRetainingCapacity();
         ed.sels.appendSliceAssumeCapacity(t.after[0..t.after_len]);
         ed.primary = t.primary_after;
+        ed.text_version +%= 1;
         ed.undo_stack.appendAssumeCapacity(t);
     }
 
@@ -966,24 +1013,24 @@ fn sequenceText(a: std.mem.Allocator, kind: SequenceKind, value: i64) ![]const u
 
 // ---- tests ----
 
-fn make(contents: []const u8) !Editor {
-    var ed = try Editor.init(std.testing.allocator);
+fn make(contents: []const u8) !Buffer {
+    var ed = try Buffer.init(std.testing.allocator);
     errdefer ed.deinit();
     try ed.load(contents);
     return ed;
 }
 
-fn expectText(ed: *const Editor, want: []const u8) !void {
+fn expectText(ed: *const Buffer, want: []const u8) !void {
     try std.testing.expectEqualStrings(want, ed.text().bytes.items);
 }
 
-fn expectHeads(ed: *const Editor, want: []const usize) !void {
+fn expectHeads(ed: *const Buffer, want: []const usize) !void {
     try std.testing.expectEqual(want.len, ed.selections().len);
     for (want, ed.selections()) |w, s| try std.testing.expectEqual(w, s.head);
 }
 
 test "inserting and removing keeps offsets on codepoint boundaries" {
-    var b: Buffer = .{ .gpa = std.testing.allocator };
+    var b: Text = .{ .gpa = std.testing.allocator };
     defer b.deinit();
     try b.insert(0, "héllo\nworld");
     try std.testing.expectEqual(@as(usize, 2), b.lineCount());
@@ -1304,7 +1351,7 @@ test "what to draw on a line: the selected ranges, the extra carets and the prim
 }
 
 fn everythingOnce(gpa: std.mem.Allocator) !void {
-    var ed = try Editor.init(gpa);
+    var ed = try Buffer.init(gpa);
     defer ed.deinit();
     try ed.load("b\na\nc  ");
     try ed.run(.add_cursor_below);
@@ -1331,4 +1378,5 @@ test {
     _ = @import("viewport.zig");
     _ = @import("actions.zig");
     _ = @import("snapshot.zig");
+    _ = @import("workspace.zig");
 }

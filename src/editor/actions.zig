@@ -1,6 +1,6 @@
 //! The catalog of named actions: the commands a host can bind to a chord, put in a menu or list in a palette, each with
 //! a stable id, a label and a description. The host decides which chord runs which action; the core only says what
-//! exists (this catalog) and what applies right now (`Editor.available`). A host's own actions (show the file tree, open
+//! exists (this catalog) and what applies right now (`Buffer.available`). A host's own actions (show the file tree, open
 //! a picker) are not here: they are the shell's, and sit beside these in the host's chord map.
 //!
 //! Not in the catalog on purpose: commands whose argument comes from the moment (typed text, a click, the wheel). A new
@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, macro };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, macro };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -70,6 +70,12 @@ pub const catalog = [_]Action{
     .{ .id = "history.undo", .group = .history, .label = "Undo", .description = "Undo the last change, at every caret it touched.", .command = .undo },
     .{ .id = "history.redo", .group = .history, .label = "Redo", .description = "Redo the change that was undone.", .command = .redo },
 
+    // buffers
+    .{ .id = "buffer.new", .group = .buffer, .label = "New buffer", .description = "Open a new, empty buffer.", .command = .{ .buffer = .new } },
+    .{ .id = "buffer.close", .group = .buffer, .label = "Close buffer", .description = "Close the current buffer; the last one is replaced by an empty one.", .command = .{ .buffer = .close } },
+    .{ .id = "buffer.next", .group = .buffer, .label = "Next buffer", .description = "Switch to the next buffer, in the order they were opened.", .command = .{ .buffer = .next } },
+    .{ .id = "buffer.previous", .group = .buffer, .label = "Previous buffer", .description = "Switch to the previous buffer, in the order they were opened.", .command = .{ .buffer = .previous } },
+
     // macro
     .{ .id = "macro.record", .group = .macro, .label = "Start recording", .description = "Record the commands that follow.", .command = .record_start },
     .{ .id = "macro.stop", .group = .macro, .label = "Stop recording", .description = "Stop recording.", .command = .record_stop },
@@ -120,7 +126,7 @@ test "an action is found by its id" {
 }
 
 test "what applies changes with the state of the editor" {
-    var ed = try core.Editor.init(std.testing.allocator);
+    var ed = try core.Buffer.init(std.testing.allocator);
     defer ed.deinit();
     try ed.load("b\na\nc");
     const upper = byId("text.upper").?.command;

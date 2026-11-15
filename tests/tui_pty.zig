@@ -524,6 +524,67 @@ test "sorting orders the selected lines, and trimming takes trailing spaces off"
     try s.waitForText("Col 28"); // the caret goes back to where the line now ends
 }
 
+test "buffers: a new one, switching between them, each keeps its own text" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try std.testing.expect(try s.screenHas("sample.zig")); // the first buffer's name is in the status line
+
+    try s.send(key.leader ++ "bc"); // a new buffer
+    try s.waitForText("untitled");
+    try s.waitForText("[2/2]");
+    try s.send("hello");
+    try expectRow(&s, 0, "1 hello");
+    try std.testing.expect(try s.screenHas("untitled*")); // modified
+
+    try s.send(key.leader ++ "bp"); // back to the first
+    try s.waitForText("sample.zig  [1/2]");
+    try expectRow(&s, 0, "1 const std = @import");
+
+    try s.send(key.leader ++ "bn");
+    try s.waitForText("untitled*");
+    try expectRow(&s, 0, "1 hello");
+}
+
+test "the buffer picker lists the most recently used first, and Enter switches, Esc leaves" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader ++ "bc");
+    try s.send("x");
+    try s.send(key.leader ++ "bl");
+    try s.waitForText("Up/Down, Enter, Esc");
+    try std.testing.expect(try s.screenHas("untitled *  1 lines  (current)")); // on top: the one in use
+    try std.testing.expect(try s.screenHas("sample.zig  6 lines"));
+
+    try s.send(key.escape); // leaves without switching
+    try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
+    try std.testing.expect(try s.screenHas("untitled*"));
+
+    try s.send(key.leader ++ "bl");
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.send("y"); // while the picker is open, typing is not editing
+    try s.send("\r"); // Enter: the previous buffer is selected already
+    try s.waitForText("sample.zig  [1/2]");
+    try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
+    try expectRow(&s, 0, "1 const std = @import");
+    try s.send(key.leader ++ "bn");
+    try expectRow(&s, 0, "1 x"); // the other buffer has only what was typed before: no "y"
+}
+
+test "closing a buffer goes back to the other, and the last one is replaced by an empty one" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader ++ "bc");
+    try s.waitForText("[2/2]");
+    try s.send(key.leader ++ "bd");
+    try s.waitForText("sample.zig");
+    try std.testing.expect(!try s.screenHas("[")); // one buffer: no index in the status line
+
+    try s.send(key.leader ++ "bd"); // the last one
+    try s.waitForText("untitled");
+    try expectRow(&s, 0, "1");
+    try std.testing.expect(!try s.screenHas("const std"));
+}
+
 test "a click places the cursor and the wheel scrolls" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

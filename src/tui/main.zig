@@ -61,18 +61,18 @@ fn gutterWidth(total_lines: usize) u16 {
 }
 
 /// Brings the snapshot up to date for a terminal of this height: all rows but the status bar.
-fn refresh(ed: *editor.Editor, snap: *editor.Snapshot, win_height: u16) !void {
+fn refresh(ed: *editor.Buffer, snap: *editor.Snapshot, win_height: u16) !void {
     _ = try snap.update(ed, win_height -| 1, 0);
 }
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, ed: *editor.Editor, snap: *editor.Snapshot, chord: *const keymap.Chord, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, ws: *editor.Workspace, snap: *editor.Snapshot, chord: *const keymap.Chord, picker: *const keymap.Picker, frame: std.mem.Allocator) !void {
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
     const text_h: u16 = win.height - 1; // the last row is the status bar
-    try refresh(ed, snap, win.height);
+    try refresh(ws.current(), snap, win.height);
     const pos = snap.position;
     const cur_line = pos.line;
     const gutter = gutterWidth(snap.total_lines);
@@ -113,7 +113,13 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, snap: *editor.Snapshot, chord: *c
     const reverse: vaxis.Style = .{ .reverse = true };
     status.fill(.{ .style = reverse });
     const carets = if (snap.selection_count > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{snap.selection_count}) else "";
-    const info = try std.fmt.allocPrint(frame, " Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
+    const which = try std.fmt.allocPrint(frame, " {s}{s}{s}  ", .{
+        ws.currentName(),
+        if (ws.current().isDirty()) "*" else "",
+        if (ws.count() > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ ws.currentIndex() + 1, ws.count() }) else "",
+    });
+    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
+        which,
         cur_line + 1,
         pos.col + 1,
         snap.total_lines,
@@ -124,8 +130,11 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, snap: *editor.Snapshot, chord: *c
     const shown = if (chord.active()) try std.fmt.allocPrint(frame, "{s}    LEADER", .{info}) else info;
     _ = status.print(&.{.{ .text = shown, .style = reverse }}, .{ .wrap = .none });
 
-    if (chord.active()) {
-        try drawWhichKey(win, ed, chord, text_h, frame);
+    if (picker.open) {
+        try drawPicker(win, picker, text_h, frame);
+        win.hideCursor();
+    } else if (chord.active()) {
+        try drawWhichKey(win, ws, chord, text_h, frame);
         win.hideCursor();
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
@@ -147,19 +156,20 @@ fn typedLetter(key: vaxis.Key) ?u21 {
 }
 
 /// Runs what a chord asked for: an editor action if it applies right now, or a shell action.
-fn runBinding(ed: *editor.Editor, binding: keymap.Binding, running: *bool) !void {
+fn runBinding(gpa: std.mem.Allocator, ws: *editor.Workspace, picker: *keymap.Picker, binding: keymap.Binding, running: *bool) !void {
     switch (binding) {
         .editor => |id| if (editor.actions.byId(id)) |action| {
-            if (ed.available(action.command)) try ed.run(action.command);
+            if (ws.available(action.command)) try ws.run(action.command);
         },
         .shell => |s| switch (s) {
             .quit => running.* = false,
+            .buffer_list => try picker.show(gpa, ws),
         },
     }
 }
 
 /// The which-key list: what can follow, at the bottom of the text area. What does not apply right now is dim.
-fn drawWhichKey(win: vaxis.Window, ed: *const editor.Editor, chord: *const keymap.Chord, text_h: u16, frame: std.mem.Allocator) !void {
+fn drawWhichKey(win: vaxis.Window, ws: *const editor.Workspace, chord: *const keymap.Chord, text_h: u16, frame: std.mem.Allocator) !void {
     const entries = chord.entries();
     const height: u16 = @intCast(@min(entries.len + 1, text_h));
     const pop = win.child(.{ .y_off = text_h - height, .height = height });
@@ -175,11 +185,31 @@ fn drawWhichKey(win: vaxis.Window, ed: *const editor.Editor, chord: *const keyma
     _ = pop.print(&.{.{ .text = header.items, .style = reverse }}, .{ .wrap = .none });
     for (entries, 0..) |e, i| {
         if (i + 1 >= height) break;
-        const applies = if (keymap.actionOf(e)) |a| ed.available(a.command) else true;
+        const applies = if (keymap.actionOf(e)) |a| ws.available(a.command) else true;
         const style: vaxis.Style = .{ .dim = !applies };
         const arrow = if (e.node == .menu) " >" else "";
         const line = try std.fmt.allocPrint(frame, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), arrow });
         _ = pop.child(.{ .y_off = @intCast(i + 1), .height = 1 }).print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
+    }
+}
+
+/// The buffer picker: the host's own list over what the workspace reports, at the bottom of the text area. The selected
+/// row is in reverse video; `*` marks a modified buffer.
+fn drawPicker(win: vaxis.Window, picker: *const keymap.Picker, text_h: u16, frame: std.mem.Allocator) !void {
+    const height: u16 = @intCast(@min(picker.items.len + 1, text_h));
+    const pop = win.child(.{ .y_off = text_h - height, .height = height });
+    pop.clear();
+    const reverse: vaxis.Style = .{ .reverse = true };
+    pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
+    _ = pop.print(&.{.{ .text = " Buffers   Up/Down, Enter, Esc", .style = reverse }}, .{ .wrap = .none });
+    for (picker.items, 0..) |item, i| {
+        if (i + 1 >= height) break;
+        const here = if (item.current) "  (current)" else "";
+        const line = try std.fmt.allocPrint(frame, " {s}{s}  {d} lines{s}", .{ item.name, if (item.dirty) " *" else "", item.lines, here });
+        const style: vaxis.Style = if (i == picker.selected) reverse else .{};
+        const row = pop.child(.{ .y_off = @intCast(i + 1), .height = 1 });
+        if (i == picker.selected) row.fill(.{ .style = reverse });
+        _ = row.print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
     }
 }
 
@@ -224,10 +254,11 @@ pub fn main(init: std.process.Init) !void {
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
     try vx.setMouseMode(tty.writer(), true);
 
-    var ed = try editor.Editor.init(gpa);
-    defer ed.deinit();
-    try ed.load(sample);
+    var ws = try editor.Workspace.init(gpa, "sample.zig", sample);
+    defer ws.deinit();
 
+    var picker: keymap.Picker = .{};
+    defer picker.hide(gpa);
     var chord: keymap.Chord = .{};
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
@@ -242,6 +273,18 @@ pub fn main(init: std.process.Init) !void {
             .key_press => |key| {
                 if (key.matches('q', .{ .ctrl = true })) {
                     running = false;
+                } else if (picker.open) {
+                    // the buffer picker: Up and Down move, Enter switches to the selected buffer, Esc leaves
+                    if (key.matches(vaxis.Key.escape, .{})) {
+                        picker.hide(gpa);
+                    } else if (key.matches(vaxis.Key.up, .{})) {
+                        picker.move(-1);
+                    } else if (key.matches(vaxis.Key.down, .{})) {
+                        picker.move(1);
+                    } else if (key.matches(vaxis.Key.enter, .{})) {
+                        if (picker.chosen()) |id| try ws.run(.{ .buffer = .{ .switch_to = id } });
+                        picker.hide(gpa);
+                    }
                 } else if (chord.active()) {
                     // after the leader: Esc leaves, Backspace goes up a level, a letter walks the tree
                     if (key.matches(vaxis.Key.escape, .{})) {
@@ -251,7 +294,7 @@ pub fn main(init: std.process.Init) !void {
                     } else if (typedLetter(key)) |letter| {
                         switch (chord.press(letter)) {
                             .pending, .cancelled => {},
-                            .run => |binding| try runBinding(&ed, binding, &running),
+                            .run => |binding| try runBinding(gpa, &ws, &picker, binding, &running),
                         }
                     } else {
                         chord.cancel();
@@ -259,28 +302,28 @@ pub fn main(init: std.process.Init) !void {
                 } else if (isLeader(key)) {
                     chord.begin();
                 } else if (command(key)) |cmd| {
-                    try ed.run(cmd);
+                    try ws.run(cmd);
                 } else if (key.text) |text| {
                     // a printable key with no shortcut modifier: the text it types
                     if (!key.mods.ctrl and !key.mods.alt and !key.mods.super and text.len > 0 and text[0] >= 0x20 and text[0] != 0x7f) {
-                        try ed.run(.{ .insert = text });
+                        try ws.run(.{ .insert = text });
                     }
                 }
             },
             .mouse => |mouse| switch (mouse.button) {
-                .wheel_up => try ed.run(.{ .scroll_lines = -3 }),
-                .wheel_down => try ed.run(.{ .scroll_lines = 3 }),
+                .wheel_up => try ws.run(.{ .scroll_lines = -3 }),
+                .wheel_down => try ws.run(.{ .scroll_lines = 3 }),
                 .left => if (mouse.type == .press and mouse.row >= 0 and mouse.col >= 0) {
                     const win = vx.window();
                     const row: usize = @intCast(mouse.row);
-                    try refresh(&ed, &snap, win.height); // the rows as they are now, after the keys in this batch
+                    try refresh(ws.current(), &snap, win.height); // the rows as they are now, after the keys in this batch
                     if (row < win.height -| 1 and snap.rows().len > 0) {
                         const gutter = gutterWidth(snap.total_lines);
                         const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
                         const x: u16 = @intCast(mouse.col);
                         const col = if (x >= gutter) columnAt(win, clicked.text, x - gutter) else 0;
                         const to: editor.Motion = .{ .to_line_col = .{ .line = clicked.line, .col = col } };
-                        try ed.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
+                        try ws.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
                     }
                 },
                 else => {},
@@ -293,7 +336,7 @@ pub fn main(init: std.process.Init) !void {
         // nothing to draw on until the first window size has arrived
         if (vx.screen.width == 0) continue;
         _ = frame_arena.reset(.retain_capacity);
-        try draw(vx.window(), &ed, &snap, &chord, frame_arena.allocator());
+        try draw(vx.window(), &ws, &snap, &chord, &picker, frame_arena.allocator());
         try vx.render(tty.writer());
     }
 }

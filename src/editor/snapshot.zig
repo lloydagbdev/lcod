@@ -6,7 +6,7 @@
 //!   - It holds only the rows the view shows (and a few extra the host asks for), never the whole text.
 //!   - A `Snapshot` is a reusable buffer: `update` keeps its capacity, so once it has grown to the frame's size a frame
 //!     allocates nothing.
-//!   - `update` returns false, and does no work, when the editor has not changed since the last one (`Editor.version`).
+//!   - `update` returns false, and does no work, when the editor has not changed since the last one (`Buffer.version`).
 //!   - The rows are built by walking lines from the first visible one, not by asking for each line from the start.
 //!   - The text of a row is borrowed from the editor: it is valid until the next command. A protocol would copy it.
 //!   - Annotations per row are bounded (`root.max_marks`), so a frame's size is bounded too.
@@ -33,13 +33,15 @@ pub const Snapshot = struct {
 
     /// The editor version this was built from; 0 until the first `update`.
     version: u64 = 0,
+    /// The buffer it was built from: another buffer can be at the same version.
+    buffer: core.BufferId = @fromBackingInt(@intCast(0)),
     /// The first visible line and how many rows the view has.
     top: usize = 0,
     visible: usize = 0,
     /// Lines in the whole text.
     total_lines: usize = 0,
     /// Where the primary caret is.
-    position: core.Editor.Position = .{ .line = 0, .col = 0, .byte_in_line = 0 },
+    position: core.Buffer.Position = .{ .line = 0, .col = 0, .byte_in_line = 0 },
     selection_count: usize = 1,
     selecting: bool = false,
     recording: bool = false,
@@ -73,10 +75,10 @@ pub const Snapshot = struct {
     /// Brings the snapshot up to date: lays the view out for `visible` rows, then holds those and `extra` more below (a
     /// partly visible row), as far as the text goes. False, and nothing done, when nothing has changed since the last
     /// update. Fails only when memory runs out; the snapshot is then empty, and the next update builds it again.
-    pub fn update(s: *Snapshot, ed: *core.Editor, visible: usize, extra: usize) !bool {
+    pub fn update(s: *Snapshot, ed: *core.Buffer, visible: usize, extra: usize) !bool {
         ed.setViewSize(visible); // may move the view, which counts as a change
         const wanted = visible + extra;
-        if (s.version == ed.version() and s.asked == wanted) return false;
+        if (s.version == ed.version() and s.buffer == ed.id and s.asked == wanted) return false;
 
         const buf = ed.text();
         const view = ed.viewport();
@@ -134,13 +136,14 @@ pub const Snapshot = struct {
         s.selecting = ed.isSelecting();
         s.recording = ed.isRecording();
         s.version = ed.version();
+        s.buffer = ed.id;
         s.asked = wanted;
         return true;
     }
 };
 
-fn make(contents: []const u8) !core.Editor {
-    var ed = try core.Editor.init(std.testing.allocator);
+fn make(contents: []const u8) !core.Buffer {
+    var ed = try core.Buffer.init(std.testing.allocator);
     errdefer ed.deinit();
     try ed.load(contents);
     return ed;

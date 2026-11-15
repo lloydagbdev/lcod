@@ -1,6 +1,6 @@
-//! Which lines of a text a view shows. Pure state and arithmetic: part of the editor, which owns one (`Editor.view`)
-//! and drives it, so no interface has to: `Editor.run` reveals the cursor after a command, the `scroll_lines` command
-//! is the wheel, and `Editor.setViewSize` is the layout. Logical lines only for now; soft wrap and display columns
+//! Which lines of a text a view shows. Pure state and arithmetic: part of the editor, which owns one (`Buffer.view`)
+//! and drives it, so no interface has to: `Buffer.run` reveals the cursor after a command, the `scroll_lines` command
+//! is the wheel, and `Buffer.setViewSize` is the layout. Logical lines only for now; soft wrap and display columns
 //! will grow here.
 //!
 //! A wheel scroll is not undone by the next frame: only `reveal` (or a change of size) brings the cursor back.

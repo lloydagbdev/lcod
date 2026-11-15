@@ -349,6 +349,34 @@ test "going past the first line ends at the very start, and past the last line a
     try s.waitForText("Ln 1, Col 1");
 }
 
+test "the wheel scrolls without moving the cursor, and typing brings the cursor back into view" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.wheel_down(10, 5));
+    try s.waitForText("   4     std.debug.print"); // line 4 is the first row
+    try expectRow(&s, 0, "4     std.debug.print");
+    try expectRow(&s, status_row, "Ln 1, Col 1"); // the cursor did not move
+
+    // the next frame does not snap the view back: a wheel turn is not undone by anything but a command
+    try s.send(key.wheel_down(10, 5));
+    try expectRow(&s, 0, "   6"); // line 6, the last, is now the first row: the wheel stops at the end of the text
+
+    try s.send("x"); // a command moves the cursor: it is revealed again
+    try s.waitForText("Ln 1, Col 2");
+    try expectRow(&s, 0, "1 xconst std");
+}
+
+test "a page moves by a screenful: the screen is taller than the text, so Page Down goes to the end" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.page_down);
+    try s.waitForText("Ln 6, Col 1"); // the last line (empty) is within a page
+    try s.send(key.page_down);
+    try s.waitForText("Ln 6, Col 1"); // and past it nothing moves further
+    try s.send(key.page_up);
+    try s.waitForText("Ln 1, Col 1");
+}
+
 test "a click places the cursor and the wheel scrolls" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

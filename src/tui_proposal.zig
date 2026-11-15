@@ -8,6 +8,7 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const core = @import("core.zig");
+const viewport = @import("viewport.zig");
 
 /// Restores the terminal before the default panic handler runs.
 pub const panic = vaxis.Panic;
@@ -19,20 +20,21 @@ pub const std_options: std.Options = .{
 
 const sample = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n";
 
-/// The editor core's keys, from libvaxis's: the frontend owns the mapping, and the shortcuts.
-fn coreKey(key: vaxis.Key) ?core.Editor.Key {
+/// The keymap: the editor core's command for a libvaxis key. The interface owns it (and the shortcuts, like Ctrl+Q);
+/// a page is as many lines as this view shows.
+fn command(key: vaxis.Key, page: isize) ?core.Command {
     const none: vaxis.Key.Modifiers = .{};
-    if (key.matches(vaxis.Key.left, none)) return .left;
-    if (key.matches(vaxis.Key.right, none)) return .right;
-    if (key.matches(vaxis.Key.up, none)) return .up;
-    if (key.matches(vaxis.Key.down, none)) return .down;
-    if (key.matches(vaxis.Key.page_up, none)) return .page_up;
-    if (key.matches(vaxis.Key.page_down, none)) return .page_down;
-    if (key.matches(vaxis.Key.home, none)) return .home;
-    if (key.matches(vaxis.Key.end, none)) return .end;
-    if (key.matches(vaxis.Key.backspace, none)) return .backspace;
-    if (key.matches(vaxis.Key.delete, none)) return .delete;
-    if (key.matches(vaxis.Key.enter, none)) return .enter;
+    if (key.matches(vaxis.Key.left, none)) return .move_left;
+    if (key.matches(vaxis.Key.right, none)) return .move_right;
+    if (key.matches(vaxis.Key.up, none)) return .{ .move_lines = -1 };
+    if (key.matches(vaxis.Key.down, none)) return .{ .move_lines = 1 };
+    if (key.matches(vaxis.Key.page_up, none)) return .{ .move_lines = -page };
+    if (key.matches(vaxis.Key.page_down, none)) return .{ .move_lines = page };
+    if (key.matches(vaxis.Key.home, none)) return .line_start;
+    if (key.matches(vaxis.Key.end, none)) return .line_end;
+    if (key.matches(vaxis.Key.backspace, none)) return .delete_back;
+    if (key.matches(vaxis.Key.delete, none)) return .delete_forward;
+    if (key.matches(vaxis.Key.enter, none)) return .newline;
     if (key.matches(vaxis.Key.tab, none)) return .tab;
     return null;
 }
@@ -45,20 +47,19 @@ fn gutterWidth(ed: *const core.Editor) u16 {
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, ed: *core.Editor, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, ed: *const core.Editor, view: *viewport.Viewport, frame: std.mem.Allocator) !void {
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
     const text_h: u16 = win.height - 1; // the last row is the status bar
-    ed.visible = text_h;
-    ed.followCursor();
-    const gutter = gutterWidth(ed);
     const cur_line = ed.buf.lineOf(ed.cursor);
-    const rows: u16 = @intCast(@min(@as(usize, text_h), ed.buf.lineCount() -| ed.top));
+    view.update(text_h, cur_line, ed.buf.lineCount());
+    const gutter = gutterWidth(ed);
+    const rows: u16 = @intCast(@min(@as(usize, text_h), ed.buf.lineCount() -| view.top));
 
     for (0..rows) |row_i| {
         const row: i17 = @intCast(row_i);
-        const n = ed.top + row_i;
+        const n = view.top + row_i;
         const label = try std.fmt.allocPrint(frame, "{d}", .{n + 1});
         const numbers = win.child(.{ .y_off = row, .width = gutter - 1, .height = 1 });
         _ = numbers.print(
@@ -79,10 +80,10 @@ fn draw(win: vaxis.Window, ed: *core.Editor, frame: std.mem.Allocator) !void {
     });
     _ = status.print(&.{.{ .text = info, .style = reverse }}, .{ .wrap = .none });
 
-    if (cur_line >= ed.top and cur_line - ed.top < rows) {
+    if (cur_line >= view.top and cur_line - view.top < rows) {
         const line = ed.buf.line(cur_line);
         const upto = ed.cursor - ed.buf.lineStart(cur_line);
-        win.showCursor(gutter + win.gwidth(line[0..upto]), @intCast(cur_line - ed.top));
+        win.showCursor(gutter + win.gwidth(line[0..upto]), @intCast(cur_line - view.top));
     }
 }
 
@@ -124,6 +125,8 @@ pub fn main(init: std.process.Init) !void {
     defer ed.buf.deinit();
     try ed.buf.insert(0, sample);
 
+    var view: viewport.Viewport = .{};
+
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
 
@@ -134,26 +137,30 @@ pub fn main(init: std.process.Init) !void {
             .key_press => |key| {
                 if (key.matches('q', .{ .ctrl = true })) {
                     running = false;
-                } else if (coreKey(key)) |ck| {
-                    ed.key(ck);
+                } else if (command(key, view.page())) |cmd| {
+                    ed.run(cmd);
+                    view.reveal();
                 } else if (key.text) |text| {
                     // a printable key with no shortcut modifier: the text it types
-                    if (!key.mods.ctrl and !key.mods.alt and !key.mods.super and text.len > 0 and text[0] >= 0x20 and text[0] != 0x7f)
-                        ed.insert(text);
+                    if (!key.mods.ctrl and !key.mods.alt and !key.mods.super and text.len > 0 and text[0] >= 0x20 and text[0] != 0x7f) {
+                        ed.run(.{ .insert = text });
+                        view.reveal();
+                    }
                 }
             },
             .mouse => |mouse| switch (mouse.button) {
-                .wheel_up => ed.scrollBy(-3),
-                .wheel_down => ed.scrollBy(3),
+                .wheel_up => view.scrollBy(-3, ed.buf.lineCount()),
+                .wheel_down => view.scrollBy(3, ed.buf.lineCount()),
                 .left => if (mouse.type == .press and mouse.row >= 0 and mouse.col >= 0) {
                     const win = vx.window();
                     const row: usize = @intCast(mouse.row);
                     if (row < win.height -| 1) {
                         const gutter = gutterWidth(&ed);
-                        const l = @min(ed.top + row, ed.buf.lineCount() - 1);
+                        const l = @min(view.top + row, ed.buf.lineCount() - 1);
                         const x: u16 = @intCast(mouse.col);
                         const col = if (x >= gutter) columnAt(win, ed.buf.line(l), x - gutter) else 0;
-                        ed.moveToLineCol(l, col);
+                        ed.run(.{ .move_to_line_col = .{ .line = l, .col = col } });
+                        view.reveal();
                     }
                 },
                 else => {},
@@ -166,7 +173,7 @@ pub fn main(init: std.process.Init) !void {
         // nothing to draw on until the first window size has arrived
         if (vx.screen.width == 0) continue;
         _ = frame_arena.reset(.retain_capacity);
-        try draw(vx.window(), &ed, frame_arena.allocator());
+        try draw(vx.window(), &ed, &view, frame_arena.allocator());
         try vx.render(tty.writer());
     }
 }

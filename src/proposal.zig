@@ -9,6 +9,7 @@ const std = @import("std");
 const gris = @import("gris");
 
 const core = @import("core.zig");
+const viewport = @import("viewport.zig");
 
 const colors = struct {
     const bg = gris.Color.rgb(28, 30, 38);
@@ -20,20 +21,21 @@ const colors = struct {
     const caret = gris.Color.rgb(86, 156, 214);
 };
 
-/// The editor core's keys, from gris's: the frontend owns the mapping, and the shortcuts.
-fn coreKey(k: gris.Key) ?core.Editor.Key {
+/// The keymap: the editor core's command for a gris key. The interface owns it (and the shortcuts, like Ctrl+Q); a
+/// page is as many lines as this view shows.
+fn command(k: gris.Key, page: isize) ?core.Command {
     return switch (k) {
-        .left => .left,
-        .right => .right,
-        .up => .up,
-        .down => .down,
-        .page_up => .page_up,
-        .page_down => .page_down,
-        .home => .home,
-        .end => .end,
-        .backspace => .backspace,
-        .delete => .delete,
-        .enter => .enter,
+        .left => .move_left,
+        .right => .move_right,
+        .up => .{ .move_lines = -1 },
+        .down => .{ .move_lines = 1 },
+        .page_up => .{ .move_lines = -page },
+        .page_down => .{ .move_lines = page },
+        .home => .line_start,
+        .end => .line_end,
+        .backspace => .delete_back,
+        .delete => .delete_forward,
+        .enter => .newline,
         .tab => .tab,
         else => null,
     };
@@ -75,19 +77,18 @@ fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, 
     _ = canvas.text(font, s, .{ .x = x, .y = baseline }, color);
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *core.Editor, w: f32, h: f32) void {
+fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *const core.Editor, view: *viewport.Viewport, w: f32, h: f32) void {
     const lay = Layout.compute(w, h, font, ed.buf.lineCount());
-    ed.visible = @intFromFloat(@max(1, @floor(lay.text.h / lay.line_h)));
-    ed.followCursor();
     const cur_line = ed.buf.lineOf(ed.cursor);
+    view.update(@intFromFloat(@max(1, @floor(lay.text.h / lay.line_h))), cur_line, ed.buf.lineCount());
 
     canvas.rect(.{ .w = w, .h = h }, .{ .fill = colors.bg });
     canvas.rect(.{ .w = lay.gutter_w, .h = lay.text.h }, .{ .fill = colors.gutter });
 
-    const rows = @min(ed.visible + 1, ed.buf.lineCount() -| ed.top);
+    const rows = @min(view.visible + 1, ed.buf.lineCount() -| view.top);
     var num: [16]u8 = undefined;
     for (0..rows) |row| {
-        const n = ed.top + row;
+        const n = view.top + row;
         const r = lay.lineRect(row);
         if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.current_line });
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
@@ -96,8 +97,8 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *core.Editor, w: f32, h: f32)
     }
 
     // the caret, when its line is on screen
-    if (cur_line >= ed.top and cur_line - ed.top < rows) {
-        const r = lay.lineRect(cur_line - ed.top);
+    if (cur_line >= view.top and cur_line - view.top < rows) {
+        const r = lay.lineRect(cur_line - view.top);
         const line = ed.buf.line(cur_line);
         const upto = ed.cursor - ed.buf.lineStart(cur_line);
         canvas.rect(.{ .x = r.x + font.measure(line[0..upto]), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = colors.caret });
@@ -111,10 +112,10 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *core.Editor, w: f32, h: f32)
 }
 
 /// The offset a click at `(x, y)` lands on.
-fn hit(ed: *const core.Editor, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?usize {
+fn hit(ed: *const core.Editor, view: *const viewport.Viewport, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?usize {
     const lay = Layout.compute(w, h, font, ed.buf.lineCount());
     if (y >= lay.text.h or y < 0) return null;
-    const n = @min(ed.top + @as(usize, @intFromFloat(y / lay.line_h)), ed.buf.lineCount() - 1);
+    const n = @min(view.top + @as(usize, @intFromFloat(y / lay.line_h)), ed.buf.lineCount() - 1);
     const line = ed.buf.line(n);
     // the first column whose right edge is past the click
     var col: usize = 0;
@@ -141,6 +142,7 @@ pub fn main(init: std.process.Init) !void {
     defer fonts.deinit();
     const font = try fonts.load(.{ .family = "monospace", .size = 13 });
 
+    var view: viewport.Viewport = .{};
     var ed: core.Editor = .{ .buf = .{ .gpa = gpa } };
     defer ed.buf.deinit();
     try ed.buf.insert(0, "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
@@ -153,22 +155,29 @@ pub fn main(init: std.process.Init) !void {
             .key => |k| if (k.action != .release) {
                 if (k.mods.ctrl) {
                     if (k.key == .q) window.close();
-                } else if (coreKey(k.key)) |ck| ed.key(ck);
+                } else if (command(k.key, view.page())) |cmd| {
+                    ed.run(cmd);
+                    view.reveal();
+                }
             },
             .text => |cp| {
                 var utf8: [4]u8 = undefined;
                 const n = std.unicode.utf8Encode(cp, &utf8) catch continue;
-                ed.insert(utf8[0..n]);
+                ed.run(.{ .insert = utf8[0..n] });
+                view.reveal();
             },
-            .scroll => |s| ed.scrollBy(@intFromFloat(-@round(s.delta.y * 3))),
+            .scroll => |s| view.scrollBy(@intFromFloat(-@round(s.delta.y * 3)), ed.buf.lineCount()),
             .button => |b| if (b.pressed and b.button == .left) {
-                if (hit(&ed, font, w, h, b.pos.x, b.pos.y)) |at| ed.moveTo(at);
+                if (hit(&ed, &view, font, w, h, b.pos.x, b.pos.y)) |at| {
+                    ed.run(.{ .move_to = at });
+                    view.reveal();
+                }
             },
             .preedit, .focus => {},
         };
 
         var canvas = gpu.begin(&window) orelse continue;
         defer canvas.end();
-        draw(&canvas, font, &ed, w, h);
+        draw(&canvas, font, &ed, &view, w, h);
     }
 }

@@ -58,6 +58,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = editor })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);
 
     // the terminal editor driven through a pseudo-terminal (POSIX only: no pty on Windows)
     const tui_options = b.addOptions();

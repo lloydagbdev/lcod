@@ -18,6 +18,8 @@
 const std = @import("std");
 
 pub const Viewport = @import("viewport.zig").Viewport;
+/// The catalog of named actions a host can bind or list: ids, labels, descriptions.
+pub const actions = @import("actions.zig");
 
 // ---- text ----
 
@@ -383,6 +385,30 @@ pub const Editor = struct {
             }
         }
         return m;
+    }
+
+    /// Whether `cmd` would do something right now. A host greys out, or leaves out, what does not apply in a menu, a
+    /// which-key list or a palette; running it anyway is harmless.
+    pub fn available(ed: *const Editor, cmd: Command) bool {
+        const head_line = ed.buf.lineOf(ed.sels.items[ed.primary].head);
+        return switch (cmd) {
+            .move, .extend, .scroll_lines, .insert, .newline, .tab, .delete_back, .delete_forward => true,
+            .select_all, .toggle_selecting, .insert_sequence, .trim_trailing => true,
+            .add_cursor_above => head_line > 0,
+            .add_cursor_below => head_line + 1 < ed.buf.lineCount(),
+            .collapse => ed.sels.items.len > 1 or !ed.sels.items[0].isEmpty(),
+            .change_case => for (ed.sels.items) |s| {
+                if (!s.isEmpty()) break true;
+            } else false,
+            .sort_lines => for (ed.sels.items) |s| {
+                if (ed.buf.lineOf(s.start()) != ed.buf.lineOf(lastByte(&ed.buf, s))) break true;
+            } else false,
+            .undo => ed.undo_stack.items.len > 0,
+            .redo => ed.redo_stack.items.len > 0,
+            .record_start => !ed.recording,
+            .record_stop => ed.recording,
+            .replay => !ed.recording and ed.macro.items.len > 0,
+        };
     }
 
     /// Tells the editor how many rows of text the view has (call it when laying out a frame; it is cheap when nothing
@@ -1277,4 +1303,5 @@ test "running out of memory at any point leaves nothing leaked and the editor us
 
 test {
     _ = @import("viewport.zig");
+    _ = @import("actions.zig");
 }

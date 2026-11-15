@@ -36,10 +36,9 @@ const key = struct {
     const alt_up = "\x1b[1;3A";
     const alt_down = "\x1b[1;3B";
     const shift_right = "\x1b[1;2C";
-    /// Alt plus a letter: an escape, then the letter.
-    fn alt(comptime letter: u8) []const u8 {
-        return "\x1b" ++ [1]u8{letter};
-    }
+    /// The leader (Alt+K, an escape then k) and its fallback (Ctrl+K).
+    const leader = "\x1bk";
+    const ctrl_k = "\x0b";
     /// A mouse report in SGR form: button 0 is left, 65 the wheel down; `col` and `row` are 1-based cells.
     fn click(comptime col: u16, comptime row: u16) []const u8 {
         return std.fmt.comptimePrint("\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{ col, row, col, row });
@@ -415,19 +414,19 @@ test "a caret on each of three lines: typing goes to all, and undo takes it back
 test "selection mode extends, and a text tool acts on the selection" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
-    try s.send(key.alt('v'));
+    try s.send(key.leader ++ "v");
     try s.waitForText("SELECT");
     for (0..5) |_| try s.write(key.right);
     _ = try s.pump(150);
-    try s.send(key.alt('u'));
+    try s.send(key.leader ++ "cu");
     try expectRow(&s, 0, "1 CONST std");
-    try s.send(key.alt('l'));
+    try s.send(key.leader ++ "cl");
     try expectRow(&s, 0, "1 const std");
 
-    try s.send(key.alt('v')); // off again, and shift extends by itself
+    try s.send(key.leader ++ "v"); // off again, and shift extends by itself
     try s.send(key.home);
     try s.send(key.shift_right ++ key.shift_right ++ key.shift_right);
-    try s.send(key.alt('c'));
+    try s.send(key.leader ++ "ct");
     try expectRow(&s, 0, "1 Const std");
 }
 
@@ -436,12 +435,12 @@ test "a sequence goes into each caret, and a recording runs again" {
     defer s.deinit();
     try s.send(key.alt_down ++ key.alt_down);
     try s.waitForText("3 carets");
-    try s.send(key.alt('n'));
+    try s.send(key.leader ++ "nn");
     try expectRow(&s, 0, "1 1const std");
     try expectRow(&s, 1, "2 2");
     try expectRow(&s, 2, "3 3pub fn main");
     try s.send(key.ctrl_z);
-    try s.send(key.alt('a')); // letters this time
+    try s.send(key.leader ++ "nl"); // letters this time
     try expectRow(&s, 0, "1 Aconst std");
     try expectRow(&s, 2, "3 Cpub fn main");
     try s.send(key.ctrl_z);
@@ -449,21 +448,65 @@ test "a sequence goes into each caret, and a recording runs again" {
     try s.send(key.up ++ key.up);
     try s.waitForText("Ln 1, Col 1");
 
-    try s.send(key.alt('r'));
+    try s.send(key.leader ++ "rr");
     try s.waitForText("REC");
     try s.send("z");
-    try s.send(key.alt('e'));
+    try s.send(key.leader ++ "rs");
     try expectRow(&s, 0, "1 zconst std");
-    try s.send(key.alt('p'));
+    try s.send(key.leader ++ "rp");
     try expectRow(&s, 0, "1 zzconst std");
     try std.testing.expect(!try s.screenHas("REC"));
+}
+
+test "the leader lists what can follow, a letter narrows it, and Esc leaves without doing anything" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader);
+    try s.waitForText("LEADER");
+    try std.testing.expect(try s.screenHas("Selection mode")); // from the editor's catalog
+    try std.testing.expect(try s.screenHas("sort lines >")); // a menu
+    try std.testing.expect(try s.screenHas("quit")); // the shell's own action, beside the editor's
+
+    try s.send("c");
+    try std.testing.expect(try s.screenHas("Upper case"));
+    try std.testing.expect(!try s.screenHas("sort lines"));
+
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Upper case"));
+    try std.testing.expect(!try s.screenHas("LEADER"));
+    try expectRow(&s, 0, "1 const std = @import");
+
+    try s.send(key.leader ++ "s" ++ key.backspace ++ "x"); // back up one level, then x: collapse (nothing to do)
+    try expectRow(&s, status_row, "Ln 1, Col 1");
+}
+
+test "an action that does not apply is not run, and an unknown letter leaves the chord" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader ++ "cu"); // upper case, with nothing selected
+    try expectRow(&s, 0, "1 const std");
+    try std.testing.expect(!try s.screenHas("LEADER"));
+
+    try s.send(key.leader ++ "z");
+    try std.testing.expect(!try s.screenHas("LEADER"));
+    try s.send("q"); // typed text again, not a chord
+    try s.waitForText("Ln 1, Col 2");
+}
+
+test "Ctrl+K is the leader too, and a shell action quits the editor" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.ctrl_k);
+    try s.waitForText("LEADER");
+    try s.send("q");
+    try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
 }
 
 test "sorting orders the selected lines, and trimming takes trailing spaces off" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.send(key.ctrl_a);
-    try s.send(key.alt('s'));
+    try s.send(key.leader ++ "sa");
     // the empty last line, after the final newline, is not part of a selection that ends where it starts
     try expectRow(&s, 1, "2     std.debug.print");
     try expectRow(&s, 2, "3 const std");
@@ -477,7 +520,7 @@ test "sorting orders the selected lines, and trimming takes trailing spaces off"
     try s.waitForText("Ln 1, Col 1");
     try s.send(key.end ++ "  ");
     try s.waitForText("Col 30"); // 27 characters and two spaces
-    try s.send(key.alt('t'));
+    try s.send(key.leader ++ "t");
     try s.waitForText("Col 28"); // the caret goes back to where the line now ends
 }
 

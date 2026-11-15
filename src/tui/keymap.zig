@@ -1,0 +1,210 @@
+//! The terminal editor's chords: what follows the leader, as a tree, and a small state machine that walks it. This is
+//! the host's: the core exposes commands and a catalog of them (`editor.actions`), and says what applies right now
+//! (`Editor.available`); which chord runs which command, and the shell's own actions beside them, are decided here.
+//!
+//! Only plain letters follow the leader, so nothing depends on a layout that has to type a symbol (the author types
+//! Spanish, where brackets and backslash are AltGr combinations). The leader itself is Alt+K, with Ctrl+K as a fallback
+//! for terminals where Alt is awkward (see `main.zig`).
+const std = @import("std");
+const editor = @import("editor");
+
+/// Things the terminal shell does that the editor core knows nothing about.
+pub const Shell = enum { quit };
+
+/// What a chord runs: an editor action by its catalog id, or a shell action.
+pub const Binding = union(enum) { editor: []const u8, shell: Shell };
+
+pub const Node = union(enum) { run: Binding, menu: []const Entry };
+
+pub const Entry = struct {
+    /// A lower case letter.
+    key: u8,
+    /// Shown in the which-key list. Optional for an editor action (its catalog label is used); needed for a menu and
+    /// for a shell action.
+    label: []const u8 = "",
+    node: Node,
+};
+
+/// What follows the leader.
+pub const root: []const Entry = &.{
+    .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
+    .{ .key = 'c', .label = "case", .node = .{ .menu = &.{
+        .{ .key = 'u', .node = .{ .run = .{ .editor = "text.upper" } } },
+        .{ .key = 'l', .node = .{ .run = .{ .editor = "text.lower" } } },
+        .{ .key = 't', .node = .{ .run = .{ .editor = "text.title" } } },
+    } } },
+    .{ .key = 's', .label = "sort lines", .node = .{ .menu = &.{
+        .{ .key = 'a', .node = .{ .run = .{ .editor = "text.sort_asc" } } },
+        .{ .key = 'd', .node = .{ .run = .{ .editor = "text.sort_desc" } } },
+    } } },
+    .{ .key = 'n', .label = "sequence", .node = .{ .menu = &.{
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "text.sequence_numbers" } } },
+        .{ .key = 'l', .node = .{ .run = .{ .editor = "text.sequence_letters" } } },
+    } } },
+    .{ .key = 't', .node = .{ .run = .{ .editor = "text.trim_trailing" } } },
+    .{ .key = 'r', .label = "recording", .node = .{ .menu = &.{
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "macro.record" } } },
+        .{ .key = 's', .node = .{ .run = .{ .editor = "macro.stop" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "macro.replay" } } },
+    } } },
+    .{ .key = 'u', .node = .{ .run = .{ .editor = "history.undo" } } },
+    .{ .key = 'y', .node = .{ .run = .{ .editor = "history.redo" } } },
+    .{ .key = 'a', .node = .{ .run = .{ .editor = "select.all" } } },
+    .{ .key = 'x', .node = .{ .run = .{ .editor = "cursor.collapse" } } },
+    .{ .key = 'q', .label = "quit", .node = .{ .run = .{ .shell = .quit } } },
+};
+
+/// The label to show for an entry.
+pub fn labelOf(e: Entry) []const u8 {
+    if (e.label.len > 0) return e.label;
+    switch (e.node) {
+        .run => |b| switch (b) {
+            .editor => |id| return if (editor.actions.byId(id)) |a| a.label else id,
+            .shell => return "",
+        },
+        .menu => return "",
+    }
+}
+
+/// The editor action an entry runs, if it runs one.
+pub fn actionOf(e: Entry) ?*const editor.actions.Action {
+    switch (e.node) {
+        .run => |b| switch (b) {
+            .editor => |id| return editor.actions.byId(id),
+            .shell => return null,
+        },
+        .menu => return null,
+    }
+}
+
+pub const max_depth = 4;
+
+/// Where the user is in the chord tree. Idle until the leader is pressed.
+pub const Chord = struct {
+    /// The menu at each depth; `stack[0]` is `root`.
+    stack: [max_depth][]const Entry = undefined,
+    /// The keys pressed after the leader, for the header of the which-key list.
+    pressed: [max_depth]u8 = undefined,
+    depth: usize = 0,
+
+    pub const Result = union(enum) {
+        /// Into a submenu: the list changed.
+        pending,
+        /// A key that is not in this menu: back to idle.
+        cancelled,
+        run: Binding,
+    };
+
+    pub fn active(c: *const Chord) bool {
+        return c.depth > 0;
+    }
+
+    /// The leader was pressed.
+    pub fn begin(c: *Chord) void {
+        c.stack[0] = root;
+        c.depth = 1;
+    }
+
+    /// What can be pressed now.
+    pub fn entries(c: *const Chord) []const Entry {
+        return c.stack[c.depth - 1];
+    }
+
+    /// The keys pressed since the leader.
+    pub fn path(c: *const Chord) []const u8 {
+        return c.pressed[0 .. c.depth - 1];
+    }
+
+    pub fn cancel(c: *Chord) void {
+        c.depth = 0;
+    }
+
+    /// One level up, or out of the chord from the first menu.
+    pub fn back(c: *Chord) void {
+        if (c.depth > 0) c.depth -= 1;
+    }
+
+    /// A letter was pressed.
+    pub fn press(c: *Chord, cp: u21) Result {
+        const key: u8 = if (cp < 128) std.ascii.toLower(@intCast(cp)) else {
+            c.cancel();
+            return .cancelled;
+        };
+        for (c.entries()) |e| {
+            if (e.key != key) continue;
+            switch (e.node) {
+                .menu => |sub| {
+                    if (c.depth >= max_depth) break;
+                    c.pressed[c.depth - 1] = key;
+                    c.stack[c.depth] = sub;
+                    c.depth += 1;
+                    return .pending;
+                },
+                .run => |b| {
+                    c.cancel();
+                    return .{ .run = b };
+                },
+            }
+        }
+        c.cancel();
+        return .cancelled;
+    }
+};
+
+fn checkMenu(menu: []const Entry, depth: usize) !void {
+    try std.testing.expect(depth <= max_depth);
+    for (menu, 0..) |e, i| {
+        try std.testing.expect(std.ascii.isLower(e.key)); // a plain letter, on any layout
+        for (menu[0..i]) |other| try std.testing.expect(other.key != e.key); // one meaning per key
+        switch (e.node) {
+            .menu => |sub| {
+                try std.testing.expect(e.label.len > 0);
+                try checkMenu(sub, depth + 1);
+            },
+            .run => |b| switch (b) {
+                .editor => |id| try std.testing.expect(editor.actions.byId(id) != null), // it exists in the catalog
+                .shell => try std.testing.expect(e.label.len > 0),
+            },
+        }
+    }
+}
+
+test "every chord is a unique lower case letter and runs something that exists" {
+    try checkMenu(root, 1);
+}
+
+test "a chord walks the tree: into a menu, then to an action" {
+    var c: Chord = .{};
+    try std.testing.expect(!c.active());
+    c.begin();
+    try std.testing.expect(c.active());
+    try std.testing.expectEqual(Chord.Result.pending, c.press('c'));
+    try std.testing.expectEqualStrings("c", c.path());
+    try std.testing.expectEqualStrings("text.upper", c.press('U').run.editor); // case does not matter
+    try std.testing.expect(!c.active());
+}
+
+test "an unknown key leaves the chord, and back goes up one level" {
+    var c: Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(Chord.Result.cancelled, c.press('z'));
+    try std.testing.expect(!c.active());
+
+    c.begin();
+    _ = c.press('s');
+    c.back();
+    try std.testing.expectEqual(root.len, c.entries().len);
+    c.back();
+    try std.testing.expect(!c.active());
+}
+
+test "a shell action is a binding like any other" {
+    var c: Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(Shell.quit, c.press('q').run.shell);
+}
+
+test "labels come from the catalog unless the entry has its own" {
+    try std.testing.expectEqualStrings("Selection mode", labelOf(root[0]));
+    try std.testing.expectEqualStrings("case", labelOf(root[1]));
+}

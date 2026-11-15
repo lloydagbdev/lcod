@@ -7,6 +7,7 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
+const keymap = @import("keymap.zig");
 
 /// Restores the terminal before the default panic handler runs.
 pub const panic = vaxis.Panic;
@@ -18,9 +19,9 @@ pub const std_options: std.Options = .{
 
 const sample = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n";
 
-/// The keymap: the editor core's command for a libvaxis key. The interface owns it (and the shortcuts, like Ctrl+Q);
-/// pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and Alt+Down add a
-/// caret. The Alt+letter keys are TEMPORARY, until the leader chord exists: they reach the text tools.
+/// The direct bindings: the editor core's command for a libvaxis key. The interface owns them (and the shortcuts, like
+/// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and
+/// Alt+Down add a caret. Everything else is behind the leader (`keymap.zig`).
 fn command(key: vaxis.Key) ?editor.Command {
     const none: vaxis.Key.Modifiers = .{};
     const shift: vaxis.Key.Modifiers = .{ .shift = true };
@@ -42,17 +43,6 @@ fn command(key: vaxis.Key) ?editor.Command {
     }
     if (key.matches(vaxis.Key.up, alt)) return .add_cursor_above;
     if (key.matches(vaxis.Key.down, alt)) return .add_cursor_below;
-    if (key.matches('u', alt)) return .{ .change_case = .upper };
-    if (key.matches('l', alt)) return .{ .change_case = .lower };
-    if (key.matches('c', alt)) return .{ .change_case = .title };
-    if (key.matches('t', alt)) return .trim_trailing;
-    if (key.matches('s', alt)) return .{ .sort_lines = .{} };
-    if (key.matches('n', alt)) return .{ .insert_sequence = .{} };
-    if (key.matches('a', alt)) return .{ .insert_sequence = .{ .kind = .letters_upper } };
-    if (key.matches('v', alt)) return .toggle_selecting;
-    if (key.matches('r', alt)) return .record_start;
-    if (key.matches('e', alt)) return .record_stop;
-    if (key.matches('p', alt)) return .replay;
     if (key.matches('z', ctrl)) return .undo;
     if (key.matches('y', ctrl)) return .redo;
     if (key.matches('a', ctrl)) return .select_all;
@@ -72,7 +62,7 @@ fn gutterWidth(ed: *const editor.Editor) u16 {
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, ed: *editor.Editor, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, ed: *editor.Editor, chord: *const keymap.Chord, frame: std.mem.Allocator) !void {
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
@@ -129,11 +119,63 @@ fn draw(win: vaxis.Window, ed: *editor.Editor, frame: std.mem.Allocator) !void {
         if (ed.isSelecting()) "    SELECT" else "",
         if (ed.isRecording()) "    REC" else "",
     });
-    _ = status.print(&.{.{ .text = info, .style = reverse }}, .{ .wrap = .none });
+    const shown = if (chord.active()) try std.fmt.allocPrint(frame, "{s}    LEADER", .{info}) else info;
+    _ = status.print(&.{.{ .text = shown, .style = reverse }}, .{ .wrap = .none });
 
-    if (cur_line >= view.top and cur_line - view.top < rows) {
+    if (chord.active()) {
+        try drawWhichKey(win, ed, chord, text_h, frame);
+        win.hideCursor();
+    } else if (cur_line >= view.top and cur_line - view.top < rows) {
         const line = ed.text().line(cur_line);
         win.showCursor(gutter + win.gwidth(line[0..pos.byte_in_line]), @intCast(cur_line - view.top));
+    }
+}
+
+/// The leader: Alt+K, or Ctrl+K where Alt is awkward in a terminal.
+fn isLeader(key: vaxis.Key) bool {
+    return key.matches('k', .{ .alt = true }) or key.matches('k', .{ .ctrl = true });
+}
+
+/// The letter a key types, for a chord after the leader.
+fn typedLetter(key: vaxis.Key) ?u21 {
+    const cp: u21 = if (key.text) |t| (if (t.len == 1) t[0] else return null) else key.codepoint;
+    return if (cp < 128 and std.ascii.isAlphabetic(@intCast(cp))) cp else null;
+}
+
+/// Runs what a chord asked for: an editor action if it applies right now, or a shell action.
+fn runBinding(ed: *editor.Editor, binding: keymap.Binding, running: *bool) !void {
+    switch (binding) {
+        .editor => |id| if (editor.actions.byId(id)) |action| {
+            if (ed.available(action.command)) try ed.run(action.command);
+        },
+        .shell => |s| switch (s) {
+            .quit => running.* = false,
+        },
+    }
+}
+
+/// The which-key list: what can follow, at the bottom of the text area. What does not apply right now is dim.
+fn drawWhichKey(win: vaxis.Window, ed: *const editor.Editor, chord: *const keymap.Chord, text_h: u16, frame: std.mem.Allocator) !void {
+    const entries = chord.entries();
+    const height: u16 = @intCast(@min(entries.len + 1, text_h));
+    const pop = win.child(.{ .y_off = text_h - height, .height = height });
+    pop.clear();
+    const reverse: vaxis.Style = .{ .reverse = true };
+    var header: std.ArrayList(u8) = .empty;
+    try header.appendSlice(frame, " Alt+K");
+    for (chord.path()) |k| {
+        try header.append(frame, ' ');
+        try header.append(frame, k);
+    }
+    pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
+    _ = pop.print(&.{.{ .text = header.items, .style = reverse }}, .{ .wrap = .none });
+    for (entries, 0..) |e, i| {
+        if (i + 1 >= height) break;
+        const applies = if (keymap.actionOf(e)) |a| ed.available(a.command) else true;
+        const style: vaxis.Style = .{ .dim = !applies };
+        const arrow = if (e.node == .menu) " >" else "";
+        const line = try std.fmt.allocPrint(frame, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), arrow });
+        _ = pop.child(.{ .y_off = @intCast(i + 1), .height = 1 }).print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
     }
 }
 
@@ -182,6 +224,8 @@ pub fn main(init: std.process.Init) !void {
     defer ed.deinit();
     try ed.load(sample);
 
+    var chord: keymap.Chord = .{};
+
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
 
@@ -192,6 +236,22 @@ pub fn main(init: std.process.Init) !void {
             .key_press => |key| {
                 if (key.matches('q', .{ .ctrl = true })) {
                     running = false;
+                } else if (chord.active()) {
+                    // after the leader: Esc leaves, Backspace goes up a level, a letter walks the tree
+                    if (key.matches(vaxis.Key.escape, .{})) {
+                        chord.cancel();
+                    } else if (key.matches(vaxis.Key.backspace, .{})) {
+                        chord.back();
+                    } else if (typedLetter(key)) |letter| {
+                        switch (chord.press(letter)) {
+                            .pending, .cancelled => {},
+                            .run => |binding| try runBinding(&ed, binding, &running),
+                        }
+                    } else {
+                        chord.cancel();
+                    }
+                } else if (isLeader(key)) {
+                    chord.begin();
                 } else if (command(key)) |cmd| {
                     try ed.run(cmd);
                 } else if (key.text) |text| {
@@ -226,7 +286,11 @@ pub fn main(init: std.process.Init) !void {
         // nothing to draw on until the first window size has arrived
         if (vx.screen.width == 0) continue;
         _ = frame_arena.reset(.retain_capacity);
-        try draw(vx.window(), &ed, frame_arena.allocator());
+        try draw(vx.window(), &ed, &chord, frame_arena.allocator());
         try vx.render(tty.writer());
     }
+}
+
+test {
+    _ = @import("keymap.zig");
 }

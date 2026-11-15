@@ -6,14 +6,62 @@ gate.
 
 This is a draft for discussion. Everything marked **Decision** needs an answer before the milestone it blocks.
 
+## What it is for
+
+Fugon aims at a gap in the current landscape: a **non-modal code editor that brings over what is good in modal
+editors**, and that works the same in a terminal and in a window.
+
+- **Non-modal, with a leader.** Typing is typing. Everything else is reached through a leader chord (Alt+K, or whatever
+  is chosen at the end) followed by plain letters, with a which-key style menu to learn them. Selection mode, recording
+  and the rest of the actions live behind it.
+- **Layout-neutral.** It must be comfortable on non-US keyboards (the author types Spanish). On those layouts brackets,
+  braces, backslash, pipe, `@`, `#` and `~` are AltGr combinations, and on Windows AltGr arrives as Ctrl+Alt. So: no
+  Ctrl+Alt chords, no chord that needs a symbol, Ctrl+Shift avoided in the terminal; mnemonics are letters after the
+  leader; the leader is configurable with a fallback. Layouts are tested (at least es, de, fr).
+- **Multiple carets are first-class**, not an add-on: every command is written for N selections, and an edit with N
+  carets is one undo step.
+- **The text tools that usually come from plugins are built in:** change case, trim spaces, sort lines, insert a
+  sequence at each caret (1, 2, 3, A, B, C, ...), and more as the author finds them useful in daily use. They are added
+  as we dogfood; the list below is a starting point, not a scope.
+- **The same UX in the terminal and in the window.** The window may add fancier presentation (ligatures, smooth
+  scrolling, inline hints), never different behavior.
+- **A separate process later.** Today the core is linked into each interface at build time. The plan is for the core to
+  become its own process, spoken to over the protocol of the earlier prototypes (typed messages, MessagePack, a
+  conformance suite). That shapes the core API now (see "Shaping the API for a separate process").
+
+### Starting list of text tools
+
+Selection mode (extend instead of move); recording and replaying a sequence of commands; change case (upper, lower,
+title); trim trailing and leading spaces; sort lines (and reverse, unique); insert a sequence at each caret (numbers
+with a start and a step, letters); add a caret above or below; split a selection into carets by line; select the next
+match; duplicate, delete and move lines; join lines; wrap in quotes or brackets. Each is a `Command`, written once for N
+selections, with a test.
+
+### Shaping the API for a separate process
+
+Nothing here is implemented; it decides what the in-process API may look like.
+
+- **Commands are data** (a union, no callbacks), so they serialize, and recording a macro is storing them.
+- **Stable ids** (`DocId`, `ViewId`), not pointers, cross the API.
+- **Results are asynchronous.** An interface redraws when an update arrives, not from a command's return value.
+- **The read side converges on a snapshot:** the visible rows with text, spans and carets, plus a stream of change
+  events. Per-line queries do not survive a process boundary; the current `text()` accessors are for in-process use and
+  for things like copying.
+- **The interface declares its capabilities** (true color, keyboard protocol, images); the core assumes neither a
+  terminal nor a window.
+- The core stays sans-IO as a library; a small host executable would give it files, pipes and a loop in process mode.
+  That also settles Decision 2, and would make remote editing (a core on another machine, a local terminal interface)
+  nearly free. It is a property to keep, not a goal.
+
 ## Separation of concerns
 
 Two sides, and a rule for what is on which.
 
 **The editor core** manages documents and everything about editing them: buffers and their editing interface,
 tree-sitter, the language server client (LSP), the debug adapter client (DAP), and the like. It exposes an API and
-nothing else. It knows no user interface: no menus, popups, panes, pickers, file trees, themes, keys, fonts, cells or
-pixels.
+nothing else. It knows no user interface: no menus, popups, panes, pickers, file trees, themes, keys, fonts or pixels. It
+does keep the *view* of a document, measured in rows and columns of text: which lines are shown, where the cursor is
+revealed, how the wheel scrolls.
 
 **The user interfaces** (the TUI and the GUI, each on its own) are everything the user sees and touches: windows, panes,
 tabs and splits, file trees, menus, pickers and prompts, the command palette, completion and hover popups, status and title
@@ -43,11 +91,11 @@ feature is placed by asking: *is this the editing and understanding of text, or 
 | DAP | the client: breakpoints, stepping, stack, variables, events, as data | the debug panels and gutter marks |
 | Find and replace in a buffer | search over text, matches as ranges, replacement as edits | the find bar, match highlighting |
 | Dirty state, load and save, changed-on-disk | the document's state and the operations | the dialogs, the unsaved-work prompt |
-| Viewport, scrolling, soft wrap, display columns, folding *display* | no | yes (see Decision 1) |
+| Viewport, scrolling, revealing the cursor, page size; later soft wrap, display columns, folding *display* | yes: the view layer, in rows and columns of text | pixels, fonts, the conversion from a mouse position to a row and column, painting |
 | File tree, pickers, fuzzy finders, command palette, menus, prompts | no | yes |
 | Splits, tabs, panes, layout and session restore | no | yes |
 | Keymaps and key chords | no | yes (each interface maps its own keys to commands) |
-| Themes, fonts, colors, cells, pixels | no | yes |
+| Themes, fonts, colors, pixels | no | yes |
 | Clipboard (the system one) | exposes the selected text and takes text to insert | talks to the system clipboard |
 | Settings | the editing and language settings it is given (tab width, servers, formatters) | everything else |
 
@@ -55,21 +103,23 @@ feature is placed by asking: *is this the editing and understanding of text, or 
 
 - **Project search and git.** Walking the files and running `git` are not editing, and not interface either. Likely an
   extension or a helper both interfaces use. Today they are unplaced.
-- **Fuzzy matching and display-width layout.** Both interfaces need the same pure code. Rule 3 says it becomes a shared
+- **Fuzzy matching.** Both interfaces need the same pure code. Rule 3 says it becomes a shared helper library the day the
+  second interface needs it, not before; it does not belong in the core. (Display-width layout does: it is part of the
+  view layer, see Decision 1.)
   helper library the day the second interface needs it, not before; neither belongs in the core.
-- **Vertical movement under soft wrap.** "Up" moves by visual line, which only the interface knows. The interface works
-  it out and calls the core to set the selection; the core's own up and down are by logical line.
+- **Vertical movement under soft wrap.** "Up" moves by visual line. Once wrap is in the view layer (Decision 1) the core
+  does it; until then the core's up and down are by logical line.
 - **Running things.** LSP and DAP need processes and pipes, files need reads and writes. The core must not own an
   execution model (Decision 2).
 
-## Where we are: the proposals stage
+## Where we are: skeletons
 
 | Piece | State |
 |---|---|
 | `src/editor/` (module `editor`) | A skeleton behind the right API: a `Command` and `Editor.run`, public fields and `Buffer` queries to read. Still a flat byte buffer that scans for lines, one cursor, no selection, no undo, no files. It no longer holds anything about how the text is seen (the separation pass, M3). 6 unit tests. |
-| `src/viewport.zig` | Which lines a view shows (top, visible rows, reveal the cursor, wheel scrolling, page size), for logical lines. Shared by both interfaces, neither core nor interface (rule 3: the second user appeared). 4 unit tests. |
-| `src/tui_proposal.zig` | The core on libvaxis: gutter, text, status bar, keys, mouse, resize. Tested through a pseudo-terminal (`tests/tui_pty.zig`, 6 scenarios). |
-| `src/proposal.zig` | The same core on gris (GUI), with its own layout and painting. |
+| `src/editor/viewport.zig` | Which lines the view shows (top, visible rows, reveal the cursor, wheel scrolling, page size), for logical lines. Pure; the `Editor` owns one and drives it, so no interface has to: commands reveal the cursor, `scroll_lines` is the wheel, `setViewSize` is the layout. 4 unit tests plus 3 on the editor. |
+| `src/tui/main.zig` | The terminal editor on libvaxis (`zig build run-tui`): gutter, text, status bar, keys, mouse, resize. Tested through a pseudo-terminal (`tests/tui_pty.zig`). |
+| `src/desktop/main.zig` | The desktop editor on gris (`zig build run`), with its own layout and painting. A headless test covers the gris wiring. |
 | gris | Own repository (`fugon-gris`), pinned in `build.zig.zon`. Rework list in its `docs/gris-rework.md`. |
 
 Prior art, by you, to consult and not to copy blindly (the rewrite is by hand):
@@ -85,7 +135,7 @@ Carried over from fcod, because they held up; changed where fugon differs.
 
 1. **One way to do each thing.** All text changes are one `replace`; all editor behavior is a `Command`. A feature that needs a second path is a design error.
 2. **The core knows no interface** (the list above). If a core API needs the word "pane", "popup" or "color", it is in the wrong place.
-3. **A seam, helper or abstraction exists only when a second user exists.** There are two interfaces, so the core API is justified now. Shared code between the interfaces (layout, fuzzy) is extracted when the second interface needs it, not before.
+3. **A seam, helper or abstraction exists only when a second user exists.** There are two interfaces, so the core API is justified now. Shared code between the interfaces (fuzzy matching, say) is extracted when the second interface needs it, not before.
 4. **The core owns no execution model.** No threads, no async, no sleeping, no clock reads of its own: the host provides I/O and time through an explicit interface (Decision 2).
 5. **Bounded, by named constants** with the reason beside them: file size, history, syntax size, message size.
 6. **Any bytes in, no panic out.** Text is bytes. Nothing assumes valid UTF-8, a short line or a small file.
@@ -118,14 +168,14 @@ about a week, L: more), not estimates; fcod's hours were AI-assisted and do not 
 
 | # | Milestone | Done when | Size |
 |---|---|---|---|
-| 0 | **Proposals** (this stage): core skeleton, two interface skeletons, gris extracted, pty tests | `zig build test` green; both run | done |
+| 0 | **Skeletons** (this stage): core API, two interface skeletons, gris extracted, pty tests | `zig build test` green; both run | done |
 | 1 | **Text foundation** (core). One mutation (`replace`) and cheap line queries (`lineCount`, `lineStart`, `lineOf`) behind a narrow API, so the storage can change. A flat buffer plus a line index first; measure before moving to a piece table. Change records out of every edit (history, tree-sitter and LSP all consume them). | Random edits checked against a trivial model; 100k lines and a 10 MB single line open without a panic; line queries stop scanning the whole text. | M |
-| 2 | **Selections, commands, history** (core). N selections as a first-class constraint (anchor, head), kept sorted and merged; every command written once as "for each selection"; a `Command` type; undo and redo with grouping (N carets is one step). | One keypress with N carets is one undo step; every command has a unit test. | L |
-| 3 | **Separation pass** (done). The viewport left the core for a shared `viewport.zig`; the named-key enum became a `Command` and `Editor.run`; the `quit` flag is gone; each interface owns its keymap and passes page size as a line count. A latent bug went with it: the old view re-centered on the cursor every frame, so a wheel scroll away from the cursor snapped straight back. | The core builds and tests without importing anything about a window or a terminal; both skeletons run; the pty tests cover the wheel and page movement. | done |
+| 2 | **Selections, commands, history** (core). **Multiple selections are first-class**: N selections (anchor, head), kept sorted and merged, every command written once as "for each selection"; a selection mode (motions extend); undo and redo with grouping (N carets is one step); recording and replaying commands (commands are data). The text tools above are added here and afterwards, one `Command` each. | One keypress with N carets is one undo step; every command has a unit test; a recorded sequence replays to the same text. | L |
+| 3 | **Separation pass** (done). The named-key enum became a `Command` and `Editor.run`; the `quit` flag is gone; each interface owns its keymap. The viewport is the editor's view layer (`editor.Viewport`, owned by `Editor`): the interface tells it the number of rows, and commands, pages and the wheel are the editor's. A latent bug went with it: the old view re-centered on the cursor every frame, so a wheel scroll away from the cursor snapped straight back. | The core builds and tests without importing anything about a window or a terminal; both skeletons run; the pty tests cover the wheel and page movement. | done |
 | 4 | **Documents and files** (core API, interface UX). A document registry, open and save through the host (atomic, keeps CRLF, keeps invalid bytes), dirty state, changed-on-disk events. The interfaces own the dialogs and the unsaved-work guard. | The owner edits a real file in the terminal, end to end. | M |
 | 5 | **Search and replace** (core API). Search over a buffer, matches as ranges, replace one and all (one undo step). The find bar, match highlighting, go-to-line and the pickers are each interface's own; fuzzy matching is a shared helper once the second interface needs it. | Replace-all of 10k matches is one undo step and fast. | M |
 | 6 | **Tree-sitter** (core). **Decision 3.** Spans as classes, folds, indent hints, text objects; incremental re-parse driven by M1's change records; a size cap checked before parsing. The themes are the interfaces'. | A real source file is highlighted in both interfaces; editing stays responsive. | L |
-| 7 | **Terminal interface to daily-driver** (TUI). Menus, pickers, file tree, tabs and splits, prompts, a layout helper if both interfaces want one (**Decision 1**); real-terminal hardening: keyboard protocols with fallbacks, bracketed paste, true color, mouse, OSC 52 clipboard, Unicode width, tmux and ssh. | The owner uses the terminal editor for a week of real edits and what broke is fixed or written down. | L |
+| 7 | **Terminal interface to daily-driver** (TUI). Menus, pickers, file tree, tabs and splits, prompts; real-terminal hardening: keyboard protocols with fallbacks, bracketed paste, true color, mouse, OSC 52 clipboard, Unicode width, tmux and ssh. | The owner uses the terminal editor for a week of real edits and what broke is fixed or written down. | L |
 | 8 | **LSP** (core). **Decision 2.** The client: document sync, diagnostics, hover, completion, definition, references, rename, code actions, formatting, as data and events. Each interface shows them. | zls works for editing Zig in the terminal. | L |
 | 9 | **Desktop interface to parity** (GUI, plus the gris track below). The same UX built on the desktop: pickers, file tree, menus, splits, custom window decorations. | The same scenario suite passes against both interfaces. | L |
 | 10 | **DAP** (core). Breakpoints, stepping, stack, variables, as data and events; the panels are each interface's. | Debug a Zig program in the terminal. | L |
@@ -154,13 +204,14 @@ Documented in gris's `docs/gris-rework.md`; the items that block the desktop int
 
 ## Open decisions
 
-1. **Layout between the two interfaces.** Wrapping, display columns (wide and combining characters, tabs) and viewport math are interface concerns, and today's `Editor.column` bug (codepoints instead of cells) shows they are easy to get wrong twice. Options: each interface does its own; or a small shared pure helper (neither core nor interface) extracted when the second one needs it. I lean to the shared helper. Blocks M7.
+1. **Layout (decided 2026-11-15).** The view layer lives in the editor core, in the pure tier: which lines are shown, revealing the cursor, wheel and page movement, and later soft wrap, display columns (wide and combining characters, tabs) and folding display, all measured in rows and columns of text. The interfaces own pixels, fonts, the conversion from a mouse position to a row and column, and painting. That removes the duplicated layout math (today's `Editor.column` still counts codepoints, not display columns, and is the first thing to fix there). Still open: the desktop interface must then be a monospace cell grid, so no proportional text in the editor view. Blocks M7 no longer.
 2. **How the core runs I/O.** LSP and DAP need processes and pipes, documents need files. Options: (a) the core is sans-IO: it hands out bytes to send and takes bytes in, and each interface (or a small shared runner) does the spawning and pipes; (b) the core takes `std.Io` from its host and does the I/O itself, still owning no loop; (c) a separate host-runtime library both interfaces use. Blocks M4 and M8. I lean to (a) with a shared runner, since the earlier `fcod` and `zcod` already worked that way.
 3. **Syntax.** Tree-sitter again? `zcod` already ports the runtime and 18 grammars for Zig 0.17, with parsing sliced by a step budget so the core needs no clock (its README still says syntax is not ported; the code and commits say it is). Blocks M6.
 4. **Extensions.** With LSP and DAP in the core and the UI pieces in the interfaces, do out-of-process services still have a role (git, project search, AI chat, custom tools), who hosts them, and how does each interface show their output? Blocks M11.
 5. **Text storage.** A flat buffer plus a line index first, with a piece table behind the same API if measurements ask for it, or start from the piece table, given fcod's 1 GiB numbers. Blocks M1.
-6. **Keymap and configuration.** Each interface owns its keymap (the terminal cannot send many Ctrl+Shift and Alt chords); is there one default keymap table the two share? A plain-text settings file or `.zon`? Vim modes are out of scope unless you say otherwise.
+6. **Keymap and the leader.** The goals above ask for almost the same UX in both interfaces, so the chord state machine (the prefix, the next keys, the which-key tree with descriptions, the action names) is pure behavior and probably belongs in the core, with a neutral key type (a character plus modifiers) that each interface translates its native events into and a which-key menu each interface draws. That revises the earlier rule that keymaps are the interfaces'. Open: confirm; which leader and which fallback; a plain-text settings file or `.zon`. Vim modes stay out of scope; the selection mode is the only mode.
 7. **`zcod` and `fcod`.** Reference only, or does any part of `zcod` become a dependency (as gris did)? `zcod`'s remote repository is empty today: its 27 local commits are not pushed anywhere.
+8. **Which read API comes first.** The render snapshot (what both interfaces consume) or the chord and keymap engine. The selection model comes before both: the snapshot must expose selections and carets, and the chords trigger commands that act on them.
 
 ## What is deliberately not here
 

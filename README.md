@@ -1,13 +1,13 @@
 # Fugon
 
-A text editor
+A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same UX in a terminal and in a window. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Frontends
 
-The editor core (`src/editor/`, the `editor` module) knows nothing about how the text is seen or driven: no window system, terminal, viewport, keys or menus. It exposes a `Command` and `Editor.run`. Two frontends sit on it, each with its own keymap and layout, sharing only `src/viewport.zig` (which lines a view shows):
+The editor core (`src/editor/`, the `editor` module) knows nothing about how the text is drawn or driven: no window system, terminal, keys, menus, fonts or pixels. It does keep the view of the text (which lines are shown). It exposes a `Command` and `Editor.run`. Two frontends sit on it, each with its own keymap and painting:
 
-- the desktop GUI, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris) (`src/desktop/`, and `src/proposal.zig` as a runnable skeleton: `zig build proposal`);
-- a TUI on [libvaxis](https://github.com/rockorager/libvaxis) (`src/tui_proposal.zig`: `zig build tui_proposal`). It is not the main focus; it is kept working to check that the core does not depend on either frontend.
+- the desktop GUI, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris) (`src/desktop/`: `zig build run`);
+- a TUI on [libvaxis](https://github.com/rockorager/libvaxis) (`src/tui/`: `zig build run-tui`). It may be the first to become usable; both must keep working on the same core.
 
 ## Tests
 

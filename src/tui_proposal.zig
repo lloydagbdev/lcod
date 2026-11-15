@@ -1,5 +1,5 @@
 //! The TUI frontend of the editor skeleton, written against libvaxis: `main` owns the loop. Run with
-//! `zig build tui_proposal`. The text and editing are `core.zig`, shared with the GUI in `proposal.zig`: this file is
+//! `zig build tui_proposal`. The text and editing are the `editor` module, shared with the GUI in `proposal.zig`: this file is
 //! the terminal side, mapping libvaxis events in and drawing cells. Not the main focus; it is kept working to check that the
 //! editor core does not depend on either frontend.
 //!
@@ -7,7 +7,7 @@
 //! (including non-ASCII). Click to place the cursor, wheel to scroll. No selection, undo or files yet.
 const std = @import("std");
 const vaxis = @import("vaxis");
-const core = @import("core.zig");
+const editor = @import("editor");
 const viewport = @import("viewport.zig");
 
 /// Restores the terminal before the default panic handler runs.
@@ -22,7 +22,7 @@ const sample = "const std = @import(\"std\");\n\npub fn main() void {\n    std.d
 
 /// The keymap: the editor core's command for a libvaxis key. The interface owns it (and the shortcuts, like Ctrl+Q);
 /// a page is as many lines as this view shows.
-fn command(key: vaxis.Key, page: isize) ?core.Command {
+fn command(key: vaxis.Key, page: isize) ?editor.Command {
     const none: vaxis.Key.Modifiers = .{};
     if (key.matches(vaxis.Key.left, none)) return .move_left;
     if (key.matches(vaxis.Key.right, none)) return .move_right;
@@ -40,14 +40,14 @@ fn command(key: vaxis.Key, page: isize) ?core.Command {
 }
 
 /// Where the text starts: a gutter wide enough for the line numbers.
-fn gutterWidth(ed: *const core.Editor) u16 {
+fn gutterWidth(ed: *const editor.Editor) u16 {
     const digits = @max(3, std.fmt.count("{d}", .{ed.buf.lineCount()}));
     return @intCast(digits + 2);
 }
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, ed: *const core.Editor, view: *viewport.Viewport, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, ed: *const editor.Editor, view: *viewport.Viewport, frame: std.mem.Allocator) !void {
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
@@ -121,7 +121,7 @@ pub fn main(init: std.process.Init) !void {
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
     try vx.setMouseMode(tty.writer(), true);
 
-    var ed: core.Editor = .{ .buf = .{ .gpa = gpa } };
+    var ed: editor.Editor = .{ .buf = .{ .gpa = gpa } };
     defer ed.buf.deinit();
     try ed.buf.insert(0, sample);
 

@@ -66,7 +66,7 @@ feature is placed by asking: *is this the editing and understanding of text, or 
 
 | Piece | State |
 |---|---|
-| `src/core.zig` | A skeleton behind the right API: a `Command` and `Editor.run`, public fields and `Buffer` queries to read. Still a flat byte buffer that scans for lines, one cursor, no selection, no undo, no files. It no longer holds anything about how the text is seen (the separation pass, M3). 6 unit tests. |
+| `src/editor/` (module `editor`) | A skeleton behind the right API: a `Command` and `Editor.run`, public fields and `Buffer` queries to read. Still a flat byte buffer that scans for lines, one cursor, no selection, no undo, no files. It no longer holds anything about how the text is seen (the separation pass, M3). 6 unit tests. |
 | `src/viewport.zig` | Which lines a view shows (top, visible rows, reveal the cursor, wheel scrolling, page size), for logical lines. Shared by both interfaces, neither core nor interface (rule 3: the second user appeared). 4 unit tests. |
 | `src/tui_proposal.zig` | The core on libvaxis: gutter, text, status bar, keys, mouse, resize. Tested through a pseudo-terminal (`tests/tui_pty.zig`, 6 scenarios). |
 | `src/proposal.zig` | The same core on gris (GUI), with its own layout and painting. |

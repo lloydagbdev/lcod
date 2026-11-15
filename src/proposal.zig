@@ -1,5 +1,5 @@
 //! The GUI frontend of the editor skeleton, written against gris's public interface: `main` owns the loop. A
-//! runnable example (`zig build proposal`). The text and editing are `core.zig` (shared with the TUI in
+//! runnable example (`zig build proposal`). The text and editing are the `editor` module (shared with the TUI in
 //! `tui_proposal.zig`); this file is the gris side: mapping its events in, layout, painting, and a loop that
 //! `Window.nextFrame` keeps asleep until something changed.
 //!
@@ -8,7 +8,7 @@
 const std = @import("std");
 const gris = @import("gris");
 
-const core = @import("core.zig");
+const editor = @import("editor");
 const viewport = @import("viewport.zig");
 
 const colors = struct {
@@ -23,7 +23,7 @@ const colors = struct {
 
 /// The keymap: the editor core's command for a gris key. The interface owns it (and the shortcuts, like Ctrl+Q); a
 /// page is as many lines as this view shows.
-fn command(k: gris.Key, page: isize) ?core.Command {
+fn command(k: gris.Key, page: isize) ?editor.Command {
     return switch (k) {
         .left => .move_left,
         .right => .move_right,
@@ -77,7 +77,7 @@ fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, 
     _ = canvas.text(font, s, .{ .x = x, .y = baseline }, color);
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *const core.Editor, view: *viewport.Viewport, w: f32, h: f32) void {
+fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *const editor.Editor, view: *viewport.Viewport, w: f32, h: f32) void {
     const lay = Layout.compute(w, h, font, ed.buf.lineCount());
     const cur_line = ed.buf.lineOf(ed.cursor);
     view.update(@intFromFloat(@max(1, @floor(lay.text.h / lay.line_h))), cur_line, ed.buf.lineCount());
@@ -112,7 +112,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, ed: *const core.Editor, view: *vi
 }
 
 /// The offset a click at `(x, y)` lands on.
-fn hit(ed: *const core.Editor, view: *const viewport.Viewport, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?usize {
+fn hit(ed: *const editor.Editor, view: *const viewport.Viewport, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?usize {
     const lay = Layout.compute(w, h, font, ed.buf.lineCount());
     if (y >= lay.text.h or y < 0) return null;
     const n = @min(view.top + @as(usize, @intFromFloat(y / lay.line_h)), ed.buf.lineCount() - 1);
@@ -143,7 +143,7 @@ pub fn main(init: std.process.Init) !void {
     const font = try fonts.load(.{ .family = "monospace", .size = 13 });
 
     var view: viewport.Viewport = .{};
-    var ed: core.Editor = .{ .buf = .{ .gpa = gpa } };
+    var ed: editor.Editor = .{ .buf = .{ .gpa = gpa } };
     defer ed.buf.deinit();
     try ed.buf.insert(0, "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
 

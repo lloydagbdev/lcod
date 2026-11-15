@@ -6,6 +6,13 @@ pub fn build(b: *std.Build) void {
 
     const gris = b.dependency("gris", .{ .target = target, .optimize = optimize }).module("gris");
 
+    // The editor core: no window, no terminal, no UI. A module of its own, so the compiler keeps the direction: the
+    // interfaces import it, and nothing in it can reach into them.
+    const editor = b.createModule(.{
+        .root_source_file = b.path("src/editor/root.zig"),
+        .target = target,
+    });
+
     const exe = b.addExecutable(.{
         .name = "fugon",
         .root_module = b.createModule(.{
@@ -33,6 +40,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "gris", .module = gris },
+                .{ .name = "editor", .module = editor },
             },
         }),
     });
@@ -49,6 +57,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "vaxis", .module = vaxis },
+                .{ .name = "editor", .module = editor },
             },
         }),
     });
@@ -71,12 +80,13 @@ pub fn build(b: *std.Build) void {
     }));
     b.step("test-tui", "Run the TUI tests (the editor in a pseudo-terminal)").dependOn(&run_tui_tests.step);
 
-    const run_core_tests = b.addRunArtifact(b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/core.zig"),
-            .target = target,
-        }),
-    }));
+    // compile every program without running any of them (the run steps open windows and terminals)
+    const check_step = b.step("check", "Compile the app and both proposals without running them");
+    check_step.dependOn(&exe.step);
+    check_step.dependOn(&proposal.step);
+    check_step.dependOn(&tui_proposal.step);
+
+    const run_editor_tests = b.addRunArtifact(b.addTest(.{ .root_module = editor }));
     const run_viewport_tests = b.addRunArtifact(b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/viewport.zig"),
@@ -87,7 +97,7 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_exe_tests.step);
-    test_step.dependOn(&run_core_tests.step);
+    test_step.dependOn(&run_editor_tests.step);
     test_step.dependOn(&run_viewport_tests.step);
     if (target.result.os.tag != .windows) test_step.dependOn(&run_tui_tests.step);
 }

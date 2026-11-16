@@ -1396,7 +1396,30 @@ pub fn BufferOf(comptime Store: type) type {
     /// `words.wordRight` of it (one undo step for all of them, carets that touch merge like in `deleteEverywhere`); a selection is deleted as
     /// it is.
     fn deleteWord(ed: *Self, forward: bool) !void {
-        _ = .{ ed, forward };
+        const gpa = ed.store.gpa;
+        var edits: std.ArrayList(Edit) = .empty;
+        defer edits.deinit(gpa);
+        for (ed.sels.items) |s| {
+            var e: Edit = .{ .start = s.start(), .end = s.end(), .text = "" };
+            if (s.isEmpty()) {
+                if (forward) {
+                    if (s.head >= ed.store.len()) continue;
+                    e.end = words.wordRight(&ed.store, s.head);
+                } else {
+                    if (s.head == 0) continue;
+                    e.start = words.wordLeft(&ed.store, s.head);
+                }
+                if (e.start == e.end) continue; // nothing between the caret and the end of the text
+            }
+            // carets next to each other can ask for overlapping or touching ranges: one deletion over the union
+            if (edits.items.len > 0 and e.start <= edits.items[edits.items.len - 1].end) {
+                const last = &edits.items[edits.items.len - 1];
+                last.end = @max(last.end, e.end);
+                continue;
+            }
+            try edits.append(gpa, e);
+        }
+        try ed.transact(edits.items, .cursor_after);
     }
 
     // ---- lines ----

@@ -26,6 +26,13 @@ fn expectDoc(ed: anytype, want: []const u8) !void {
     try core.expectText(ed.text(), want);
 }
 
+/// Rebuilds the snapshot from `ed`. The buffers here are all alone (id 0) and start at the same version, so one snapshot that has looked
+/// at another of them would take this one for unchanged: the version is forgotten first, so what is shown is what is there now.
+fn view(snap: *core.Snapshot, ed: anytype) !void {
+    snap.version = 0;
+    _ = try snap.update(ed, 3, 0);
+}
+
 fn labels(snap: *const core.Snapshot, out: [][]const u8) []const []const u8 {
     for (snap.completion_rows, 0..) |r, i| out[i] = r.label;
     return out[0..snap.completion_rows.len];
@@ -51,7 +58,7 @@ pub fn suite(comptime B: type) !void {
         try ed.offerCompletion(8, false, &pri_offers);
         try testing.expect(ed.completionOpen());
         try testing.expect(ed.available(.completion_accept));
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try testing.expect(snap.completion_open);
         try expectRows(&snap, &.{ "print", "printf", "println", "Print", "spirit" });
         try testing.expectEqual(@as(usize, 0), snap.completion_selected);
@@ -64,7 +71,7 @@ pub fn suite(comptime B: type) !void {
         var ed = try made(B, "pr", 2);
         defer ed.deinit();
         try ed.offerCompletion(0, false, &.{.{ .label = "print", .kind = 3, .detail = "fn (...) void", .filter_text = "print", .new_text = "print" }});
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try testing.expectEqual(@as(usize, 1), snap.completion_rows.len);
         try testing.expectEqual(@as(u8, 3), snap.completion_rows[0].kind);
         try testing.expectEqualStrings("fn (...) void", snap.completion_rows[0].detail);
@@ -76,16 +83,16 @@ pub fn suite(comptime B: type) !void {
         try ed.offerCompletion(8, false, &pri_offers);
         try ed.run(.completion_next); // printf
         try ed.run(.{ .insert = "n" }); // "prin": spirit is out, Print stays
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try expectRows(&snap, &.{ "print", "printf", "println", "Print" });
         try testing.expectEqual(@as(usize, 1), snap.completion_selected); // still printf
         try ed.run(.{ .insert = "tf" });
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try expectRows(&snap, &.{"printf"});
         try ed.run(.delete_back);
         try ed.run(.delete_back);
         try ed.run(.delete_back);
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try expectRows(&snap, &.{ "print", "printf", "println", "Print", "spirit" }); // "pri" again
         try testing.expect(ed.completionOpen());
     }
@@ -96,7 +103,7 @@ pub fn suite(comptime B: type) !void {
         try ed.offerCompletion(8, false, &pri_offers);
         try ed.run(.{ .insert = "(" });
         try testing.expect(!ed.completionOpen());
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try testing.expect(!snap.completion_open);
         try testing.expectEqual(@as(usize, 0), snap.completion_rows.len);
     }
@@ -115,10 +122,9 @@ pub fn suite(comptime B: type) !void {
         try ed.run(.{ .move = .left }); // "pr|i": the prefix is "pr"
         try testing.expect(ed.completionOpen());
         try ed.run(.{ .move = .left });
-        try ed.run(.{ .move = .left });
-        try ed.run(.{ .move = .left }); // the anchor itself: an empty prefix
+        try ed.run(.{ .move = .left }); // caret 8: the anchor itself, an empty prefix
         try testing.expect(ed.completionOpen());
-        try ed.run(.{ .move = .left }); // before the word
+        try ed.run(.{ .move = .left }); // caret 7: before the word
         try testing.expect(!ed.completionOpen());
     }
     {
@@ -174,10 +180,10 @@ pub fn suite(comptime B: type) !void {
         defer ed.deinit();
         try ed.offerCompletion(8, false, &pri_offers);
         try ed.run(.completion_previous); // from the first: the last
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try testing.expectEqual(@as(usize, 4), snap.completion_selected);
         try ed.run(.completion_next); // and around to the first
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try testing.expectEqual(@as(usize, 0), snap.completion_selected);
     }
     // accepting puts the selected one in place of the word typed so far, in one undo step, and closes the list
@@ -232,12 +238,12 @@ pub fn suite(comptime B: type) !void {
             o.* = offer(n);
         }
         try ed.offerCompletion(0, false, &offers);
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try testing.expectEqual(@as(usize, core.completion_rows_max), snap.completion_rows.len);
         try testing.expectEqual(@as(usize, 20), snap.completion_total);
         try testing.expectEqualStrings("xay", snap.completion_rows[0].label);
         for (0..9) |_| try ed.run(.completion_next); // row 9: past the first window
-        _ = try snap.update(&ed, 3, 0);
+        try view(&snap, &ed);
         try testing.expectEqual(@as(usize, core.completion_rows_max), snap.completion_rows.len);
         try testing.expectEqualStrings("xjy", snap.completion_rows[snap.completion_selected].label);
         try testing.expectEqual(@as(usize, core.completion_rows_max - 1), snap.completion_selected); // the last row of the window

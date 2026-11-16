@@ -300,9 +300,43 @@ pub const Snapshot = struct {
             s.completion_total = 0;
             return;
         }
-        // TODO: `ed.completionWindow(core.completion_rows_max)` gives the window; copy its rows (label, detail, kind) into
-        // `completion_pool` / `completion_row_list`, set `completion_rows` to the list, and fill the other `completion_*` fields.
-        @panic("TODO");
+        const w = ed.completionWindow(core.completion_rows_max).?;
+        const end = @min(w.start + core.completion_rows_max, w.total);
+        const count = end - w.start;
+
+        // Two passes: the pool must not move under slices already taken from it.
+        var bytes: usize = 0;
+        for (w.start..end) |n| {
+            const item = ed.completion.items.items[ed.completion.shown.items[n]];
+            bytes += item.label.len + item.detail.len;
+        }
+
+        s.completion_rows = &.{};
+        s.completion_row_list.clearRetainingCapacity();
+        s.completion_pool.clearRetainingCapacity();
+        try s.completion_pool.ensureTotalCapacity(s.gpa, bytes);
+        try s.completion_row_list.ensureTotalCapacity(s.gpa, count);
+
+        // Nothing below can fail.
+        for (w.start..end) |n| {
+            const item = ed.completion.items.items[ed.completion.shown.items[n]];
+            const l0 = s.completion_pool.items.len;
+            s.completion_pool.appendSliceAssumeCapacity(item.label);
+            const l1 = s.completion_pool.items.len;
+            s.completion_pool.appendSliceAssumeCapacity(item.detail);
+            const l2 = s.completion_pool.items.len;
+            s.completion_row_list.appendAssumeCapacity(.{
+                .label = s.completion_pool.items[l0..l1],
+                .detail = s.completion_pool.items[l1..l2],
+                .kind = item.kind,
+            });
+        }
+        s.completion_rows = s.completion_row_list.items;
+        s.completion_open = true;
+        s.completion_selected = w.selected - w.start;
+        s.completion_total = w.total;
+        s.completion_line = w.line;
+        s.completion_cell = w.cell;
     }
 
     /// Sets the diagnostic under the caret (null for none). True if it changed.

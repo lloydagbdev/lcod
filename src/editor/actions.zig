@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, language, debug, macro };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, language, debug, macro, vcs };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -72,6 +72,8 @@ pub const catalog = [_]Action{
     .{ .id = "edit.move_lines_down", .group = .edit, .label = "Move lines down", .description = "Swap the lines the carets touch with the line below.", .command = .move_lines_down },
     .{ .id = "edit.indent", .group = .edit, .label = "Indent lines", .description = "Put a tab's worth of spaces at the start of the lines the carets touch.", .command = .indent },
     .{ .id = "edit.outdent", .group = .edit, .label = "Outdent lines", .description = "Take one level of indentation off the lines the carets touch.", .command = .outdent },
+    .{ .id = "vcs.next_change", .group = .vcs, .label = "Next change", .description = "Go to the next changed stretch of lines against the last commit.", .command = .vcs_next_change },
+    .{ .id = "vcs.previous_change", .group = .vcs, .label = "Previous change", .description = "Go to the previous changed stretch of lines against the last commit.", .command = .vcs_previous_change },
     .{ .id = "edit.toggle_comment", .group = .edit, .label = "Toggle comment", .description = "Comment or uncomment the lines the carets touch.", .command = .toggle_comment },
     .{ .id = "edit.delete_selection", .group = .edit, .label = "Delete selection", .description = "Delete what is selected; carets that select nothing are left alone.", .command = .delete_selection },
 

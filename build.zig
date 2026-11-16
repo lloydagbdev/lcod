@@ -69,6 +69,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    // version control (git): the line diff, where the repository is, the committed text of a file (no editor types)
+    const vcs = b.addModule("vcs", .{
+        .root_source_file = b.path("src/vcs/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
     // a debug-adapter client: the launch configuration and the protocol (no editor types)
     const dap = b.addModule("dap", .{
         .root_source_file = b.path("src/dap/root.zig"),
@@ -118,6 +125,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "syntax", .module = syntax },
             .{ .name = "lsp", .module = lsp },
             .{ .name = "dap", .module = dap },
+            .{ .name = "vcs", .module = vcs },
         },
     });
 
@@ -182,12 +190,14 @@ pub fn build(b: *std.Build) void {
             .{ .name = "syntax", .module = syntax },
             .{ .name = "lsp", .module = lsp },
             .{ .name = "dap", .module = dap },
+            .{ .name = "vcs", .module = vcs },
             .{ .name = "test_options", .module = editor_test_options.createModule() },
         },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = editor_tests })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vcs })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dap })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap })).step);

@@ -119,14 +119,19 @@ fn command(key: vaxis.Key) ?editor.Command {
 /// (palette index 1) for a breakpoint (`snap_row.breakpoint`), `▶` in yellow (index 3, bold) for the line the debugger is stopped at
 /// (`snap_row.execution`), which wins when a line has both. Nothing for other rows.
 fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
-    _ = .{ win, row, snap_row };
-    // TODO
+    const mark: vaxis.Segment = if (snap_row.execution)
+        .{ .text = "▶", .style = .{ .fg = .{ .index = 3 }, .bold = true } }
+    else if (snap_row.breakpoint)
+        .{ .text = "●", .style = .{ .fg = .{ .index = 1 } } }
+    else
+        return; // no mark on this row
+    _ = win.child(.{ .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
 /// The debugger's words for the status line: four spaces and `snap.debug_message` (its first line), or "" when it is empty. Allocated from `frame`.
 fn debugStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
-    _ = .{ frame, snap };
-    return ""; // TODO
+    if (snap.debug_message.len == 0) return "";
+    return std.fmt.allocPrint(frame, "    {s}", .{firstLine(snap.debug_message)});
 }
 
 /// Where the text starts: a gutter wide enough for the line numbers.

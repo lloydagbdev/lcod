@@ -23,21 +23,43 @@ pub const Mouse = struct {
     /// A left press at `line`, `cell` at time `now_ms` (any monotonic clock, in milliseconds). Returns what to run: for one click a move to
     /// the place (an extend with `shift`); for two, `select_word_at`; for three, `select_line_at`. Shift does not make a multi-click.
     pub fn press(m: *Mouse, now_ms: i64, line: usize, cell: usize, shift: bool) editor.Command {
-        _ = .{ m, now_ms, line, cell, shift };
-        @panic("TODO");
+        const multi = !shift and m.clicks > 0 and now_ms - m.last_ms <= multi_click_ms and line == m.last_line and cell == m.last_cell;
+        m.clicks = if (multi) switch (m.clicks) {
+            1 => 2,
+            2 => 3,
+            else => 1,
+        } else 1;
+        m.last_ms = now_ms;
+        m.last_line = line;
+        m.last_cell = cell;
+        m.down = true;
+        m.drag_line = line;
+        m.drag_cell = cell;
+        if (shift) {
+            const cmd: editor.Command = .{ .extend = .{ .to_line_cell = .{ .line = line, .cell = cell } } };
+            m.clicks = 0;
+            return cmd;
+        }
+        return switch (m.clicks) {
+            2 => .{ .select_word_at = .{ .line = line, .cell = cell } },
+            3 => .{ .select_line_at = line },
+            else => .{ .move = .{ .to_line_cell = .{ .line = line, .cell = cell } } },
+        };
     }
 
     /// The pointer is at `line`, `cell` with the button down: extend to there. Null when the button is not down, or the pointer is where the
     /// last drag (or the press) already was.
     pub fn drag(m: *Mouse, line: usize, cell: usize) ?editor.Command {
-        _ = .{ m, line, cell };
-        @panic("TODO");
+        if (!m.down) return null;
+        if (line == m.drag_line and cell == m.drag_cell) return null;
+        m.drag_line = line;
+        m.drag_cell = cell;
+        return .{ .extend = .{ .to_line_cell = .{ .line = line, .cell = cell } } };
     }
 
     /// The button went up.
     pub fn release(m: *Mouse) void {
-        _ = m;
-        @panic("TODO");
+        m.down = false;
     }
 };
 

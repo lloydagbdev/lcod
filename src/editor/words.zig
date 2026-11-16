@@ -50,6 +50,25 @@ pub fn wordLeft(text: anytype, at: usize) usize {
 /// The run of the same class that holds the byte at `at` (a blank run, a word, a run of punctuation), as `[start, end)` within its line. At the
 /// end of a line (at a newline or at the end of the text) it is the run that ends there; on an empty line, empty. `at` past the end counts as the end.
 pub fn wordAt(text: anytype, at: usize) struct { start: usize, end: usize } {
-    _ = .{ text, at };
-    @panic("TODO");
+    const len = text.len();
+    if (len == 0) return .{ .start = 0, .end = 0 };
+    // past the end counts as the end of the text
+    const i = @min(at, len);
+    // the start of the line that holds `i` (`i == len` after a final newline is the empty last line)
+    var ls = i;
+    while (ls > 0 and text.byteAt(ls - 1) != '\n') ls -= 1;
+    // at a newline, or at the end of the text: the run that ends there
+    if (i >= len or text.byteAt(i) == '\n') {
+        if (i == ls) return .{ .start = i, .end = i }; // an empty line
+        const cls = classOf(text.byteAt(i - 1));
+        var start = i - 1;
+        while (start > ls and classOf(text.byteAt(start - 1)) == cls) start -= 1;
+        return .{ .start = start, .end = i };
+    }
+    const cls = classOf(text.byteAt(i));
+    var start = i;
+    while (start > ls and classOf(text.byteAt(start - 1)) == cls) start -= 1;
+    var end = i + 1;
+    while (end < len and text.byteAt(end) != '\n' and classOf(text.byteAt(end)) == cls) end += 1;
+    return .{ .start = start, .end = end };
 }

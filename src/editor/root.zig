@@ -859,14 +859,22 @@ pub fn BufferOf(comptime Store: type) type {
 
     /// `.select_word_at`: see the command.
     fn selectWordAt(ed: *Self, line: usize, cell: usize) !void {
-        _ = .{ ed, line, cell };
-        @panic("TODO");
+        const l = @min(line, ed.store.lineCount() - 1);
+        const offset = ed.offsetAtCell(l, cell);
+        const found = words.wordAt(&ed.store, offset);
+        ed.sels.items[0] = .{ .anchor = found.start, .head = found.end, .goal_col = ed.cellAt(found.end) };
+        ed.sels.shrinkRetainingCapacity(1);
+        ed.primary = 0;
     }
 
     /// `.select_line_at`: see the command.
     fn selectLineAt(ed: *Self, line: usize) !void {
-        _ = .{ ed, line };
-        @panic("TODO");
+        const l = @min(line, ed.store.lineCount() - 1);
+        const start = ed.store.lineStart(l);
+        const head = if (l + 1 < ed.store.lineCount()) ed.store.lineStart(l + 1) else ed.store.len();
+        ed.sels.items[0] = .{ .anchor = start, .head = head, .goal_col = ed.cellAt(head) };
+        ed.sels.shrinkRetainingCapacity(1);
+        ed.primary = 0;
     }
 
     fn moveAll(ed: *Self, m: Motion, extend: bool) !void {

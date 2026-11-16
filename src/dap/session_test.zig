@@ -330,3 +330,19 @@ test "a whole run, in the order lldb-dap sent it" {
     try event(&s, "terminated", "{}");
     try testing.expectEqual(State.ended, s.state);
 }
+
+test "a stack trace that arrives after the program went on is not a location, and a terminated after our own disconnect adds no second one" {
+    var s = try running();
+    defer s.deinit();
+    try event(&s, "stopped", "{\"reason\":\"step\",\"threadId\":5}");
+    drain(&s);
+    try event(&s, "continued", "{\"threadId\":5}"); // it went on before the answer came
+    try answer(&s, 4, "stackTrace", true, "{\"stackFrames\":[{\"id\":1,\"name\":\"late\",\"line\":9,\"source\":{\"path\":\"/p/a.zig\"}}]}");
+    try testing.expect(s.location == null);
+    try testing.expectEqual(@as(u64, 0), s.stops);
+
+    try s.terminate();
+    drain(&s);
+    try event(&s, "terminated", "{}");
+    try expectNothingSent(&s);
+}

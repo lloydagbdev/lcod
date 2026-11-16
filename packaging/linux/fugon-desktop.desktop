@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fugon
+GenericName=Text Editor
+Comment=A code editor
+Exec=fugon-desktop %F
+Terminal=false
+Categories=Utility;TextEditor;Development;
+MimeType=text/plain;text/x-zig;text/x-csrc;text/x-chdr;application/json;
+Keywords=editor;code;zig;
+StartupNotify=true

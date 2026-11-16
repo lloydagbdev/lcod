@@ -6,8 +6,8 @@ A code editor aimed at a gap: non-modal, with the useful parts of modal editors 
 
 The editor core (`src/editor/`, the `editor` module) knows nothing about how the text is drawn or driven: no window system, terminal, keys, menus, fonts or pixels. It does keep the view of the text (which lines are shown). It exposes a `Command` and `Buffer.run`. Two frontends sit on it, each with its own keymap and painting:
 
-- the desktop GUI, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris) (`src/desktop/`: `zig build run`);
-- a TUI on [libvaxis](https://github.com/rockorager/libvaxis) (`src/tui/`: `zig build run-tui`). It may be the first to become usable; both must keep working on the same core.
+- the desktop GUI, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris) (`src/desktop/`: `fugon-desktop`, `zig build run-desktop`);
+- a TUI on [libvaxis](https://github.com/rockorager/libvaxis) (`src/tui/`: `fugon`, `zig build run`). It may be the first to become usable; both must keep working on the same core.
 
 ## Tests
 
@@ -23,7 +23,7 @@ Files are coloured by tree-sitter (Zig, C and JSON for now; the grammar follows 
 
 ## Keys
 
-`zig build run` is the desktop editor, `zig build run-tui` the terminal one (`zig build run-tui -- a.txt src/b.zig` and `zig build run -- a.txt` open those files). Ctrl+Q quits; with unsaved changes it asks once more first.
+`zig build run` is the terminal editor (`fugon`), `zig build run-desktop` the window (`fugon-desktop`); `zig build run -- a.txt src/b.zig` and `zig build run-desktop -- a.txt` open those files. Both take `--version` (`-V`) and `--help` (`-h`), and `--` ends the options, so a file called `-x` is reachable as `fugon -- -x`. Ctrl+Q quits; with unsaved changes it asks once more first.
 
 Both: arrows, Home, End, PageUp, PageDown move, and Shift extends the selection. Esc goes back to one caret. Alt+Up and Alt+Down add a caret above or below. Typing, Backspace, Delete, Enter and Tab act on every caret, and a command is one undo step: Ctrl+Z, Ctrl+Y. Ctrl+A selects all. Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste (also under the leader, `e`).
 

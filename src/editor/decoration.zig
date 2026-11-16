@@ -13,7 +13,7 @@
 const std = @import("std");
 
 /// Who set a group of decorations. Setting a group replaces what that owner set before.
-pub const Owner = enum { syntax, diagnostics, search };
+pub const Owner = enum { syntax, diagnostics, search, debug };
 
 pub const Kind = enum {
     /// Coloring from the grammar: see `Class`.
@@ -25,6 +25,11 @@ pub const Kind = enum {
     /// A search match, and the one the user is on.
     match,
     match_current,
+    /// Debugging: a breakpoint on a line, and the line the program is stopped at. Line marks, not text: each covers the first byte of its
+    /// line (so it moves with the line as the text changes) and the snapshot turns them into flags on the row (`Row.breakpoint`,
+    /// `Row.execution`) instead of putting them in `Row.decorations`.
+    breakpoint,
+    execution,
 };
 
 /// What a `.syntax` decoration says a range is. A fixed small set the themes know; a grammar maps its captures onto it.

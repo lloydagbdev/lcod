@@ -269,6 +269,15 @@ pub const Command = union(enum) {
     /// Asks the language server for completions at the caret; the answer opens the completion list (`completion_*`). The runtime's: a
     /// buffer alone has no server and ignores it.
     complete,
+    /// Debugging, all the runtime's (a buffer alone has no debugger and ignores them): toggle a breakpoint on the caret's line, start
+    /// debugging the program of `.fugon/launch.json`, run on, step over a line, into a call, out of the function, and stop.
+    debug_breakpoint,
+    debug_start,
+    debug_continue,
+    debug_next,
+    debug_step_in,
+    debug_step_out,
+    debug_stop,
 
     undo,
     redo,
@@ -462,7 +471,8 @@ pub fn BufferOf(comptime Store: type) type {
     /// Appends the decorations that touch the line `[ls, le]` to `out`, clipped to it and relative to `ls`. A scan of every
     /// range for now: the real store is searched.
     pub fn decorationsBetween(ed: *const Self, gpa: std.mem.Allocator, ls: usize, le: usize, out: *std.ArrayList(Decoration)) !void {
-        for (ed.decos.values) |list| {
+        for (ed.decos.values, 0..) |list, owner| {
+            if (owner == @intFromEnum(decoration.Owner.debug)) continue; // line marks: the snapshot flags the row, they are not ranges to draw
             for (list.items) |d| {
                 if (d.start > le) break; // sorted by start: nothing after this one reaches the line
                 if (d.end <= ls) continue;
@@ -610,7 +620,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
-            .buffer, .file, .complete => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+            .buffer, .file, .complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
             .record_start => !ed.recording,
             .record_stop => ed.recording,
             .replay => !ed.recording and ed.macro.items.len > 0,
@@ -716,7 +726,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_dismiss => ed.closeCompletion(),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
-            .buffer, .file, .complete => {}, // the workspace's and the runtime's
+            .buffer, .file, .complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => {}, // the workspace's and the runtime's
             .record_start, .record_stop, .replay => {},
         }
     }
@@ -976,6 +986,36 @@ pub fn BufferOf(comptime Store: type) type {
             list.shrinkRetainingCapacity(n);
         }
         if (any) ed.version_counter +%= 1;
+    }
+
+    // ---- debug marks ----
+
+    /// Toggles a breakpoint on the line of the primary caret and says whether there is one now. A line mark that moves with the text (it is
+    /// a `debug` decoration covering the first byte of the line, `[line start, line start + 1)`; the newline counts as a byte, so an empty line
+    /// can have one). The last line, when it is empty and at the end of the text, has no byte to mark: nothing is set and the answer is false.
+    /// The `execution` mark, if there is one, is left as it is.
+    pub fn toggleBreakpoint(ed: *Self) !bool {
+        _ = ed;
+        @panic("TODO");
+    }
+
+    /// The lines that have a breakpoint, 1-based, ascending. The caller frees the slice.
+    pub fn breakpointLines(ed: *const Self, gpa: std.mem.Allocator) ![]u32 {
+        _ = .{ ed, gpa };
+        @panic("TODO");
+    }
+
+    /// Marks the line (1-based) the debugger has stopped at, replacing any earlier mark, or clears it with null. A line past the end of the
+    /// text clears it. The caret does not move. The breakpoints are left as they are.
+    pub fn setExecutionLine(ed: *Self, line: ?usize) !void {
+        _ = .{ ed, line };
+        @panic("TODO");
+    }
+
+    /// The line (1-based) the debugger has stopped at, if marked.
+    pub fn executionLine(ed: *const Self) ?usize {
+        _ = ed;
+        @panic("TODO");
     }
 
     // ---- completion ----
@@ -1967,6 +2007,7 @@ test {
     _ = @import("conformance.zig");
     _ = @import("completion.zig");
     _ = @import("completion_buffer_test.zig");
+    _ = @import("debug_buffer_test.zig");
     _ = @import("runtime_completion_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");

@@ -35,6 +35,10 @@ pub const Row = struct {
     /// What services said about ranges of this line (syntax classes, diagnostics, search matches), in bytes from the start
     /// of the line, in the order the owners set them. Empty until a service sets some.
     decorations: []const core.Decoration,
+    /// There is a breakpoint on this line, and the debugger is stopped at this line: marks for the gutter and the line (`Buffer.toggleBreakpoint`,
+    /// `Buffer.setExecutionLine`).
+    breakpoint: bool = false,
+    execution: bool = false,
 
     /// The display cell a byte of this row lands on (tabs and wide characters counted): where to place a caret, a selection
     /// edge or a segment.
@@ -66,6 +70,7 @@ fn markRank(k: core.DecorationKind) u8 {
         .diagnostic_info => 4,
         .diagnostic_warning => 5,
         .diagnostic_error => 6,
+        .breakpoint, .execution => 0, // line marks, never in a row's decorations
     };
 }
 
@@ -275,6 +280,8 @@ pub const Snapshot = struct {
             .carets = s.carets_pool.items[d.c0..d.c1],
             .primary = d.primary,
             .decorations = s.decos_pool.items[d.d0..d.d1],
+            // TODO: `breakpoint` and `execution` from the buffer's `debug` marks: true when a mark starts on this line (from the line's first byte
+            // through its newline). `Draft` has the line's text range; the marks are `ed.decos.get(.debug).items`.
         });
         s.top = view.top;
         s.visible = view.visible;

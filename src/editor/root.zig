@@ -724,8 +724,19 @@ pub fn BufferOf(comptime Store: type) type {
             .delete_selection => try ed.deleteSelections(),
             .newline => try ed.newlineEverywhere(),
             .tab => {
-                const spaces: [tab_width]u8 = @splat(' ');
-                try ed.insertEverywhere(&spaces);
+                var spans = false;
+                for (ed.sels.items) |s| {
+                    if (b.lineOf(s.start()) != b.lineOf(s.end())) {
+                        spans = true;
+                        break;
+                    }
+                }
+                if (spans) {
+                    try ed.indentLines(false);
+                } else {
+                    const spaces: [tab_width]u8 = @splat(' ');
+                    try ed.insertEverywhere(&spaces);
+                }
             },
             .delete_back => try ed.deleteEverywhere(false),
             .delete_forward => try ed.deleteEverywhere(true),
@@ -1429,21 +1440,152 @@ pub fn BufferOf(comptime Store: type) type {
     /// `(` or `[`; when the byte after it is the matching closer, the closer goes on a line of its own after that, at the original indentation
     /// (`{|}` becomes `{`, an indented empty line with the caret on it, `}`). A selection is replaced as in the plain insert.
     fn newlineEverywhere(ed: *Self) !void {
-        try ed.insertEverywhere("\n"); // TODO
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const b = &ed.store;
+        const n = ed.sels.items.len;
+        const primary = ed.primary;
+        const edits = try a.alloc(Edit, n);
+        const carets = try a.alloc(usize, n);
+        var delta: isize = 0;
+        for (ed.sels.items, edits, carets) |s, *e, *caret| {
+            const start = s.start();
+            const end = s.end();
+            const line = b.lineOf(start);
+            const ls = b.lineStart(line);
+            const lt = b.line(line);
+            var ws: usize = 0;
+            while (ws < lt.len and (lt[ws] == ' ' or lt[ws] == '\t')) ws += 1;
+            var indent: []const u8 = lt[0..@min(ws, start - ls)];
+            const open: ?u8 = if (start > 0) switch (b.byteAt(start - 1)) {
+                '{', '(', '[' => b.byteAt(start - 1),
+                else => null,
+            } else null;
+            const pair = open != null and start == end and end < b.len() and switch (open.?) {
+                '{' => b.byteAt(end) == '}',
+                '(' => b.byteAt(end) == ')',
+                '[' => b.byteAt(end) == ']',
+                else => false,
+            };
+            var ins: []const u8 = undefined;
+            var rel: usize = undefined;
+            if (pair) {
+                const inner = try std.fmt.allocPrint(a, "{s}    ", .{indent});
+                ins = try std.fmt.allocPrint(a, "\n{s}\n{s}", .{ inner, lt[0..ws] });
+                rel = 1 + inner.len;
+            } else {
+                if (open != null) indent = try std.fmt.allocPrint(a, "{s}    ", .{indent});
+                ins = try std.fmt.allocPrint(a, "\n{s}", .{indent});
+                rel = ins.len;
+            }
+            const at = @as(usize, @intCast(@as(isize, @intCast(start)) + delta));
+            caret.* = at + rel;
+            e.* = .{ .start = start, .end = end, .text = ins };
+            delta += @as(isize, @intCast(ins.len)) - @as(isize, @intCast(end - start));
+        }
+        try ed.transact(edits, .keep);
+        const sels = try a.alloc(Selection, n);
+        for (carets, sels) |caret, *out| out.* = .{ .anchor = caret, .head = caret, .goal_col = ed.cellAt(caret) };
+        ed.setSelectionsAfter(sels, primary);
     }
 
     /// `.duplicate_lines`: for the lines each selection touches (a caret's line; selections that share a line count once), inserts a copy of them
     /// after the last of them, and moves the carets and selections onto the copy (same columns). When the last line has no newline at the end, a
     /// newline is put before the copy so the copy is a line of its own.
     fn duplicateLines(ed: *Self) !void {
-        _ = ed;
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const b = &ed.store;
+        var blocks: std.ArrayList(LineBlock) = .empty;
+        defer blocks.deinit(ed.store.gpa);
+        try ed.lineBlocks(false, &blocks);
+        if (blocks.items.len == 0) return;
+
+        const n = ed.sels.items.len;
+        const primary = ed.primary;
+        const edits = try a.alloc(Edit, blocks.items.len);
+        const bases = try a.alloc(usize, blocks.items.len);
+        var delta: usize = 0;
+        for (blocks.items, edits, bases) |blk, *e, *base| {
+            const ls = b.lineStart(blk.first);
+            const content_end = b.lineStart(blk.last) + b.line(blk.last).len;
+            const content = try b.copyRange(a, ls, content_end);
+            if (content_end < b.len()) {
+                e.* = .{ .start = content_end + 1, .end = content_end + 1, .text = try std.fmt.allocPrint(a, "{s}\n", .{content}) };
+            } else {
+                e.* = .{ .start = content_end, .end = content_end, .text = try std.fmt.allocPrint(a, "\n{s}", .{content}) };
+            }
+            base.* = content_end + 1 + delta;
+            delta += e.text.len;
+        }
+        const sels = try a.alloc(Selection, n);
+        for (ed.sels.items, 0..) |s, i| {
+            const k = blockOf(blocks.items, b.lineOf(s.start()));
+            const ls = b.lineStart(blocks.items[k].first);
+            const base = bases[k];
+            sels[i] = .{ .anchor = s.anchor - ls + base, .head = s.head - ls + base };
+        }
+        try ed.transact(edits, .keep);
+        for (sels) |*s| s.goal_col = ed.cellAt(s.head);
+        ed.setSelectionsAfter(sels, primary);
     }
 
     /// `.delete_lines`: removes the lines the selections touch, newline included; the caret goes to the same column (in cells) of the line that
     /// took the place of the (first) removed one, clamped to its length. When the removed lines include the last of the text, the newline before
     /// them goes instead, and the caret goes to the same column of the new last line, clamped.
     fn deleteLines(ed: *Self) !void {
-        _ = ed;
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const b = &ed.store;
+        var blocks: std.ArrayList(LineBlock) = .empty;
+        defer blocks.deinit(ed.store.gpa);
+        try ed.lineBlocks(false, &blocks);
+        if (blocks.items.len == 0) return;
+
+        const n = ed.sels.items.len;
+        const primary = ed.primary;
+        const last_line = b.lineCount() - 1;
+        const targets = try a.alloc(usize, blocks.items.len);
+        const cells = try a.alloc(usize, n);
+        const lines = try a.alloc(usize, n);
+        var edits: std.ArrayList(Edit) = .empty;
+        defer edits.deinit(ed.store.gpa);
+        var removed: usize = 0;
+        var prev_end: usize = 0;
+        for (blocks.items, 0..) |blk, k| {
+            var start: usize = undefined;
+            var end: usize = undefined;
+            if (blk.last == last_line) {
+                targets[k] = if (blk.first > removed) blk.first - 1 - removed else 0;
+                start = if (blk.first == 0) 0 else b.lineStart(blk.first) - 1;
+                end = b.len();
+            } else {
+                targets[k] = blk.first - removed;
+                start = b.lineStart(blk.first);
+                end = b.lineStart(blk.last + 1);
+                removed += blk.last - blk.first + 1;
+            }
+            if (start < prev_end) start = prev_end; // blocks that touch: the newline between them goes once
+            if (end > start) try edits.append(ed.store.gpa, .{ .start = start, .end = end, .text = "" });
+            prev_end = end;
+        }
+        for (ed.sels.items, 0..) |s, i| {
+            cells[i] = ed.cellAt(s.start());
+            const k = blockOf(blocks.items, b.lineOf(s.start()));
+            lines[i] = targets[k];
+        }
+        if (edits.items.len == 0) return;
+        try ed.transact(edits.items, .keep);
+        const count = ed.store.lineCount();
+        const sels = try a.alloc(Selection, n);
+        for (cells, lines, sels) |cell, tline, *out| {
+            const head = ed.offsetAtCell(@min(tline, count - 1), cell);
+            out.* = .{ .anchor = head, .head = head, .goal_col = ed.cellAt(head) };
+        }
+        ed.setSelectionsAfter(sels, primary);
     }
 
     /// `.move_lines_up` (`delta` -1) and `.move_lines_down` (1): swaps the block of lines the selections touch with the line above or below it,
@@ -1451,7 +1593,75 @@ pub fn BufferOf(comptime Store: type) type {
     /// block moves; blocks that touch merge into one. When the last line has no newline, the swap still leaves the text ending the same way (the
     /// last line stays the one without it).
     fn moveLines(ed: *Self, delta: isize) !void {
-        _ = .{ ed, delta };
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const b = &ed.store;
+        var blocks: std.ArrayList(LineBlock) = .empty;
+        defer blocks.deinit(ed.store.gpa);
+        try ed.lineBlocks(true, &blocks);
+        if (blocks.items.len == 0) return;
+
+        const n = ed.sels.items.len;
+        const primary = ed.primary;
+        const shifts = try a.alloc(isize, blocks.items.len);
+        var edits: std.ArrayList(Edit) = .empty;
+        defer edits.deinit(ed.store.gpa);
+        for (blocks.items, 0..) |blk, k| {
+            shifts[k] = 0;
+            var region_first: usize = undefined;
+            var region_last: usize = undefined;
+            var neighbour: usize = undefined;
+            if (delta < 0) {
+                if (blk.first == 0) continue;
+                neighbour = blk.first - 1;
+                region_first = blk.first - 1;
+                region_last = blk.last;
+            } else {
+                if (blk.last + 1 >= b.lineCount()) continue;
+                neighbour = blk.last + 1;
+                region_first = blk.first;
+                region_last = blk.last + 1;
+            }
+            const nlen = b.line(neighbour).len;
+            shifts[k] = if (delta < 0) -@as(isize, @intCast(nlen + 1)) else @intCast(nlen + 1);
+            const region_end = b.lineStart(region_last) + b.line(region_last).len;
+            const has_nl = region_end < b.len();
+            var joined: std.ArrayList(u8) = .empty;
+            var first = true;
+            if (delta < 0) {
+                for (blk.first..blk.last + 1) |line| {
+                    try appendLineText(a, b, &joined, line, first);
+                    first = false;
+                }
+                try appendLineText(a, b, &joined, neighbour, first);
+            } else {
+                try appendLineText(a, b, &joined, neighbour, first);
+                first = false;
+                for (blk.first..blk.last + 1) |line| {
+                    try appendLineText(a, b, &joined, line, first);
+                    first = false;
+                }
+            }
+            if (has_nl) try joined.append(a, '\n');
+            try edits.append(ed.store.gpa, .{
+                .start = b.lineStart(region_first),
+                .end = if (has_nl) region_end + 1 else region_end,
+                .text = joined.items,
+            });
+        }
+        if (edits.items.len == 0) return;
+        const sels = try a.alloc(Selection, n);
+        for (ed.sels.items, 0..) |s, i| {
+            const k = blockOf(blocks.items, b.lineOf(s.start()));
+            const sh = shifts[k];
+            const anchor = @as(usize, @intCast(@as(isize, @intCast(s.anchor)) + sh));
+            const head = @as(usize, @intCast(@as(isize, @intCast(s.head)) + sh));
+            sels[i] = .{ .anchor = anchor, .head = head };
+        }
+        try ed.transact(edits.items, .keep);
+        for (sels) |*s| s.goal_col = ed.cellAt(s.head);
+        ed.setSelectionsAfter(sels, primary);
     }
 
     /// `.indent` and `.outdent` (`out`): for the lines each selection touches (a caret's line; a selection that ends at the very start of a line
@@ -1459,14 +1669,142 @@ pub fn BufferOf(comptime Store: type) type {
     /// The carets and selections keep their text (they shift with the line). Blank lines are left alone when indenting. `.tab` calls `indent` when
     /// any selection spans more than one line, and inserts spaces as before otherwise.
     fn indentLines(ed: *Self, out: bool) !void {
-        _ = .{ ed, out };
+        const b = &ed.store;
+        const spaces: [tab_width]u8 = @splat(' ');
+        var edits: std.ArrayList(Edit) = .empty;
+        defer edits.deinit(ed.store.gpa);
+        var next_line: usize = 0;
+        for (ed.sels.items) |s| {
+            const first = b.lineOf(s.start());
+            const last = b.lineOf(lastByte(b, s));
+            var line = @max(first, next_line);
+            while (line <= last) : (line += 1) {
+                const ls = b.lineStart(line);
+                const lt = b.line(line);
+                if (out) {
+                    var n: usize = 0;
+                    if (lt.len > 0 and lt[0] == '\t') {
+                        n = 1;
+                    } else {
+                        while (n < lt.len and n < tab_width and lt[n] == ' ') n += 1;
+                    }
+                    if (n > 0) try edits.append(ed.store.gpa, .{ .start = ls, .end = ls + n, .text = "" });
+                } else {
+                    if (std.mem.trim(u8, lt, " \t").len == 0) continue;
+                    try edits.append(ed.store.gpa, .{ .start = ls, .end = ls, .text = &spaces });
+                }
+            }
+            next_line = @max(next_line, last + 1);
+        }
+        try ed.transact(edits.items, .keep);
     }
 
     /// `.toggle_comment`: with `comment_prefix` empty nothing. Otherwise, for the lines the selections touch (as in `indentLines`) that are not
     /// blank: when all of them have the prefix as their first non-blank text (with or without one space after it), the prefix and that space are
     /// removed; otherwise the prefix and a space are put in front of the text at the smallest indentation among them (blank lines untouched).
     fn toggleComment(ed: *Self) !void {
-        _ = ed;
+        if (ed.comment_prefix.len == 0) return;
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const b = &ed.store;
+        const Line = struct { line: usize, indent: usize };
+        var lines: std.ArrayList(Line) = .empty;
+        var next_line: usize = 0;
+        for (ed.sels.items) |s| {
+            const first = b.lineOf(s.start());
+            const last = b.lineOf(lastByte(b, s));
+            var line = @max(first, next_line);
+            while (line <= last) : (line += 1) {
+                const lt = b.line(line);
+                var indent: usize = 0;
+                while (indent < lt.len and (lt[indent] == ' ' or lt[indent] == '\t')) indent += 1;
+                if (std.mem.trim(u8, lt, " \t").len == 0) continue; // blank
+                try lines.append(a, .{ .line = line, .indent = indent });
+            }
+            next_line = @max(next_line, last + 1);
+        }
+        if (lines.items.len == 0) return;
+
+        var all = true;
+        for (lines.items) |ln| {
+            const lt = b.line(ln.line);
+            if (!std.mem.startsWith(u8, lt[ln.indent..], ed.comment_prefix)) {
+                all = false;
+                break;
+            }
+        }
+        var edits: std.ArrayList(Edit) = .empty;
+        defer edits.deinit(ed.store.gpa);
+        if (all) {
+            for (lines.items) |ln| {
+                const ls = b.lineStart(ln.line);
+                const lt = b.line(ln.line);
+                const at = ls + ln.indent;
+                const end = at + ed.comment_prefix.len;
+                const space: usize = if (end < ls + lt.len and lt[end - ls] == ' ') 1 else 0;
+                try edits.append(ed.store.gpa, .{ .start = at, .end = end + space, .text = "" });
+            }
+        } else {
+            var min_indent: usize = std.math.maxInt(usize);
+            for (lines.items) |ln| min_indent = @min(min_indent, ln.indent);
+            const pre = try std.fmt.allocPrint(a, "{s} ", .{ed.comment_prefix});
+            for (lines.items) |ln| {
+                const at = b.lineStart(ln.line) + min_indent;
+                try edits.append(ed.store.gpa, .{ .start = at, .end = at, .text = pre });
+            }
+        }
+        try ed.transact(edits.items, .keep);
+    }
+
+    const LineBlock = struct { first: usize, last: usize };
+
+    /// The blocks of lines the selections touch (see `lastByte`), in order. Overlapping blocks are merged; `join_adjacent` also
+    /// merges ones that only touch (as `moveLines` does).
+    fn lineBlocks(ed: *const Self, join_adjacent: bool, out: *std.ArrayList(LineBlock)) !void {
+        for (ed.sels.items) |s| {
+            const first = ed.store.lineOf(s.start());
+            const last = ed.store.lineOf(lastByte(&ed.store, s));
+            if (out.items.len > 0) {
+                const prev = &out.items[out.items.len - 1];
+                const join = if (join_adjacent) first <= prev.last + 1 else first <= prev.last;
+                if (join) {
+                    prev.last = @max(prev.last, last);
+                    continue;
+                }
+            }
+            try out.append(ed.store.gpa, .{ .first = first, .last = last });
+        }
+    }
+
+    /// Which of `blocks` holds `line` (selections and blocks are both in text order).
+    fn blockOf(blocks: []const LineBlock, line: usize) usize {
+        for (blocks, 0..) |blk, i| {
+            if (line >= blk.first and line <= blk.last) return i;
+        }
+        return blocks.len - 1;
+    }
+
+    /// Appends the text of `line` (no newline) to `out`, with a newline first when it is not the first line written.
+    fn appendLineText(a: std.mem.Allocator, b: *const Store, out: *std.ArrayList(u8), line: usize, first: bool) !void {
+        if (!first) try out.append(a, '\n');
+        const ls = b.lineStart(line);
+        const le = ls + b.line(line).len;
+        var parts = b.chunks(ls, le);
+        while (parts.next()) |part| try out.appendSlice(a, part);
+    }
+
+    /// Puts the selections where an edit that moved them (duplicate, delete, move, newline) has to, recording them for redo too.
+    fn setSelectionsAfter(ed: *Self, sels: []const Selection, primary: usize) void {
+        ed.sels.clearRetainingCapacity();
+        ed.sels.appendSliceAssumeCapacity(sels);
+        ed.primary = @min(primary, ed.sels.items.len - 1);
+        ed.normalize();
+        const t = &ed.undo_stack.items[ed.undo_stack.items.len - 1];
+        const n = @min(ed.sels.items.len, t.after.len);
+        @memcpy(t.after[0..n], ed.sels.items[0..n]);
+        t.after_len = n;
+        t.primary_after = ed.primary;
     }
 
     fn changeCase(ed: *Self, kind: CaseKind) !void {

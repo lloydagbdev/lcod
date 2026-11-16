@@ -1325,7 +1325,7 @@ test "Ctrl+P lists the project's files, typing narrows them, Enter opens one" {
     try s.waitForText("Open");
     try s.waitForText("src/main.zig");
     try s.waitForText("build.zig");
-    try s.send("msn");
+    try s.send("smn");
     try std.testing.expect(!try s.screenHas("build.zig"));
     try s.send("\r");
     try s.waitForText("main.zig");

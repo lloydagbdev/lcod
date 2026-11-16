@@ -102,6 +102,25 @@ fn command(key: vaxis.Key) ?editor.Command {
         if (key.matches(m.cp, none)) return .{ .move = m.motion };
         if (key.matches(m.cp, shift)) return .{ .extend = m.motion };
     }
+    // by words and to the ends of the text; with Shift they extend
+    const ctrl_shift: vaxis.Key.Modifiers = .{ .ctrl = true, .shift = true };
+    const big = [_]struct { cp: u21, motion: editor.Motion }{
+        .{ .cp = vaxis.Key.left, .motion = .word_left },
+        .{ .cp = vaxis.Key.right, .motion = .word_right },
+        .{ .cp = vaxis.Key.home, .motion = .doc_start },
+        .{ .cp = vaxis.Key.end, .motion = .doc_end },
+    };
+    for (big) |m| {
+        if (key.matches(m.cp, ctrl)) return .{ .move = m.motion };
+        if (key.matches(m.cp, ctrl_shift)) return .{ .extend = m.motion };
+    }
+    // delete by words: Ctrl+Backspace (a terminal sends Ctrl+H for it), Alt+Backspace, Ctrl+Delete
+    if (key.matches(vaxis.Key.backspace, ctrl) or key.matches(vaxis.Key.backspace, alt) or key.matches('h', ctrl)) return .delete_word_back;
+    if (key.matches(vaxis.Key.delete, ctrl) or key.matches(vaxis.Key.delete, alt)) return .delete_word_forward;
+    if (key.matches(vaxis.Key.tab, shift)) return .outdent;
+    if (key.matches(vaxis.Key.up, .{ .alt = true, .shift = true })) return .move_lines_up;
+    if (key.matches(vaxis.Key.down, .{ .alt = true, .shift = true })) return .move_lines_down;
+    if (key.matches('/', ctrl) or key.matches('_', ctrl)) return .toggle_comment; // a terminal sends Ctrl+/ as Ctrl+_
     if (key.matches(vaxis.Key.up, alt)) return .add_cursor_above;
     if (key.matches(vaxis.Key.down, alt)) return .add_cursor_below;
     if (key.matches('z', ctrl)) return .undo;
@@ -300,6 +319,9 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
     } else if (ui.files.open) {
         try drawFilePicker(win, rt, &ui.files, text_h, frame);
         win.hideCursor();
+    } else if (ui.finder.open) {
+        try drawFinder(win, &ui.finder, text_h, frame);
+        win.hideCursor();
     } else if (picker.open) {
         try drawPicker(win, picker, text_h, frame);
         win.hideCursor();
@@ -424,6 +446,15 @@ fn drawPicker(win: vaxis.Window, picker: *const keymap.Picker, text_h: u16, fram
     }
 }
 
+/// The fuzzy list (the command palette, quick open): like the file picker, at the bottom of the text area. The first row is the header, in
+/// reverse video: ` {title}  {query}`. Then one row per match, ` {label}`, and when the item has a detail, two spaces and the detail dimmed;
+/// the selected row (`finder.selected`) is in reverse video, and the rows scroll so it is always shown. With no match one dimmed row,
+/// ` nothing matches`. The height is the rows plus the header, at most `text_h`. Allocate from `frame`.
+fn drawFinder(win: vaxis.Window, finder: *const keymap.Finder, text_h: u16, frame: std.mem.Allocator) !void {
+    _ = .{ win, finder, text_h, frame };
+    // TODO
+}
+
 /// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the
 /// selected one in reverse video. Directories end in `/`.
 fn drawFilePicker(win: vaxis.Window, rt: *const editor.Runtime, fp: *const keymap.FilePicker, text_h: u16, frame: std.mem.Allocator) !void {
@@ -503,6 +534,12 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try ui.openFind(gpa, rt);
     } else if (key.matches('r', .{ .ctrl = true })) {
         try ui.openReplace(gpa, rt, false);
+    } else if (key.matches('p', .{ .ctrl = true })) {
+        try ui.runBinding(gpa, rt, .{ .shell = .quick_open });
+    } else if (key.matches('g', .{ .ctrl = true })) {
+        try ui.runBinding(gpa, rt, .{ .shell = .goto_line });
+    } else if (key.matches(vaxis.Key.f1, .{}) or key.matches('p', .{ .ctrl = true, .shift = true })) {
+        try ui.runBinding(gpa, rt, .{ .shell = .palette });
     } else if (key.matches(vaxis.Key.f12, .{})) {
         try ui.language(gpa, rt, .definition);
     } else if (key.matches(vaxis.Key.left, .{ .alt = true })) {

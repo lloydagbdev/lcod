@@ -67,6 +67,12 @@ fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
         .end => .line_end,
         else => null,
     };
+    if (mods.alt and mods.shift) return switch (key) {
+        .up => .move_lines_up,
+        .down => .move_lines_down,
+        else => null,
+    };
+    if (mods.alt and key == .backspace) return .delete_word_back;
     if (mods.alt) switch (key) {
         .up => return .add_cursor_above,
         .down => return .add_cursor_below,
@@ -76,6 +82,13 @@ fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
         .z => .undo,
         .y => .redo,
         .a => .select_all,
+        // by words and to the ends of the text; with Shift they extend
+        .left => if (mods.shift) .{ .extend = .word_left } else .{ .move = .word_left },
+        .right => if (mods.shift) .{ .extend = .word_right } else .{ .move = .word_right },
+        .home => if (mods.shift) .{ .extend = .doc_start } else .{ .move = .doc_start },
+        .end => if (mods.shift) .{ .extend = .doc_end } else .{ .move = .doc_end },
+        .backspace => .delete_word_back,
+        .delete => .delete_word_forward,
         else => null,
     };
     if (motion) |m| return if (mods.shift) .{ .extend = m } else .{ .move = m };
@@ -83,7 +96,7 @@ fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
         .backspace => .delete_back,
         .delete => .delete_forward,
         .enter => .newline,
-        .tab => .tab,
+        .tab => if (mods.shift) .outdent else .tab,
         .escape => .collapse,
         else => null,
     };
@@ -238,6 +251,12 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try ui.openFind(gpa, rt);
     } else if (mods.ctrl and key == .r) {
         try ui.openReplace(gpa, rt, false);
+    } else if (mods.ctrl and key == .p) {
+        try ui.runBinding(gpa, rt, .{ .shell = if (mods.shift) .palette else .quick_open });
+    } else if (mods.ctrl and key == .g) {
+        try ui.runBinding(gpa, rt, .{ .shell = .goto_line });
+    } else if (key == .f1) {
+        try ui.runBinding(gpa, rt, .{ .shell = .palette });
     } else if (key == .f12) {
         try ui.language(gpa, rt, .definition);
     } else if (mods.alt and key == .left) {
@@ -365,6 +384,15 @@ fn drawPicker(canvas: *gris.Canvas, font: gris.Font, picker: *const keymap.Picke
         }) catch "";
         drawText(canvas, font, text, row, false, colors.text);
     }
+}
+
+/// The fuzzy list (the command palette, quick open), at the bottom of the text area like the file picker: a header bar (`colors.status`) with
+/// ` {title}  {query}`, then one row per match, ` {label}` in `colors.text` and, when the item has a detail, two spaces after it and the detail in
+/// `colors.dim`; the selected row (`finder.selected`) on `colors.selection`, the others on `colors.popup`; the rows scroll so the selected one is
+/// always shown. With no match one row, ` nothing matches` in `colors.dim`. Its height is the rows plus the header, at most the text area's.
+fn drawFinder(canvas: *gris.Canvas, font: gris.Font, finder: *const keymap.Finder, lay: Layout, w: f32) void {
+    _ = .{ canvas, font, finder, lay, w };
+    // TODO
 }
 
 /// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the
@@ -532,6 +560,8 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
 
     if (ui.files.open) {
         drawFilePicker(canvas, font, rt, &ui.files, lay, w);
+    } else if (ui.finder.open) {
+        drawFinder(canvas, font, &ui.finder, lay, w);
     } else if (ui.picker.open) {
         drawPicker(canvas, font, picker, lay, w);
     } else if (ui.chord.active()) {
@@ -1358,4 +1388,41 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     try std.testing.expectEqualStrings("    hover: fn value", hoverStatus(&hover_buf, &snap));
     _ = try snap.setHover("");
     try std.testing.expectEqualStrings("", hoverStatus(&hover_buf, &snap));
+}
+
+test "the fuzzy list is a bar and rows at the bottom of the text area, the selected row highlighted (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 220);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+
+    var finder: keymap.Finder = .{};
+    defer finder.hide(gpa);
+    try finder.show(gpa, "Run", &.{
+        .{ .label = "Select all", .detail = "Select the whole text." },
+        .{ .label = "Find...", .detail = "" },
+        .{ .label = "Quit" },
+    });
+    finder.move(1); // `Find...`
+
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
+    drawFinder(&canvas, font, &finder, lay, frame.bounds.w);
+    canvas.end();
+    var pixels: [320 * 220 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+
+    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    const rows = @min(@as(usize, 4), fit); // the bar and three matches
+    const top = lay.text.h - @as(f32, @floatFromInt(rows)) * lay.line_h;
+    const x = frame.bounds.w - 3; // the right end of every row: no text reaches it
+    try expectPixel(&pixels, x, top + 1, colors.status); // the header bar
+    try expectPixel(&pixels, x, top + lay.line_h + 1, colors.popup); // `Select all`
+    try expectPixel(&pixels, x, top + 2 * lay.line_h + 1, colors.selection); // `Find...`, selected
+    try expectPixel(&pixels, x, top + 3 * lay.line_h + 1, colors.popup); // `Quit`
+    try expectPixel(&pixels, x, top - 3, colors.bg); // nothing above it
 }

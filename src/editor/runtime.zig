@@ -367,6 +367,7 @@ pub const Runtime = struct {
     /// Runs a command: the file commands here, everything else on the workspace.
     pub fn run(rt: *Runtime, cmd: core.Command) Error!void {
         try rt.runCommand(cmd);
+        rt.assignComments(); // a file opened or saved under another name has another kind of comment
         try rt.serviceSyntax(); // the text may have changed
         try rt.autoCompleteAfter(cmd);
     }
@@ -421,6 +422,7 @@ pub const Runtime = struct {
     /// exist gives an empty buffer that creates the file when saved. Null if it failed (an `Event.failed` says why).
     pub fn open(rt: *Runtime, path: []const u8) Error!?core.BufferId {
         const id = try rt.openFile(path);
+        rt.assignComments();
         try rt.serviceSyntax();
         return id;
     }
@@ -956,6 +958,30 @@ pub const Runtime = struct {
         for (flat.items, decos) |sp, *d| d.* = .{ .start = sp.start, .end = sp.end, .kind = .syntax, .class = classOf(sp.group) };
         try ed.setDecorations(.syntax, decos);
         rt.redraw = true;
+    }
+
+    // ---- comments ----
+
+    /// What starts a line comment in a file of this name, by its extension; "" for one with no known kind (the buffer then has nothing to toggle).
+    pub fn commentPrefixFor(path: []const u8) []const u8 {
+        const ext = std.fs.path.extension(std.fs.path.basename(path));
+        const slashes = [_][]const u8{ ".zig", ".zon", ".c", ".h", ".cc", ".cpp", ".hpp", ".rs", ".go", ".js", ".ts", ".java", ".cs", ".swift", ".kt", ".jsonc" };
+        const hashes = [_][]const u8{ ".py", ".sh", ".bash", ".toml", ".yml", ".yaml", ".rb", ".nix", ".conf", ".mk" };
+        const dashes = [_][]const u8{ ".lua", ".sql", ".hs" };
+        for (slashes) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return "//";
+        for (hashes) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return "#";
+        for (dashes) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return "--";
+        return "";
+    }
+
+    /// Gives every buffer the comment prefix of its file's kind (`commentPrefixFor`): none for a buffer with no file.
+    fn assignComments(rt: *Runtime) void {
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) {
+            const ed = rt.ws.bufferOf(rt.ws.idAt(i)) orelse continue;
+            const want = if (rt.ws.pathAtIndex(i)) |p| commentPrefixFor(p) else "";
+            if (!std.mem.eql(u8, ed.comment_prefix, want)) ed.comment_prefix = want;
+        }
     }
 
     // ---- navigation ----
@@ -2174,4 +2200,22 @@ test "language servers are off unless turned on" {
     }
     try testing.expect(noDiagnostic(&fx));
     try testing.expectEqual(@as(usize, 0), fx.rt.lsp_servers.items.len);
+}
+
+test "a buffer gets the comment prefix of its file's kind" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.put("a.zig", "x\n");
+    try fx.put("b.py", "y\n");
+    try fx.put("c.txt", "z\n");
+    _ = try fx.rt.open("a.zig");
+    try fx.rt.run(.toggle_comment);
+    try core.expectText(fx.rt.ws.current().text(), "// x\n");
+    _ = try fx.rt.open("b.py");
+    try fx.rt.run(.toggle_comment);
+    try core.expectText(fx.rt.ws.current().text(), "# y\n");
+    _ = try fx.rt.open("c.txt");
+    try testing.expect(!fx.rt.available(.toggle_comment)); // no known comments: nothing to toggle
+    try testing.expectEqualStrings("//", Runtime.commentPrefixFor("dir/main.C"));
 }

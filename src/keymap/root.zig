@@ -109,6 +109,15 @@ pub const root: []const Entry = &.{
         .{ .key = 'x', .label = "cut", .node = .{ .run = .{ .shell = .cut } } },
         .{ .key = 'v', .label = "paste", .node = .{ .run = .{ .shell = .paste } } },
         .{ .key = 'd', .node = .{ .run = .{ .editor = "edit.delete_selection" } } },
+        .{ .key = 'l', .label = "lines", .node = .{ .menu = &.{
+            .{ .key = 'd', .node = .{ .run = .{ .editor = "edit.duplicate_lines" } } },
+            .{ .key = 'k', .node = .{ .run = .{ .editor = "edit.delete_lines" } } },
+            .{ .key = 'u', .node = .{ .run = .{ .editor = "edit.move_lines_up" } } },
+            .{ .key = 'j', .node = .{ .run = .{ .editor = "edit.move_lines_down" } } },
+        } } },
+        .{ .key = 'i', .node = .{ .run = .{ .editor = "edit.indent" } } },
+        .{ .key = 'o', .node = .{ .run = .{ .editor = "edit.outdent" } } },
+        .{ .key = 'm', .node = .{ .run = .{ .editor = "edit.toggle_comment" } } },
         .{ .key = 's', .label = "system clipboard", .node = .{ .menu = &.{
             .{ .key = 'c', .label = "copy to the system clipboard", .node = .{ .run = .{ .shell = .copy_system } } },
             .{ .key = 'x', .label = "cut to the system clipboard", .node = .{ .run = .{ .shell = .cut_system } } },

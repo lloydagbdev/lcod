@@ -44,7 +44,7 @@ pub fn Client(comptime Session: type, comptime Hooks: type) type {
             return c;
         }
 
-        /// Asks the process to leave, gives it a moment to hear, and ends the process.
+        /// Asks the process to leave, tries to let it hear the exit (one non-blocking write), then kills it.
         pub fn deinit(c: *@This()) void {
             const gpa = c.gpa;
             Hooks.close(&c.session);

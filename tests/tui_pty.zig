@@ -668,6 +668,26 @@ test "dragging selects, a double click selects the word, a triple click the line
     try s.waitForText("copied 21 characters"); // the line and its newline
 }
 
+test "a release while the find prompt is open clears the drag, so the next drag has no stale press" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    // hold the button down in the text, open the prompt, and let go while it is open
+    try s.send("\x1b[<0;6;3M"); // press on line 3, at the start of its text
+    try s.send(key_ctrl_f);
+    try s.waitForText("Find:");
+    try s.send("\x1b[<0;6;3m"); // release: the prompt is modal, but the button still went up
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Find:"));
+
+    // a press outside the text (the status bar) sets no anchor; a drag from there must do nothing
+    try s.send("\x1b[<0;10;24M"); // press on the status bar
+    try s.send("\x1b[<32;20;3M"); // drag into line 3
+    try s.send("\x1b[<0;20;3m"); // release
+    try s.send("\x03"); // Ctrl+C
+    try s.waitForText("nothing selected to copy");
+    try std.testing.expect(!try s.screenHas("copied"));
+}
+
 test "it follows a resize: the status bar moves to the new last row" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

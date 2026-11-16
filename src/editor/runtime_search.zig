@@ -20,9 +20,12 @@ pub const Hits = struct {
     items: []Hit,
     /// There were more than `hits_max` matching lines: the rest are not listed.
     truncated: bool,
+
+    /// The cap on the matching lines listed, also readable as `editor.SearchHits.hits_max`.
+    pub const hits_max = 500;
 };
 
-pub const hits_max = 500;
+pub const hits_max = Hits.hits_max;
 pub const hit_text_max = 200;
 /// A file with a NUL in its first `binary_probe` bytes is binary and not searched; a file over `file_size_max` is not searched either.
 pub const binary_probe = 8192;

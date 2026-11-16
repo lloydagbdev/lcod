@@ -131,6 +131,8 @@ pub const Snapshot = struct {
     selection_count: usize = 1,
     selecting: bool = false,
     recording: bool = false,
+    /// Where the search of this buffer stands: whether there is one, how many matches, which is current.
+    search: core.SearchStatus = .{},
 
     // from `setMeta`
     name: []const u8 = "",
@@ -249,6 +251,7 @@ pub const Snapshot = struct {
         s.selection_count = ed.selections().len;
         s.selecting = ed.isSelecting();
         s.recording = ed.isRecording();
+        s.search = ed.searchStatus();
         s.version = ed.version();
         s.buffer = ed.id;
         s.asked = wanted;
@@ -485,4 +488,27 @@ test "a selection and a decoration split a row into segments where either starts
     try std.testing.expect(segs.items[2].selected and segs.items[2].mark == .match);
     try std.testing.expect(!segs.items[3].selected and segs.items[3].mark == .match);
     try std.testing.expectEqual(@as(usize, 8), segs.items[4].end);
+}
+
+test "the search shows as match decorations on the rows, and its status is in the snapshot" {
+    var ed = try make("one two\nthree one\nfour");
+    defer ed.deinit();
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    try ed.run(.{ .search = .{ .query = "one" } });
+    try std.testing.expect(try snap.update(&ed, 3, 0));
+    try std.testing.expect(snap.search.active);
+    try std.testing.expectEqual(@as(usize, 2), snap.search.count);
+    try std.testing.expectEqual(@as(usize, 1), snap.search.index);
+    try std.testing.expectEqual(core.DecorationKind.match_current, snap.rows()[0].decorations[0].kind); // the one selected
+    try std.testing.expectEqual(core.Decoration{ .start = 6, .end = 9, .kind = .match }, snap.rows()[1].decorations[0]);
+    try ed.run(.search_next);
+    try std.testing.expect(try snap.update(&ed, 3, 0));
+    try std.testing.expectEqual(@as(usize, 2), snap.search.index);
+    try std.testing.expectEqual(core.DecorationKind.match, snap.rows()[0].decorations[0].kind);
+    try std.testing.expectEqual(core.DecorationKind.match_current, snap.rows()[1].decorations[0].kind);
+    try ed.run(.search_clear);
+    try std.testing.expect(try snap.update(&ed, 3, 0));
+    try std.testing.expect(!snap.search.active);
+    try std.testing.expectEqual(@as(usize, 0), snap.rows()[1].decorations.len);
 }

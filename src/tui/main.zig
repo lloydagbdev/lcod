@@ -226,7 +226,8 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         if (snap.conflict) " [CHANGED ON DISK]" else "",
         if (snap.buffer_count > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) else "",
     });
-    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}", .{
+    const finding = if (snap.search.active) try std.fmt.allocPrint(frame, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) else "";
+    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}", .{
         which,
         cur_line + 1,
         pos.col + 1,
@@ -234,6 +235,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         carets,
         if (snap.selecting) "    SELECT" else "",
         if (snap.recording) "    REC" else "",
+        finding,
     });
     const shown = if (ui.message.items.len > 0)
         try std.fmt.allocPrint(frame, "{s}{s}", .{ which, ui.message.items })
@@ -243,7 +245,8 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
     if (ui.prompt.open) {
         // the prompt takes the status row; the caret is the terminal's cursor
         status.fill(.{ .style = reverse });
-        const head = try std.fmt.allocPrint(frame, " {s}: ", .{ui.prompt.title()});
+        var title_buf: [96]u8 = undefined;
+        const head = try std.fmt.allocPrint(frame, " {s}: ", .{ui.promptTitle(snap.search, &title_buf)});
         _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
         win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
     } else if (ui.files.open) {
@@ -389,6 +392,16 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try rt.run(.{ .file = .save });
     } else if (key.matches('o', .{ .ctrl = true })) {
         try ui.openFilePicker(gpa, rt);
+    } else if (key.matches('f', .{ .ctrl = true })) {
+        try ui.openFind(gpa, rt);
+    } else if (key.matches('r', .{ .ctrl = true })) {
+        try ui.openReplace(gpa, rt, false);
+    } else if (key.matches(vaxis.Key.f3, .{})) {
+        if (rt.available(.search_next)) try rt.run(.search_next);
+    } else if (key.matches(vaxis.Key.f3, .{ .shift = true })) {
+        if (rt.available(.search_previous)) try rt.run(.search_previous);
+    } else if (key.matches(vaxis.Key.escape, .{}) and try ui.escape(gpa, rt)) {
+        // Esc ended the search; the carets are left alone
     } else if (key.matches('c', .{ .ctrl = true })) {
         try ui.copy(gpa, rt);
     } else if (key.matches('x', .{ .ctrl = true })) {
@@ -418,6 +431,8 @@ fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
     if (key.matches(vaxis.Key.page_up, none)) return .page_up;
     if (key.matches(vaxis.Key.page_down, none)) return .page_down;
     if (key.matches('u', .{ .ctrl = true })) return .kill_line;
+    if (key.matches('c', .{ .alt = true })) return .toggle_case;
+    if (key.matches('w', .{ .alt = true })) return .toggle_word;
     if (typedText(key)) |t| return .{ .text = t };
     return null;
 }

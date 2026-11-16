@@ -15,6 +15,10 @@ pub const Ui = struct {
     prompt: keymap.Prompt = .{},
     /// The host's clipboard, filled in at startup; empty, copies go nowhere and pastes find nothing.
     clipboard: keymap.Clipboard = .{},
+    /// The find bar's options, and the last text searched for (what Ctrl+F offers again).
+    match_case: bool = false,
+    whole_word: bool = false,
+    last_query: std.ArrayList(u8) = .empty,
     /// Shown in the status bar in place of the position, until the next key.
     message: std.ArrayList(u8) = .empty,
     /// Quit was asked while there was unsaved work: asking again quits.
@@ -37,6 +41,9 @@ pub const Ui = struct {
         page_down,
         /// Clears a prompt's line.
         kill_line,
+        /// In the find bar: match case or not (smart case otherwise), and whole words only or not.
+        toggle_case,
+        toggle_word,
         /// Printable text.
         text: []const u8,
     };
@@ -46,6 +53,7 @@ pub const Ui = struct {
         ui.files.hide(gpa);
         ui.prompt.hide(gpa);
         ui.message.deinit(gpa);
+        ui.last_query.deinit(gpa);
     }
 
     /// Whether a picker or the prompt has the keys.
@@ -105,18 +113,29 @@ pub const Ui = struct {
 
     fn promptKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !void {
         const pr = &ui.prompt;
+        const finding = pr.kind == .find;
         switch (nav) {
-            .escape => pr.hide(gpa),
-            .enter => {
-                const kind = pr.kind;
-                const text = try gpa.dupe(u8, pr.text());
-                defer gpa.free(text);
-                pr.hide(gpa);
-                if (text.len > 0) try rt.run(.{ .file = switch (kind) {
-                    .open_path => .{ .open = text },
-                    .save_as => .{ .save_as = text },
-                    .set_root => .{ .set_root = text },
-                } });
+            .escape => pr.hide(gpa), // the search stays: its matches are shown until it is cleared
+            .enter => switch (pr.kind) {
+                .find => try rt.run(.search_next), // the bar stays open: Enter steps through the matches
+                .replace, .replace_all => {
+                    const all = pr.kind == .replace_all;
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    try ui.replaceWith(gpa, rt, text, all);
+                },
+                .open_path, .save_as, .set_root => {
+                    const kind = pr.kind;
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    if (text.len > 0) try rt.run(.{ .file = switch (kind) {
+                        .open_path => .{ .open = text },
+                        .save_as => .{ .save_as = text },
+                        else => .{ .set_root = text },
+                    } });
+                },
             },
             .backspace => pr.backspace(),
             .delete => pr.delete(),
@@ -126,8 +145,82 @@ pub const Ui = struct {
             .end => pr.end(),
             .kill_line => pr.clear(),
             .text => |t| try pr.insert(gpa, t),
+            .toggle_case => ui.match_case = !ui.match_case,
+            .toggle_word => ui.whole_word = !ui.whole_word,
             .up, .down, .page_up, .page_down => {},
         }
+        // the find bar searches as it is typed, and again when an option changes
+        if (finding and pr.open and nav != .escape and nav != .enter) try ui.runSearch(gpa, rt);
+    }
+
+    // ---- search ----
+
+    /// Opens the find bar: on the selected text if there is a short one-line selection, else on the last text searched for.
+    pub fn openFind(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        var initial: []const u8 = ui.last_query.items;
+        const selected = try rt.copyText(gpa);
+        defer if (selected) |t| gpa.free(t);
+        if (selected) |t| {
+            if (t.len <= 200 and std.mem.indexOfScalar(u8, t, '\n') == null) initial = t;
+        }
+        try ui.prompt.show(gpa, .find, initial);
+        if (initial.len > 0) try ui.runSearch(gpa, rt);
+    }
+
+    /// Sets the search to what the find bar holds.
+    fn runSearch(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        const text = ui.prompt.text();
+        ui.last_query.clearRetainingCapacity();
+        try ui.last_query.appendSlice(gpa, text);
+        try rt.run(.{ .search = .{
+            .query = text,
+            .case = if (ui.match_case) .sensitive else .smart,
+            .whole_word = ui.whole_word,
+        } });
+    }
+
+    /// Asks what to replace with. There has to be a search whose matches are the ones to replace.
+    pub fn openReplace(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, all: bool) !void {
+        if (!rt.searchStatus().active) return ui.say(gpa, "nothing to replace: search first (Ctrl+F)", .{});
+        try ui.prompt.show(gpa, if (all) .replace_all else .replace, "");
+    }
+
+    fn replaceWith(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, text: []const u8, all: bool) !void {
+        const before = rt.searchStatus();
+        if (all) {
+            try rt.run(.{ .replace_all = text });
+            try ui.say(gpa, "replaced {d} matches", .{before.count});
+        } else if (before.index == 0) {
+            try ui.say(gpa, "no match to replace", .{});
+        } else {
+            try rt.run(.{ .replace_current = text });
+            const after = rt.searchStatus();
+            try ui.say(gpa, "replaced one; {d} left", .{after.count});
+        }
+    }
+
+    /// Esc outside a prompt: it ends a search first (and the host leaves the carets alone); false if there is none.
+    pub fn escape(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
+        _ = ui;
+        _ = gpa;
+        if (!rt.searchStatus().active) return false;
+        try rt.run(.search_clear);
+        return true;
+    }
+
+    /// What the prompt's title says now: for the find bar, its options and where the search stands ("Find Aa 3/12").
+    pub fn promptTitle(ui: *const Ui, status: editor.SearchStatus, buf: []u8) []const u8 {
+        const base = ui.prompt.title();
+        if (ui.prompt.kind != .find) return base;
+        const case = if (ui.match_case) " Aa" else "";
+        const word = if (ui.whole_word) " word" else "";
+        const text = if (ui.prompt.text().len == 0)
+            std.fmt.bufPrint(buf, "{s}{s}{s}", .{ base, case, word })
+        else if (status.count == 0)
+            std.fmt.bufPrint(buf, "{s}{s}{s} (no match)", .{ base, case, word })
+        else
+            std.fmt.bufPrint(buf, "{s}{s}{s} {d}/{d}{s}", .{ base, case, word, status.index, status.count, if (status.truncated) "+" else "" });
+        return text catch base;
     }
 
     /// The file picker: type to filter, Up and Down move, Enter opens or goes into a directory, Backspace goes up.
@@ -146,7 +239,7 @@ pub const Ui = struct {
             },
             .backspace => try fp.backspace(gpa, rt),
             .text => |t| try fp.type_(gpa, t),
-            .left, .right, .home, .end, .delete, .kill_line => {},
+            .left, .right, .home, .end, .delete, .kill_line, .toggle_case, .toggle_word => {},
         }
     }
 
@@ -191,6 +284,9 @@ pub const Ui = struct {
                 .file_open_path => try ui.prompt.show(gpa, .open_path, ""),
                 .file_save_as => try ui.prompt.show(gpa, .save_as, rt.currentPath() orelse ""),
                 .file_set_root => try ui.prompt.show(gpa, .set_root, rt.root),
+                .find => try ui.openFind(gpa, rt),
+                .replace => try ui.openReplace(gpa, rt, false),
+                .replace_all => try ui.openReplace(gpa, rt, true),
                 .copy => try ui.copy(gpa, rt),
                 .cut => try ui.cut(gpa, rt),
                 .paste => try ui.paste(gpa, rt),
@@ -451,4 +547,90 @@ test "with a separate system clipboard, copy and cut write it and paste asks for
     try ui.pasted(gpa, &rt, "back"); // the answer arrives as a paste
     _ = try rt.snapshot(&snap, 2, 0);
     try std.testing.expectEqualStrings("back", snap.rows()[0].text);
+}
+
+fn typeInto(ui: *Ui, rt: *editor.Runtime, s: []const u8) !void {
+    for (0..s.len) |i| _ = try ui.modalKey(std.testing.allocator, rt, .{ .text = s[i .. i + 1] });
+}
+
+test "the find bar searches as it is typed, Enter steps through the matches, and Esc leaves the search in place" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "cat dog Cat dog cat" });
+    try rt.run(.{ .move = .{ .to = 0 } });
+
+    try ui.openFind(gpa, &rt);
+    try std.testing.expect(ui.prompt.open and ui.prompt.kind == .find);
+    try std.testing.expect(!rt.searchStatus().active); // nothing typed yet
+    try typeInto(&ui, &rt, "ca");
+    try std.testing.expectEqual(@as(usize, 3), rt.searchStatus().count); // smart case: Cat counts
+    try typeInto(&ui, &rt, "t");
+    try std.testing.expectEqual(@as(usize, 1), rt.searchStatus().index);
+    _ = try ui.modalKey(gpa, &rt, .enter); // the bar stays, the next match is selected
+    try std.testing.expect(ui.prompt.open);
+    try std.testing.expectEqual(@as(usize, 2), rt.searchStatus().index);
+
+    _ = try ui.modalKey(gpa, &rt, .toggle_case); // match case: only the two lower case ones
+    try std.testing.expectEqual(@as(usize, 2), rt.searchStatus().count);
+    var buf: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("Find Aa 2/2", ui.promptTitle(rt.searchStatus(), &buf)[0..11]);
+    _ = try ui.modalKey(gpa, &rt, .backspace);
+    _ = try ui.modalKey(gpa, &rt, .backspace);
+    try std.testing.expectEqual(@as(usize, 2), rt.searchStatus().count); // "c", matching case: the lower case ones
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try std.testing.expect(!ui.prompt.open);
+    try std.testing.expect(rt.searchStatus().active); // the matches stay highlighted
+    try std.testing.expectEqualStrings("c", ui.last_query.items);
+
+    try std.testing.expect(try ui.escape(gpa, &rt)); // Esc outside a prompt clears the search first
+    try std.testing.expect(!rt.searchStatus().active);
+    try std.testing.expect(!try ui.escape(gpa, &rt)); // and then it is the editor's
+}
+
+test "replace and replace all take their text from a prompt, and need a search" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "a cat and a cat" });
+    try rt.run(.{ .move = .{ .to = 0 } });
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    try ui.openReplace(gpa, &rt, false); // no search yet
+    try std.testing.expect(!ui.prompt.open);
+    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "search first") != null);
+
+    try ui.openFind(gpa, &rt);
+    try typeInto(&ui, &rt, "cat");
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try ui.openReplace(gpa, &rt, false);
+    try std.testing.expect(ui.prompt.open and ui.prompt.kind == .replace);
+    try typeInto(&ui, &rt, "dog");
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.prompt.open);
+    try std.testing.expectEqualStrings("replaced one; 1 left", ui.message.items);
+    _ = try rt.snapshot(&snap, 2, 0);
+    try std.testing.expectEqualStrings("a dog and a cat", snap.rows()[0].text);
+
+    try ui.openReplace(gpa, &rt, true);
+    try std.testing.expect(ui.prompt.kind == .replace_all);
+    _ = try ui.modalKey(gpa, &rt, .enter); // an empty replacement is allowed: it deletes
+    try std.testing.expectEqualStrings("replaced 1 matches", ui.message.items);
+    _ = try rt.snapshot(&snap, 2, 0);
+    try std.testing.expectEqualStrings("a dog and a ", snap.rows()[0].text);
+}
+
+test "the search chords are in the leader's search menu" {
+    var c: keymap.Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('g'));
+    try std.testing.expectEqual(keymap.Shell.find, c.press('f').run.shell);
+    c.begin();
+    _ = c.press('g');
+    try std.testing.expectEqualStrings("search.next", c.press('n').run.editor);
 }

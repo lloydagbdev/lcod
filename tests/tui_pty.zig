@@ -882,3 +882,73 @@ test "the system clipboard menu writes the terminal's clipboard and asks it for 
     try s.waitForText("1 lines");
     try expectRow(&s, 0, "1 hello");
 }
+
+const key_ctrl_f = "\x06";
+const key_ctrl_r = "\x12";
+const key_f3 = "\x1bOR";
+const key_shift_f3 = "\x1b[1;2R";
+
+test "Ctrl+F searches as it is typed, Enter and F3 step through the matches, and Esc ends the search" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key_ctrl_f);
+    try s.waitForText("Find:");
+    try s.send("std"); // three: `std` twice on the first line, and `std.debug` on the fourth
+    try s.waitForText("Find 1/3: std");
+    try s.send(key_enter); // the bar stays and steps
+    try s.waitForText("Find 2/3: std");
+    try s.send("\x1bc"); // Alt+C: match case, which changes nothing here
+    try s.waitForText("Find Aa 2/3: std");
+    try s.send(key.escape); // closes the bar; the matches stay
+    try s.waitForText("find 2/3");
+    try s.send(key_f3);
+    try s.waitForText("find 3/3");
+    try s.send(key_f3); // around
+    try s.waitForText("find 1/3");
+    try s.send(key_shift_f3); // and back
+    try s.waitForText("find 3/3");
+    try s.send(key.escape); // ends the search first
+    try std.testing.expect(!try s.screenHas("find 3/3"));
+    try s.waitForText("Ln 4"); // the caret was left on the last match
+}
+
+test "replace and replace all take their text from a prompt" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key_ctrl_r); // no search yet
+    try s.waitForText("search first");
+    try s.send(key_ctrl_f);
+    try s.send("std");
+    try s.waitForText("Find 1/3: std");
+    try s.send(key.escape);
+    try s.send(key_ctrl_r);
+    try s.waitForText("Replace with:");
+    try s.send("lib");
+    try s.send(key_enter);
+    try s.waitForText("replaced one; 2 left");
+    try expectRow(&s, 0, "const lib = @import(\"std\");");
+    try s.send(key.leader ++ "ga"); // replace all
+    try s.waitForText("Replace all with:");
+    try s.send("Z");
+    try s.send(key_enter);
+    try s.waitForText("replaced 2 matches");
+    try expectRow(&s, 0, "const lib = @import(\"Z\");");
+    try expectRow(&s, 3, "Z.debug.print");
+    try s.send(key.ctrl_z); // one undo step for all of it
+    try s.waitForText("Ln ");
+    try expectRow(&s, 0, "const lib = @import(\"std\");");
+}
+
+test "the search menu under the leader finds, steps and clears" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader ++ "gf");
+    try s.waitForText("Find:");
+    try s.send("main");
+    try s.waitForText("Find 1/1: main");
+    try s.send(key.escape);
+    try s.send(key.leader ++ "gn");
+    try s.waitForText("find 1/1");
+    try s.send(key.leader ++ "gc");
+    try std.testing.expect(!try s.screenHas("find 1/1"));
+}

@@ -226,6 +226,15 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try rt.run(.{ .file = .save });
     } else if (mods.ctrl and key == .o) {
         try ui.openFilePicker(gpa, rt);
+    } else if (mods.ctrl and key == .f) {
+        try ui.openFind(gpa, rt);
+    } else if (mods.ctrl and key == .r) {
+        try ui.openReplace(gpa, rt, false);
+    } else if (key == .f3) {
+        const step: editor.Command = if (mods.shift) .search_previous else .search_next;
+        if (rt.available(step)) try rt.run(step);
+    } else if (key == .escape and try ui.escape(gpa, rt)) {
+        // Esc ended the search; the carets are left alone
     } else if (mods.ctrl and key == .c) {
         try ui.copy(gpa, rt);
     } else if (mods.ctrl and key == .x) {
@@ -239,6 +248,11 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
 
 /// The keys a picker or the prompt understands, from gris's.
 fn nav(key: gris.Key, mods: gris.Mods) ?keymap.Ui.Nav {
+    if (mods.alt) return switch (key) {
+        .c => .toggle_case,
+        .w => .toggle_word,
+        else => null,
+    };
     if (mods.ctrl) return switch (key) {
         .a => .home,
         .e => .end,
@@ -427,7 +441,9 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         if (snap.buffer_count > 1) std.fmt.bufPrint(&index_buf, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) catch "" else "",
     }) catch "";
     var buf: [192]u8 = undefined;
-    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}", .{
+    var find_buf: [40]u8 = undefined;
+    const finding = if (snap.search.active) std.fmt.bufPrint(&find_buf, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) catch "" else "";
+    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}", .{
         which,
         pos.line + 1,
         pos.col + 1,
@@ -435,13 +451,15 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         carets,
         if (snap.selecting) "    SELECT" else "",
         if (snap.recording) "    REC" else "",
+        finding,
         if (ui.chord.active()) "    LEADER" else "",
     }) catch "";
     const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
     if (ui.prompt.open) {
         // the prompt takes the status row; the caret is drawn in it
         var head_buf: [64]u8 = undefined;
-        const head = std.fmt.bufPrint(&head_buf, "{s}: ", .{ui.prompt.title()}) catch "";
+        var title_buf: [96]u8 = undefined;
+        const head = std.fmt.bufPrint(&head_buf, "{s}: ", .{ui.promptTitle(snap.search, &title_buf)}) catch "";
         drawText(canvas, font, head, row, false, colors.dim);
         const text_rect: gris.Rect = .{ .x = row.x + font.measure(head), .y = row.y, .w = row.w, .h = row.h };
         drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);
@@ -1045,4 +1063,40 @@ test "a click lands by display cell: the left half of a wide character is before
         _ = try app.rt.snapshot(&snap, 3, 0);
         try std.testing.expectEqual(c.col, snap.position.col);
     }
+}
+
+test "Ctrl+F finds as it is typed, F3 steps, Ctrl+R replaces, and Esc ends the search" {
+    var app: App = undefined;
+    try app.init("t", "one two one two one");
+    defer app.deinit();
+    try app.rt.run(.{ .move = .{ .to = 0 } });
+
+    try app.key(.f, 0, .{ .ctrl = true });
+    try std.testing.expect(app.ui.prompt.open);
+    try app.typeText("one"); // the search follows the typing
+    try std.testing.expectEqual(@as(usize, 3), app.rt.searchStatus().count);
+    try app.key(.enter, 0, .{});
+    try std.testing.expectEqual(@as(usize, 2), app.rt.searchStatus().index);
+    try app.key(.escape, 0, .{}); // closes the bar, keeps the search
+    try std.testing.expect(!app.ui.prompt.open);
+    try std.testing.expect(app.rt.searchStatus().active);
+    try app.key(.f3, 0, .{});
+    try std.testing.expectEqual(@as(usize, 3), app.rt.searchStatus().index);
+    try app.key(.f3, 0, .{ .shift = true });
+    try std.testing.expectEqual(@as(usize, 2), app.rt.searchStatus().index);
+
+    try app.key(.r, 0, .{ .ctrl = true });
+    try std.testing.expect(app.ui.prompt.open);
+    try app.typeText("1");
+    try app.key(.enter, 0, .{});
+    try std.testing.expectEqualStrings("replaced one; 2 left", app.ui.message.items);
+    try app.expectText("one two 1 two one"); // the second match, which was current
+
+    try app.chord("ga"); // replace all, from the search menu
+    try app.typeText("X");
+    try app.key(.enter, 0, .{});
+    try app.expectText("X two 1 two X");
+
+    try app.key(.escape, 0, .{}); // ends the search; the next Esc would be the editor's
+    try std.testing.expect(!app.rt.searchStatus().active);
 }

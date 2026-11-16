@@ -57,6 +57,11 @@ pub const DecorationKind = decoration.Kind;
 pub const SyntaxClass = decoration.Class;
 const text_mod = @import("text.zig");
 const width = @import("width.zig");
+const search = @import("search.zig");
+/// What to look for, how case is treated, and where a search stands: see `search.zig`.
+pub const SearchSpec = search.Spec;
+pub const CaseMode = search.CaseMode;
+pub const SearchStatus = search.Status;
 /// Cells a character takes on the screen, and tabs and wide characters in a line: see `width.zig`.
 pub const cellWidth = width.cellWidth;
 pub const cellOf = width.cellOf;
@@ -236,6 +241,21 @@ pub const Command = union(enum) {
     /// The lines a selection spans, sorted (a selection within one line has nothing to sort).
     sort_lines: SortOptions,
 
+    /// Starts or changes the search of this buffer: the matches of a literal query (see `search.zig`) are held, shown as
+    /// `search` decorations (the current one marked), and the first one at or after the selection is selected. Called as the
+    /// query is typed, it is an incremental search. An empty query clears the search. Takes its text from the moment: not
+    /// in the catalog.
+    search: SearchSpec,
+    /// Selects the next match (or the previous), wrapping around.
+    search_next,
+    search_previous,
+    /// Forgets the search and its decorations.
+    search_clear,
+    /// Replaces the current match with this text (one undo step), then selects the next one. Needs a search.
+    replace_current: []const u8,
+    /// Replaces every match with this text, in one undo step. Needs a search. The text is literal.
+    replace_all: []const u8,
+
     undo,
     redo,
 
@@ -291,6 +311,23 @@ pub const Position = struct {
 
 /// An editor buffer over any storage that meets the contract in `text.zig` (`Text`, `GapText`). `Buffer` is the one the
 /// editor uses; the others exist to prove the seam (`conformance.zig`).
+/// The active search of a buffer: the query, the matches (absolute byte ranges, in order), which one is current, and the
+/// text version they were found in (a change to the text makes them stale until they are found again).
+const SearchState = struct {
+    query: []u8,
+    case: CaseMode,
+    whole_word: bool,
+    matches: std.ArrayList(search.Match) = .empty,
+    current: ?usize = null,
+    for_version: u64 = 0,
+    truncated: bool = false,
+
+    fn deinit(st: *SearchState, gpa: std.mem.Allocator) void {
+        gpa.free(st.query);
+        st.matches.deinit(gpa);
+    }
+};
+
 pub fn BufferOf(comptime Store: type) type {
     return struct {
     const Self = @This();
@@ -318,6 +355,8 @@ pub fn BufferOf(comptime Store: type) type {
     macro_arena: std.heap.ArenaAllocator,
     /// What services say about ranges of text (syntax, diagnostics, search), per owner: see `decoration.zig`.
     decos: std.EnumArray(decoration.Owner, std.ArrayList(Decoration)) = .initFill(.empty),
+    /// The active search, if any.
+    search: ?SearchState = null,
 
     pub fn init(gpa: std.mem.Allocator) !Self {
         var ed: Self = .{ .store = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
@@ -336,6 +375,7 @@ pub fn BufferOf(comptime Store: type) type {
         ed.macro_arena.deinit();
         ed.sels.deinit(gpa);
         for (&ed.decos.values) |*list| list.deinit(gpa);
+        if (ed.search) |*st| st.deinit(gpa);
         ed.store.deinit();
     }
 
@@ -405,6 +445,7 @@ pub fn BufferOf(comptime Store: type) type {
         ed.undo_stack.clearRetainingCapacity();
         for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
         ed.redo_stack.clearRetainingCapacity();
+        ed.refreshSearch() catch {}; // out of memory: the search keeps its old matches, which a later change finds again
     }
 
     // ---- reading ----
@@ -511,6 +552,11 @@ pub fn BufferOf(comptime Store: type) type {
             .sort_lines => for (ed.sels.items) |s| {
                 if (ed.store.lineOf(s.start()) != ed.store.lineOf(lastByte(&ed.store, s))) break true;
             } else false,
+            .search => true,
+            .search_next, .search_previous => if (ed.search) |st| st.matches.items.len > 0 else false,
+            .search_clear => ed.search != null,
+            .replace_current => if (ed.search) |st| st.current != null else false,
+            .replace_all => if (ed.search) |st| st.matches.items.len > 0 else false,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
             .buffer, .file => false, // a buffer on its own has no other buffers and no files; a `Workspace` or a `Runtime` answers
@@ -542,6 +588,7 @@ pub fn BufferOf(comptime Store: type) type {
     /// Runs a command. It fails only when memory runs out, and then nothing has changed.
     pub fn run(ed: *Self, cmd: Command) error{OutOfMemory}!void {
         try ed.runCommand(cmd);
+        try ed.refreshSearch(); // the text may have changed under the matches
         ed.version_counter +%= 1;
     }
 
@@ -605,6 +652,12 @@ pub fn BufferOf(comptime Store: type) type {
             .insert_sequence => |q| try ed.insertSequence(q),
             .trim_trailing => try ed.trimTrailing(),
             .sort_lines => |o| try ed.sortLines(o),
+            .search => |spec| try ed.startSearch(spec),
+            .search_next => try ed.searchStep(1),
+            .search_previous => try ed.searchStep(-1),
+            .search_clear => ed.clearSearch(),
+            .replace_current => |with| try ed.replaceCurrent(with),
+            .replace_all => |with| try ed.replaceAll(with),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
             .buffer, .file => {}, // the workspace's and the runtime's
@@ -626,6 +679,9 @@ pub fn BufferOf(comptime Store: type) type {
         switch (cmd) {
             .insert => |typed| owned = .{ .insert = try ed.macro_arena.allocator().dupe(u8, typed) },
             .paste => |pasted| owned = .{ .paste = try ed.macro_arena.allocator().dupe(u8, pasted) },
+            .search => |spec| owned = .{ .search = .{ .query = try ed.macro_arena.allocator().dupe(u8, spec.query), .case = spec.case, .whole_word = spec.whole_word } },
+            .replace_current => |with| owned = .{ .replace_current = try ed.macro_arena.allocator().dupe(u8, with) },
+            .replace_all => |with| owned = .{ .replace_all = try ed.macro_arena.allocator().dupe(u8, with) },
             else => {},
         }
         try ed.macro.append(ed.store.gpa, owned);
@@ -800,6 +856,134 @@ pub fn BufferOf(comptime Store: type) type {
         }
         if (!any) return null;
         return try out.toOwnedSlice(gpa);
+    }
+
+    // ---- search ----
+
+    /// Where the search stands: whether there is one, how many matches, which is current.
+    pub fn searchStatus(ed: *const Self) SearchStatus {
+        const st = ed.search orelse return .{};
+        return .{
+            .active = true,
+            .count = st.matches.items.len,
+            .index = if (st.current) |c| c + 1 else 0,
+            .truncated = st.truncated,
+        };
+    }
+
+    /// Finds the matches of `st` again in the text as it is now.
+    fn findInto(ed: *Self, st: *SearchState) !void {
+        const gpa = ed.store.gpa;
+        const hay = try ed.store.toOwned(gpa);
+        defer gpa.free(hay);
+        st.matches.clearRetainingCapacity();
+        st.truncated = try search.findAll(gpa, hay, .{ .query = st.query, .case = st.case, .whole_word = st.whole_word }, &st.matches);
+        st.for_version = ed.text_version;
+    }
+
+    /// The first match that starts at or after `pos`, else the first one, else none.
+    fn matchFrom(st: *const SearchState, pos: usize) ?usize {
+        for (st.matches.items, 0..) |m, i| {
+            if (m.start >= pos) return i;
+        }
+        return if (st.matches.items.len > 0) 0 else null;
+    }
+
+    /// Shows the matches as decorations, the current one marked.
+    fn publishSearch(ed: *Self) !void {
+        const st = ed.search orelse return ed.setDecorations(.search, &.{});
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const items = try arena.allocator().alloc(Decoration, st.matches.items.len);
+        for (st.matches.items, items, 0..) |m, *d, i| {
+            d.* = .{ .start = m.start, .end = m.end, .kind = if (st.current == i) .match_current else .match };
+        }
+        try ed.setDecorations(.search, items);
+    }
+
+    fn selectCurrentMatch(ed: *Self) void {
+        const st = ed.search orelse return;
+        const m = st.matches.items[st.current orelse return];
+        ed.sels.items[0] = .{ .anchor = m.start, .head = m.end, .goal_col = ed.cellAt(m.end) };
+        ed.sels.shrinkRetainingCapacity(1);
+        ed.primary = 0;
+        ed.selecting = false;
+    }
+
+    fn startSearch(ed: *Self, spec: SearchSpec) !void {
+        if (spec.query.len == 0) return ed.clearSearch();
+        const gpa = ed.store.gpa;
+        var st: SearchState = .{ .query = try gpa.dupe(u8, spec.query), .case = spec.case, .whole_word = spec.whole_word };
+        errdefer st.deinit(gpa);
+        try ed.findInto(&st);
+        // the first match at or after the start of the selection: typing more of the query keeps the one already there
+        st.current = matchFrom(&st, ed.sels.items[ed.primary].start());
+        if (ed.search) |*old| old.deinit(gpa);
+        ed.search = st;
+        try ed.publishSearch();
+        ed.selectCurrentMatch();
+    }
+
+    fn clearSearch(ed: *Self) void {
+        if (ed.search) |*st| st.deinit(ed.store.gpa);
+        ed.search = null;
+        ed.decos.getPtr(.search).clearRetainingCapacity();
+        ed.version_counter +%= 1;
+    }
+
+    /// Finds the matches again when the text has changed since they were found.
+    fn refreshSearch(ed: *Self) !void {
+        const st = &(ed.search orelse return);
+        if (st.for_version == ed.text_version) return;
+        try ed.findInto(st);
+        st.current = matchFrom(st, ed.sels.items[ed.primary].start());
+        try ed.publishSearch();
+    }
+
+    /// The next match (or the previous) after the one the selection is on, or from the caret if it is on none; wraps.
+    fn searchStep(ed: *Self, delta: i2) !void {
+        const st = &(ed.search orelse return);
+        const n = st.matches.items.len;
+        if (n == 0) return;
+        const sel = ed.sels.items[ed.primary];
+        var on: ?usize = null; // the match the selection is exactly on
+        for (st.matches.items, 0..) |m, i| {
+            if (m.start == sel.start() and m.end == sel.end()) on = i;
+        }
+        var next: usize = undefined;
+        if (delta > 0) {
+            next = if (on) |i| (i + 1) % n else matchFrom(st, sel.end()) orelse 0;
+        } else if (on) |i| {
+            next = (i + n - 1) % n;
+        } else {
+            next = n - 1; // the last one that ends before the selection starts, else wrap to the last
+            for (st.matches.items, 0..) |m, i| {
+                if (m.end <= sel.start()) next = i;
+            }
+        }
+        st.current = next;
+        ed.selectCurrentMatch();
+        try ed.publishSearch();
+    }
+
+    fn replaceCurrent(ed: *Self, with: []const u8) !void {
+        const st = ed.search orelse return;
+        const m = st.matches.items[st.current orelse return];
+        var edit = [1]Edit{.{ .start = m.start, .end = m.end, .text = with }};
+        try ed.transact(&edit, .cursor_after);
+        try ed.refreshSearch(); // the text changed: the matches are found again, from the caret, which is after the replacement
+        ed.selectCurrentMatch();
+    }
+
+    fn replaceAll(ed: *Self, with: []const u8) !void {
+        const st = ed.search orelse return;
+        if (st.matches.items.len == 0) return;
+        const gpa = ed.store.gpa;
+        const edits = try gpa.alloc(Edit, st.matches.items.len);
+        defer gpa.free(edits);
+        for (st.matches.items, edits) |m, *e| e.* = .{ .start = m.start, .end = m.end, .text = with };
+        try ed.transact(edits, .keep);
+        try ed.refreshSearch();
     }
 
     fn deleteEverywhere(ed: *Self, forward: bool) !void {
@@ -1500,4 +1684,5 @@ test {
     _ = @import("runtime.zig");
     _ = @import("conformance.zig");
     _ = @import("width.zig");
+    _ = @import("search.zig");
 }

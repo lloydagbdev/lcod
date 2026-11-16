@@ -43,6 +43,11 @@ pub const Shell = enum {
     copy_system,
     cut_system,
     paste_system,
+    /// The find bar: a prompt for the text to search for, which the search follows as it is typed.
+    find,
+    /// Prompts for what to replace the current match, or every match, with.
+    replace,
+    replace_all,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -98,6 +103,14 @@ pub const root: []const Entry = &.{
             .{ .key = 'x', .label = "cut to the system clipboard", .node = .{ .run = .{ .shell = .cut_system } } },
             .{ .key = 'v', .label = "paste from the system clipboard", .node = .{ .run = .{ .shell = .paste_system } } },
         } } },
+    } } },
+    .{ .key = 'g', .label = "search", .node = .{ .menu = &.{
+        .{ .key = 'f', .label = "find...", .node = .{ .run = .{ .shell = .find } } },
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "search.next" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "search.previous" } } },
+        .{ .key = 'r', .label = "replace...", .node = .{ .run = .{ .shell = .replace } } },
+        .{ .key = 'a', .label = "replace all...", .node = .{ .run = .{ .shell = .replace_all } } },
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "search.clear" } } },
     } } },
     .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
         .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },

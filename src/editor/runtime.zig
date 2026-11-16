@@ -147,6 +147,11 @@ pub const Runtime = struct {
         return text;
     }
 
+    /// Where the search of the current buffer stands: whether there is one, how many matches, which is current.
+    pub fn searchStatus(rt: *const Runtime) core.SearchStatus {
+        return rt.ws.current().searchStatus();
+    }
+
     /// What a service (tree-sitter, the language server, search) says about a buffer's text: see `decoration.zig`. A
     /// buffer that is gone ignores it.
     pub fn setDecorations(rt: *Runtime, id: core.BufferId, owner: core.DecorationOwner, items: []const core.Decoration) !void {

@@ -17,6 +17,12 @@ pub const Prompt = struct {
         save_as,
         /// Make this directory the root.
         set_root,
+        /// The text to search for; the search follows every keystroke.
+        find,
+        /// What the current match is replaced with (it may be empty).
+        replace,
+        /// What every match is replaced with (it may be empty).
+        replace_all,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -24,6 +30,9 @@ pub const Prompt = struct {
             .open_path => "Open path",
             .save_as => "Save as",
             .set_root => "Root directory",
+            .find => "Find",
+            .replace => "Replace with",
+            .replace_all => "Replace all with",
         };
     }
 

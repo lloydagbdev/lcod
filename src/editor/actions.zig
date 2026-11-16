@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, macro };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, macro };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -83,6 +83,11 @@ pub const catalog = [_]Action{
     .{ .id = "file.reload", .group = .file, .label = "Reload from disk", .description = "Read the file again, if the buffer has no unsaved changes.", .command = .{ .file = .reload } },
     .{ .id = "file.revert", .group = .file, .label = "Discard changes and reload", .description = "Read the file again, throwing away unsaved changes.", .command = .{ .file = .revert } },
 
+    // search (the query and the replacement text come from the moment, so they are not here)
+    .{ .id = "search.next", .group = .search, .label = "Next match", .description = "Select the next match of the search, wrapping around.", .command = .search_next },
+    .{ .id = "search.previous", .group = .search, .label = "Previous match", .description = "Select the previous match of the search, wrapping around.", .command = .search_previous },
+    .{ .id = "search.clear", .group = .search, .label = "Clear search", .description = "Forget the search and stop highlighting its matches.", .command = .search_clear },
+
     // macro
     .{ .id = "macro.record", .group = .macro, .label = "Start recording", .description = "Record the commands that follow.", .command = .record_start },
     .{ .id = "macro.stop", .group = .macro, .label = "Stop recording", .description = "Stop recording.", .command = .record_stop },
@@ -98,7 +103,7 @@ pub fn byId(id: []const u8) ?*const Action {
 }
 
 /// Commands that take their argument from the moment and so are not in the catalog.
-const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines" };
+const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "search", "replace_current", "replace_all" };
 
 test "ids are unique, lower case and dotted, with a label and a description" {
     for (catalog, 0..) |a, i| {

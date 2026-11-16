@@ -305,6 +305,87 @@ pub fn bufferSuite(comptime B: type) !void {
         try ed.run(.{ .paste = "1\n2\n" }); // two lines and a trailing newline: one line each
         try expectDoc(&ed, "1a\n2b");
     }
+    // search: the matches, next and previous around the ends, and the matches following the text as it changes
+    {
+        var ed = try made(B, "Foo bar foo\nbaz FOO foo");
+        defer ed.deinit();
+        try testing.expect(!ed.available(.search_next)); // nothing to step through yet
+        try ed.run(.{ .search = .{ .query = "foo" } }); // smart case: all four
+        const st = ed.searchStatus();
+        try testing.expect(st.active);
+        try testing.expectEqual(@as(usize, 4), st.count);
+        try testing.expectEqual(@as(usize, 1), st.index);
+        try testing.expectEqual(@as(usize, 3), ed.position().col); // the first match is selected, the caret at its end
+        try ed.run(.search_next);
+        try testing.expectEqual(@as(usize, 2), ed.searchStatus().index);
+        try testing.expectEqual(@as(usize, 11), ed.position().col);
+        try ed.run(.search_next);
+        try ed.run(.search_next);
+        try ed.run(.search_next); // the fourth was the last: around to the first
+        try testing.expectEqual(@as(usize, 1), ed.searchStatus().index);
+        try ed.run(.search_previous); // and back around to the last
+        try testing.expectEqual(@as(usize, 4), ed.searchStatus().index);
+        // a capital makes it exact
+        try ed.run(.{ .search = .{ .query = "FOO" } });
+        try testing.expectEqual(@as(usize, 1), ed.searchStatus().count);
+        // typing more of the query keeps the match the selection is on
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.{ .search = .{ .query = "f" } });
+        try ed.run(.{ .search = .{ .query = "fo" } });
+        try testing.expectEqual(@as(usize, 1), ed.searchStatus().index);
+        // an edit: the matches follow the text
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.{ .insert = "foo " });
+        try testing.expectEqual(@as(usize, 5), ed.searchStatus().count);
+        try ed.run(.search_clear);
+        try testing.expect(!ed.searchStatus().active);
+        try testing.expect(!ed.available(.search_clear));
+    }
+    // replace one at a time, and all at once
+    {
+        var ed = try made(B, "a cat and a cat");
+        defer ed.deinit();
+        try ed.run(.{ .search = .{ .query = "cat" } });
+        try ed.run(.{ .replace_current = "dog" }); // replaces the first and moves to the second
+        try expectDoc(&ed, "a dog and a cat");
+        try testing.expectEqual(@as(usize, 1), ed.searchStatus().count);
+        try testing.expectEqual(@as(usize, 15), ed.position().col); // the second match is selected
+        try ed.run(.{ .replace_current = "" }); // replacing with nothing deletes it
+        try expectDoc(&ed, "a dog and a ");
+        try ed.run(.undo);
+        try expectDoc(&ed, "a dog and a cat");
+        try ed.run(.undo);
+        try expectDoc(&ed, "a cat and a cat");
+    }
+    {
+        var ed = try made(B, "x.x.x\nx");
+        defer ed.deinit();
+        try ed.run(.{ .search = .{ .query = "x" } });
+        try testing.expectEqual(@as(usize, 4), ed.searchStatus().count);
+        try ed.run(.{ .replace_all = "yy" });
+        try expectDoc(&ed, "yy.yy.yy\nyy");
+        try testing.expectEqual(@as(usize, 0), ed.searchStatus().count); // none left, the search stays
+        try testing.expect(ed.searchStatus().active);
+        try ed.run(.undo); // all four in one step
+        try expectDoc(&ed, "x.x.x\nx");
+        try testing.expectEqual(@as(usize, 4), ed.searchStatus().count);
+        try ed.run(.{ .search = .{ .query = "x", .whole_word = true } });
+        try testing.expectEqual(@as(usize, 4), ed.searchStatus().count); // dots end a word: each x stands alone
+        try ed.run(.{ .replace_all = "xx" });
+        try ed.run(.{ .search = .{ .query = "x", .whole_word = true } });
+        try testing.expectEqual(@as(usize, 0), ed.searchStatus().count); // "xx" is one word that is not "x"
+    }
+    {
+        var ed = try made(B, "ab ab");
+        defer ed.deinit();
+        try ed.run(.record_start);
+        try ed.run(.{ .search = .{ .query = "ab" } });
+        try ed.run(.{ .replace_current = "Z" });
+        try ed.run(.record_stop);
+        try expectDoc(&ed, "Z ab");
+        try ed.run(.replay); // a recording holds the query and the text, and runs them again
+        try expectDoc(&ed, "Z Z");
+    }
     // load resets everything; a reload of the same text leaves the buffer clean
     {
         var ed = try made(B, "one");

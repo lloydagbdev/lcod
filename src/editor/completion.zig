@@ -34,16 +34,61 @@ pub const Offer = struct {
 
 /// A byte that can be part of the word being completed: a letter, a digit, an underscore, or part of a multi-byte character.
 pub fn isWordByte(c: u8) bool {
-    _ = c;
-    @panic("TODO");
+    return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
 }
 
 /// How well `filter_text` matches what has been typed, `prefix`: 0 when it starts with it exactly, 1 when it starts with it ignoring
 /// ASCII case, 2 when its characters contain the prefix's in order (a subsequence, ignoring ASCII case), null when it does not match.
 /// An empty prefix matches everything, with rank 0.
 pub fn matchRank(prefix: []const u8, filter_text: []const u8) ?u8 {
-    _ = .{ prefix, filter_text };
-    @panic("TODO");
+    if (prefix.len == 0) return 0;
+    if (std.mem.startsWith(u8, filter_text, prefix)) return 0;
+    if (prefix.len <= filter_text.len) {
+        var same = true;
+        for (prefix, filter_text[0..prefix.len]) |p, f| {
+            if (std.ascii.toLower(p) != std.ascii.toLower(f)) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return 1;
+    }
+    var matched: usize = 0;
+    for (filter_text) |f| {
+        if (matched == prefix.len) break;
+        if (std.ascii.toLower(f) == std.ascii.toLower(prefix[matched])) matched += 1;
+    }
+    return if (matched == prefix.len) 2 else null;
+}
+
+/// Frees the strings of one item.
+fn freeItem(gpa: std.mem.Allocator, it: Item) void {
+    gpa.free(it.label);
+    gpa.free(it.detail);
+    gpa.free(it.filter_text);
+    gpa.free(it.new_text);
+}
+
+/// Makes an owned copy of one offer, or returns an error having freed what it copied.
+fn dupeItem(gpa: std.mem.Allocator, o: Offer) !Item {
+    const label = try gpa.dupe(u8, o.label);
+    errdefer gpa.free(label);
+    const detail = try gpa.dupe(u8, o.detail);
+    errdefer gpa.free(detail);
+    const filter_text = try gpa.dupe(u8, o.filter_text);
+    errdefer gpa.free(filter_text);
+    const new_text = try gpa.dupe(u8, o.new_text);
+    errdefer gpa.free(new_text);
+    return .{
+        .label = label,
+        .kind = o.kind,
+        .detail = detail,
+        .filter_text = filter_text,
+        .new_text = new_text,
+        .has_range = o.has_range,
+        .start = o.start,
+        .end = o.end,
+    };
 }
 
 pub const State = struct {
@@ -87,15 +132,68 @@ pub const State = struct {
     /// Replaces what is offered with copies of `offers`. Everything is shown (nothing has been typed yet), the first one selected. If
     /// it runs out of memory nothing has changed.
     pub fn set(s: *State, anchor: usize, is_incomplete: bool, offers: []const Offer) !void {
-        _ = .{ s, anchor, is_incomplete, offers };
-        @panic("TODO");
+        const gpa = s.gpa;
+        var items: std.ArrayList(Item) = .empty;
+        errdefer {
+            for (items.items) |it| freeItem(gpa, it);
+            items.deinit(gpa);
+        }
+        try items.ensureTotalCapacity(gpa, offers.len);
+        for (offers) |o| items.appendAssumeCapacity(try dupeItem(gpa, o));
+
+        var shown: std.ArrayList(u32) = .empty;
+        errdefer shown.deinit(gpa);
+        try shown.ensureTotalCapacity(gpa, items.items.len);
+        for (0..items.items.len) |i| shown.appendAssumeCapacity(@intCast(i));
+
+        // Nothing below can fail: replace what was there.
+        for (s.items.items) |it| freeItem(gpa, it);
+        s.items.deinit(gpa);
+        s.shown.deinit(gpa);
+        s.items = items;
+        s.shown = shown;
+        s.anchor = anchor;
+        s.is_incomplete = is_incomplete;
+        s.selected = 0;
     }
 
     /// Recomputes `shown` for what has been typed since the anchor. The selection stays on the same item if it is still shown, else
     /// goes to the first. If it runs out of memory nothing has changed.
     pub fn refilter(s: *State, prefix: []const u8) !void {
-        _ = .{ s, prefix };
-        @panic("TODO");
+        const gpa = s.gpa;
+        const previous: ?u32 = if (s.selected < s.shown.items.len) s.shown.items[s.selected] else null;
+
+        var shown: std.ArrayList(u32) = .empty;
+        errdefer shown.deinit(gpa);
+        try shown.ensureTotalCapacity(gpa, s.items.items.len);
+        for (s.items.items, 0..) |it, i| {
+            if (matchRank(prefix, it.filter_text) != null) shown.appendAssumeCapacity(@intCast(i));
+        }
+
+        const Context = struct {
+            items: []const Item,
+            prefix: []const u8,
+
+            fn lessThan(c: @This(), a: u32, b: u32) bool {
+                return matchRank(c.prefix, c.items[a].filter_text).? < matchRank(c.prefix, c.items[b].filter_text).?;
+            }
+        };
+        std.sort.insertion(u32, shown.items, Context{ .items = s.items.items, .prefix = prefix }, Context.lessThan);
+
+        var selected: usize = 0;
+        if (previous) |prev| {
+            for (shown.items, 0..) |index, row| {
+                if (index == prev) {
+                    selected = row;
+                    break;
+                }
+            }
+        }
+
+        // Nothing below can fail: replace what was there.
+        s.shown.deinit(gpa);
+        s.shown = shown;
+        s.selected = selected;
     }
 
     /// How many are shown.
@@ -105,22 +203,31 @@ pub const State = struct {
 
     /// The selected item, if any is shown.
     pub fn selectedItem(s: *const State) ?*const Item {
-        _ = s;
-        @panic("TODO");
+        if (s.selected >= s.shown.items.len) return null;
+        return &s.items.items[s.shown.items[s.selected]];
     }
 
     /// Moves the selection by `delta` rows, wrapping around at both ends. Nothing happens when nothing is shown.
     pub fn move(s: *State, delta: isize) void {
-        _ = .{ s, delta };
-        @panic("TODO");
+        if (s.shown.items.len == 0) return;
+        const n: isize = @intCast(s.shown.items.len);
+        const current: isize = @intCast(s.selected);
+        s.selected = @intCast(@mod(current + delta, n));
     }
 
     /// The first shown row to draw, for a list that has room for `rows` rows: the selected one is always inside, and the window moves
     /// only as far as it must (so scrolling down one row at a time moves the list down one row at a time, and going back up does not
     /// move it until the selection leaves the top). `previous_start` is the start the last drawing used.
     pub fn windowStart(s: *const State, rows: usize, previous_start: usize) usize {
-        _ = .{ s, rows, previous_start };
-        @panic("TODO");
+        const n = s.shown.items.len;
+        if (n <= rows or rows == 0) return 0;
+        var start = @min(previous_start, n - rows);
+        if (s.selected < start) {
+            start = s.selected;
+        } else if (s.selected >= start + rows) {
+            start = s.selected + 1 - rows;
+        }
+        return start;
     }
 };
 

@@ -232,7 +232,6 @@ fn segmentStyle(seg: editor.Segment) vaxis.Style {
 /// is allocated from `frame`, which is reset after the render.
 fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator) !void {
     const chord = &ui.chord;
-    const picker = &ui.picker;
     win.clear();
     if (win.width < 8 or win.height < 3) return;
 
@@ -317,17 +316,8 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         const head = try std.fmt.allocPrint(frame, " {s}: ", .{ui.promptTitle(snap.search, &title_buf)});
         _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
         win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
-    } else if (ui.files.open) {
-        try drawFilePicker(win, rt, &ui.files, text_h, frame);
-        win.hideCursor();
-    } else if (ui.finder.open) {
-        try drawFinder(win, &ui.finder, text_h, frame);
-        win.hideCursor();
-    } else if (picker.open) {
-        try drawPicker(win, picker, text_h, frame);
-        win.hideCursor();
-    } else if (chord.active()) {
-        try drawWhichKey(win, rt, chord, text_h, frame);
+    } else if (try ui.overlay(frame, rt)) |ov| {
+        try drawOverlay(win, ov, text_h);
         win.hideCursor();
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
@@ -402,122 +392,46 @@ fn drawCompletion(win: vaxis.Window, snap: *const editor.Snapshot, gutter: u16, 
     }
 }
 
-/// The which-key list: what can follow, at the bottom of the text area. What does not apply right now is dim.
-fn drawWhichKey(win: vaxis.Window, rt: *const editor.Runtime, chord: *const keymap.Chord, text_h: u16, frame: std.mem.Allocator) !void {
-    const entries = chord.entries();
-    const height: u16 = @intCast(@min(entries.len + 1, text_h));
-    const pop = win.child(.{ .y_off = text_h - height, .height = height });
-    pop.clear();
-    const reverse: vaxis.Style = .{ .reverse = true };
-    var header: std.ArrayList(u8) = .empty;
-    try header.appendSlice(frame, " Alt+K");
-    for (chord.path()) |k| {
-        try header.append(frame, ' ');
-        try header.append(frame, k);
-    }
-    pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
-    _ = pop.print(&.{.{ .text = header.items, .style = reverse }}, .{ .wrap = .none });
-    for (entries, 0..) |e, i| {
-        if (i + 1 >= height) break;
-        const applies = if (keymap.actionOf(e)) |a| rt.available(a.command) else true;
-        const style: vaxis.Style = .{ .dim = !applies };
-        const arrow = if (e.node == .menu) " >" else "";
-        const line = try std.fmt.allocPrint(frame, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), arrow });
-        _ = pop.child(.{ .y_off = @intCast(i + 1), .height = 1 }).print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
-    }
-}
-
-/// The buffer picker: the host's own list over what the workspace reports, at the bottom of the text area. The selected
-/// row is in reverse video; `*` marks a modified buffer.
-fn drawPicker(win: vaxis.Window, picker: *const keymap.Picker, text_h: u16, frame: std.mem.Allocator) !void {
-    const height: u16 = @intCast(@min(picker.items.len + 1, text_h));
-    const pop = win.child(.{ .y_off = text_h - height, .height = height });
-    pop.clear();
-    const reverse: vaxis.Style = .{ .reverse = true };
-    pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
-    _ = pop.print(&.{.{ .text = " Buffers   Up/Down, Enter, Esc", .style = reverse }}, .{ .wrap = .none });
-    for (picker.items, 0..) |item, i| {
-        if (i + 1 >= height) break;
-        const here = if (item.current) "  (current)" else "";
-        const line = try std.fmt.allocPrint(frame, " {s}{s}  {d} lines{s}", .{ item.name, if (item.dirty) " *" else "", item.lines, here });
-        const style: vaxis.Style = if (i == picker.selected) reverse else .{};
-        const row = pop.child(.{ .y_off = @intCast(i + 1), .height = 1 });
-        if (i == picker.selected) row.fill(.{ .style = reverse });
-        _ = row.print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
-    }
-}
-
-/// The fuzzy list (the command palette, quick open): like the file picker, at the bottom of the text area. The first row is the header, in
-/// reverse video: ` {title}  {query}`. Then one row per match, ` {label}`, and when the item has a detail, two spaces and the detail dimmed;
-/// the selected row (`finder.selected`) is in reverse video, and the rows scroll so it is always shown. With no match one dimmed row,
-/// ` nothing matches`. The height is the rows plus the header, at most `text_h`. Allocate from `frame`.
-fn drawFinder(win: vaxis.Window, finder: *const keymap.Finder, text_h: u16, frame: std.mem.Allocator) !void {
+/// The list at the bottom of the text area (`ui.overlay`): the which-key list, the buffer picker, the file picker or the fuzzy
+/// list. A header row in reverse video; then the rows, from `ov.first`, the selected one in reverse video, a `.dim` row dim and
+/// an `.emphasis` row bold, each row's detail two spaces after the text, dim (reverse and dim on the selected row); with no rows,
+/// the note `ov.empty` on the first row after the header, dim. The height is the rows plus the header, at most `text_h`.
+/// Allocate from `frame`.
+fn drawOverlay(win: vaxis.Window, ov: keymap.overlay.Overlay, text_h: u16) !void {
     if (text_h == 0) return;
-    const height: u16 = @intCast(@min(@max(finder.count(), 1) + 1, text_h));
+    const height: u16 = @intCast(ov.height(text_h));
     const pop = win.child(.{ .y_off = text_h - height, .height = height });
     pop.clear();
     const reverse: vaxis.Style = .{ .reverse = true };
-    const head = try std.fmt.allocPrint(frame, " {s}  {s}", .{ finder.title, finder.query.items });
     pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
-    _ = pop.print(&.{.{ .text = head, .style = reverse }}, .{ .wrap = .none });
+    _ = pop.print(&.{.{ .text = ov.header, .style = reverse }}, .{ .wrap = .none });
     const rows: usize = height - 1;
-    const first = if (finder.selected >= rows) finder.selected + 1 - rows else 0;
-    if (finder.count() == 0) {
-        _ = pop.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = " nothing matches", .style = .{ .dim = true } }}, .{ .wrap = .none });
+    if (ov.rows.len == 0) {
+        _ = pop.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = ov.empty, .style = .{ .dim = true } }}, .{ .wrap = .none });
         return;
     }
-    for (first..finder.count()) |i| {
+    const first = ov.first(rows);
+    for (ov.rows[first..], first..) |row, i| {
         const r = i - first;
         if (r >= rows) break;
-        const item = finder.at(i) orelse break;
-        const selected = i == finder.selected;
-        const plain: vaxis.Style = if (selected) reverse else .{};
-        const dim: vaxis.Style = if (selected) .{ .reverse = true, .dim = true } else .{ .dim = true };
-        const row = pop.child(.{ .y_off = @intCast(r + 1), .height = 1 });
-        if (selected) row.fill(.{ .style = reverse });
-        if (item.detail.len > 0) {
-            _ = row.print(&.{
-                .{ .text = " ", .style = plain },
-                .{ .text = item.label, .style = plain },
+        const selected = ov.selected != null and ov.selected.? == i;
+        const plain: vaxis.Style = if (selected) reverse else switch (row.style) {
+            .normal => .{},
+            .dim => .{ .dim = true },
+            .emphasis => .{ .bold = true },
+        };
+        const detail: vaxis.Style = if (selected) .{ .reverse = true, .dim = true } else .{ .dim = true };
+        const line = pop.child(.{ .y_off = @intCast(r + 1), .height = 1 });
+        if (selected) line.fill(.{ .style = reverse });
+        if (row.detail.len > 0) {
+            _ = line.print(&.{
+                .{ .text = row.text, .style = plain },
                 .{ .text = "  ", .style = plain },
-                .{ .text = item.detail, .style = dim },
+                .{ .text = row.detail, .style = detail },
             }, .{ .wrap = .none });
         } else {
-            _ = row.print(&.{
-                .{ .text = " ", .style = plain },
-                .{ .text = item.label, .style = plain },
-            }, .{ .wrap = .none });
+            _ = line.print(&.{.{ .text = row.text, .style = plain }}, .{ .wrap = .none });
         }
-    }
-}
-
-/// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the
-/// selected one in reverse video. Directories end in `/`.
-fn drawFilePicker(win: vaxis.Window, rt: *const editor.Runtime, fp: *const keymap.FilePicker, text_h: u16, frame: std.mem.Allocator) !void {
-    const height: u16 = @intCast(@min(@max(fp.shown.items.len, 1) + 1, text_h));
-    const pop = win.child(.{ .y_off = text_h - height, .height = height });
-    pop.clear();
-    const reverse: vaxis.Style = .{ .reverse = true };
-    const shown_dir = if (std.mem.eql(u8, fp.dir, rt.root)) "." else rt.nameFor(fp.dir);
-    const head = try std.fmt.allocPrint(frame, " Open  {s}/  {s}", .{ shown_dir, fp.filter.items });
-    pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
-    _ = pop.print(&.{.{ .text = head, .style = reverse }}, .{ .wrap = .none });
-    const rows: usize = height - 1;
-    const first = if (fp.selected >= rows) fp.selected + 1 - rows else 0;
-    if (fp.shown.items.len == 0) {
-        const note = if (fp.filter.items.len > 0) " nothing matches: Enter makes a new file with this name" else " empty";
-        _ = pop.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = note, .style = .{ .dim = true } }}, .{ .wrap = .none });
-        return;
-    }
-    for (fp.shown.items[first..], first..) |item, i| {
-        const r = i - first;
-        if (r >= rows) break;
-        const line = try std.fmt.allocPrint(frame, " {s}{s}", .{ item.name, if (item.kind == .directory) "/" else "" });
-        const selected = i == fp.selected;
-        const style: vaxis.Style = if (selected) reverse else .{ .bold = item.kind == .directory };
-        const row = pop.child(.{ .y_off = @intCast(r + 1), .height = 1 });
-        if (selected) row.fill(.{ .style = reverse });
-        _ = row.print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
     }
 }
 

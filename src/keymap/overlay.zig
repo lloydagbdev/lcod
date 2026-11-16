@@ -1,0 +1,273 @@
+//! The lists a host draws at the bottom of the text area: the which-key list, the buffer picker, the file picker and the fuzzy
+//! list (palette, quick open). They all have one shape: a header, rows (a text, maybe a dimmed detail after it, a style), the selected
+//! row, a note for when there is none, and a window of rows that scrolls so the selected one is shown. This module builds that shape from
+//! the shared state, so a host has one function that draws an `Overlay` instead of one per list, and the two hosts cannot disagree on
+//! what a list says. Pure: strings are allocated from the `frame` allocator the host resets after each render.
+const std = @import("std");
+const editor = @import("editor");
+const keymap = @import("root.zig");
+
+pub const Style = enum {
+    normal,
+    /// Does not apply right now (an action the buffer cannot run).
+    dim,
+    /// Stands out: a directory in the file picker.
+    emphasis,
+};
+
+pub const Row = struct {
+    /// Shown as is, with its leading space.
+    text: []const u8,
+    /// Shown after the text, two spaces on, dimmed. Empty for none.
+    detail: []const u8 = "",
+    style: Style = .normal,
+};
+
+pub const Overlay = struct {
+    /// The title bar, with its leading space.
+    header: []const u8,
+    rows: []const Row,
+    /// The index into `rows` of the selected row, if the list has a selection.
+    selected: ?usize = null,
+    /// Shown dimmed in place of the rows when there are none.
+    empty: []const u8 = "",
+
+    /// How many lines the list takes (the header and the rows, or the note) in a text area that fits `fit` lines.
+    pub fn height(ov: Overlay, fit: usize) usize {
+        return @min(@max(ov.rows.len, 1) + 1, fit);
+    }
+
+    /// The first row shown when `visible` rows are: the window scrolls just far enough to show the selected row.
+    pub fn first(ov: Overlay, visible: usize) usize {
+        const s = ov.selected orelse return 0;
+        return if (s >= visible) s + 1 - visible else 0;
+    }
+};
+
+/// The which-key list for the chord in progress: the header is ` Alt+K` and the keys so far, each after a space; a row is `  {key}  {label}`
+/// and ` >` after it for a menu; a row whose action does not apply now (`rt.available`) is `.dim`. No selection.
+pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *const keymap.Chord) !Overlay {
+    var header: std.ArrayList(u8) = .empty;
+    try header.appendSlice(frame, " Alt+K");
+    for (chord.path()) |k| {
+        try header.append(frame, ' ');
+        try header.append(frame, k);
+    }
+    const entries = chord.entries();
+    const rows = try frame.alloc(Row, entries.len);
+    for (entries, rows) |e, *row| {
+        row.* = .{
+            .text = try std.fmt.allocPrint(frame, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), if (e.node == .menu) " >" else "" }),
+            .style = if (keymap.actionOf(e)) |a| (if (rt.available(a.command)) .normal else .dim) else .normal,
+        };
+    }
+    return .{ .header = header.items, .rows = rows };
+}
+
+/// The buffer picker: the header ` Buffers   Up/Down, Enter, Esc`; a row is ` {name}`, ` *` after it when modified, then `  {n} lines`, then
+/// `  (current)` for the current buffer. The selection is `p.selected`.
+pub fn picker(frame: std.mem.Allocator, p: *const keymap.Picker) !Overlay {
+    const rows = try frame.alloc(Row, p.items.len);
+    for (p.items, rows) |item, *row| {
+        row.* = .{ .text = try std.fmt.allocPrint(frame, " {s}{s}  {d} lines{s}", .{
+            item.name,
+            if (item.dirty) " *" else "",
+            item.lines,
+            if (item.current) "  (current)" else "",
+        }) };
+    }
+    return .{ .header = " Buffers   Up/Down, Enter, Esc", .rows = rows, .selected = p.selected };
+}
+
+/// The fuzzy list: the header ` {title}  {query}`; a row is ` {label}` with the item's detail; the selection is `f.selected`. With no match `empty` is
+/// ` nothing matches`.
+pub fn finder(frame: std.mem.Allocator, f: *const keymap.Finder) !Overlay {
+    const rows = try frame.alloc(Row, f.count());
+    for (0..f.count()) |i| {
+        const item = f.at(i) orelse unreachable; // cannot happen: `count` is `shown`'s length
+        rows[i] = .{
+            .text = try std.fmt.allocPrint(frame, " {s}", .{item.label}),
+            .detail = item.detail,
+        };
+    }
+    return .{
+        .header = try std.fmt.allocPrint(frame, " {s}  {s}", .{ f.title, f.query.items }),
+        .rows = rows,
+        .selected = f.selected,
+        .empty = " nothing matches",
+    };
+}
+
+/// The file picker: the header ` Open  {dir}/  {filter}` where `{dir}` is `.` for the root and else `rt.nameFor(fp.dir)`; a row is ` {name}`
+/// with `/` after a directory's, `.emphasis` for a directory. The selection is `fp.selected`. With nothing shown `empty` is
+/// ` nothing matches: Enter makes a new file with this name` when something is typed and ` empty` when not.
+pub fn filePicker(frame: std.mem.Allocator, rt: *const editor.Runtime, fp: *const keymap.FilePicker) !Overlay {
+    const shown_dir = if (std.mem.eql(u8, fp.dir, rt.root)) "." else rt.nameFor(fp.dir);
+    const rows = try frame.alloc(Row, fp.shown.items.len);
+    for (fp.shown.items, rows) |item, *row| {
+        row.* = .{
+            .text = try std.fmt.allocPrint(frame, " {s}{s}", .{ item.name, if (item.kind == .directory) "/" else "" }),
+            .style = if (item.kind == .directory) .emphasis else .normal,
+        };
+    }
+    return .{
+        .header = try std.fmt.allocPrint(frame, " Open  {s}/  {s}", .{ shown_dir, fp.filter.items }),
+        .rows = rows,
+        .selected = fp.selected,
+        .empty = if (fp.filter.items.len > 0)
+            " nothing matches: Enter makes a new file with this name"
+        else
+            " empty",
+    };
+}
+
+test "height and first: the header and the rows, at most what fits, and the window follows the selection" {
+    const rows = [_]Row{ .{ .text = " a" }, .{ .text = " b" }, .{ .text = " c" }, .{ .text = " d" } };
+    var ov: Overlay = .{ .header = " H", .rows = &rows, .selected = 0 };
+    try std.testing.expectEqual(@as(usize, 5), ov.height(20));
+    try std.testing.expectEqual(@as(usize, 3), ov.height(3));
+    try std.testing.expectEqual(@as(usize, 0), ov.first(2));
+    ov.selected = 3;
+    try std.testing.expectEqual(@as(usize, 2), ov.first(2)); // rows 2 and 3 are shown
+    try std.testing.expectEqual(@as(usize, 0), ov.first(4));
+    ov.selected = null;
+    try std.testing.expectEqual(@as(usize, 0), ov.first(1));
+    const none: Overlay = .{ .header = " H", .rows = &.{}, .empty = " nothing" };
+    try std.testing.expectEqual(@as(usize, 2), none.height(20)); // the header and the note
+}
+
+fn arenaFor(gpa: std.mem.Allocator) std.heap.ArenaAllocator {
+    return std.heap.ArenaAllocator.init(gpa);
+}
+
+test "which-key: the keys so far in the header, a row per key, a menu marked, what does not apply dimmed" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var chord: keymap.Chord = .{};
+    chord.begin();
+    const top = try whichKey(arena.allocator(), &rt, &chord);
+    try std.testing.expectEqualStrings(" Alt+K", top.header);
+    try std.testing.expect(top.selected == null);
+    var found_menu = false;
+    for (top.rows) |r| {
+        if (std.mem.eql(u8, r.text, "  c  case >")) found_menu = true;
+    }
+    try std.testing.expect(found_menu);
+    try std.testing.expectEqual(@as(usize, keymap.root.len), top.rows.len);
+
+    _ = chord.press('c');
+    const sub = try whichKey(arena.allocator(), &rt, &chord);
+    try std.testing.expectEqualStrings(" Alt+K c", sub.header);
+    try std.testing.expectEqual(@as(usize, 3), sub.rows.len);
+    try std.testing.expect(std.mem.startsWith(u8, sub.rows[0].text, "  u  "));
+    for (sub.rows) |r| try std.testing.expectEqual(Style.dim, r.style); // changing case needs a selection, and there is none
+}
+
+test "buffer picker: name, modified mark, lines, current" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello\nworld");
+    defer rt.deinit();
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var p: keymap.Picker = .{};
+    defer p.hide(gpa);
+    p.show(gpa, try rt.buffers(gpa));
+    const ov = try picker(arena.allocator(), &p);
+    try std.testing.expectEqualStrings(" Buffers   Up/Down, Enter, Esc", ov.header);
+    try std.testing.expectEqual(@as(usize, 1), ov.rows.len);
+    try std.testing.expectEqualStrings(" t  2 lines  (current)", ov.rows[0].text);
+    try std.testing.expectEqual(@as(?usize, 0), ov.selected);
+    try rt.run(.{ .insert = "x" });
+    p.hide(gpa);
+    p.show(gpa, try rt.buffers(gpa));
+    const dirty = try picker(arena.allocator(), &p);
+    try std.testing.expectEqualStrings(" t *  2 lines  (current)", dirty.rows[0].text);
+}
+
+test "fuzzy list: the title and the query in the header, the label and the detail in a row, a note when nothing matches" {
+    const gpa = std.testing.allocator;
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var f: keymap.Finder = .{};
+    defer f.hide(gpa);
+    try f.show(gpa, "Commands", &.{
+        .{ .label = "Select all", .detail = "Alt+K a" },
+        .{ .label = "Undo" },
+    });
+    const all = try finder(arena.allocator(), &f);
+    try std.testing.expectEqualStrings(" Commands  ", all.header);
+    try std.testing.expectEqual(@as(usize, 2), all.rows.len);
+    try std.testing.expectEqualStrings(" Select all", all.rows[0].text);
+    try std.testing.expectEqualStrings("Alt+K a", all.rows[0].detail);
+    try std.testing.expectEqualStrings(" Undo", all.rows[1].text);
+    try std.testing.expectEqualStrings("", all.rows[1].detail);
+    try std.testing.expectEqual(@as(?usize, 0), all.selected);
+
+    try f.typeText(gpa, "und");
+    const one = try finder(arena.allocator(), &f);
+    try std.testing.expectEqualStrings(" Commands  und", one.header);
+    try std.testing.expectEqual(@as(usize, 1), one.rows.len);
+    try std.testing.expectEqualStrings(" Undo", one.rows[0].text);
+
+    try f.typeText(gpa, "zzz");
+    const none = try finder(arena.allocator(), &f);
+    try std.testing.expectEqual(@as(usize, 0), none.rows.len);
+    try std.testing.expectEqualStrings(" nothing matches", none.empty);
+}
+
+test "file picker: the directory and the filter in the header, a slash after a directory, the notes for no rows" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "sub");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "a" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var fp: keymap.FilePicker = .{};
+    defer fp.hide(gpa);
+    try std.testing.expect(try fp.show(gpa, &rt, "."));
+    const ov = try filePicker(arena.allocator(), &rt, &fp);
+    try std.testing.expectEqualStrings(" Open  ./  ", ov.header);
+    var saw_dir = false;
+    var saw_file = false;
+    for (ov.rows) |r| {
+        if (std.mem.eql(u8, r.text, " sub/")) {
+            saw_dir = true;
+            try std.testing.expectEqual(Style.emphasis, r.style);
+        }
+        if (std.mem.eql(u8, r.text, " a.txt")) {
+            saw_file = true;
+            try std.testing.expectEqual(Style.normal, r.style);
+        }
+    }
+    try std.testing.expect(saw_dir and saw_file);
+    try std.testing.expectEqual(@as(?usize, fp.selected), ov.selected);
+
+    try fp.type_(gpa, "zzz");
+    const none = try filePicker(arena.allocator(), &rt, &fp);
+    try std.testing.expectEqual(@as(usize, 0), none.rows.len);
+    try std.testing.expectEqualStrings(" nothing matches: Enter makes a new file with this name", none.empty);
+}
+
+test "the Ui hands out the list that is open: files, then the fuzzy list, then the buffers, then the chord; none otherwise" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
+    try std.testing.expect((try ui.overlay(arena.allocator(), &rt)) == null);
+    ui.chord.begin();
+    try std.testing.expectEqualStrings(" Alt+K", (try ui.overlay(arena.allocator(), &rt)).?.header);
+    try ui.openPalette(gpa, &rt);
+    try std.testing.expect(std.mem.startsWith(u8, (try ui.overlay(arena.allocator(), &rt)).?.header, " "));
+    try std.testing.expect(!std.mem.startsWith(u8, (try ui.overlay(arena.allocator(), &rt)).?.header, " Alt+K"));
+}

@@ -68,6 +68,16 @@ pub const Ui = struct {
         ui.last_query.deinit(gpa);
     }
 
+    /// The list to draw now, if one is shown, in the order the hosts show them: the file picker, the fuzzy list, the buffer picker,
+    /// then the which-key list of a chord in progress. Null when none (the prompt is not a list). Allocated from `frame`.
+    pub fn overlay(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime) !?keymap.overlay.Overlay {
+        if (ui.files.open) return try keymap.overlay.filePicker(frame, rt, &ui.files);
+        if (ui.finder.open) return try keymap.overlay.finder(frame, &ui.finder);
+        if (ui.picker.open) return try keymap.overlay.picker(frame, &ui.picker);
+        if (ui.chord.active()) return try keymap.overlay.whichKey(frame, rt, &ui.chord);
+        return null;
+    }
+
     /// Whether a picker or the prompt has the keys.
     pub fn modal(ui: *const Ui) bool {
         return ui.picker.open or ui.files.open or ui.prompt.open or ui.finder.open;

@@ -329,127 +329,44 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
     }
 }
 
-/// The which-key list: what can follow the leader, at the bottom of the text area. What does not apply right now is dim.
-fn drawWhichKey(canvas: *gris.Canvas, font: gris.Font, rt: *const editor.Runtime, chord: *const keymap.Chord, lay: Layout, w: f32) void {
-    const entries = chord.entries();
-    const rows = @min(entries.len + 1, @as(usize, @intFromFloat(@floor(lay.text.h / lay.line_h))));
-    const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
-    const top = lay.text.h - height;
-    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
-
-    var header: [48]u8 = undefined;
-    var len: usize = 0;
-    const lead = " Alt+K";
-    @memcpy(header[0..lead.len], lead);
-    len = lead.len;
-    for (chord.path()) |k| {
-        header[len] = ' ';
-        header[len + 1] = k;
-        len += 2;
-    }
-    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
-    canvas.rect(bar, .{ .fill = colors.status });
-    drawText(canvas, font, header[0..len], bar, false, colors.text);
-
-    for (entries, 0..) |e, i| {
-        if (i + 1 >= rows) break;
-        const applies = if (keymap.actionOf(e)) |a| rt.available(a.command) else true;
-        var line: [96]u8 = undefined;
-        const text = std.fmt.bufPrint(&line, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), if (e.node == .menu) " >" else "" }) catch "";
-        const row: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(i + 1)) * lay.line_h, .w = w, .h = lay.line_h };
-        drawText(canvas, font, text, row, false, if (applies) colors.text else colors.dim);
-    }
-}
-
-/// The buffer picker: the host's own list over what the workspace reports, at the bottom of the text area. The selected
-/// row is highlighted; `*` marks a modified buffer.
-fn drawPicker(canvas: *gris.Canvas, font: gris.Font, picker: *const keymap.Picker, lay: Layout, w: f32) void {
-    const rows = @min(picker.items.len + 1, @as(usize, @intFromFloat(@floor(lay.text.h / lay.line_h))));
-    const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
-    const top = lay.text.h - height;
-    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
-    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
-    canvas.rect(bar, .{ .fill = colors.status });
-    drawText(canvas, font, " Buffers   Up/Down, Enter, Esc", bar, false, colors.text);
-    for (picker.items, 0..) |item, i| {
-        if (i + 1 >= rows) break;
-        const row: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(i + 1)) * lay.line_h, .w = w, .h = lay.line_h };
-        if (i == picker.selected) canvas.rect(row, .{ .fill = colors.selection });
-        var line: [128]u8 = undefined;
-        const text = std.fmt.bufPrint(&line, " {s}{s}  {d} lines{s}", .{
-            item.name,
-            if (item.dirty) " *" else "",
-            item.lines,
-            if (item.current) "  (current)" else "",
-        }) catch "";
-        drawText(canvas, font, text, row, false, colors.text);
-    }
-}
-
-/// The fuzzy list (the command palette, quick open), at the bottom of the text area like the file picker: a header bar (`colors.status`) with
-/// ` {title}  {query}`, then one row per match, ` {label}` in `colors.text` and, when the item has a detail, two spaces after it and the detail in
-/// `colors.dim`; the selected row (`finder.selected`) on `colors.selection`, the others on `colors.popup`; the rows scroll so the selected one is
-/// always shown. With no match one row, ` nothing matches` in `colors.dim`. Its height is the rows plus the header, at most the text area's.
-fn drawFinder(canvas: *gris.Canvas, font: gris.Font, finder: *const keymap.Finder, lay: Layout, w: f32) void {
+/// The list at the bottom of the text area (`ui.overlay`): the which-key list, the buffer picker, the file picker or the fuzzy list.
+/// A popup (`colors.popup`) bottom-aligned above the status bar with a header bar (`colors.status`); then the rows, from `ov.first`,
+/// the selected one on `colors.selection`, a `.dim` row in `colors.dim`, an `.emphasis` row in `colors.caret`, the rest `colors.text`,
+/// each row's detail two spaces after the text in `colors.dim`; with no rows, the note `ov.empty` on the first row after the header,
+/// in `colors.dim`. The rows scroll so the selected one is shown. Height: the rows plus the header, at most the text area's.
+fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32) void {
     const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
-    const rows = @min(@max(finder.count(), 1) + 1, fit);
+    const rows = ov.height(fit);
     const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
     const top = lay.text.h - height;
     canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
     const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
     canvas.rect(bar, .{ .fill = colors.status });
-    var head: [512]u8 = undefined;
-    drawText(canvas, font, std.fmt.bufPrint(&head, " {s}  {s}", .{ finder.title, finder.query.items }) catch "", bar, false, colors.text);
-    const visible = rows - 1;
-    if (finder.count() == 0) {
-        drawText(canvas, font, " nothing matches", .{ .x = 0, .y = top + lay.line_h, .w = w, .h = lay.line_h }, false, colors.dim);
+    drawText(canvas, font, ov.header, bar, false, colors.text);
+    if (ov.rows.len == 0) {
+        drawText(canvas, font, ov.empty, .{ .x = 0, .y = top + lay.line_h, .w = w, .h = lay.line_h }, false, colors.dim);
         return;
     }
-    const first = if (finder.selected >= visible) finder.selected + 1 - visible else 0;
-    for (first..finder.count()) |i| {
+    const visible = rows - 1;
+    const first = ov.first(visible);
+    const cw = font.metrics().cell_width;
+    for (ov.rows[first..], first..) |row, i| {
         const r = i - first;
         if (r >= visible) break;
-        const item = finder.at(i) orelse break;
-        const row: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * lay.line_h, .w = w, .h = lay.line_h };
-        if (i == finder.selected) canvas.rect(row, .{ .fill = colors.selection });
-        var line: [512]u8 = undefined;
-        drawText(canvas, font, std.fmt.bufPrint(&line, " {s}", .{item.label}) catch "", row, false, colors.text);
-        if (item.detail.len > 0) {
-            const label_len = std.unicode.utf8CountCodepoints(item.label) catch item.label.len;
-            const detail_x = row.x + @as(f32, @floatFromInt(label_len + 3)) * font.metrics().cell_width;
-            drawText(canvas, font, item.detail, .{ .x = detail_x, .y = row.y, .w = @max(0, row.x + row.w - detail_x), .h = row.h }, false, colors.dim);
+        const row_rect: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * lay.line_h, .w = w, .h = lay.line_h };
+        const selected = ov.selected != null and ov.selected.? == i;
+        if (selected) canvas.rect(row_rect, .{ .fill = colors.selection });
+        const color: gris.Color = if (selected) colors.text else switch (row.style) {
+            .normal => colors.text,
+            .dim => colors.dim,
+            .emphasis => colors.caret,
+        };
+        drawText(canvas, font, row.text, row_rect, false, color);
+        if (row.detail.len > 0) {
+            const cells = std.unicode.utf8CountCodepoints(row.text) catch row.text.len;
+            const detail_x = row_rect.x + @as(f32, @floatFromInt(cells + 2)) * cw;
+            drawText(canvas, font, row.detail, .{ .x = detail_x, .y = row_rect.y, .w = @max(0, row_rect.x + row_rect.w - detail_x), .h = row_rect.h }, false, colors.dim);
         }
-    }
-}
-
-/// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the
-/// selected one highlighted. Directories end in `/`.
-fn drawFilePicker(canvas: *gris.Canvas, font: gris.Font, rt: *const editor.Runtime, fp: *const keymap.FilePicker, lay: Layout, w: f32) void {
-    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
-    const rows = @min(@max(fp.shown.items.len, 1) + 1, fit);
-    const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
-    const top = lay.text.h - height;
-    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
-    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
-    canvas.rect(bar, .{ .fill = colors.status });
-    var head: [512]u8 = undefined;
-    const shown_dir = if (std.mem.eql(u8, fp.dir, rt.root)) "." else rt.nameFor(fp.dir);
-    drawText(canvas, font, std.fmt.bufPrint(&head, " Open  {s}/  {s}", .{ shown_dir, fp.filter.items }) catch "", bar, false, colors.text);
-    const visible = rows - 1;
-    if (fp.shown.items.len == 0) {
-        const note = if (fp.filter.items.len > 0) " nothing matches: Enter makes a new file with this name" else " empty";
-        drawText(canvas, font, note, .{ .x = 0, .y = top + lay.line_h, .w = w, .h = lay.line_h }, false, colors.dim);
-        return;
-    }
-    const first = if (fp.selected >= visible) fp.selected + 1 - visible else 0;
-    for (fp.shown.items[first..], first..) |item, i| {
-        const r = i - first;
-        if (r >= visible) break;
-        const row: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * lay.line_h, .w = w, .h = lay.line_h };
-        if (i == fp.selected) canvas.rect(row, .{ .fill = colors.selection });
-        var line: [512]u8 = undefined;
-        const text = std.fmt.bufPrint(&line, " {s}{s}", .{ item.name, if (item.kind == .directory) "/" else "" }) catch "";
-        drawText(canvas, font, text, row, false, if (item.kind == .directory) colors.caret else colors.text);
     }
 }
 
@@ -554,9 +471,8 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: gris.Font, w: f32,
     return Layout.compute(w, h, font, snap.total_lines);
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *const keymap.Ui, w: f32, h: f32) !void {
+fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
     const chord = &ui.chord;
-    const picker = &ui.picker;
     const lay = try refresh(rt, snap, font, w, h);
     const pos = snap.position;
     const cur_line = pos.line;
@@ -585,15 +501,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
 
     if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, font, snap, lay, w);
 
-    if (ui.files.open) {
-        drawFilePicker(canvas, font, rt, &ui.files, lay, w);
-    } else if (ui.finder.open) {
-        drawFinder(canvas, font, &ui.finder, lay, w);
-    } else if (ui.picker.open) {
-        drawPicker(canvas, font, picker, lay, w);
-    } else if (ui.chord.active()) {
-        drawWhichKey(canvas, font, rt, chord, lay, w);
-    }
+    if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w);
 
     // drawn last: it covers a line cut off at the bottom
     canvas.rect(lay.status, .{ .fill = colors.status });
@@ -701,6 +609,10 @@ pub fn main(init: std.process.Init) !void {
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
     var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
+    // the strings of the frame's list (the overlay) are allocated here and given back when the frame is over
+    var frame_arena = std.heap.ArenaAllocator.init(gpa);
+    defer frame_arena.deinit();
+    const frame_alloc = frame_arena.allocator();
 
     for (files) |path| _ = try rt.open(path);
     try ui.reportEvents(gpa, &rt);
@@ -758,7 +670,8 @@ pub fn main(init: std.process.Init) !void {
 
         var canvas = gpu.begin(&window) orelse continue;
         defer canvas.end();
-        try draw(&canvas, font, &rt, &snap, &ui, w, h);
+        _ = frame_arena.reset(.retain_capacity);
+        try draw(&canvas, font, &rt, &snap, &ui, frame_alloc, w, h);
     }
 }
 
@@ -865,7 +778,7 @@ test "a selection and the carets are drawn in their own colors (headless)" {
     var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, frame.bounds.w, frame.bounds.h);
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
     canvas.end();
 
     var pixels: [320 * 120 * 4]u8 = undefined;
@@ -908,7 +821,7 @@ test "a search match is drawn behind its text, from the editor's decorations (he
     var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, frame.bounds.w, frame.bounds.h);
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
     canvas.end();
     var pixels: [320 * 120 * 4]u8 = undefined;
     try h.gpu.readPixels(&h.window, &pixels);
@@ -993,10 +906,12 @@ test "the which-key list is drawn over the text while the leader is open (headle
     var pixels: [320 * 420 * 4]u8 = undefined;
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
     for ([_]bool{ false, true }) |open| {
         if (open) app.ui.chord.begin();
         var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-        try draw(&canvas, font, &app.rt, &snap, &app.ui, frame.bounds.w, frame.bounds.h);
+        try draw(&canvas, font, &app.rt, &snap, &app.ui, arena.allocator(), frame.bounds.w, frame.bounds.h);
         canvas.end();
         try h.gpu.readPixels(&h.window, &pixels);
         const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
@@ -1194,6 +1109,8 @@ test "the file picker and the prompt are drawn (headless)" {
     defer fx.deinit();
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
     const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
 
@@ -1202,7 +1119,7 @@ test "the file picker and the prompt are drawn (headless)" {
     for ([_]bool{ false, true }) |open| {
         if (open) try fx.app.key(.o, 0, .{ .ctrl = true });
         var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-        try draw(&canvas, font, &fx.app.rt, &snap, &fx.app.ui, frame.bounds.w, frame.bounds.h);
+        try draw(&canvas, font, &fx.app.rt, &snap, &fx.app.ui, arena.allocator(), frame.bounds.w, frame.bounds.h);
         canvas.end();
         try h.gpu.readPixels(&h.window, &pixels);
         const row_y = lay.text.h - 3 * lay.line_h + 1.5 * lay.line_h; // header, `..`, a.txt: the `..` row
@@ -1405,7 +1322,7 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, frame.bounds.w, frame.bounds.h);
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
     canvas.end();
     var pixels: [320 * 160 * 4]u8 = undefined;
     try h.gpu.readPixels(&h.window, &pixels);
@@ -1454,7 +1371,10 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
 
     var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
     canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
-    drawFinder(&canvas, font, &finder, lay, frame.bounds.w);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const ov = try keymap.overlay.finder(arena.allocator(), &finder);
+    drawOverlay(&canvas, font, ov, lay, frame.bounds.w);
     canvas.end();
     var pixels: [320 * 220 * 4]u8 = undefined;
     try h.gpu.readPixels(&h.window, &pixels);

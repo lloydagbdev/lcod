@@ -444,23 +444,31 @@ fn drawCompletion(canvas: *gris.Canvas, font: gris.Font, snap: *const editor.Sna
 /// The background of the line the debugger is stopped at (`snap_row.execution`), over the current-line tint, from the gutter's edge to the
 /// window's right edge, in `colors.execution_line`; nothing for any other row. `r` is the row's rectangle (`lay.lineRect`), `w` the window's width.
 fn drawExecutionLine(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: editor.Row, w: f32) void {
-    _ = .{ canvas, lay, r, snap_row, w };
-    // TODO
+    if (!snap_row.execution) return;
+    canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.execution_line });
 }
 
 /// The marks in the gutter for one row: a breakpoint (`snap_row.breakpoint`) is a filled square of side `r.h / 2`, centered vertically in the
 /// row and horizontally at `cell_width` from the window's left edge, in `colors.breakpoint`; the line the debugger is stopped at
 /// (`snap_row.execution`) gets the same square in `colors.execution_mark`, over the breakpoint's if it has one. Nothing for other rows.
 fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: editor.Row) void {
-    _ = .{ canvas, font, r, snap_row };
-    // TODO
+    if (!snap_row.breakpoint and !snap_row.execution) return;
+    const side = r.h / 2;
+    const mark: gris.Rect = .{
+        .x = font.metrics().cell_width - side / 2,
+        .y = r.y + r.h / 2 - side / 2,
+        .w = side,
+        .h = side,
+    };
+    if (snap_row.breakpoint) canvas.rect(mark, .{ .fill = colors.breakpoint });
+    if (snap_row.execution) canvas.rect(mark, .{ .fill = colors.execution_mark });
 }
 
 /// The debugger's words for the status line: four spaces and `snap.debug_message` (the first line of it), then nothing else; an empty string
 /// when the message is empty. Written into `buf`.
 fn debugStatus(buf: []u8, snap: *const editor.Snapshot) []const u8 {
-    _ = .{ buf, snap };
-    return ""; // TODO
+    if (snap.debug_message.len == 0) return "";
+    return std.fmt.bufPrint(buf, "    {s}", .{firstLine(snap.debug_message)}) catch "";
 }
 
 fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {

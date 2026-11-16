@@ -26,6 +26,8 @@ const core = @import("root.zig");
 const ws_mod = @import("workspace.zig");
 const Workspace = ws_mod.Workspace;
 const Disk = ws_mod.Disk;
+const syntax = @import("syntax");
+const lsp = @import("lsp");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
 pub const Event = union(enum) {
@@ -72,6 +74,76 @@ pub const DirEntry = struct {
 /// The most a file can be and still be opened.
 pub const max_file_size: usize = 256 * 1024 * 1024;
 
+/// The parser of one buffer, and how far into the buffer's change log it has been told.
+const SyntaxEntry = struct {
+    id: core.BufferId,
+    lang: syntax.Lang,
+    sx: syntax.Syntax,
+    /// The change-log sequence number the parser is up to date with; null until it has seen the buffer.
+    seq: ?u64,
+    /// The tree generation whose colours were last set.
+    gen: u64 = 0,
+    too_big: bool = false,
+};
+
+/// One language server (per language), started when the first file of its language is open. `client` is null when it could not
+/// be started (not installed) or has gone: it is not tried again.
+const LspServer = struct {
+    lang: syntax.Lang,
+    client: ?*lsp.Client,
+};
+
+/// A buffer the language server of its language has been told about.
+const LspDoc = struct {
+    id: core.BufferId,
+    lang: syntax.Lang,
+    uri: []u8,
+    /// The version the server last heard.
+    version: i64 = 0,
+    opened: bool = false,
+    /// The buffer's change-log number at the time of the last send: diagnostics are placed only while the text is still that.
+    sent_seq: u64 = 0,
+    /// When the buffer first differed from what the server heard, for the debounce.
+    dirty_since: ?i96 = null,
+    /// The texts of the diagnostics now shown (the decorations carry the index).
+    messages: [][]u8 = &.{},
+};
+
+/// How long the text must be quiet before it is sent to the server: typing does not cost a full-text message per keystroke.
+const lsp_quiet_ns: i96 = 150 * std.time.ns_per_ms;
+
+fn languageId(lang: syntax.Lang) []const u8 {
+    return switch (lang) {
+        .zig => "zig",
+        .c => "c",
+        .json => "json",
+    };
+}
+
+/// The text from byte `at` as one piece, for the parser (whatever the storage keeps it in).
+fn chunkOf(ctx: *const anyopaque, at: usize) []const u8 {
+    const ed: *const core.Buffer = @ptrCast(@alignCast(ctx));
+    const text = ed.text();
+    if (at >= text.len()) return &.{};
+    var parts = text.chunks(at, text.len());
+    return parts.next() orelse &.{};
+}
+
+/// A colour group of the grammar's queries, as one of the few classes a theme knows.
+fn classOf(group: syntax.Group) core.SyntaxClass {
+    return switch (group) {
+        .comment => .comment,
+        .string => .string,
+        .number, .constant => .number,
+        .keyword => .keyword,
+        .function => .function,
+        .type => .type,
+        .property => .variable,
+        .operator => .operator,
+        .punctuation => .punctuation,
+    };
+}
+
 pub const Runtime = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -80,6 +152,20 @@ pub const Runtime = struct {
     /// Absolute, normalized, no trailing separator. Relative paths in commands are relative to it.
     root: []u8,
     pending: std.ArrayList(Event) = .empty,
+    /// The syntax highlighting of the buffers whose file has a language: one parser each, kept up to date from the buffer's
+    /// change log. Off when `syntax_enabled` is false (a host or a test that does not want it).
+    syntaxes: std.ArrayList(SyntaxEntry) = .empty,
+    syntax_enabled: bool = true,
+    /// A parse was left unfinished: call `poll` again soon (see `busy`).
+    syntax_busy: bool = false,
+    /// Language servers: off unless the host turns them on (`FUGON_NO_LSP` in a host's environment keeps them off). The command to
+    /// start for each language can be replaced (`lsp_commands`); a language with none has no server.
+    lsp_enabled: bool = false,
+    lsp_commands: std.EnumArray(syntax.Lang, ?[]const []const u8) = .init(.{ .zig = &.{"zls"}, .c = &.{"clangd"}, .json = null }),
+    lsp_servers: std.ArrayList(LspServer) = .empty,
+    lsp_docs: std.ArrayList(LspDoc) = .empty,
+    /// What a service changed (colours arrived), so a host with nothing else to draw still redraws (see `takeRedraw`).
+    redraw: bool = false,
     /// How often `poll` looks at the disk.
     poll_interval_ms: u32 = 500,
     last_poll: ?std.Io.Timestamp = null,
@@ -97,9 +183,30 @@ pub const Runtime = struct {
     }
 
     pub fn deinit(rt: *Runtime) void {
+        for (rt.lsp_docs.items) |*d| rt.freeDoc(d);
+        rt.lsp_docs.deinit(rt.gpa);
+        for (rt.lsp_servers.items) |sv| if (sv.client) |c| c.deinit();
+        rt.lsp_servers.deinit(rt.gpa);
+        for (rt.syntaxes.items) |*e| e.sx.deinit();
+        rt.syntaxes.deinit(rt.gpa);
         rt.ws.deinit();
         rt.gpa.free(rt.root);
         rt.pending.deinit(rt.gpa);
+    }
+
+    /// Turns the language servers on, unless the environment says not to (`FUGON_NO_LSP` set), and lets the environment name the
+    /// server to run for a language (`FUGON_LSP_ZIG`, `FUGON_LSP_C`: a command line, split at spaces). The host calls it at startup
+    /// with its environment; `arena` keeps the commands for as long as the runtime lives.
+    pub fn configureServers(rt: *Runtime, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
+        rt.lsp_enabled = env.get("FUGON_NO_LSP") == null;
+        const vars = [_]struct { name: []const u8, lang: syntax.Lang }{ .{ .name = "FUGON_LSP_ZIG", .lang = .zig }, .{ .name = "FUGON_LSP_C", .lang = .c } };
+        for (vars) |v| {
+            const line = env.get(v.name) orelse continue;
+            var argv: std.ArrayList([]const u8) = .empty;
+            var words = std.mem.tokenizeScalar(u8, line, ' ');
+            while (words.next()) |w| try argv.append(arena, w);
+            if (argv.items.len > 0) rt.lsp_commands.set(v.lang, argv.items);
+        }
     }
 
     // ---- reading ----
@@ -118,7 +225,34 @@ pub const Runtime = struct {
             .index = rt.ws.currentIndex(),
             .count = rt.ws.count(),
         });
-        return rows_changed or meta_changed;
+        const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
+        return rows_changed or meta_changed or diag_changed;
+    }
+
+    /// The most serious diagnostic the language server gave for where the primary caret is, with its text.
+    fn diagnosticAtCaret(rt: *const Runtime, id: core.BufferId, ed: *core.Buffer) ?@import("snapshot.zig").Diagnostic {
+        const doc = for (rt.lsp_docs.items) |*d| {
+            if (d.id == id) break d;
+        } else return null;
+        const head = ed.sels.items[ed.primary].head;
+        var best: ?core.Decoration = null;
+        for (ed.decos.get(.diagnostics).items) |d| {
+            if (head < d.start or head > d.end) continue;
+            if (best == null or diagRank(d.kind) > diagRank(best.?.kind)) best = d;
+        }
+        const d = best orelse return null;
+        if (d.id >= doc.messages.len) return null;
+        return .{ .kind = d.kind, .message = doc.messages[d.id] };
+    }
+
+    fn diagRank(k: core.DecorationKind) u8 {
+        return switch (k) {
+            .diagnostic_error => 4,
+            .diagnostic_warning => 3,
+            .diagnostic_info => 2,
+            .diagnostic_hint => 1,
+            else => 0,
+        };
     }
 
     /// The open buffers in the order they were opened, for a picker or a tab bar. The caller frees the slice; the names and
@@ -162,9 +296,14 @@ pub const Runtime = struct {
 
     /// Runs a command: the file commands here, everything else on the workspace.
     pub fn run(rt: *Runtime, cmd: core.Command) Error!void {
+        try rt.runCommand(cmd);
+        try rt.serviceSyntax(); // the text may have changed
+    }
+
+    fn runCommand(rt: *Runtime, cmd: core.Command) Error!void {
         switch (cmd) {
             .file => |f| switch (f) {
-                .open => |p| _ = try rt.open(p),
+                .open => |p| _ = try rt.openFile(p),
                 .save => try rt.save(false),
                 .save_overwrite => try rt.save(true),
                 .save_as => |p| try rt.saveAs(p),
@@ -199,6 +338,12 @@ pub const Runtime = struct {
     /// Opens a file in a buffer, or switches to the buffer that already has it, and returns its id. A path that does not
     /// exist gives an empty buffer that creates the file when saved. Null if it failed (an `Event.failed` says why).
     pub fn open(rt: *Runtime, path: []const u8) Error!?core.BufferId {
+        const id = try rt.openFile(path);
+        try rt.serviceSyntax();
+        return id;
+    }
+
+    fn openFile(rt: *Runtime, path: []const u8) Error!?core.BufferId {
         const abs = try rt.resolve(path);
         defer rt.gpa.free(abs);
 
@@ -277,6 +422,7 @@ pub const Runtime = struct {
             rt.ws.setConflict(id, false);
         }
         ed.markSaved();
+        rt.lspSaved(id);
         try rt.push(.{ .saved = id });
     }
 
@@ -327,10 +473,307 @@ pub const Runtime = struct {
         rt.gpa.free(old);
     }
 
+    // ---- language servers ----
+
+    fn serverFor(rt: *Runtime, lang: syntax.Lang) Error!?*lsp.Client {
+        for (rt.lsp_servers.items) |sv| {
+            if (sv.lang == lang) return sv.client;
+        }
+        const argv = rt.lsp_commands.get(lang) orelse return null;
+        // started once; one that cannot be (not installed) is remembered as such
+        const client = lsp.Client.start(rt.gpa, rt.io, argv, rt.root, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        };
+        try rt.lsp_servers.append(rt.gpa, .{ .lang = lang, .client = client });
+        return client;
+    }
+
+    fn freeDoc(rt: *Runtime, d: *LspDoc) void {
+        for (d.messages) |m| rt.gpa.free(m);
+        rt.gpa.free(d.messages);
+        rt.gpa.free(d.uri);
+    }
+
+    fn docOf(rt: *Runtime, id: core.BufferId) ?*LspDoc {
+        for (rt.lsp_docs.items) |*d| {
+            if (d.id == id) return d;
+        }
+        return null;
+    }
+
+    /// The server hears of a save.
+    fn lspSaved(rt: *Runtime, id: core.BufferId) void {
+        const doc = rt.docOf(id) orelse return;
+        if (!doc.opened) return;
+        const client = rt.serverClient(doc.lang) orelse return;
+        client.session.didSave(doc.uri) catch {};
+    }
+
+    fn serverClient(rt: *Runtime, lang: syntax.Lang) ?*lsp.Client {
+        for (rt.lsp_servers.items) |sv| {
+            if (sv.lang == lang) return sv.client;
+        }
+        return null;
+    }
+
+    /// Keeps the language servers in step with the buffers: starts a server for a language the first time a file of it is open,
+    /// tells it about each buffer (opened, changed after the text has been quiet a moment, saved, closed), listens to it, and turns
+    /// what it says about a document (its diagnostics) into decorations.
+    fn serviceLsp(rt: *Runtime) Error!void {
+        if (!rt.lsp_enabled) return;
+        // documents whose buffer is gone, or is no longer a file of that language, are closed
+        var k = rt.lsp_docs.items.len;
+        while (k > 0) {
+            k -= 1;
+            const d = &rt.lsp_docs.items[k];
+            const keep = if (rt.ws.bufferOf(d.id) != null) blk: {
+                const path = rt.ws.pathOf(d.id) orelse break :blk false;
+                break :blk syntax.langForPath(path) == d.lang;
+            } else false;
+            if (keep) continue;
+            if (d.opened) {
+                if (rt.serverClient(d.lang)) |c| c.session.didClose(d.uri) catch {};
+            }
+            if (rt.ws.bufferOf(d.id)) |ed| ed.setDecorations(.diagnostics, &.{}) catch {};
+            rt.freeDoc(d);
+            _ = rt.lsp_docs.orderedRemove(k);
+        }
+        // a buffer with a language that has a server gets a document
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) {
+            const id = rt.ws.idAt(i);
+            const path = rt.ws.pathAtIndex(i) orelse continue;
+            const lang = syntax.langForPath(path) orelse continue;
+            if (rt.lsp_commands.get(lang) == null) continue;
+            if (rt.docOf(id) != null) continue;
+            const uri = lsp.proto.pathToUri(rt.gpa, path) catch return error.OutOfMemory;
+            errdefer rt.gpa.free(uri);
+            try rt.lsp_docs.append(rt.gpa, .{ .id = id, .lang = lang, .uri = uri });
+        }
+        // each server is started when a document needs it, listened to, and its documents brought up to date
+        const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+        for (rt.lsp_docs.items) |*d| {
+            const client = (try rt.serverFor(d.lang)) orelse continue;
+            if (client.dead()) {
+                // the server went away: it is not started again, and what it said is no longer true
+                client.deinit();
+                for (rt.lsp_servers.items) |*sv| {
+                    if (sv.lang == d.lang) sv.client = null;
+                }
+                for (rt.lsp_docs.items) |*o| {
+                    if (o.lang == d.lang) {
+                        o.opened = false;
+                        if (rt.ws.bufferOf(o.id)) |ed| ed.setDecorations(.diagnostics, &.{}) catch {};
+                    }
+                }
+                continue;
+            }
+        }
+        for (rt.lsp_servers.items) |sv| if (sv.client) |c| c.update();
+        for (rt.lsp_docs.items) |*d| {
+            const client = rt.serverClient(d.lang) orelse continue;
+            if (!client.ready()) continue;
+            const ed = rt.ws.bufferOf(d.id) orelse continue;
+            const seq = ed.changeSeq();
+            if (!d.opened) {
+                const text = try ed.text().toOwned(rt.gpa);
+                defer rt.gpa.free(text);
+                d.version = 1;
+                d.sent_seq = seq;
+                d.opened = true;
+                try client.session.didOpen(d.uri, languageId(d.lang), d.version, text);
+            } else if (seq != d.sent_seq) {
+                const since = d.dirty_since orelse blk: {
+                    d.dirty_since = now;
+                    break :blk now;
+                };
+                if (now - since >= lsp_quiet_ns) {
+                    const text = try ed.text().toOwned(rt.gpa);
+                    defer rt.gpa.free(text);
+                    d.version += 1;
+                    d.sent_seq = seq;
+                    d.dirty_since = null;
+                    try client.session.didChange(d.uri, d.version, text);
+                }
+            }
+            if (client.session.takePublished(d.uri)) |taken| {
+                var p = taken;
+                defer p.deinit(rt.gpa);
+                // what the server says is about the text it heard; it is placed only if that is still the text
+                const fresh = (p.version == null or p.version.? == d.version) and ed.changeSeq() == d.sent_seq;
+                if (fresh) try rt.placeDiagnostics(d, ed, client.session.encoding, p);
+            }
+        }
+        // what was queued goes out now, not at the next call
+        for (rt.lsp_servers.items) |sv| if (sv.client) |c| c.update();
+    }
+
+    /// Shows what a server said about a document: each diagnostic as a decoration over its range, carrying the index of its text.
+    fn placeDiagnostics(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, encoding: lsp.Encoding, p: lsp.Published) Error!void {
+        const decos = try rt.gpa.alloc(core.Decoration, p.diagnostics.len);
+        defer rt.gpa.free(decos);
+        const messages = try rt.gpa.alloc([]u8, p.diagnostics.len);
+        var made: usize = 0;
+        errdefer {
+            for (messages[0..made]) |m| rt.gpa.free(m);
+            rt.gpa.free(messages);
+        }
+        const text = ed.text();
+        for (p.diagnostics, decos, messages, 0..) |dg, *deco, *msg, n| {
+            msg.* = try rt.gpa.dupe(u8, dg.message);
+            made += 1;
+            var start = lspOffset(text, encoding, dg.start_line, dg.start_col);
+            var end = lspOffset(text, encoding, dg.end_line, dg.end_col);
+            if (end <= start) { // a point: one character, so there is something to mark
+                end = text.next(start);
+                if (end == start and start > 0) start = text.prev(start);
+            }
+            deco.* = .{
+                .start = start,
+                .end = end,
+                .kind = switch (dg.severity) {
+                    1 => .diagnostic_error,
+                    2 => .diagnostic_warning,
+                    3 => .diagnostic_info,
+                    else => .diagnostic_hint,
+                },
+                .id = @intCast(n),
+            };
+        }
+        try ed.setDecorations(.diagnostics, decos);
+        for (d.messages) |m| rt.gpa.free(m);
+        rt.gpa.free(d.messages);
+        d.messages = messages;
+        rt.redraw = true;
+    }
+
+    /// Where a position the server gave (a line and a column in the encoding it uses) is, as a byte offset into the text.
+    fn lspOffset(text: anytype, encoding: lsp.Encoding, line: usize, col: usize) usize {
+        if (line >= text.lineCount()) return text.len();
+        const start = text.lineStart(line);
+        const l = text.line(line);
+        const within = switch (encoding) {
+            .utf8 => @min(col, l.len),
+            .utf16 => lsp.proto.byteOff(l, col),
+        };
+        return start + within;
+    }
+
+    // ---- syntax ----
+
+    /// The steps of parsing a buffer gets per call before it yields: a slice small enough to keep typing smooth, so a big file
+    /// is coloured over several calls.
+    const syntax_budget = 60_000;
+
+    /// Keeps the highlighting of every buffer that has a language up to date: tells its parser what changed (from the buffer's
+    /// change log), parses a slice, and when a tree is done sets the colours as `syntax` decorations.
+    fn serviceSyntax(rt: *Runtime) Error!void {
+        rt.syntax_busy = false;
+        if (!rt.syntax_enabled) return;
+        // parsers whose buffer is gone, or no longer has that language (it was saved under another name), go
+        var k = rt.syntaxes.items.len;
+        while (k > 0) {
+            k -= 1;
+            const e = &rt.syntaxes.items[k];
+            const keep = if (rt.ws.bufferOf(e.id) != null) blk: {
+                const path = rt.ws.pathOf(e.id) orelse break :blk false;
+                break :blk syntax.langForPath(path) == e.lang;
+            } else false;
+            if (keep) continue;
+            if (rt.ws.bufferOf(e.id)) |ed| ed.setDecorations(.syntax, &.{}) catch {};
+            e.sx.deinit();
+            _ = rt.syntaxes.orderedRemove(k);
+        }
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) {
+            const id = rt.ws.idAt(i);
+            const path = rt.ws.pathAtIndex(i) orelse continue;
+            const lang = syntax.langForPath(path) orelse continue;
+            const ed = rt.ws.bufferOf(id) orelse continue;
+            try rt.syntaxFor(id, lang, ed);
+        }
+    }
+
+    fn syntaxFor(rt: *Runtime, id: core.BufferId, lang: syntax.Lang, ed: *core.Buffer) Error!void {
+        var entry: *SyntaxEntry = undefined;
+        for (rt.syntaxes.items) |*e| {
+            if (e.id == id) {
+                entry = e;
+                break;
+            }
+        } else {
+            const sx = syntax.Syntax.init(rt.gpa, lang) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return, // a grammar that does not load: the buffer stays plain
+            };
+            try rt.syntaxes.append(rt.gpa, .{ .id = id, .lang = lang, .sx = sx, .seq = null });
+            entry = &rt.syntaxes.items[rt.syntaxes.items.len - 1];
+        }
+        if (ed.text().len() > syntax.max_bytes) {
+            // too big to colour: whatever was is gone
+            if (!entry.too_big) {
+                entry.too_big = true;
+                entry.sx.dropTree();
+                try ed.setDecorations(.syntax, &.{});
+            }
+            return;
+        }
+        entry.too_big = false;
+
+        const src: syntax.Source = .{ .ctx = ed, .chunkFn = chunkOf };
+        // tell the parser what changed since it last looked
+        const now = ed.changeSeq();
+        if (entry.seq == null) {
+            entry.sx.sync(&.{}, true);
+        } else if (entry.seq.? != now) {
+            if (ed.changesSince(entry.seq.?)) |changes| {
+                const edits = try rt.gpa.alloc(syntax.Edit, changes.len);
+                defer rt.gpa.free(edits);
+                for (changes, edits) |c, *e| e.* = .{
+                    .start_byte = c.start,
+                    .old_end_byte = c.old_end,
+                    .new_end_byte = c.new_end,
+                    .start_row = c.start_pt.row,
+                    .start_col = c.start_pt.col,
+                    .old_end_row = c.old_end_pt.row,
+                    .old_end_col = c.old_end_pt.col,
+                    .new_end_row = c.new_end_pt.row,
+                    .new_end_col = c.new_end_pt.col,
+                };
+                entry.sx.sync(edits, false);
+            } else {
+                entry.sx.sync(&.{}, true); // the log does not reach back that far, or the text was loaded again
+            }
+        }
+        entry.seq = now;
+
+        if (entry.sx.work(src, syntax_budget)) rt.syntax_busy = true;
+        if (entry.gen == entry.sx.gen) return; // no new tree: the colours are the ones moved through the edits
+        entry.gen = entry.sx.gen;
+        try rt.publishSyntax(entry, src, ed);
+    }
+
+    fn publishSyntax(rt: *Runtime, entry: *SyntaxEntry, src: syntax.Source, ed: *core.Buffer) Error!void {
+        var spans: std.ArrayList(syntax.Span) = .empty;
+        defer spans.deinit(rt.gpa);
+        try entry.sx.highlights(src, 0, ed.text().len(), &spans);
+        var flat: std.ArrayList(syntax.Span) = .empty;
+        defer flat.deinit(rt.gpa);
+        try syntax.flatten(rt.gpa, spans.items, &flat);
+        const decos = try rt.gpa.alloc(core.Decoration, flat.items.len);
+        defer rt.gpa.free(decos);
+        for (flat.items, decos) |sp, *d| d.* = .{ .start = sp.start, .end = sp.end, .kind = .syntax, .class = classOf(sp.group) };
+        try ed.setDecorations(.syntax, decos);
+        rt.redraw = true;
+    }
+
     // ---- watching ----
 
     /// Looks at the open files, at most every `poll_interval_ms`. Cheap to call every frame.
     pub fn poll(rt: *Runtime) Error!void {
+        if (rt.syntax_busy) try rt.serviceSyntax(); // a parse in slices goes on at every call, not once per interval
+        try rt.serviceLsp(); // servers are listened to at every call: one poll of a pipe when there is nothing
         const now = std.Io.Timestamp.now(rt.io, .awake);
         if (rt.last_poll) |last| {
             const elapsed_ms = @divTrunc(last.durationTo(now).nanoseconds, std.time.ns_per_ms);
@@ -338,6 +781,18 @@ pub const Runtime = struct {
         }
         rt.last_poll = now;
         try rt.check();
+    }
+
+    /// Whether a service has work it left for later (a parse that did not finish in its slice): a host calls `poll` again
+    /// soon rather than waiting for its next tick.
+    pub fn busy(rt: *const Runtime) bool {
+        return rt.syntax_busy;
+    }
+
+    /// Whether something changed that a host should draw (colours arrived) since the last call. Clears it.
+    pub fn takeRedraw(rt: *Runtime) bool {
+        defer rt.redraw = false;
+        return rt.redraw;
     }
 
     /// Looks at the open files now.
@@ -362,6 +817,7 @@ pub const Runtime = struct {
                 try rt.reloadInto(.reload, info.id, path);
             }
         }
+        try rt.serviceSyntax(); // a file reloaded from disk is new text
     }
 
     /// Whether the file is not as it was when `known` was taken. A file that did not exist (null) and still does not is
@@ -789,4 +1245,234 @@ test "commands that are not file commands go to the workspace" {
     try fx.rt.run(.{ .buffer = .new });
     try testing.expectEqual(@as(usize, 2), fx.rt.ws.count());
     try testing.expect(fx.rt.available(.{ .buffer = .next }));
+}
+
+fn classAt(row: core.Row, start: usize) ?core.SyntaxClass {
+    for (row.decorations) |d| {
+        if (d.kind == .syntax and d.start == start) return d.class;
+    }
+    return null;
+}
+
+test "a file with a language is coloured by tree-sitter, and the colours follow the typing" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.put("a.zig", "const x = 42; // hi\n");
+    _ = try fx.rt.open("a.zig");
+    var snap = core.Snapshot.init(testing.allocator);
+    defer snap.deinit();
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqual(@as(?core.SyntaxClass, .keyword), classAt(snap.rows()[0], 0)); // const
+    try testing.expectEqual(@as(?core.SyntaxClass, .number), classAt(snap.rows()[0], 10)); // 42
+    try testing.expectEqual(@as(?core.SyntaxClass, .comment), classAt(snap.rows()[0], 14)); // // hi
+
+    // type "pub " at the start: everything moves over, and the new keyword is found
+    try fx.rt.run(.{ .move = .{ .to = 0 } });
+    try fx.rt.run(.{ .insert = "pub " });
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqual(@as(?core.SyntaxClass, .keyword), classAt(snap.rows()[0], 0)); // pub
+    try testing.expectEqual(@as(?core.SyntaxClass, .keyword), classAt(snap.rows()[0], 4)); // const
+    try testing.expectEqual(@as(?core.SyntaxClass, .number), classAt(snap.rows()[0], 14)); // 42
+    try fx.rt.run(.undo);
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqual(@as(?core.SyntaxClass, .keyword), classAt(snap.rows()[0], 0));
+    try testing.expectEqual(@as(?core.SyntaxClass, .number), classAt(snap.rows()[0], 10));
+}
+
+test "a file with no language, or saved under a name that has none, has no colours" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.put("notes.txt", "const x = 42;\n");
+    _ = try fx.rt.open("notes.txt");
+    var snap = core.Snapshot.init(testing.allocator);
+    defer snap.deinit();
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqual(@as(?core.SyntaxClass, null), classAt(snap.rows()[0], 0));
+
+    try fx.rt.run(.{ .file = .{ .save_as = "now.zig" } }); // a language by its new name
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqual(@as(?core.SyntaxClass, .keyword), classAt(snap.rows()[0], 0));
+    try fx.rt.run(.{ .file = .{ .open = "notes.txt" } });
+    try fx.rt.run(.{ .file = .{ .save_as = "plain.dat" } });
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqual(@as(?core.SyntaxClass, null), classAt(snap.rows()[0], 0));
+}
+
+test "a big file is coloured over several calls, and a reload from disk is parsed again" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var big: std.ArrayList(u8) = .empty;
+    defer big.deinit(testing.allocator);
+    for (0..30000) |i| try big.print(testing.allocator, "pub fn f{d}(a: u32) u32 {{ return a + {d}; }}\n", .{ i, i });
+    try fx.put("big.zig", big.items);
+    _ = try fx.rt.open("big.zig");
+    var calls: usize = 0;
+    while (fx.rt.busy()) : (calls += 1) {
+        try fx.rt.poll();
+        try testing.expect(calls < 10_000);
+    }
+    var snap = core.Snapshot.init(testing.allocator);
+    defer snap.deinit();
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqual(@as(?core.SyntaxClass, .keyword), classAt(snap.rows()[0], 0)); // pub
+    try testing.expect(fx.rt.takeRedraw()); // the colours arrived: a host with nothing else to do still draws
+
+    // changed on disk, buffer clean: it is read again and coloured again
+    try fx.put("big.zig", "const changed = 1;\n");
+    try fx.rt.check();
+    while (fx.rt.busy()) try fx.rt.poll();
+    _ = try fx.rt.snapshot(&snap, 3, 0);
+    try testing.expectEqualStrings("const changed = 1;", snap.rows()[0].text);
+    try testing.expectEqual(@as(?core.SyntaxClass, .keyword), classAt(snap.rows()[0], 0));
+    try testing.expectEqual(@as(?core.SyntaxClass, .number), classAt(snap.rows()[0], 16));
+}
+
+// ---- language servers (against a fake one that publishes where the text says ERROR or WARN) ----
+
+fn pollUntil(fx: *Fixture, comptime what: []const u8, check: *const fn (*Fixture) bool) !void {
+    var tries: usize = 0;
+    while (!check(fx)) : (tries += 1) {
+        if (tries > 600) {
+            std.debug.print("gave up waiting for {s}\n", .{what});
+        }
+        try fx.rt.poll();
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+}
+
+fn hasDiagnostic(fx: *Fixture) bool {
+    const ed = fx.rt.ws.current();
+    return ed.decos.get(.diagnostics).items.len > 0;
+}
+
+fn noDiagnostic(fx: *Fixture) bool {
+    return !hasDiagnostic(fx);
+}
+
+var fake_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+
+/// The fake server's path, absolute: it is started in the project's directory, where a relative one would not be found.
+fn fakePath() []const u8 {
+    const opts = @import("test_options");
+    const n = std.Io.Dir.cwd().realPathFile(testing.io, opts.fake_lsp, &fake_path_buf) catch @panic("the fake language server is not built");
+    return fake_path_buf[0..n];
+}
+
+var fake_argv: [2][]const u8 = undefined;
+
+fn fakeServer(fx: *Fixture, extra: []const []const u8) void {
+    fake_argv[0] = fakePath();
+    if (extra.len > 0) fake_argv[1] = extra[0];
+    fx.rt.lsp_enabled = true;
+    fx.rt.lsp_commands.set(.zig, fake_argv[0 .. 1 + extra.len]);
+}
+
+test "a language server's diagnostics become decorations, follow typing, and are told in words under the caret" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fakeServer(&fx, &.{});
+    try fx.put("a.zig", "const x = 1;\nconst y = ERROR;\n");
+    _ = try fx.rt.open("a.zig");
+    try pollUntil(&fx, "the first diagnostics", hasDiagnostic);
+
+    var snap = core.Snapshot.init(testing.allocator);
+    defer snap.deinit();
+    _ = try fx.rt.snapshot(&snap, 4, 0);
+    var found: ?core.Decoration = null;
+    for (snap.rows()[1].decorations) |d| {
+        if (d.kind == .diagnostic_error) found = d;
+    }
+    try testing.expectEqual(@as(usize, 10), found.?.start); // ERROR, on the second line
+    try testing.expectEqual(@as(usize, 15), found.?.end);
+
+    // the caret on it: the message is in the snapshot; off it, not
+    try fx.rt.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 12 } } });
+    _ = try fx.rt.snapshot(&snap, 4, 0);
+    try testing.expectEqual(@as(?core.DecorationKind, .diagnostic_error), snap.diagnostic_kind);
+    try testing.expectEqualStrings("fake error: found ERROR", snap.diagnostic_message);
+    try fx.rt.run(.{ .move = .{ .to_line_cell = .{ .line = 0, .cell = 2 } } });
+    _ = try fx.rt.snapshot(&snap, 4, 0);
+    try testing.expectEqual(@as(?core.DecorationKind, null), snap.diagnostic_kind);
+
+    // typing before it moves it at once; the server's word for the new text comes after the pause
+    try fx.rt.run(.{ .move = .{ .to = 0 } });
+    try fx.rt.run(.{ .insert = "// " });
+    _ = try fx.rt.snapshot(&snap, 4, 0);
+    found = null;
+    for (snap.rows()[0].decorations) |d| {
+        if (d.kind == .diagnostic_error) found = d;
+    }
+    try testing.expect(found == null); // the first line has none
+    found = null;
+    for (snap.rows()[1].decorations) |d| {
+        if (d.kind == .diagnostic_error) found = d;
+    }
+    try testing.expectEqual(@as(usize, 10), found.?.start); // the second line did not move: the insert was on the first
+
+    // taking ERROR out of the text clears the diagnostics once the server has heard
+    try fx.rt.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 15 } } });
+    for (0..5) |_| try fx.rt.run(.delete_back);
+    try pollUntil(&fx, "the diagnostics to clear", noDiagnostic);
+}
+
+test "positions in UTF-16, which a server that does not know UTF-8 uses, are converted" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fakeServer(&fx, &.{"--utf16"});
+    try fx.put("a.zig", "// é𝄞 ERROR\n"); // é is two bytes and one unit, 𝄞 four bytes and two units
+    _ = try fx.rt.open("a.zig");
+    try pollUntil(&fx, "the diagnostics", hasDiagnostic);
+    const d = fx.rt.ws.current().decos.get(.diagnostics).items[0];
+    try testing.expectEqual(@as(usize, 10), d.start); // in bytes: "// " 3, é 2, 𝄞 4, a space 1; the server said unit 7
+    try testing.expectEqual(@as(usize, 15), d.end);
+}
+
+test "a server that is not there, or that goes away, leaves the editor working and plain" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.lsp_enabled = true;
+    fx.rt.lsp_commands.set(.zig, &.{"definitely-not-a-language-server-xyz"});
+    try fx.put("a.zig", "const x = ERROR;\n");
+    _ = try fx.rt.open("a.zig");
+    for (0..20) |_| try fx.rt.poll();
+    try testing.expect(noDiagnostic(&fx));
+    try fx.rt.run(.{ .insert = "x" }); // still editable
+    try fx.rt.run(.{ .file = .save });
+
+    // one that starts and leaves at once (`true` ends without a word)
+    var fx2: Fixture = undefined;
+    try fx2.init();
+    defer fx2.deinit();
+    fx2.rt.lsp_enabled = true;
+    fx2.rt.lsp_commands.set(.zig, &.{"true"});
+    try fx2.put("b.zig", "const x = ERROR;\n");
+    _ = try fx2.rt.open("b.zig");
+    var tries: usize = 0;
+    while (tries < 100) : (tries += 1) {
+        try fx2.rt.poll();
+        testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+    try testing.expect(noDiagnostic(&fx2));
+}
+
+test "language servers are off unless turned on" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fake_argv[0] = fakePath();
+    fx.rt.lsp_commands.set(.zig, fake_argv[0..1]); // a server is configured, but `lsp_enabled` stays false
+    try fx.put("a.zig", "const x = ERROR;\n");
+    _ = try fx.rt.open("a.zig");
+    for (0..20) |_| {
+        try fx.rt.poll();
+        testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    }
+    try testing.expect(noDiagnostic(&fx));
+    try testing.expectEqual(@as(usize, 0), fx.rt.lsp_servers.items.len);
 }

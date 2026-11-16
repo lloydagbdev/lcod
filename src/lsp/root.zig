@@ -1,0 +1,21 @@
+//! A language-server client: the wire format (`proto`, `frame`), a process and its pipes (`transport`, polled, no threads), the
+//! protocol as a state machine (`session`), and the two joined (`client`). A module of its own with no editor types in it:
+//! the editor's runtime connects it to buffers.
+pub const proto = @import("proto.zig");
+pub const frame = @import("frame.zig");
+pub const program = @import("program.zig");
+pub const Transport = @import("transport.zig").Transport;
+pub const Session = @import("session.zig").Session;
+pub const Client = @import("client.zig").Client;
+pub const Encoding = @import("session.zig").Encoding;
+pub const State = @import("session.zig").State;
+pub const Diagnostic = @import("session.zig").Diagnostic;
+pub const Published = @import("session.zig").Published;
+
+test {
+    _ = @import("frame.zig");
+    _ = @import("program.zig");
+    _ = @import("proto.zig");
+    _ = @import("transport.zig");
+    _ = @import("session.zig");
+}

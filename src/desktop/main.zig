@@ -440,10 +440,12 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         if (snap.conflict) " [CHANGED ON DISK]" else "",
         if (snap.buffer_count > 1) std.fmt.bufPrint(&index_buf, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) catch "" else "",
     }) catch "";
-    var buf: [192]u8 = undefined;
+    var buf: [512]u8 = undefined;
     var find_buf: [40]u8 = undefined;
     const finding = if (snap.search.active) std.fmt.bufPrint(&find_buf, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) catch "" else "";
-    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}", .{
+    var diag_buf: [256]u8 = undefined;
+    const diagnostic = if (snap.diagnostic_kind) |kind| std.fmt.bufPrint(&diag_buf, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) catch "" else "";
+    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}", .{
         which,
         pos.line + 1,
         pos.col + 1,
@@ -452,6 +454,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         if (snap.selecting) "    SELECT" else "",
         if (snap.recording) "    REC" else "",
         finding,
+        diagnostic,
         if (ui.chord.active()) "    LEADER" else "",
     }) catch "";
     const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
@@ -472,6 +475,19 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     } else {
         drawText(canvas, font, info, row, false, if (snap.conflict) colors.warn else colors.dim);
     }
+}
+
+fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
+    return switch (kind) {
+        .diagnostic_error => "error",
+        .diagnostic_warning => "warning",
+        .diagnostic_info => "info",
+        else => "hint",
+    };
+}
+
+fn firstLine(s: []const u8) []const u8 {
+    return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
 /// The line and display cell a click at `(x, y)` lands on: the cell that covers the point (the editor decides which side of a
@@ -505,6 +521,7 @@ pub fn main(init: std.process.Init) !void {
     else
         try editor.Runtime.init(gpa, init.io, ".", "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
     defer rt.deinit();
+    try rt.configureServers(init.arena.allocator(), init.environ_map);
     var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     defer ui.deinit(gpa);
@@ -540,12 +557,15 @@ pub fn main(init: std.process.Init) !void {
         };
 
         try rt.poll();
+        // something the runtime did on its own that is worth showing: a message, or colours that arrived
+        const changed = rt.events().len > 0 or rt.takeRedraw();
         try ui.reportEvents(gpa, &rt);
         if (!ui.running) window.close();
+        if (rt.busy()) window.requestFrameAfter(0); // a parse left unfinished: the next slice does not wait
 
         // a timer tick with nothing new: nothing to draw
         const r = frame.reason;
-        if (r.timer and !r.input and !r.expose and !r.resize and !r.requested and !r.woken) continue;
+        if (r.timer and !r.input and !r.expose and !r.resize and !r.requested and !r.woken and !changed) continue;
 
         var canvas = gpu.begin(&window) orelse continue;
         defer canvas.end();

@@ -9,6 +9,7 @@ const options = @import("options");
 extern "c" fn forkpty(amaster: *c_int, name: ?[*]u8, termp: ?*const anyopaque, winp: ?*const std.posix.winsize) c_int;
 extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 extern "c" fn close(fd: c_int) c_int;
 extern "c" fn chdir(path: [*:0]const u8) c_int;
 extern "c" fn prctl(option: c_int, ...) c_int;
@@ -16,6 +17,7 @@ extern "c" fn prctl(option: c_int, ...) c_int;
 const pr_set_pdeathsig = 1;
 
 const tui_path: [*:0]const u8 = (options.tui_bin ++ "\x00")[0..options.tui_bin.len :0];
+const fake_lsp_path: [*:0]const u8 = (options.fake_lsp ++ "\x00")[0..options.fake_lsp.len :0];
 
 // ---- keys, as a terminal sends them ----
 
@@ -156,11 +158,13 @@ const Session = struct {
 
     /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
     fn startIn(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startExpecting(gpa, rows, cols, dir, args, "Ln 1, Col 1");
+        return startExpecting(gpa, rows, cols, dir, args, "Ln 1, Col 1", null);
     }
 
     /// Like `startIn`, waiting for `ready` on the screen (a message takes the place of the position in the status bar).
-    fn startExpecting(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8) !Session {
+    /// The language servers are off in every session (the editor would start a real `zls` for any .zig file), except when
+    /// `lsp_server` is given: then it is the command the editor runs for Zig.
+    fn startExpecting(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8) !Session {
         var master: c_int = -1;
         // the editor's path may be relative to here, and the child changes directory before it runs it
         const cwd = try std.process.currentPathAlloc(std.testing.io, gpa);
@@ -176,6 +180,12 @@ const Session = struct {
             // if this test process dies (a crash, a timeout kill), the editor must not outlive it
             if (builtin.os.tag == .linux) _ = prctl(pr_set_pdeathsig, @as(c_ulong, 9));
             _ = setenv("TERM", "xterm-256color", 1);
+            _ = unsetenv("NO_COLOR"); // the build runner may set it, and the editor would then (rightly) send no colours
+            _ = setenv("FUGON_NO_LSP", "1", 1);
+            if (lsp_server) |path| {
+                _ = unsetenv("FUGON_NO_LSP");
+                _ = setenv("FUGON_LSP_ZIG", path, 1);
+            }
             if (dir) |d| if (chdir(d) != 0) std.c._exit(126);
             var argv = [_:null]?[*:0]const u8{ exe_z, null, null, null, null };
             for (args, 1..) |a, i| argv[i] = a;
@@ -789,7 +799,7 @@ test "quitting with unsaved changes asks twice" {
 test "a file that is not text is refused with a message, and nothing opens" {
     var d = try Dir.init(&.{.{ "bin.dat", "ok\xff\xfe" }});
     defer d.deinit();
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"bin.dat"}, "the file is not UTF-8 text");
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"bin.dat"}, "the file is not UTF-8 text", null);
     defer s.deinit();
     try std.testing.expect(try s.screenHas("untitled")); // the first, empty buffer is all there is
 }
@@ -951,4 +961,69 @@ test "the search menu under the leader finds, steps and clears" {
     try s.waitForText("find 1/1");
     try s.send(key.leader ++ "gc");
     try std.testing.expect(!try s.screenHas("find 1/1"));
+}
+
+/// Whether the terminal was told to use foreground colour `idx` (0 to 7) in some form: `ESC[3Nm`, or the 256-colour forms.
+fn setsForeground(out: []const u8, comptime idx: u8) bool {
+    const n = std.fmt.comptimePrint("{d}", .{idx});
+    return std.mem.indexOf(u8, out, "[3" ++ n ++ "m") != null or std.mem.indexOf(u8, out, "38:5:" ++ n) != null or
+        std.mem.indexOf(u8, out, "38;5;" ++ n ++ "m") != null;
+}
+
+test "a .zig file is coloured by tree-sitter in the terminal, and a .txt file is not" {
+    var d = try Dir.init(&.{ .{ "a.zig", "const x = 42; // hi\n" }, .{ "b.txt", "const x = 42; // hi\n" } });
+    defer d.deinit();
+    {
+        var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+        defer s.deinit();
+        try s.waitForText("1 const x = 42;");
+        // the colours may come in a later frame than the text: wait for them (keyword 5, number 3)
+        const deadline = Session.nowMs() + 5000;
+        while (!(setsForeground(s.out.items, 5) and setsForeground(s.out.items, 3))) {
+            if (Session.nowMs() > deadline) {
+                s.dump();
+                return error.NoColoursSent;
+            }
+            _ = try s.pump(100);
+        }
+    }
+    {
+        var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"b.txt"});
+        defer s.deinit();
+        try s.waitForText("1 const x = 42;");
+        _ = try s.pump(1200); // long enough for the colours to have come, were there any
+        try std.testing.expect(!setsForeground(s.out.items, 5) and !setsForeground(s.out.items, 3));
+    }
+}
+
+test "a language server's diagnostic is underlined in the terminal and told in words under the caret" {
+    var d = try Dir.init(&.{.{ "a.zig", "const x = 1;\nconst y = ERROR;\n" }});
+    defer d.deinit();
+    // the fake server, by an absolute path: the editor starts it in the project's directory
+    const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
+    defer std.testing.allocator.free(cwd);
+    const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_lsp_path) });
+    defer std.testing.allocator.free(fake);
+    const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
+    defer std.testing.allocator.free(fake_z);
+
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake_z);
+    defer s.deinit();
+    // the caret on ERROR: the second line, text from column 6 (five of gutter), ERROR at cell 10 to 15
+    try s.send(key.click(18, 2));
+    try s.waitForText("error: fake error: found ERROR");
+    // off it, the words are gone
+    try s.send(key.click(8, 1));
+    try s.waitForText("Ln 1, Col 3");
+    try std.testing.expect(!try s.screenHas("fake error"));
+}
+
+test "a .zig file without a language server configured is edited as usual (they are off in these sessions)" {
+    var d = try Dir.init(&.{.{ "a.zig", "const y = ERROR;\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.click(18, 1));
+    _ = try s.pump(600);
+    try std.testing.expect(!try s.screenHas("fake error"));
 }

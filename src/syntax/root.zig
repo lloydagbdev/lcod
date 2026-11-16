@@ -1,0 +1,18 @@
+//! Syntax highlighting with tree-sitter: see `syntax.zig`. A module of its own, with the tree-sitter C runtime and the grammars,
+//! so that only the editor's runtime pulls them in.
+pub const Syntax = @import("syntax.zig").Syntax;
+pub const Source = @import("syntax.zig").Source;
+pub const Edit = @import("syntax.zig").Edit;
+pub const Lang = @import("highlight.zig").Lang;
+pub const Span = @import("highlight.zig").Span;
+pub const Group = @import("highlight.zig").Group;
+pub const langForPath = @import("highlight.zig").langForPath;
+pub const max_bytes = @import("syntax.zig").max_bytes;
+pub const flatten = @import("syntax.zig").flatten;
+
+test {
+    _ = @import("syntax.zig");
+    _ = @import("highlight.zig");
+    _ = @import("pred.zig");
+}
+

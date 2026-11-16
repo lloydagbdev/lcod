@@ -121,6 +121,19 @@ fn gutterWidth(total_lines: usize) u16 {
     return @intCast(digits + 2);
 }
 
+fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
+    return switch (kind) {
+        .diagnostic_error => "error",
+        .diagnostic_warning => "warning",
+        .diagnostic_info => "info",
+        else => "hint",
+    };
+}
+
+fn firstLine(s: []const u8) []const u8 {
+    return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
+}
+
 /// Brings the snapshot up to date for a terminal of this height: all rows but the status bar.
 fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
     _ = try rt.snapshot(snap, win_height -| 1, 0);
@@ -226,8 +239,9 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         if (snap.conflict) " [CHANGED ON DISK]" else "",
         if (snap.buffer_count > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) else "",
     });
+    const diagnostic = if (snap.diagnostic_kind) |kind| try std.fmt.allocPrint(frame, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) else "";
     const finding = if (snap.search.active) try std.fmt.allocPrint(frame, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) else "";
-    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}", .{
+    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}", .{
         which,
         cur_line + 1,
         pos.col + 1,
@@ -236,6 +250,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         if (snap.selecting) "    SELECT" else "",
         if (snap.recording) "    REC" else "",
         finding,
+        diagnostic,
     });
     const shown = if (ui.message.items.len > 0)
         try std.fmt.allocPrint(frame, "{s}{s}", .{ which, ui.message.items })
@@ -467,6 +482,7 @@ pub fn main(init: std.process.Init) !void {
     else
         try editor.Runtime.init(gpa, io, ".", "sample.zig", sample);
     defer rt.deinit();
+    try rt.configureServers(init.arena.allocator(), init.environ_map);
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();
@@ -538,11 +554,13 @@ pub fn main(init: std.process.Init) !void {
             .winsize => |size| try vx.resize(gpa, tty.writer(), size),
             .tick => {
                 try rt.poll();
-                if (rt.events().len == 0) continue; // nothing changed: nothing to draw
+                if (rt.events().len == 0 and !rt.takeRedraw()) continue; // nothing changed: nothing to draw
             },
         }
         try ui.reportEvents(gpa, &rt);
         if (!ui.running) break;
+        // a parse left unfinished: the next slice does not wait for the next tick
+        if (rt.busy()) _ = loop.tryPostEvent(.tick) catch false;
 
         // nothing to draw on until the first window size has arrived
         if (vx.screen.width == 0) continue;

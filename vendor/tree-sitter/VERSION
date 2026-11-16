@@ -1,0 +1,3 @@
+tree-sitter v0.26.13 (d97971e24500218865c05ed1febdee2acf41bae1), lib/src and lib/include only.
+Vendored because its build.zig does not compile under Zig 0.16, and a dependency whose build.zig fails breaks every b.dependency call.
+Update: copy those two folders from the new tag and change this line.

@@ -11,7 +11,11 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how the
 
 ## Tests
 
-`zig build test` runs everything. The editor core has unit tests (`src/editor/`), and a conformance suite (`src/editor/conformance.zig`) that runs the same checks on every text storage (a flat array and a gap buffer today) and on the editor over each, so a new storage is right when it passes them. `tests/seam_check.zig` fails the build if a host or the keymap module reaches below the `Runtime`. The TUI is also tested as a user would use it: `tests/tui_pty.zig` starts the real binary in a pseudo-terminal, sends keys and mouse reports, reads the screen back through a small terminal emulator, and checks it and the exit status (`zig build test-tui` for just those; POSIX only).
+`zig build test` runs everything. The editor core has unit tests (`src/editor/`), and a conformance suite (`src/editor/conformance.zig`) that runs the same checks on every text storage (a flat array and a gap buffer today) and on the editor over each, so a new storage is right when it passes them. `tests/seam_check.zig` fails the build if a host or the keymap module reaches below the `Runtime`. The language-server code is tested with a small fake server (`tests/fake_lsp.zig`), so `zig build test` never starts a real one. The TUI is also tested as a user would use it: `tests/tui_pty.zig` starts the real binary in a pseudo-terminal, sends keys and mouse reports, reads the screen back through a small terminal emulator, and checks it and the exit status (`zig build test-tui` for just those; POSIX only).
+
+## Languages
+
+Files are coloured by tree-sitter (Zig, C and JSON for now; the grammar follows the file name) in both editors, and the colours follow your typing while the parser catches up. For Zig, the editor starts [`zls`](https://github.com/zigtools/zls) when you open a `.zig` file and shows what it reports: the error or warning is underlined, and the message is in the status line while the caret is on it. A language server that is not installed, or that stops, leaves the editor working without it. `FUGON_NO_LSP=1` keeps servers off, and `FUGON_LSP_ZIG="command args"` runs another server for Zig. `zig build test-zls` checks the editor against the real `zls`.
 
 ## Keys
 

@@ -1,0 +1,246 @@
+//! Ported from the author's fcod (`src/services/rpc/transport.zig`).
+//! transport: one protocol process and its pipes, driven from the
+//! caller's thread. There is no reader thread: `pump` asks the OS whether the
+//! server has written anything (`poll`, zero timeout), reads what is there and
+//! writes what the pipe will take, and returns at once. The frame loop calls it
+//! every frame.
+//!
+//! Reads and writes never block because each only happens after `poll` said it
+//! would not (a write is cut to PIPE_BUF so a nearly full pipe cannot stall it).
+//! Windows has no `poll` for pipes; there `PeekNamedPipe` says how many bytes
+//! wait in the server's pipe, which is the same question ("is a read going to
+//! block?"). Writes are chopped small for the same reason. One difference: a
+//! Windows write cannot ask first whether the pipe has room, so a server that
+//! stopped reading can stall a write; the server reads continuously, and the
+//! chunk is small.
+const std = @import("std");
+const builtin = @import("builtin");
+const frame = @import("frame.zig");
+const program = @import("program.zig");
+
+/// The one Win32 call the transport needs (only referenced on Windows).
+const win = struct {
+    extern "kernel32" fn PeekNamedPipe(
+        pipe: std.os.windows.HANDLE,
+        buffer: ?*anyopaque,
+        buffer_size: u32,
+        bytes_read: ?*u32,
+        total_avail: ?*u32,
+        left_this_message: ?*u32,
+    ) callconv(.winapi) i32;
+};
+
+pub const Transport = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    child: std.process.Child,
+    framer: frame.Framer,
+    /// Framed bytes not yet written; `out_off` of them are.
+    out: std.ArrayListUnmanaged(u8) = .empty,
+    out_off: usize = 0,
+    /// The server closed its end or a pipe broke: nothing more will come.
+    eof: bool = false,
+
+    /// Writes of at most this many bytes are atomic and cannot block after POLLOUT.
+    const write_chunk = 4096;
+
+    /// Spawns `argv` in `cwd` with pipes on stdin and stdout (stderr is dropped).
+    /// `environ` is the environment snapshot taken at process start (see
+    /// `main.zig`): the windowing libraries edit the live one.
+    pub fn start(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        argv: []const []const u8,
+        cwd: []const u8,
+        environ: ?*const std.process.Environ.Map,
+    ) !Transport {
+        // a server that is not installed is refused here: spawning it would leave a zombie of fcod (see program.zig)
+        if (argv.len == 0 or !program.available(io, argv[0], environ)) return error.FileNotFound;
+        const child = try std.process.spawn(io, .{
+            .argv = argv,
+            .cwd = .{ .path = cwd },
+            .environ_map = environ,
+            .stdin = .pipe,
+            .stdout = .pipe,
+            .stderr = .ignore,
+            // Windows: no console window flashing up (and taking the focus) behind a GUI program
+            .create_no_window = true,
+        });
+        return .{ .gpa = gpa, .io = io, .child = child, .framer = frame.Framer.init(gpa) };
+    }
+
+    pub fn deinit(self: *Transport) void {
+        self.child.kill(self.io);
+        self.framer.deinit();
+        self.out.deinit(self.gpa);
+    }
+
+    /// Frames `body` and queues it; `pump` writes it.
+    pub fn send(self: *Transport, body: []const u8) !void {
+        if (self.eof) return error.ServerGone;
+        const framed = try frame.frame(self.gpa, body);
+        defer self.gpa.free(framed);
+        try self.out.appendSlice(self.gpa, framed);
+    }
+
+    /// The next complete message from the server (valid until the next `pump`
+    /// or `next`), null when none is waiting.
+    pub fn next(self: *Transport) !?[]const u8 {
+        return self.framer.next();
+    }
+
+    /// Whether anything is still queued to go out.
+    pub fn sending(self: *const Transport) bool {
+        return self.out_off < self.out.items.len;
+    }
+
+    /// One non-blocking round of I/O: write what the pipe takes, read what is
+    /// there. Cheap when idle (one `poll`).
+    pub fn pump(self: *Transport) void {
+        if (self.eof) return;
+        if (builtin.os.tag == .windows) return self.pumpWindows();
+        const in_f = self.child.stdin orelse return self.fail();
+        const out_f = self.child.stdout orelse return self.fail();
+        const POLL = std.posix.POLL;
+
+        var rounds: usize = 0;
+        while (rounds < 64) : (rounds += 1) {
+            const want_write = self.sending();
+            var fds = [2]std.posix.pollfd{
+                .{ .fd = out_f.handle, .events = POLL.IN, .revents = 0 },
+                .{ .fd = in_f.handle, .events = if (want_write) POLL.OUT else 0, .revents = 0 },
+            };
+            const n = std.posix.poll(&fds, 0) catch return self.fail();
+            if (n == 0) return;
+            var progressed = false;
+
+            if (fds[0].revents & (POLL.IN | POLL.HUP | POLL.ERR) != 0) {
+                var buf: [16 * 1024]u8 = undefined;
+                const got = out_f.readStreaming(self.io, &.{&buf}) catch 0;
+                if (got == 0) return self.fail();
+                self.framer.push(buf[0..got]) catch return self.fail();
+                progressed = true;
+            }
+            if (want_write) {
+                if (fds[1].revents & (POLL.ERR | POLL.HUP) != 0) return self.fail();
+                if (fds[1].revents & POLL.OUT != 0) {
+                    const rest = self.out.items[self.out_off..];
+                    const chunk = rest[0..@min(rest.len, write_chunk)];
+                    in_f.writeStreamingAll(self.io, chunk) catch return self.fail();
+                    self.out_off += chunk.len;
+                    if (self.out_off == self.out.items.len) {
+                        self.out.clearRetainingCapacity();
+                        self.out_off = 0;
+                    }
+                    progressed = true;
+                }
+            }
+            if (!progressed) return;
+        }
+    }
+
+    /// The Windows round: read what `PeekNamedPipe` says is waiting, write a chunk.
+    fn pumpWindows(self: *Transport) void {
+        const in_f = self.child.stdin orelse return self.fail();
+        const out_f = self.child.stdout orelse return self.fail();
+        var rounds: usize = 0;
+        while (rounds < 64) : (rounds += 1) {
+            var progressed = false;
+            var avail: u32 = 0;
+            if (win.PeekNamedPipe(out_f.handle, null, 0, null, &avail, null) == 0) return self.fail();
+            if (avail > 0) {
+                var buf: [16 * 1024]u8 = undefined;
+                const got = out_f.readStreaming(self.io, &.{&buf}) catch 0;
+                if (got == 0) return self.fail();
+                self.framer.push(buf[0..got]) catch return self.fail();
+                progressed = true;
+            }
+            if (self.sending()) {
+                const rest = self.out.items[self.out_off..];
+                const chunk = rest[0..@min(rest.len, write_chunk)];
+                in_f.writeStreamingAll(self.io, chunk) catch return self.fail();
+                self.out_off += chunk.len;
+                if (self.out_off == self.out.items.len) {
+                    self.out.clearRetainingCapacity();
+                    self.out_off = 0;
+                }
+                progressed = true;
+            }
+            if (!progressed) return;
+        }
+    }
+
+    fn fail(self: *Transport) void {
+        self.eof = true;
+    }
+};
+
+// ---------------------------------------------------------------- tests
+
+const testing = std.testing;
+
+fn sleepMs(io: std.Io, ms: u64) void {
+    const d: std.Io.Clock.Duration = .{ .raw = .{ .nanoseconds = @intCast(ms * std.time.ns_per_ms) }, .clock = .awake };
+    d.sleep(io) catch {};
+}
+
+test "a message sent to `cat` comes straight back, framed and reassembled" {
+    var t = Transport.start(testing.allocator, testing.io, &.{"cat"}, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    try t.send("{\"a\":1}");
+    try t.send("{\"bb\":22}");
+    var got: usize = 0;
+    var tries: usize = 0;
+    while (got < 2 and tries < 400) : (tries += 1) {
+        t.pump();
+        while (try t.next()) |body| {
+            if (got == 0) try testing.expectEqualStrings("{\"a\":1}", body) else try testing.expectEqualStrings("{\"bb\":22}", body);
+            got += 1;
+        }
+        if (got < 2) sleepMs(testing.io, 5);
+    }
+    try testing.expectEqual(@as(usize, 2), got);
+    try testing.expect(!t.sending());
+    try testing.expect(!t.eof);
+}
+
+test "pump returns at once when there is nothing to do" {
+    var t = Transport.start(testing.allocator, testing.io, &.{"cat"}, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    for (0..1000) |_| t.pump(); // would hang if any of it blocked
+    try testing.expect((try t.next()) == null);
+}
+
+test "a large message goes through in chunks without blocking" {
+    var t = Transport.start(testing.allocator, testing.io, &.{"cat"}, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    const big = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(big);
+    @memset(big, 'x');
+    try t.send(big);
+    var done = false;
+    var tries: usize = 0;
+    while (!done and tries < 4000) : (tries += 1) {
+        t.pump();
+        if (try t.next()) |body| {
+            try testing.expectEqual(big.len, body.len);
+            done = true;
+        } else sleepMs(testing.io, 1);
+    }
+    try testing.expect(done);
+}
+
+test "a server that exits is noticed" {
+    var t = Transport.start(testing.allocator, testing.io, if (builtin.os.tag == .windows) &.{ "cmd", "/c", "exit 0" } else &.{"true"}, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    var tries: usize = 0;
+    while (!t.eof and tries < 400) : (tries += 1) {
+        t.pump();
+        sleepMs(testing.io, 5);
+    }
+    try testing.expect(t.eof);
+}
+
+test "a program that is not there fails to start" {
+    try testing.expect(std.meta.isError(Transport.start(testing.allocator, testing.io, &.{"definitely-not-a-language-server-xyz"}, ".", null)));
+}

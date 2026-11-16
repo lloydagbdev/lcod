@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, macro };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, macro };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -87,6 +87,12 @@ pub const catalog = [_]Action{
     .{ .id = "search.next", .group = .search, .label = "Next match", .description = "Select the next match of the search, wrapping around.", .command = .search_next },
     .{ .id = "search.previous", .group = .search, .label = "Previous match", .description = "Select the previous match of the search, wrapping around.", .command = .search_previous },
     .{ .id = "search.clear", .group = .search, .label = "Clear search", .description = "Forget the search and stop highlighting its matches.", .command = .search_clear },
+
+    // the completion list (what is in it comes from the language server; moving in it and putting one in do not need an argument)
+    .{ .id = "completion.next", .group = .completion, .label = "Next completion", .description = "Move down the completion list, wrapping around.", .command = .completion_next },
+    .{ .id = "completion.previous", .group = .completion, .label = "Previous completion", .description = "Move up the completion list, wrapping around.", .command = .completion_previous },
+    .{ .id = "completion.accept", .group = .completion, .label = "Accept completion", .description = "Put in the selected completion.", .command = .completion_accept },
+    .{ .id = "completion.dismiss", .group = .completion, .label = "Dismiss completion", .description = "Close the completion list.", .command = .completion_dismiss },
 
     // macro
     .{ .id = "macro.record", .group = .macro, .label = "Start recording", .description = "Record the commands that follow.", .command = .record_start },

@@ -19,7 +19,7 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how the
 
 ## Languages
 
-Files are coloured by tree-sitter (Zig, C and JSON for now; the grammar follows the file name) in both editors, and the colours follow your typing while the parser catches up. For Zig, the editor starts [`zls`](https://github.com/zigtools/zls) when you open a `.zig` file and shows what it reports: the error or warning is underlined, and the message is in the status line while the caret is on it. A language server that is not installed, or that stops, leaves the editor working without it. `FUGON_NO_LSP=1` keeps servers off, and `FUGON_LSP_ZIG="command args"` runs another server for Zig. `zig build test-zls` checks the editor against the real `zls`.
+Files are coloured by tree-sitter (Zig, C and JSON for now; the grammar follows the file name) in both editors, and the colours follow your typing while the parser catches up. For Zig, the editor starts [`zls`](https://github.com/zigtools/zls) when you open a `.zig` file and shows what it reports: the error or warning is underlined, and the message is in the status line while the caret is on it. A language server that is not installed, or that stops, leaves the editor working without it. `FUGON_NO_LSP=1` keeps servers off, and `FUGON_LSP_ZIG="command args"` runs another server for Zig. `zig build test-zls` checks the editor against the real `zls`. `FUGON_TUI_TRACE=<file>` appends a line per loop iteration of the terminal editor to that file, for diagnosis: the time, the events in the batch, the wheel turns and the draw.
 
 ## Keys
 

@@ -46,3 +46,10 @@ pub fn wordLeft(text: anytype, at: usize) usize {
     while (i > line_start and classOf(text.byteAt(i - 1)) == cls) i -= 1;
     return i;
 }
+
+/// The run of the same class that holds the byte at `at` (a blank run, a word, a run of punctuation), as `[start, end)` within its line. At the
+/// end of a line (at a newline or at the end of the text) it is the run that ends there; on an empty line, empty. `at` past the end counts as the end.
+pub fn wordAt(text: anytype, at: usize) struct { start: usize, end: usize } {
+    _ = .{ text, at };
+    @panic("TODO");
+}

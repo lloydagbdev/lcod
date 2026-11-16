@@ -221,6 +221,11 @@ pub const Command = union(enum) {
     extend: Motion,
     /// Scrolls the view (the wheel) without moving any caret, clamped to the text.
     scroll_lines: isize,
+    /// A double click: one caret's selection becomes the word (or the run of blanks or punctuation) under display cell `cell` of `line`
+    /// (see `words.wordAt`), with the head at its end. Dragging on from there extends it. Not in the catalog: the place comes from the click.
+    select_word_at: struct { line: usize, cell: usize },
+    /// A triple click: the selection becomes the whole line, its newline included (the last line has none), head at the end.
+    select_line_at: usize,
 
     /// Typed or pasted text, at every selection (replacing what it selects).
     insert: []const u8,
@@ -630,7 +635,7 @@ pub fn BufferOf(comptime Store: type) type {
     pub fn available(ed: *const Self, cmd: Command) bool {
         const head_line = ed.store.lineOf(ed.sels.items[ed.primary].head);
         return switch (cmd) {
-            .move, .extend, .scroll_lines, .insert, .paste, .newline, .tab, .delete_back, .delete_forward, .delete_word_back, .delete_word_forward => true,
+            .move, .extend, .scroll_lines, .select_word_at, .select_line_at, .insert, .paste, .newline, .tab, .delete_back, .delete_forward, .delete_word_back, .delete_word_forward => true,
             .duplicate_lines, .delete_lines, .move_lines_up, .move_lines_down, .indent, .outdent => true,
             .toggle_comment => ed.comment_prefix.len > 0,
             .delete_selection => for (ed.sels.items) |s| {
@@ -719,6 +724,8 @@ pub fn BufferOf(comptime Store: type) type {
             .move => |m| try ed.moveAll(m, false),
             .extend => |m| try ed.moveAll(m, true),
             .scroll_lines => |n| ed.view.scrollBy(n, b.lineCount()),
+            .select_word_at => |at| try ed.selectWordAt(at.line, at.cell),
+            .select_line_at => |line| try ed.selectLineAt(line),
             .insert => |typed| try ed.insertEverywhere(typed),
             .paste => |pasted| try ed.pasteEverywhere(pasted),
             .delete_selection => try ed.deleteSelections(),
@@ -848,6 +855,18 @@ pub fn BufferOf(comptime Store: type) type {
         if (delta > 0 and cur == last) return .{ .head = b.len(), .keeps_goal = false };
         const line: usize = @intCast(std.math.clamp(cur + delta, 0, last));
         return .{ .head = ed.offsetAtCell(line, s.goal_col), .keeps_goal = true };
+    }
+
+    /// `.select_word_at`: see the command.
+    fn selectWordAt(ed: *Self, line: usize, cell: usize) !void {
+        _ = .{ ed, line, cell };
+        @panic("TODO");
+    }
+
+    /// `.select_line_at`: see the command.
+    fn selectLineAt(ed: *Self, line: usize) !void {
+        _ = .{ ed, line };
+        @panic("TODO");
     }
 
     fn moveAll(ed: *Self, m: Motion, extend: bool) !void {
@@ -2522,6 +2541,7 @@ test {
     _ = @import("runtime_navigation_test.zig");
     _ = @import("words.zig");
     _ = @import("words_test.zig");
+    _ = @import("mouse_test.zig");
     _ = @import("lines_test.zig");
     _ = @import("runtime_files_test.zig");
     _ = @import("width.zig");

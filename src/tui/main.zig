@@ -114,13 +114,14 @@ fn command(key: vaxis.Key) ?editor.Command {
         if (key.matches(m.cp, ctrl)) return .{ .move = m.motion };
         if (key.matches(m.cp, ctrl_shift)) return .{ .extend = m.motion };
     }
-    // delete by words: Ctrl+Backspace (a terminal sends Ctrl+H for it), Alt+Backspace, Ctrl+Delete
-    if (key.matches(vaxis.Key.backspace, ctrl) or key.matches(vaxis.Key.backspace, alt) or key.matches('h', ctrl)) return .delete_word_back;
+    // delete by words: Ctrl+Backspace where the terminal can say it (most send a plain Backspace for it), Alt+Backspace, Ctrl+Delete
+    if (key.matches(vaxis.Key.backspace, ctrl) or key.matches(vaxis.Key.backspace, alt)) return .delete_word_back;
     if (key.matches(vaxis.Key.delete, ctrl) or key.matches(vaxis.Key.delete, alt)) return .delete_word_forward;
     if (key.matches(vaxis.Key.tab, shift)) return .outdent;
     if (key.matches(vaxis.Key.up, .{ .alt = true, .shift = true })) return .move_lines_up;
     if (key.matches(vaxis.Key.down, .{ .alt = true, .shift = true })) return .move_lines_down;
-    if (key.matches('/', ctrl) or key.matches('_', ctrl)) return .toggle_comment; // a terminal sends Ctrl+/ as Ctrl+_
+    // Ctrl+/: the keyboard protocols say it; an old terminal sends the control byte 0x1f, which vaxis passes on as a bare code
+    if (key.matches('/', ctrl) or key.matches(0x1f, .{})) return .toggle_comment;
     if (key.matches(vaxis.Key.up, alt)) return .add_cursor_above;
     if (key.matches(vaxis.Key.down, alt)) return .add_cursor_below;
     if (key.matches('z', ctrl)) return .undo;

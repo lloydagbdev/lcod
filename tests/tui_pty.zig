@@ -48,7 +48,8 @@ const key = struct {
     const ctrl_right = "\x1b[1;5C";
     const ctrl_home = "\x1b[1;5H";
     const ctrl_end = "\x1b[1;5F";
-    const ctrl_h = "\x08";
+    const alt_backspace = "\x1b\x7f";
+    const ctrl_delete = "\x1b[3;5~";
     const shift_tab = "\x1b[Z";
     const alt_shift_down = "\x1b[1;4B";
     const alt_shift_up = "\x1b[1;4A";
@@ -675,7 +676,10 @@ const Dir = struct {
     fn init(files: []const [2][]const u8) !Dir {
         var tmp = std.testing.tmpDir(.{ .iterate = true });
         errdefer tmp.cleanup();
-        for (files) |f| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = f[0], .data = f[1] });
+        for (files) |f| {
+            if (std.fs.path.dirname(f[0])) |dir| try tmp.dir.createDirPath(std.testing.io, dir);
+            try tmp.dir.writeFile(std.testing.io, .{ .sub_path = f[0], .data = f[1] });
+        }
         const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
         return .{ .tmp = tmp, .path = path };
     }
@@ -1284,10 +1288,13 @@ test "Ctrl+Left and Ctrl+Right go by words, Ctrl+Home and Ctrl+End to the ends, 
     try s.waitForText("Ln 3, Col 1");
     try s.send(key.ctrl_home);
     try s.waitForText("Ln 1, Col 1");
-    try s.send(key.ctrl_right);
-    try s.send(key.ctrl_h); // the terminal's Ctrl+Backspace
+    try s.send(key.ctrl_right); // after `foo`
+    try s.send(key.alt_backspace); // a word back
     try s.waitForText(" bar_baz  (x)");
-    try std.testing.expect(!try s.screenHas("foo bar_baz"));
+    try std.testing.expect(!try s.screenHas("foo"));
+    try s.send(key.ctrl_right); // after `bar_baz`
+    try s.send(key.ctrl_delete); // a word forward: the blanks, then `(`
+    try s.waitForText(" bar_bazx)"); // the two blanks and the bracket went
 }
 
 test "Alt+Shift+Down and Up move the line, Shift+Tab takes the indentation off, Ctrl+/ toggles the comment" {

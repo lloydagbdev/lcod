@@ -161,15 +161,80 @@ pub const root: []const Entry = &.{
 
 /// The words for a shell action in the palette (and anywhere a name is wanted).
 pub fn shellLabel(s: Shell) []const u8 {
-    _ = s;
-    return ""; // TODO
+    return switch (s) {
+        .quit => "Quit",
+        .buffer_list => "List buffers",
+        .file_open => "Open file...",
+        .file_open_path => "Open path...",
+        .file_save_as => "Save as...",
+        .file_set_root => "Change root directory...",
+        .copy => "Copy",
+        .cut => "Cut",
+        .paste => "Paste",
+        .copy_system => "Copy to the system clipboard",
+        .cut_system => "Cut to the system clipboard",
+        .paste_system => "Paste from the system clipboard",
+        .find => "Find...",
+        .replace => "Replace...",
+        .replace_all => "Replace all...",
+        .palette => "Command palette",
+        .quick_open => "Quick open...",
+        .goto_line => "Go to line...",
+    };
 }
 
 /// The chord that runs `binding`, as the user presses it: `Alt+K` and the letters, such as `Alt+K e l d`, written into `buf`; null when no chord runs
 /// it (or it does not fit `buf`). The first chord found walking the tree in order.
 pub fn chordHint(buf: []u8, binding: Binding) ?[]const u8 {
-    _ = .{ buf, binding };
-    return null; // TODO
+    const leader = "Alt+K";
+    if (buf.len < leader.len) return null;
+    @memcpy(buf[0..leader.len], leader);
+    var path: ChordPath = .{ .buf = buf, .len = leader.len };
+    if (!walkChords(&path, root, binding)) return null;
+    return buf[0..path.len];
+}
+
+const ChordPath = struct {
+    buf: []u8,
+    len: usize,
+
+    fn push(p: *ChordPath, key: u8) bool {
+        if (p.len + 2 > p.buf.len) return false;
+        p.buf[p.len] = ' ';
+        p.buf[p.len + 1] = key;
+        p.len += 2;
+        return true;
+    }
+};
+
+fn walkChords(path: *ChordPath, menu: []const Entry, binding: Binding) bool {
+    for (menu) |e| {
+        const mark = path.len;
+        if (!path.push(e.key)) return false;
+        switch (e.node) {
+            .run => |b| {
+                if (sameBinding(b, binding)) return true;
+            },
+            .menu => |sub| {
+                if (walkChords(path, sub, binding)) return true;
+            },
+        }
+        path.len = mark;
+    }
+    return false;
+}
+
+fn sameBinding(a: Binding, b: Binding) bool {
+    return switch (a) {
+        .editor => |id| switch (b) {
+            .editor => |other| std.mem.eql(u8, id, other),
+            .shell => false,
+        },
+        .shell => |s| switch (b) {
+            .shell => |other| s == other,
+            .editor => false,
+        },
+    };
 }
 
 /// The label to show for an entry.
@@ -338,8 +403,8 @@ test "the file chords are where the leader's files menu says" {
 }
 
 test "every shell action has a name" {
-    inline for (std.meta.fields(Shell)) |f| {
-        try std.testing.expect(shellLabel(@field(Shell, f.name)).len > 0);
+    inline for (@typeInfo(Shell).@"enum".field_names) |name| {
+        try std.testing.expect(shellLabel(@field(Shell, name)).len > 0);
     }
 }
 

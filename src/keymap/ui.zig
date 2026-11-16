@@ -393,14 +393,63 @@ pub const Ui = struct {
 
     /// Opens the command palette: the actions that apply now (the editor's catalog, then the shell's), each with its description and its chord.
     pub fn openPalette(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        _ = .{ ui, gpa, rt };
-        return error.OutOfMemory; // TODO
+        ui.hideFinder(gpa);
+        errdefer ui.hideFinder(gpa);
+
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        var items: std.ArrayList(keymap.FinderItem) = .empty;
+        defer items.deinit(gpa);
+
+        for (&editor.actions.catalog) |*action| {
+            if (!rt.available(action.command)) continue;
+            const binding = keymap.Binding{ .editor = action.id };
+            var hint_buf: [64]u8 = undefined;
+            const hint = keymap.chordHint(&hint_buf, binding);
+            const detail = if (hint) |h|
+                try std.fmt.allocPrint(arena, "{s}  ({s})", .{ action.description, h })
+            else
+                action.description;
+            const value = ui.finder_bindings.items.len;
+            try ui.finder_bindings.append(gpa, binding);
+            try items.append(gpa, .{ .label = action.label, .detail = detail, .value = value });
+        }
+
+        inline for (std.meta.tags(keymap.Shell)) |s| {
+            if (s != .palette) {
+                const binding = keymap.Binding{ .shell = s };
+                var hint_buf: [64]u8 = undefined;
+                const hint = keymap.chordHint(&hint_buf, binding);
+                const value = ui.finder_bindings.items.len;
+                try ui.finder_bindings.append(gpa, binding);
+                try items.append(gpa, .{ .label = keymap.shellLabel(s), .detail = hint orelse "", .value = value });
+            }
+        }
+
+        ui.finder_kind = .palette;
+        try ui.finder.show(gpa, "Run", items.items);
     }
 
     /// Opens quick open: every file of the project (`Runtime.projectFiles`) by its path relative to the root.
     pub fn openQuickOpen(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        _ = .{ ui, gpa, rt };
-        return error.OutOfMemory; // TODO
+        ui.hideFinder(gpa);
+        const paths = try rt.projectFiles(gpa);
+        if (paths.len == 0) {
+            editor.Runtime.freeFiles(gpa, paths);
+            return ui.say(gpa, "no files under the root", .{});
+        }
+        ui.finder_paths = paths;
+        errdefer ui.hideFinder(gpa);
+
+        var items: std.ArrayList(keymap.FinderItem) = .empty;
+        defer items.deinit(gpa);
+        try items.ensureTotalCapacity(gpa, paths.len);
+        for (paths, 0..) |path, i| items.appendAssumeCapacity(.{ .label = path, .value = i });
+
+        ui.finder_kind = .quick_open;
+        try ui.finder.show(gpa, "Open", items.items);
     }
 
     /// Closes the fuzzy list and frees what it stood for.
@@ -839,7 +888,7 @@ test "quick open lists the project's files and opens the chosen one" {
 
     try ui.openQuickOpen(gpa, &rt);
     try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
-    _ = try ui.modalKey(gpa, &rt, .{ .text = "msn" }); // m, s, n in src/main.zig
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "smn" }); // s, m, n in src/main.zig
     try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
     _ = try ui.modalKey(gpa, &rt, .enter);
     try std.testing.expect(!ui.finder.open);

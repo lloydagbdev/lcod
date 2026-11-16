@@ -7,8 +7,34 @@ pub const Place = struct { line: usize, col: usize };
 /// `12` is line 12, column 1; `12:5` is line 12, column 5; blanks around are ignored. Null for anything else: no digits, a zero or negative line,
 /// a column of zero, a sign, text after the numbers, a number too big for a `usize`. (The core clamps a place past the end of the text.)
 pub fn parse(text: []const u8) ?Place {
-    _ = text;
-    return null; // TODO
+    const blanks = " \t\r\n";
+    var rest = std.mem.trim(u8, text, blanks);
+    if (rest.len == 0) return null;
+
+    const line_end = digitEnd(rest);
+    if (line_end == 0) return null;
+    const line = std.fmt.parseInt(usize, rest[0..line_end], 10) catch return null;
+    if (line == 0) return null;
+    rest = std.mem.trimStart(u8, rest[line_end..], blanks);
+    if (rest.len == 0) return .{ .line = line - 1, .col = 0 };
+
+    if (rest[0] != ':') return null;
+    rest = std.mem.trimStart(u8, rest[1..], blanks);
+    const col_end = digitEnd(rest);
+    if (col_end == 0) return null;
+    const col = std.fmt.parseInt(usize, rest[0..col_end], 10) catch return null;
+    if (col == 0) return null;
+    rest = std.mem.trimStart(u8, rest[col_end..], blanks);
+    if (rest.len != 0) return null;
+
+    return .{ .line = line - 1, .col = col - 1 };
+}
+
+/// Where the digits at the start of `text` end.
+fn digitEnd(text: []const u8) usize {
+    var i: usize = 0;
+    while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+    return i;
 }
 
 const testing = std.testing;

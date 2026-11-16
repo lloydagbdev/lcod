@@ -7,15 +7,56 @@ const std = @import("std");
 /// (the start of the text, or after `/`, `\`, `_`, `-`, `.` or a blank, or a capital after a lower case letter), starting the text, and a shorter text.
 /// The first such score of the best placement of the letters is what counts (a simple greedy or a small DP: not a search for the global best).
 pub fn score(query: []const u8, text: []const u8) ?i32 {
-    _ = .{ query, text };
-    return null; // TODO
+    if (query.len == 0) return 0;
+    var total: i32 = 0;
+    var qi: usize = 0;
+    var previous: ?usize = null;
+    for (text, 0..) |c, i| {
+        if (qi == query.len) break;
+        if (std.ascii.toLower(c) != std.ascii.toLower(query[qi])) continue;
+
+        total += 1; // one per letter that matches
+        if (startsWord(text, i)) total += 8;
+        if (previous) |p| {
+            if (p + 1 == i) total += 16; // letters next to each other
+        }
+        if (i == 0) total += 8; // the match starts the text
+        previous = i;
+        qi += 1;
+    }
+    if (qi < query.len) return null;
+    total -= @intCast(text.len); // a shorter text with the same match wins
+    return total;
+}
+
+/// Whether `text[i]` starts a word: the start of the text, a letter after a separator, or a capital after a lower case letter.
+fn startsWord(text: []const u8, i: usize) bool {
+    if (i == 0) return true;
+    const previous = text[i - 1];
+    if (previous == '/' or previous == '\\' or previous == '_' or previous == '-' or previous == '.' or std.ascii.isWhitespace(previous)) return true;
+    return std.ascii.isLower(previous) and std.ascii.isUpper(text[i]);
 }
 
 /// The indices into `texts` of those `query` matches, best first; equal scores keep their order in `texts`. The empty query gives all of them
 /// in order. The caller frees the slice.
 pub fn rank(gpa: std.mem.Allocator, query: []const u8, texts: []const []const u8) ![]usize {
-    _ = .{ gpa, query, texts };
-    return error.OutOfMemory; // TODO
+    const Scored = struct { index: usize, score: i32 };
+    const bestFirst = struct {
+        fn lessThan(_: void, a: Scored, b: Scored) bool {
+            return a.score > b.score;
+        }
+    }.lessThan;
+
+    var scored: std.ArrayList(Scored) = .empty;
+    defer scored.deinit(gpa);
+    for (texts, 0..) |text, i| {
+        if (score(query, text)) |s| try scored.append(gpa, .{ .index = i, .score = s });
+    }
+    std.sort.block(Scored, scored.items, {}, bestFirst); // stable: equal scores keep their order
+
+    const out = try gpa.alloc(usize, scored.items.len);
+    for (scored.items, 0..) |s, i| out[i] = s.index;
+    return out;
 }
 
 const testing = std.testing;

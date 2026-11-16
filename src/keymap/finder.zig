@@ -29,32 +29,66 @@ pub const Finder = struct {
     /// Opens on `list` (copied; `Item`s are cloned including their strings), with an empty query, everything shown in the order given and the first
     /// row selected. Replaces what was there.
     pub fn show(f: *Finder, gpa: std.mem.Allocator, title: []const u8, list: []const Item) !void {
-        _ = .{ f, gpa, title, list };
+        f.hide(gpa);
+        f.title = title;
+        errdefer f.hide(gpa);
+        for (list) |item| {
+            const label = try gpa.dupe(u8, item.label);
+            errdefer gpa.free(label);
+            const detail = try gpa.dupe(u8, item.detail);
+            errdefer gpa.free(detail);
+            try f.items.append(gpa, .{ .label = label, .detail = detail, .value = item.value });
+        }
+        f.open = true;
+        try f.refilter(gpa);
     }
 
     /// Closes it and frees what it kept.
     pub fn hide(f: *Finder, gpa: std.mem.Allocator) void {
-        _ = .{ f, gpa };
+        for (f.items.items) |item| {
+            gpa.free(item.label);
+            gpa.free(item.detail);
+        }
+        f.items.deinit(gpa);
+        f.items = .empty;
+        f.query.deinit(gpa);
+        f.query = .empty;
+        f.shown.deinit(gpa);
+        f.shown = .empty;
+        f.title = "";
+        f.selected = 0;
+        f.open = false;
     }
 
     /// Adds typed text to the query, narrows the list, selects the first row.
     pub fn typeText(f: *Finder, gpa: std.mem.Allocator, text: []const u8) !void {
-        _ = .{ f, gpa, text };
+        try f.query.appendSlice(gpa, text);
+        try f.refilter(gpa);
     }
 
     /// Removes the last character (a whole UTF-8 sequence) of the query and widens the list; selects the first row. Nothing when the query is empty.
     pub fn backspace(f: *Finder, gpa: std.mem.Allocator) !void {
-        _ = .{ f, gpa };
+        if (f.query.items.len == 0) return;
+        var start = f.query.items.len - 1;
+        while (start > 0 and f.query.items[start] & 0xC0 == 0x80) start -= 1;
+        f.query.shrinkRetainingCapacity(start);
+        try f.refilter(gpa);
     }
 
     /// Clears the query.
     pub fn clearQuery(f: *Finder, gpa: std.mem.Allocator) !void {
-        _ = .{ f, gpa };
+        f.query.clearRetainingCapacity();
+        try f.refilter(gpa);
     }
 
     /// Up or down in the shown rows, stopping at the ends.
     pub fn move(f: *Finder, delta: isize) void {
-        _ = .{ f, delta };
+        if (f.shown.items.len == 0) {
+            f.selected = 0;
+            return;
+        }
+        const last: isize = @intCast(f.shown.items.len - 1);
+        f.selected = @intCast(std.math.clamp(@as(isize, @intCast(f.selected)) + delta, 0, last));
     }
 
     /// How many rows match.
@@ -64,14 +98,29 @@ pub const Finder = struct {
 
     /// The item in row `row` of those that match; null past the end.
     pub fn at(f: *const Finder, row: usize) ?Item {
-        _ = .{ f, row };
-        return null;
+        if (row >= f.shown.items.len) return null;
+        const index = f.shown.items[row];
+        if (index >= f.items.items.len) return null;
+        return f.items.items[index];
     }
 
     /// The selected item; null when nothing matches.
     pub fn chosen(f: *const Finder) ?Item {
-        _ = f;
-        return null;
+        return f.at(f.selected);
+    }
+
+    /// Works out which items match the query (best first) and selects the first row.
+    fn refilter(f: *Finder, gpa: std.mem.Allocator) !void {
+        const labels = try gpa.alloc([]const u8, f.items.items.len);
+        defer gpa.free(labels);
+        for (f.items.items, 0..) |item, i| labels[i] = item.label;
+
+        const order = try fuzzy.rank(gpa, f.query.items, labels);
+        defer gpa.free(order);
+        try f.shown.ensureTotalCapacity(gpa, order.len);
+        f.shown.clearRetainingCapacity();
+        f.shown.appendSliceAssumeCapacity(order);
+        f.selected = 0;
     }
 };
 

@@ -1,0 +1,354 @@
+//! Line operations (duplicate, delete, move, indent, outdent, comment) and the Enter key's auto-indent. These tests are the specification; the
+//! implementation is in `root.zig` (`Buffer`, section `// ---- lines ----`). They run on both storages.
+const std = @import("std");
+const core = @import("root.zig");
+
+const testing = std.testing;
+
+fn made(comptime B: type, text: []const u8, caret: usize) !B {
+    var ed = try B.init(testing.allocator);
+    errdefer ed.deinit();
+    try ed.load(text);
+    ed.comment_prefix = "//";
+    try ed.run(.{ .move = .{ .to = caret } });
+    return ed;
+}
+
+fn select(ed: anytype, from: usize, to: usize) !void {
+    try ed.run(.{ .move = .{ .to = from } });
+    try ed.run(.{ .extend = .{ .to = to } });
+}
+
+fn expectDoc(ed: anytype, want: []const u8) !void {
+    try core.expectText(ed.text(), want);
+}
+
+fn head(ed: anytype) usize {
+    return ed.sels.items[ed.primary].head;
+}
+
+pub fn suite(comptime B: type) !void {
+    // ---- duplicate ----
+    {
+        var ed = try made(B, "a\nb\nc\n", 2);
+        defer ed.deinit();
+        try ed.run(.duplicate_lines);
+        try expectDoc(&ed, "a\nb\nb\nc\n");
+        try testing.expectEqual(@as(usize, 4), head(&ed)); // on the copy, same column
+        try ed.run(.undo);
+        try expectDoc(&ed, "a\nb\nc\n"); // one step
+    }
+    {
+        var ed = try made(B, "ab\ncd\n", 4); // `c|d`
+        defer ed.deinit();
+        try ed.run(.duplicate_lines);
+        try expectDoc(&ed, "ab\ncd\ncd\n");
+        try testing.expectEqual(@as(usize, 7), head(&ed));
+    }
+    {
+        var ed = try made(B, "a\nb\nc\n", 0);
+        defer ed.deinit();
+        try select(&ed, 0, 3); // `a\nb`
+        try ed.run(.duplicate_lines);
+        try expectDoc(&ed, "a\nb\na\nb\nc\n");
+        try testing.expectEqual(@as(usize, 4), ed.sels.items[0].anchor); // the selection is on the copy
+        try testing.expectEqual(@as(usize, 7), ed.sels.items[0].head);
+    }
+    {
+        var ed = try made(B, "a\nb", 2); // the last line has no newline
+        defer ed.deinit();
+        try ed.run(.duplicate_lines);
+        try expectDoc(&ed, "a\nb\nb");
+        try testing.expectEqual(@as(usize, 4), head(&ed));
+    }
+    {
+        var ed = try made(B, "a\nb\n", 0); // carets on two lines: each line is copied below itself
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.add_cursor_below);
+        try ed.run(.{ .move = .line_end });
+        try ed.run(.duplicate_lines);
+        try expectDoc(&ed, "a\na\nb\nb\n");
+    }
+
+    // ---- delete ----
+    {
+        var ed = try made(B, "a\nb\nc\n", 2);
+        defer ed.deinit();
+        try ed.run(.delete_lines);
+        try expectDoc(&ed, "a\nc\n");
+        try testing.expectEqual(@as(usize, 2), head(&ed)); // on `c`
+        try ed.run(.undo);
+        try expectDoc(&ed, "a\nb\nc\n");
+    }
+    {
+        var ed = try made(B, "a\nbbb\nc\n", 5); // at the end of `bbb`
+        defer ed.deinit();
+        try ed.run(.delete_lines);
+        try expectDoc(&ed, "a\nc\n");
+        try testing.expectEqual(@as(usize, 3), head(&ed)); // column 3 does not fit `c`: its end
+    }
+    {
+        var ed = try made(B, "a\nb", 2); // the last line
+        defer ed.deinit();
+        try ed.run(.delete_lines);
+        try expectDoc(&ed, "a"); // its own newline goes with it
+        try testing.expectEqual(@as(usize, 0), head(&ed)); // same column on the new last line
+    }
+    {
+        var ed = try made(B, "a\nb\nc\n", 0);
+        defer ed.deinit();
+        try select(&ed, 0, 3);
+        try ed.run(.delete_lines);
+        try expectDoc(&ed, "c\n");
+        try testing.expectEqual(@as(usize, 0), head(&ed));
+    }
+    {
+        var ed = try made(B, "x", 1);
+        defer ed.deinit();
+        try ed.run(.delete_lines);
+        try expectDoc(&ed, "");
+    }
+    {
+        var ed = try made(B, "a\nb\nc\n", 0);
+        defer ed.deinit();
+        try ed.run(.add_cursor_below); // lines 0 and 1
+        try ed.run(.delete_lines);
+        try expectDoc(&ed, "c\n");
+    }
+
+    // ---- move ----
+    {
+        var ed = try made(B, "a\nb\nc", 2);
+        defer ed.deinit();
+        try ed.run(.move_lines_up);
+        try expectDoc(&ed, "b\na\nc");
+        try testing.expectEqual(@as(usize, 0), head(&ed)); // the caret went along
+        try ed.run(.move_lines_up); // at the top: nothing
+        try expectDoc(&ed, "b\na\nc");
+        try ed.run(.undo);
+        try expectDoc(&ed, "a\nb\nc");
+    }
+    {
+        var ed = try made(B, "a\nb\nc", 2);
+        defer ed.deinit();
+        try ed.run(.move_lines_down);
+        try expectDoc(&ed, "a\nc\nb");
+        try testing.expectEqual(@as(usize, 4), head(&ed));
+        try ed.run(.move_lines_down); // at the bottom: nothing
+        try expectDoc(&ed, "a\nc\nb");
+    }
+    {
+        var ed = try made(B, "a\nb\nc\nd", 0);
+        defer ed.deinit();
+        try select(&ed, 2, 5); // `b\nc`
+        try ed.run(.move_lines_up);
+        try expectDoc(&ed, "b\nc\na\nd");
+        try testing.expectEqual(@as(usize, 0), ed.sels.items[0].anchor);
+        try testing.expectEqual(@as(usize, 3), ed.sels.items[0].head);
+    }
+    {
+        var ed = try made(B, "a\nb\n", 0); // the text ends with a newline: it still does
+        defer ed.deinit();
+        try ed.run(.move_lines_down);
+        try expectDoc(&ed, "b\na\n");
+    }
+    {
+        var ed = try made(B, "a\nb", 0); // and one that does not end with one still does not
+        defer ed.deinit();
+        try ed.run(.move_lines_down);
+        try expectDoc(&ed, "b\na");
+    }
+
+    // ---- indent and outdent ----
+    {
+        var ed = try made(B, "a\nb", 0);
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.indent);
+        try expectDoc(&ed, "    a\n    b");
+        try ed.run(.undo);
+        try expectDoc(&ed, "a\nb");
+    }
+    {
+        var ed = try made(B, "a\n\nb", 1); // a caret: its line; blank lines are left alone
+        defer ed.deinit();
+        try ed.run(.indent);
+        try expectDoc(&ed, "    a\n\nb");
+        try testing.expectEqual(@as(usize, 5), head(&ed)); // the caret went along
+        try ed.run(.select_all);
+        try ed.run(.indent);
+        try expectDoc(&ed, "        a\n\n    b");
+    }
+    {
+        var ed = try made(B, "a\nb\n", 0);
+        defer ed.deinit();
+        try select(&ed, 0, 2); // ends at the very start of `b`: that line is not touched
+        try ed.run(.indent);
+        try expectDoc(&ed, "    a\nb\n");
+    }
+    {
+        var ed = try made(B, "a", 0); // Tab with a caret inserts spaces, as it did
+        defer ed.deinit();
+        try ed.run(.tab);
+        try expectDoc(&ed, "    a");
+    }
+    {
+        var ed = try made(B, "abc", 0); // Tab over a selection inside a line replaces it, as it did
+        defer ed.deinit();
+        try select(&ed, 1, 2);
+        try ed.run(.tab);
+        try expectDoc(&ed, "a    c");
+    }
+    {
+        var ed = try made(B, "a\nb", 0); // Tab over lines indents them
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.tab);
+        try expectDoc(&ed, "    a\n    b");
+    }
+    {
+        var ed = try made(B, "    a\n  b\n\tc\nd\n      e", 0);
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.outdent);
+        try expectDoc(&ed, "a\nb\nc\nd\n  e");
+        try ed.run(.undo);
+        try expectDoc(&ed, "    a\n  b\n\tc\nd\n      e");
+    }
+    {
+        var ed = try made(B, "        x", 9); // a caret at the end of an indented line
+        defer ed.deinit();
+        try ed.run(.outdent);
+        try expectDoc(&ed, "    x");
+        try testing.expectEqual(@as(usize, 5), head(&ed));
+        try ed.run(.outdent);
+        try ed.run(.outdent);
+        try expectDoc(&ed, "x");
+        try testing.expectEqual(@as(usize, 1), head(&ed));
+    }
+
+    // ---- comments ----
+    {
+        var ed = try made(B, "a\nb", 0);
+        defer ed.deinit();
+        ed.comment_prefix = "";
+        try testing.expect(!ed.available(.toggle_comment));
+        try ed.run(.toggle_comment);
+        try expectDoc(&ed, "a\nb");
+        ed.comment_prefix = "//";
+        try testing.expect(ed.available(.toggle_comment));
+    }
+    {
+        var ed = try made(B, "a\n  b\n\nc", 0);
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.toggle_comment);
+        try expectDoc(&ed, "// a\n//   b\n\n// c"); // at the smallest indentation; the blank line is left alone
+        try ed.run(.toggle_comment);
+        try expectDoc(&ed, "a\n  b\n\nc");
+        try ed.run(.undo);
+        try expectDoc(&ed, "// a\n//   b\n\n// c");
+    }
+    {
+        var ed = try made(B, "  x", 3);
+        defer ed.deinit();
+        try ed.run(.toggle_comment);
+        try expectDoc(&ed, "  // x");
+        try testing.expectEqual(@as(usize, 6), head(&ed));
+        try ed.run(.toggle_comment);
+        try expectDoc(&ed, "  x");
+        try testing.expectEqual(@as(usize, 3), head(&ed));
+    }
+    {
+        var ed = try made(B, "//x", 3); // no space after the prefix: still taken off
+        defer ed.deinit();
+        try ed.run(.toggle_comment);
+        try expectDoc(&ed, "x");
+    }
+    {
+        var ed = try made(B, "// a\nb", 0); // a mix is commented, not uncommented
+        defer ed.deinit();
+        try ed.run(.select_all);
+        try ed.run(.toggle_comment);
+        try expectDoc(&ed, "// // a\n// b");
+    }
+
+    // ---- Enter keeps the indentation ----
+    {
+        var ed = try made(B, "    foo", 7);
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "    foo\n    ");
+        try testing.expectEqual(@as(usize, 12), head(&ed));
+        try ed.run(.undo);
+        try expectDoc(&ed, "    foo"); // one step
+    }
+    {
+        var ed = try made(B, "foo", 3);
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "foo\n"); // nothing to keep
+    }
+    {
+        var ed = try made(B, "\tfoo", 4);
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "\tfoo\n\t"); // a tab is kept as a tab
+    }
+    {
+        var ed = try made(B, "fn x() {", 8); // after an opening bracket: one level more
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "fn x() {\n    ");
+        try testing.expectEqual(@as(usize, 13), head(&ed));
+    }
+    {
+        var ed = try made(B, "  if (x) {", 10);
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "  if (x) {\n      "); // 2 + 4
+    }
+    {
+        var ed = try made(B, "f() {}", 5); // between a bracket and its closer: the closer goes on its own line
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "f() {\n    \n}");
+        try testing.expectEqual(@as(usize, 10), head(&ed)); // on the empty indented line
+    }
+    {
+        var ed = try made(B, "  a(b)", 4); // between a bracket and its closer, indented
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "  a(\n      b)"); // `(` then `b)`: only an empty pair gets its own line
+    }
+    {
+        var ed = try made(B, "  []", 3);
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "  [\n      \n  ]");
+        try testing.expectEqual(@as(usize, 10), head(&ed));
+    }
+    {
+        var ed = try made(B, "  a\n  b", 3); // two carets, each with its own line's indentation
+        defer ed.deinit();
+        try ed.run(.add_cursor_below);
+        try ed.run(.{ .move = .line_end });
+        try ed.run(.newline);
+        try expectDoc(&ed, "  a\n  \n  b\n  ");
+    }
+    {
+        var ed = try made(B, "    foo bar", 7); // in the middle of the line: the rest moves down with the indentation
+        defer ed.deinit();
+        try ed.run(.newline);
+        try expectDoc(&ed, "    foo\n     bar");
+    }
+}
+
+test "line operations on the flat storage" {
+    try suite(core.BufferOf(core.Text));
+}
+
+test "line operations on the gap buffer" {
+    try suite(core.BufferOf(core.GapText));
+}

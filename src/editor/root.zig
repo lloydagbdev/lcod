@@ -58,6 +58,7 @@ pub const DecorationOwner = decoration.Owner;
 pub const DecorationKind = decoration.Kind;
 pub const SyntaxClass = decoration.Class;
 const text_mod = @import("text.zig");
+const words = @import("words.zig");
 const width = @import("width.zig");
 const search = @import("search.zig");
 const completion = @import("completion.zig");
@@ -143,6 +144,12 @@ pub const Motion = union(enum) {
     page_down,
     line_start,
     line_end,
+    /// By words: to the end of the next one (right) or the start of the previous one (left), see `wordRight` and `wordLeft` in `words.zig`.
+    word_left,
+    word_right,
+    /// To the very start and the very end of the text.
+    doc_start,
+    doc_end,
     /// To a byte offset (on a codepoint boundary, as the `Text` queries return them).
     to: usize,
     /// To `line` at `col` codepoints, clamped to the text (a click).
@@ -228,6 +235,20 @@ pub const Command = union(enum) {
     tab,
     delete_back,
     delete_forward,
+    /// Delete from the caret back to the start of the word before it (`wordLeft`), or forward to the end of the next one (`wordRight`); a
+    /// selection is deleted instead.
+    delete_word_back,
+    delete_word_forward,
+    /// Line operations on the lines the selections touch (a caret touches its own line): copy them below (the carets go to the copy), remove
+    /// them whole, swap them with the line above or below, indent them by a tab's worth of spaces, take one level of indent off, and add or
+    /// remove the comment prefix (`Buffer.comment_prefix`, empty for a text with none: then there is nothing to toggle).
+    duplicate_lines,
+    delete_lines,
+    move_lines_up,
+    move_lines_down,
+    indent,
+    outdent,
+    toggle_comment,
 
     /// A caret on the line above or below the primary one.
     add_cursor_above,
@@ -389,6 +410,8 @@ pub fn BufferOf(comptime Store: type) type {
     /// The selection the status line, the view and `position()` follow.
     primary: usize = 0,
     selecting: bool = false,
+    /// What starts a comment in this text (`//`), borrowed; empty when the text has no comments to toggle (the runtime sets it from the file's language).
+    comment_prefix: []const u8 = "",
     /// Which lines are shown. Read it through `viewport()`; the editor keeps it up to date.
     view: Viewport = .{},
     /// Changes whenever anything a host shows may have changed: the text, the carets, the view, the modes.
@@ -607,7 +630,9 @@ pub fn BufferOf(comptime Store: type) type {
     pub fn available(ed: *const Self, cmd: Command) bool {
         const head_line = ed.store.lineOf(ed.sels.items[ed.primary].head);
         return switch (cmd) {
-            .move, .extend, .scroll_lines, .insert, .paste, .newline, .tab, .delete_back, .delete_forward => true,
+            .move, .extend, .scroll_lines, .insert, .paste, .newline, .tab, .delete_back, .delete_forward, .delete_word_back, .delete_word_forward => true,
+            .duplicate_lines, .delete_lines, .move_lines_up, .move_lines_down, .indent, .outdent => true,
+            .toggle_comment => ed.comment_prefix.len > 0,
             .delete_selection => for (ed.sels.items) |s| {
                 if (!s.isEmpty()) break true;
             } else false,
@@ -697,13 +722,22 @@ pub fn BufferOf(comptime Store: type) type {
             .insert => |typed| try ed.insertEverywhere(typed),
             .paste => |pasted| try ed.pasteEverywhere(pasted),
             .delete_selection => try ed.deleteSelections(),
-            .newline => try ed.insertEverywhere("\n"),
+            .newline => try ed.newlineEverywhere(),
             .tab => {
                 const spaces: [tab_width]u8 = @splat(' ');
                 try ed.insertEverywhere(&spaces);
             },
             .delete_back => try ed.deleteEverywhere(false),
             .delete_forward => try ed.deleteEverywhere(true),
+            .delete_word_back => try ed.deleteWord(false),
+            .delete_word_forward => try ed.deleteWord(true),
+            .duplicate_lines => try ed.duplicateLines(),
+            .delete_lines => try ed.deleteLines(),
+            .move_lines_up => try ed.moveLines(-1),
+            .move_lines_down => try ed.moveLines(1),
+            .indent => try ed.indentLines(false),
+            .outdent => try ed.indentLines(true),
+            .toggle_comment => try ed.toggleComment(),
             .add_cursor_above => try ed.addCursor(-1),
             .add_cursor_below => try ed.addCursor(1),
             .collapse => {
@@ -779,6 +813,10 @@ pub fn BufferOf(comptime Store: type) type {
                 const l = b.lineOf(s.head);
                 return .{ .head = b.lineStart(l) + b.line(l).len, .keeps_goal = false };
             },
+            .word_left => return .{ .head = words.wordLeft(&ed.store, s.head), .keeps_goal = false },
+            .word_right => return .{ .head = words.wordRight(&ed.store, s.head), .keeps_goal = false },
+            .doc_start => return .{ .head = 0, .keeps_goal = false },
+            .doc_end => return .{ .head = b.len(), .keeps_goal = false },
             .to => |at| return .{ .head = @min(at, b.len()), .keeps_goal = false },
             .to_line_col => |p| {
                 const l = @min(p.line, b.lineCount() - 1);
@@ -1350,6 +1388,62 @@ pub fn BufferOf(comptime Store: type) type {
             try edits.append(gpa, e);
         }
         try ed.transact(edits.items, .cursor_after);
+    }
+
+    // ---- words ----
+
+    /// `.delete_word_back` and `.delete_word_forward`: for each caret that selects nothing, deletes between it and `words.wordLeft` or
+    /// `words.wordRight` of it (one undo step for all of them, carets that touch merge like in `deleteEverywhere`); a selection is deleted as
+    /// it is.
+    fn deleteWord(ed: *Self, forward: bool) !void {
+        _ = .{ ed, forward };
+    }
+
+    // ---- lines ----
+
+    /// `.newline`: breaks the line at every caret like inserting "\n", and puts on the new line the indentation of the line the caret was on
+    /// (its leading spaces and tabs, no more than the caret's column), plus one level (`tab_width` spaces) when the byte before the caret is `{`,
+    /// `(` or `[`; when the byte after it is the matching closer, the closer goes on a line of its own after that, at the original indentation
+    /// (`{|}` becomes `{`, an indented empty line with the caret on it, `}`). A selection is replaced as in the plain insert.
+    fn newlineEverywhere(ed: *Self) !void {
+        try ed.insertEverywhere("\n"); // TODO
+    }
+
+    /// `.duplicate_lines`: for the lines each selection touches (a caret's line; selections that share a line count once), inserts a copy of them
+    /// after the last of them, and moves the carets and selections onto the copy (same columns). When the last line has no newline at the end, a
+    /// newline is put before the copy so the copy is a line of its own.
+    fn duplicateLines(ed: *Self) !void {
+        _ = ed;
+    }
+
+    /// `.delete_lines`: removes the lines the selections touch, newline included; the caret goes to the same column (in cells) of the line that
+    /// took the place of the (first) removed one, clamped to its length. When the removed lines include the last of the text, the newline before
+    /// them goes instead, and the caret goes to the same column of the new last line, clamped.
+    fn deleteLines(ed: *Self) !void {
+        _ = ed;
+    }
+
+    /// `.move_lines_up` (`delta` -1) and `.move_lines_down` (1): swaps the block of lines the selections touch with the line above or below it,
+    /// the carets and selections going along (same columns). Nothing when the block is already at the edge. For several selections each separate
+    /// block moves; blocks that touch merge into one. When the last line has no newline, the swap still leaves the text ending the same way (the
+    /// last line stays the one without it).
+    fn moveLines(ed: *Self, delta: isize) !void {
+        _ = .{ ed, delta };
+    }
+
+    /// `.indent` and `.outdent` (`out`): for the lines each selection touches (a caret's line; a selection that ends at the very start of a line
+    /// does not touch that line), puts `tab_width` spaces at the start, or takes one level off: one leading tab, or up to `tab_width` leading spaces.
+    /// The carets and selections keep their text (they shift with the line). Blank lines are left alone when indenting. `.tab` calls `indent` when
+    /// any selection spans more than one line, and inserts spaces as before otherwise.
+    fn indentLines(ed: *Self, out: bool) !void {
+        _ = .{ ed, out };
+    }
+
+    /// `.toggle_comment`: with `comment_prefix` empty nothing. Otherwise, for the lines the selections touch (as in `indentLines`) that are not
+    /// blank: when all of them have the prefix as their first non-blank text (with or without one space after it), the prefix and that space are
+    /// removed; otherwise the prefix and a space are put in front of the text at the smallest indentation among them (blank lines untouched).
+    fn toggleComment(ed: *Self) !void {
+        _ = ed;
     }
 
     fn changeCase(ed: *Self, kind: CaseKind) !void {
@@ -2065,6 +2159,9 @@ test {
     _ = @import("runtime_completion_test.zig");
     _ = @import("runtime_debug_test.zig");
     _ = @import("runtime_navigation_test.zig");
+    _ = @import("words.zig");
+    _ = @import("words_test.zig");
+    _ = @import("lines_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
 }

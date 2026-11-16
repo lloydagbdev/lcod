@@ -33,6 +33,11 @@ pub const catalog = [_]Action{
     .{ .id = "move.line_start", .group = .move, .label = "Start of line", .description = "Move every caret to the start of its line.", .command = .{ .move = .line_start } },
     .{ .id = "move.line_end", .group = .move, .label = "End of line", .description = "Move every caret to the end of its line.", .command = .{ .move = .line_end } },
 
+    .{ .id = "move.word_left", .group = .move, .label = "Word left", .description = "Move every caret to the start of the word before it.", .command = .{ .move = .word_left } },
+    .{ .id = "move.word_right", .group = .move, .label = "Word right", .description = "Move every caret to the end of the next word.", .command = .{ .move = .word_right } },
+    .{ .id = "move.doc_start", .group = .move, .label = "Start of text", .description = "Move to the very start of the text.", .command = .{ .move = .doc_start } },
+    .{ .id = "move.doc_end", .group = .move, .label = "End of text", .description = "Move to the very end of the text.", .command = .{ .move = .doc_end } },
+
     // select
     .{ .id = "select.left", .group = .select, .label = "Extend left", .description = "Extend every selection one character left.", .command = .{ .extend = .left } },
     .{ .id = "select.right", .group = .select, .label = "Extend right", .description = "Extend every selection one character right.", .command = .{ .extend = .right } },
@@ -42,6 +47,10 @@ pub const catalog = [_]Action{
     .{ .id = "select.page_down", .group = .select, .label = "Extend page down", .description = "Extend every selection down by a screenful.", .command = .{ .extend = .page_down } },
     .{ .id = "select.line_start", .group = .select, .label = "Extend to line start", .description = "Extend every selection to the start of its line.", .command = .{ .extend = .line_start } },
     .{ .id = "select.line_end", .group = .select, .label = "Extend to line end", .description = "Extend every selection to the end of its line.", .command = .{ .extend = .line_end } },
+    .{ .id = "select.word_left", .group = .select, .label = "Extend word left", .description = "Extend every selection to the start of the word before it.", .command = .{ .extend = .word_left } },
+    .{ .id = "select.word_right", .group = .select, .label = "Extend word right", .description = "Extend every selection to the end of the next word.", .command = .{ .extend = .word_right } },
+    .{ .id = "select.doc_start", .group = .select, .label = "Extend to text start", .description = "Extend every selection to the very start of the text.", .command = .{ .extend = .doc_start } },
+    .{ .id = "select.doc_end", .group = .select, .label = "Extend to text end", .description = "Extend every selection to the very end of the text.", .command = .{ .extend = .doc_end } },
     .{ .id = "select.all", .group = .select, .label = "Select all", .description = "Select the whole text.", .command = .select_all },
     .{ .id = "select.toggle_mode", .group = .select, .label = "Selection mode", .description = "Toggle selection mode: moves extend the selection until it is turned off.", .command = .toggle_selecting },
 
@@ -55,6 +64,15 @@ pub const catalog = [_]Action{
     .{ .id = "edit.tab", .group = .edit, .label = "Insert tab", .description = "Insert a tab's worth of spaces at every caret.", .command = .tab },
     .{ .id = "edit.delete_back", .group = .edit, .label = "Delete backward", .description = "Delete the character before every caret, or the selection.", .command = .delete_back },
     .{ .id = "edit.delete_forward", .group = .edit, .label = "Delete forward", .description = "Delete the character after every caret, or the selection.", .command = .delete_forward },
+    .{ .id = "edit.delete_word_back", .group = .edit, .label = "Delete word backward", .description = "Delete back to the start of the word before every caret, or the selection.", .command = .delete_word_back },
+    .{ .id = "edit.delete_word_forward", .group = .edit, .label = "Delete word forward", .description = "Delete forward to the end of the next word after every caret, or the selection.", .command = .delete_word_forward },
+    .{ .id = "edit.duplicate_lines", .group = .edit, .label = "Duplicate lines", .description = "Copy the lines the carets touch below them.", .command = .duplicate_lines },
+    .{ .id = "edit.delete_lines", .group = .edit, .label = "Delete lines", .description = "Remove the lines the carets touch.", .command = .delete_lines },
+    .{ .id = "edit.move_lines_up", .group = .edit, .label = "Move lines up", .description = "Swap the lines the carets touch with the line above.", .command = .move_lines_up },
+    .{ .id = "edit.move_lines_down", .group = .edit, .label = "Move lines down", .description = "Swap the lines the carets touch with the line below.", .command = .move_lines_down },
+    .{ .id = "edit.indent", .group = .edit, .label = "Indent lines", .description = "Put a tab's worth of spaces at the start of the lines the carets touch.", .command = .indent },
+    .{ .id = "edit.outdent", .group = .edit, .label = "Outdent lines", .description = "Take one level of indentation off the lines the carets touch.", .command = .outdent },
+    .{ .id = "edit.toggle_comment", .group = .edit, .label = "Toggle comment", .description = "Comment or uncomment the lines the carets touch.", .command = .toggle_comment },
     .{ .id = "edit.delete_selection", .group = .edit, .label = "Delete selection", .description = "Delete what is selected; carets that select nothing are left alone.", .command = .delete_selection },
 
     // text tools

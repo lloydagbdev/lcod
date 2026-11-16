@@ -1,6 +1,6 @@
 //! Tree-sitter for one document: parse it, keep the tree up to date through edits, and say which byte ranges are which colour
-//! group. Ported from the author's zcod (`src/core/syntax.zig`), with the text read through a `Source` (a few contiguous
-//! chunks, whatever the storage) instead of zcod's line-based `Text`, edits and spans in byte ranges, and no editor types:
+//! group. Ported from the author's zcod, with the text read through a `Source` (a few contiguous
+//! chunks, whatever the storage) instead of a line-based `Text`, edits and spans in byte ranges, and no editor types:
 //! the editor's runtime is what connects this to a buffer and its decorations.
 //!
 //! The parser is *time-sliced*: `work` parses for at most a budget and, if the file is not done, returns true; the caller

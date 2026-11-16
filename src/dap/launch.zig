@@ -1,4 +1,4 @@
-//! Ported from the author's fcod (`src/services/dap/launch.zig`), with the file at `.fugon/launch.json`.
+//! Ported from the author's fcod, with the file at `.fugon/launch.json`.
 //! dap/launch: `.fugon/launch.json` in the workspace, in the VS Code shape. v1 reads the first configuration only, and
 //! replaces `${workspaceFolder}` in its paths. Pure: the caller reads the file.
 const std = @import("std");

@@ -1,4 +1,4 @@
-//! Ported from the author's fcod (`src/services/rpc/transport.zig`).
+//! Ported from the author's fcod.
 //! transport: one protocol process and its pipes, driven from the
 //! caller's thread. There is no reader thread: `pump` asks the OS whether the
 //! server has written anything (`poll`, zero timeout), reads what is there and
@@ -54,7 +54,7 @@ pub const Transport = struct {
         cwd: []const u8,
         environ: ?*const std.process.Environ.Map,
     ) !Transport {
-        // a server that is not installed is refused here: spawning it would leave a zombie of fcod (see program.zig)
+        // a server that is not installed is refused here: spawning it would leave a zombie (see program.zig)
         if (argv.len == 0 or !program.available(io, argv[0], environ)) return error.FileNotFound;
         const child = try std.process.spawn(io, .{
             .argv = argv,

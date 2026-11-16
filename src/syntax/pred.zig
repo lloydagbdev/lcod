@@ -1,5 +1,4 @@
-//! Ported from the author's zcod (`src/core/pred.zig`), itself adapted from fugoncode.
-//! (Adapted from fugoncode's `src/syntax/pred.zig`, plus Lua-style `%d` classes.)
+//! Ported from the author's zcod, with Lua-style `%d` classes added.
 //!
 //! A tiny regular expression for tree-sitter text predicates (`#match?` and `#lua-match?`, which the
 //! queries use interchangeably). Tree-sitter leaves these to the client, so the highlighter must run

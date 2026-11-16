@@ -1,9 +1,9 @@
 //! The vocabulary of syntax colouring, with no tree-sitter in it: which language a file is, which colour group a query
-//! capture belongs to, and what a coloured span is. Ported from the author's zcod (`src/core/highlight.zig`), reduced to the
+//! capture belongs to, and what a coloured span is. Ported from the author's zcod, reduced to the
 //! languages this build carries and to byte ranges in place of (row, column) positions. The parser is in `syntax.zig`.
 const std = @import("std");
 
-/// The languages with a grammar in this build. More are a line in `build.zig` and one here (zcod carries eighteen).
+/// The languages with a grammar in this build. More are a line in `build.zig` and one here.
 pub const Lang = enum { zig, c, json };
 
 /// The language for a file name, or null (plain text).
@@ -12,7 +12,7 @@ pub fn langForPath(path: []const u8) ?Lang {
     const ext = std.fs.path.extension(base);
     const by_ext = [_]struct { []const u8, Lang }{
         .{ ".zig", .zig },   .{ ".zon", .zig },
-        .{ ".c", .c },      .{ ".h", .c },
+        .{ ".c", .c },       .{ ".h", .c },
         .{ ".json", .json }, .{ ".jsonc", .json },
     };
     for (by_ext) |e| if (std.ascii.eqlIgnoreCase(ext, e[0])) return e[1];

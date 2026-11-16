@@ -15,4 +15,3 @@ test {
     _ = @import("highlight.zig");
     _ = @import("pred.zig");
 }
-

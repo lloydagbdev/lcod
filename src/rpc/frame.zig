@@ -1,4 +1,4 @@
-//! Ported from the author's fcod (`src/services/rpc/frame.zig`).
+//! Ported from the author's fcod.
 //! rpc/frame: `Content-Length` framing, the header every JSON message of the language server and the debug adapter
 //! protocols carries. Pure: bytes in, complete bodies out.
 const std = @import("std");

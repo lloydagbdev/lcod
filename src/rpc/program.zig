@@ -1,7 +1,7 @@
-//! Ported from the author's fcod (`src/services/program.zig`).
+//! Ported from the author's fcod.
 //! program: whether a program can be started, checked before a spawn. A program that is not installed fails in the
 //! child, after the fork: Zig's spawn then returns the error without reaping the child, which stays behind as a zombie
-//! of fcod until fcod exits. Checking first means no child is made for a program that is not there.
+//! until this process exits. Checking first means no child is made for a program that is not there.
 const std = @import("std");
 const builtin = @import("builtin");
 

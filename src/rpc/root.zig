@@ -7,9 +7,12 @@ pub const frame = @import("frame.zig");
 pub const json = @import("json.zig");
 pub const program = @import("program.zig");
 pub const Transport = @import("transport.zig").Transport;
+/// The client both protocols share: a transport and a session, joined.
+pub const Client = @import("client.zig").Client;
 
 test {
     _ = @import("frame.zig");
     _ = @import("program.zig");
     _ = @import("transport.zig");
+    _ = @import("client.zig");
 }

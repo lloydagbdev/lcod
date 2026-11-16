@@ -9,62 +9,25 @@ const proto = @import("proto.zig");
 pub const Transport = rpc.Transport;
 pub const Session = session_mod.Session;
 
-pub const Client = struct {
-    gpa: std.mem.Allocator,
-    transport: Transport,
-    session: Session,
-
-    /// Starts `argv` with `root` (an absolute directory) as its working directory and workspace. Fails when the program is not
-    /// there; the process is then not started.
-    pub fn start(gpa: std.mem.Allocator, io: std.Io, argv: []const []const u8, root: []const u8, environ: ?*const std.process.Environ.Map) !*Client {
-        const c = try gpa.create(Client);
-        errdefer gpa.destroy(c);
-        c.* = .{ .gpa = gpa, .transport = try Transport.start(gpa, io, argv, root, environ), .session = Session.init(gpa) };
-        errdefer c.transport.deinit();
-        errdefer c.session.deinit();
+/// What a language server does that another protocol does not: it is told the workspace when the conversation opens, it is
+/// asked to leave when it closes, and it is marked dead when its stream breaks.
+const Hooks = struct {
+    /// The workspace root (a directory) is the root URI of the handshake.
+    pub fn open(session: *Session, gpa: std.mem.Allocator, root: []const u8) !void {
         const uri = try proto.pathToUri(gpa, root);
         defer gpa.free(uri);
-        try c.session.begin(uri);
-        return c;
+        try session.begin(uri);
     }
 
-    /// Asks the server to leave, gives it a moment to hear, and ends the process.
-    pub fn deinit(c: *Client) void {
-        const gpa = c.gpa;
-        c.session.shutdown() catch {};
-        c.flush();
-        c.transport.deinit(); // kills the process: a server that did not leave on its own is gone now
-        c.session.deinit();
-        gpa.destroy(c);
+    /// A server that is up is asked to leave.
+    pub fn close(session: *Session) void {
+        session.shutdown() catch {};
     }
 
-    fn flush(c: *Client) void {
-        while (c.session.takeOutgoing()) |body| {
-            defer c.gpa.free(body);
-            c.transport.send(body) catch return;
-        }
-        c.transport.pump();
-    }
-
-    /// One round: what the server sent is handled, and what is queued to send goes out. Never blocks.
-    pub fn update(c: *Client) void {
-        c.transport.pump();
-        while (true) {
-            const body = c.transport.next() catch {
-                c.session.state = .dead; // a header that is not one: nothing more can be read
-                return;
-            } orelse break;
-            c.session.receive(body) catch {}; // out of memory loses a message, not the session
-        }
-        c.flush();
-        if (c.transport.eof) c.session.state = .dead;
-    }
-
-    pub fn ready(c: *const Client) bool {
-        return c.session.state == .ready;
-    }
-
-    pub fn dead(c: *const Client) bool {
-        return c.session.state == .dead;
+    /// A server whose stream broke will not answer anything: it is dead.
+    pub fn broke(session: *Session) void {
+        session.state = .dead;
     }
 };
+
+pub const Client = rpc.Client(Session, Hooks);

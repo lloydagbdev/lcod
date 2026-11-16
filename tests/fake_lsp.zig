@@ -71,6 +71,14 @@ pub fn main(init: std.process.Init) !void {
                 const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
                 const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
                 try completionReply(gpa, out, id.?, texts.get(uri) orelse "", line, col, utf16);
+            } else if (std.mem.eql(u8, method, "textDocument/hover") or std.mem.eql(u8, method, "textDocument/definition")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                const pos = lsp.proto.get(params, "position") orelse continue;
+                const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
+                const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
+                try navigationReply(gpa, out, id.?, std.mem.eql(u8, method, "textDocument/hover"), uri, texts.get(uri) orelse "", line, col);
             } else if (id) |i| {
                 const reply = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = i, .result = null }, .{});
                 defer gpa.free(reply);
@@ -167,6 +175,53 @@ fn completionReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
             } },
         } },
     }, .{});
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+/// Answers hover and definition requests at (`line`, `col`), columns in bytes. Hover on a word says `fn <word>` in a Markdown code fence and
+/// `hover <line>:<col>` under it, and says nothing (null) where there is no word. Definition of the word `jump` is a place in `b.zig` next to
+/// the document, at line 2, column 4; of any other word, null.
+fn navigationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, hover: bool, uri: []const u8, text: []const u8, line: usize, col: usize) !void {
+    var l: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |one| : (n += 1) {
+        if (n == line) {
+            l = one;
+            break;
+        }
+    }
+    const at = @min(col, l.len);
+    var start = at;
+    while (start > 0 and isWord(l[start - 1])) start -= 1;
+    var end = at;
+    while (end < l.len and isWord(l[end])) end += 1;
+    const word = l[start..end];
+    if (word.len == 0) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = null }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    if (hover) {
+        const value = try std.fmt.allocPrint(gpa, "```zig\nfn {s}\n```\nhover {d}:{d}", .{ word, line, col });
+        defer gpa.free(value);
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = .{ .contents = .{ .kind = "markdown", .value = value } } }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    if (!std.mem.eql(u8, word, "jump")) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = null }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    const slash = std.mem.lastIndexOfScalar(u8, uri, '/') orelse 0;
+    const target = try std.fmt.allocPrint(gpa, "{s}/b.zig", .{uri[0..slash]});
+    defer gpa.free(target);
+    const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = .{
+        .uri = target,
+        .range = .{ .start = .{ .line = 2, .character = 4 }, .end = .{ .line = 2, .character = 10 } },
+    } }, .{});
     defer gpa.free(body);
     try send(gpa, out, body);
 }

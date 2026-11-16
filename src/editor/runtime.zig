@@ -90,6 +90,19 @@ const SyntaxEntry = struct {
 
 /// A completion request that has gone to the server and not come back: which buffer, the id it got, the change-log number the text had
 /// when it was asked, and where the word being completed starts (a byte offset in the text at that time).
+/// A hover or definition request in flight.
+const PendingNav = struct {
+    doc: core.BufferId,
+    id: i64,
+    /// The buffer's change-log number and caret when it was asked: the answer is dropped when the text has changed.
+    seq: u64,
+    caret: usize,
+    asked: i96,
+};
+
+/// Where a jump to a definition came from.
+const Jump = struct { buffer: core.BufferId, offset: usize };
+
 const PendingCompletion = struct {
     doc: core.BufferId,
     id: i64,
@@ -179,6 +192,22 @@ pub const Runtime = struct {
     lsp_docs: std.ArrayList(LspDoc) = .empty,
     /// The completion request in flight, if any (a newer request replaces it).
     lsp_completion: ?PendingCompletion = null,
+    /// Ask for completions while typing (`.auto_complete` switches it; off at first, not kept).
+    lsp_auto_complete: bool = false,
+    /// The hover and definition requests in flight (a newer one replaces it).
+    lsp_hover: ?PendingNav = null,
+    lsp_definition: ?PendingNav = null,
+    /// What the server said about the place under the caret, shown until the text or the caret changes: the text (owned, empty for none) and
+    /// where it was said (buffer, caret, change-log number).
+    hover_text: []u8 = &.{},
+    hover_doc: ?core.BufferId = null,
+    hover_caret: usize = 0,
+    hover_seq: u64 = 0,
+    /// Where the jumps to definitions came from, most recent last (`.definition_back` pops).
+    jumps: std.ArrayList(Jump) = .empty,
+    /// A word for the host to show once (`takeNote`): "no definition found", "completion as you type on". Owned.
+    note: []u8 = &.{},
+    note_new: bool = false,
     /// Debugging: off unless the host turns it on (`FUGON_NO_DAP` keeps it off; `FUGON_DAP` replaces the adapter's command). `dap_client` is
     /// the adapter while a debug session lasts, null otherwise. `dap_message` is the debugger's last words for the status line (owned),
     /// kept after the session ends so the host can say how it ended. `dap_stops` is the session's stop counter last acted on, and
@@ -209,6 +238,9 @@ pub const Runtime = struct {
     }
 
     pub fn deinit(rt: *Runtime) void {
+        rt.gpa.free(rt.hover_text);
+        rt.gpa.free(rt.note);
+        rt.jumps.deinit(rt.gpa);
         if (rt.dap_client) |c| c.deinit();
         rt.gpa.free(rt.dap_message);
         rt.dap_synced.deinit(rt.gpa);
@@ -263,7 +295,8 @@ pub const Runtime = struct {
         });
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
         const debug_changed = try snap.setDebug(rt.debugStatus());
-        return rows_changed or meta_changed or diag_changed or debug_changed;
+        const hover_changed = try snap.setHover(rt.hoverShown());
+        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.
@@ -335,6 +368,7 @@ pub const Runtime = struct {
     pub fn run(rt: *Runtime, cmd: core.Command) Error!void {
         try rt.runCommand(cmd);
         try rt.serviceSyntax(); // the text may have changed
+        try rt.autoCompleteAfter(cmd);
     }
 
     fn runCommand(rt: *Runtime, cmd: core.Command) Error!void {
@@ -349,6 +383,10 @@ pub const Runtime = struct {
                 .set_root => |p| try rt.setRoot(p),
             },
             .complete => try rt.requestCompletion(),
+            .hover => try rt.requestHover(),
+            .definition => try rt.requestDefinition(),
+            .definition_back => try rt.jumpBack(),
+            .auto_complete => try rt.toggleAutoComplete(),
             .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
             else => try rt.ws.run(cmd),
         }
@@ -371,6 +409,9 @@ pub const Runtime = struct {
                 };
             },
             .complete => return rt.completionReady(),
+            .hover, .definition => return rt.completionReady(), // the same: a server that has the document and is ready
+            .definition_back => return rt.jumps.items.len > 0,
+            .auto_complete => return true,
             .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
             else => return rt.ws.available(cmd),
         }
@@ -645,6 +686,7 @@ pub const Runtime = struct {
                 }
             }
             try rt.takeCompletionReply(d, ed, client);
+            try rt.takeNavigationReplies(d, ed, client);
             if (client.session.takePublished(d.uri)) |taken| {
                 var p = taken;
                 defer p.deinit(rt.gpa);
@@ -913,6 +955,81 @@ pub const Runtime = struct {
         for (flat.items, decos) |sp, *d| d.* = .{ .start = sp.start, .end = sp.end, .kind = .syntax, .class = classOf(sp.group) };
         try ed.setDecorations(.syntax, decos);
         rt.redraw = true;
+    }
+
+    // ---- navigation ----
+
+    /// A word for the host to say once, or null when there is none since the last call. Valid until the next command or poll.
+    pub fn takeNote(rt: *Runtime) ?[]const u8 {
+        if (!rt.note_new) return null;
+        rt.note_new = false;
+        return rt.note;
+    }
+
+    /// Sets the note (`takeNote`).
+    fn setNote(rt: *Runtime, comptime fmt: []const u8, args: anytype) Error!void {
+        const text = try std.fmt.allocPrint(rt.gpa, fmt, args);
+        rt.gpa.free(rt.note);
+        rt.note = text;
+        rt.note_new = true;
+        rt.redraw = true;
+    }
+
+    /// The hover text to show now: `hover_text` while the current buffer is the one it was said for, its caret and its text are as they were
+    /// (`changeSeq` and the primary caret unchanged), and "" otherwise.
+    fn hoverShown(rt: *const Runtime) []const u8 {
+        _ = rt;
+        return ""; // TODO
+    }
+
+    /// `.hover`: asks the server what it says about the primary caret of the current buffer (like `requestCompletion`: nothing when
+    /// `completionReady` is false or there is more than one caret; the server is told the text as it is now first; the position goes in the
+    /// session's encoding). Records the request in `lsp_hover` with the buffer's `changeSeq` and caret.
+    fn requestHover(rt: *Runtime) Error!void {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// `.definition`: the same with `Session.requestDefinition`, recorded in `lsp_definition`.
+    fn requestDefinition(rt: *Runtime) Error!void {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// Called for each document in the server loop, after `takeCompletionReply`. When the answer to the hover request in flight is in
+    /// (`client.session.takeHover`) and the request is for this document: unless the text or the caret changed since it was asked, or it is
+    /// more than 5 seconds old, the text (`Hover.text`) becomes `hover_text` (with the document, caret and `changeSeq` it was asked at) and
+    /// `redraw` is set; an empty text sets the note "nothing to say here". The same for the definition request: the first `Place` is opened
+    /// (`uriToPath`, then `openFile`; the column is converted from the session's encoding with `lspOffset`), the caret goes there (the view
+    /// follows), and where it came from (current buffer, caret offset) is pushed on `jumps` first; no places sets the note "no definition found";
+    /// a file that cannot be opened sets "cannot open <path>". Without either request in flight it does nothing.
+    fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Error!void {
+        if (rt.lsp_hover == null and rt.lsp_definition == null) return;
+        _ = .{ d, ed, client };
+        @panic("TODO");
+    }
+
+    /// `.definition_back`: pops `jumps` until one whose buffer is still open, switches to it and puts the caret at the offset (clamped to the
+    /// text). Nothing when there is none.
+    fn jumpBack(rt: *Runtime) Error!void {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// `.auto_complete`: flips `lsp_auto_complete` and sets the note "completion as you type: on" or "... off".
+    fn toggleAutoComplete(rt: *Runtime) Error!void {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// After a command, with `lsp_auto_complete` on: when the command was `.insert` of text whose last byte is `.` or a word byte
+    /// (`completion.isWordByte`) and the buffer has one caret, asks for completions (as `requestCompletion`, silently when `completionReady` is
+    /// false) when the byte is `.` (the trigger character, `triggerKind` 2), or when it ends a word of at least two bytes and the buffer's
+    /// completion list is not open already (an open list narrows by itself). Does nothing when `lsp_auto_complete` is off.
+    fn autoCompleteAfter(rt: *Runtime, cmd: core.Command) Error!void {
+        if (!rt.lsp_auto_complete) return;
+        _ = cmd;
+        @panic("TODO");
     }
 
     // ---- debugging ----

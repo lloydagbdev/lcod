@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, debug, macro };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, language, debug, macro };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -94,6 +94,12 @@ pub const catalog = [_]Action{
     .{ .id = "completion.previous", .group = .completion, .label = "Previous completion", .description = "Move up the completion list, wrapping around.", .command = .completion_previous },
     .{ .id = "completion.accept", .group = .completion, .label = "Accept completion", .description = "Put in the selected completion.", .command = .completion_accept },
     .{ .id = "completion.dismiss", .group = .completion, .label = "Dismiss completion", .description = "Close the completion list.", .command = .completion_dismiss },
+
+    // the language server's navigation (the runtime does them)
+    .{ .id = "lsp.hover", .group = .language, .label = "Hover", .description = "Show what the language server says about the place under the caret.", .command = .hover },
+    .{ .id = "lsp.definition", .group = .language, .label = "Go to definition", .description = "Open where the name under the caret is defined.", .command = .definition },
+    .{ .id = "lsp.back", .group = .language, .label = "Go back", .description = "Return to where the last jump to a definition came from.", .command = .definition_back },
+    .{ .id = "lsp.auto_complete", .group = .language, .label = "Toggle completion as you type", .description = "Ask for completions while typing (off at first, not remembered).", .command = .auto_complete },
 
     // debugging (the runtime does them: the program, the breakpoints and the adapter are its)
     .{ .id = "debug.breakpoint", .group = .debug, .label = "Toggle breakpoint", .description = "Set or remove a breakpoint on the caret's line.", .command = .debug_breakpoint },

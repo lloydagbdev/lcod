@@ -273,6 +273,13 @@ pub const Command = union(enum) {
     complete,
     /// Debugging, all the runtime's (a buffer alone has no debugger and ignores them): toggle a breakpoint on the caret's line, start
     /// debugging the program of `.fugon/launch.json`, run on, step over a line, into a call, out of the function, and stop.
+    /// Language-server navigation, the runtime's like `complete`: what the server says about the place under the caret (shown in the
+    /// status line until the text or the caret changes), go to where it is defined (opens the file, and remembers where it came from),
+    /// go back to the place a jump came from, and switch asking for completions as you type on and off (off at first).
+    hover,
+    definition,
+    definition_back,
+    auto_complete,
     debug_breakpoint,
     debug_start,
     debug_continue,
@@ -622,7 +629,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
-            .buffer, .file, .complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+            .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
             .record_start => !ed.recording,
             .record_stop => ed.recording,
             .replay => !ed.recording and ed.macro.items.len > 0,
@@ -728,7 +735,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_dismiss => ed.closeCompletion(),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
-            .buffer, .file, .complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => {}, // the workspace's and the runtime's
+            .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => {}, // the workspace's and the runtime's
             .record_start, .record_stop, .replay => {},
         }
     }
@@ -2057,6 +2064,7 @@ test {
     _ = @import("debug_buffer_test.zig");
     _ = @import("runtime_completion_test.zig");
     _ = @import("runtime_debug_test.zig");
+    _ = @import("runtime_navigation_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
 }

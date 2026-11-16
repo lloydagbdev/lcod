@@ -174,6 +174,10 @@ pub const Snapshot = struct {
     diagnostic_kind: ?core.DecorationKind = null,
     diagnostic_message: []const u8 = "",
 
+    /// What the language server said about the place under the caret (owned here; empty when nothing is shown); see `setHover`.
+    hover_text: []const u8 = "",
+    hover_pool: std.ArrayList(u8) = .empty,
+
     /// The debugger's state and its last words (owned here); see `setDebug`.
     debug_state: DebugState = .off,
     debug_message: []const u8 = "",
@@ -217,6 +221,7 @@ pub const Snapshot = struct {
         s.meta_pool.deinit(s.gpa);
         s.diag_pool.deinit(s.gpa);
         s.debug_pool.deinit(s.gpa);
+        s.hover_pool.deinit(s.gpa);
         s.completion_pool.deinit(s.gpa);
         s.completion_row_list.deinit(s.gpa);
         s.drafts.deinit(s.gpa);
@@ -368,6 +373,18 @@ pub const Snapshot = struct {
         s.completion_total = w.total;
         s.completion_line = w.line;
         s.completion_cell = w.cell;
+    }
+
+    /// Sets the hover text ("" for none). True if it changed.
+    pub fn setHover(s: *Snapshot, text: []const u8) !bool {
+        if (std.mem.eql(u8, text, s.hover_text)) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, text);
+        s.hover_pool.deinit(s.gpa);
+        s.hover_pool = fresh;
+        s.hover_text = s.hover_pool.items;
+        return true;
     }
 
     /// Sets what the debugger says. True if it changed.

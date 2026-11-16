@@ -382,7 +382,7 @@ pub const Runtime = struct {
                 .revert => try rt.reload(true),
                 .set_root => |p| try rt.setRoot(p),
             },
-            .complete => try rt.requestCompletion(),
+            .complete => try rt.requestCompletion(null),
             .hover => try rt.requestHover(),
             .definition => try rt.requestDefinition(),
             .definition_back => try rt.jumpBack(),
@@ -719,7 +719,8 @@ pub const Runtime = struct {
     /// the server was last told (the debounce has not run out), it is told at once, before the request. The word being completed
     /// is the run of word bytes (`completion.isWordByte`) before the caret on its line; its start is the anchor. The position goes
     /// in the encoding the session negotiated (`lsp.proto.utf16Col` for UTF-16). A newer request replaces one in flight.
-    fn requestCompletion(rt: *Runtime) Error!void {
+    /// `trigger` is the character that was just typed when that is what asks (`.`), else null.
+    fn requestCompletion(rt: *Runtime, trigger: ?u8) Error!void {
         if (!rt.completionReady()) return;
         const ed = rt.ws.current();
         if (ed.sels.items.len != 1) return;
@@ -742,7 +743,7 @@ pub const Runtime = struct {
             .utf8 => caret - line_start,
             .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
         };
-        const id = try client.session.requestCompletion(doc.uri, line, col, null);
+        const id = try client.session.requestCompletion(doc.uri, line, col, trigger);
         rt.lsp_completion = .{
             .doc = doc.id,
             .id = id,
@@ -978,22 +979,74 @@ pub const Runtime = struct {
     /// The hover text to show now: `hover_text` while the current buffer is the one it was said for, its caret and its text are as they were
     /// (`changeSeq` and the primary caret unchanged), and "" otherwise.
     fn hoverShown(rt: *const Runtime) []const u8 {
-        _ = rt;
-        return ""; // TODO
+        const id = rt.hover_doc orelse return "";
+        if (id != rt.ws.currentId()) return "";
+        const ed = rt.ws.current();
+        if (ed.sels.items[ed.primary].head != rt.hover_caret) return "";
+        if (ed.changeSeq() != rt.hover_seq) return "";
+        return rt.hover_text;
     }
 
     /// `.hover`: asks the server what it says about the primary caret of the current buffer (like `requestCompletion`: nothing when
     /// `completionReady` is false or there is more than one caret; the server is told the text as it is now first; the position goes in the
     /// session's encoding). Records the request in `lsp_hover` with the buffer's `changeSeq` and caret.
     fn requestHover(rt: *Runtime) Error!void {
-        _ = rt;
-        @panic("TODO");
+        if (!rt.completionReady()) return;
+        const ed = rt.ws.current();
+        if (ed.sels.items.len != 1) return;
+        const doc = rt.docOf(rt.ws.currentId()) orelse return;
+        const client = rt.serverClient(doc.lang) orelse return;
+
+        const seq = ed.changeSeq();
+        if (seq != doc.sent_seq) try rt.sendText(doc, ed, client);
+
+        const text = ed.text();
+        const caret = ed.sels.items[ed.primary].head;
+        const line = text.lineOf(caret);
+        const line_start = text.lineStart(line);
+        const col = switch (client.session.encoding) {
+            .utf8 => caret - line_start,
+            .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+        };
+        const id = try client.session.requestHover(doc.uri, line, col);
+        rt.lsp_hover = .{
+            .doc = doc.id,
+            .id = id,
+            .seq = seq,
+            .caret = caret,
+            .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+        };
+        client.update(); // the request goes out now, not at the next poll
     }
 
     /// `.definition`: the same with `Session.requestDefinition`, recorded in `lsp_definition`.
     fn requestDefinition(rt: *Runtime) Error!void {
-        _ = rt;
-        @panic("TODO");
+        if (!rt.completionReady()) return;
+        const ed = rt.ws.current();
+        if (ed.sels.items.len != 1) return;
+        const doc = rt.docOf(rt.ws.currentId()) orelse return;
+        const client = rt.serverClient(doc.lang) orelse return;
+
+        const seq = ed.changeSeq();
+        if (seq != doc.sent_seq) try rt.sendText(doc, ed, client);
+
+        const text = ed.text();
+        const caret = ed.sels.items[ed.primary].head;
+        const line = text.lineOf(caret);
+        const line_start = text.lineStart(line);
+        const col = switch (client.session.encoding) {
+            .utf8 => caret - line_start,
+            .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+        };
+        const id = try client.session.requestDefinition(doc.uri, line, col);
+        rt.lsp_definition = .{
+            .doc = doc.id,
+            .id = id,
+            .seq = seq,
+            .caret = caret,
+            .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+        };
+        client.update(); // the request goes out now, not at the next poll
     }
 
     /// Called for each document in the server loop, after `takeCompletionReply`. When the answer to the hover request in flight is in
@@ -1005,21 +1058,82 @@ pub const Runtime = struct {
     /// a file that cannot be opened sets "cannot open <path>". Without either request in flight it does nothing.
     fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Error!void {
         if (rt.lsp_hover == null and rt.lsp_definition == null) return;
-        _ = .{ d, ed, client };
-        @panic("TODO");
+        const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+
+        if (rt.lsp_hover) |pending| {
+            if (pending.doc == d.id) {
+                if (now - pending.asked > 5 * std.time.ns_per_s) {
+                    // never answered: give up, so `hover` can ask again
+                    rt.lsp_hover = null;
+                } else if (client.session.takeHover(pending.id)) |taken| {
+                    var h = taken;
+                    defer h.deinit(rt.gpa);
+                    rt.lsp_hover = null;
+                    const caret = ed.sels.items[ed.primary].head;
+                    // an answer about text or a caret that are no longer there is dropped, and nothing said
+                    if (ed.changeSeq() == pending.seq and caret == pending.caret) {
+                        if (h.text.len == 0) {
+                            try rt.setNote("nothing to say here", .{});
+                        } else {
+                            const copy = try rt.gpa.dupe(u8, h.text);
+                            rt.gpa.free(rt.hover_text);
+                            rt.hover_text = copy;
+                            rt.hover_doc = d.id;
+                            rt.hover_caret = pending.caret;
+                            rt.hover_seq = pending.seq;
+                            rt.redraw = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        const pending = rt.lsp_definition orelse return;
+        if (pending.doc != d.id) return; // left for that document's turn
+        if (now - pending.asked > 5 * std.time.ns_per_s) {
+            rt.lsp_definition = null;
+            return;
+        }
+        var def = client.session.takeDefinition(pending.id) orelse return;
+        defer def.deinit(rt.gpa);
+        rt.lsp_definition = null;
+
+        const caret = ed.sels.items[ed.primary].head;
+        if (ed.changeSeq() != pending.seq or caret != pending.caret) return; // dropped, and nothing said
+        if (def.places.len == 0) return rt.setNote("no definition found", .{});
+        const place = def.places[0];
+        const path = (try lsp.proto.uriToPath(rt.gpa, place.uri)) orelse
+            return rt.setNote("cannot open {s}", .{place.uri});
+        defer rt.gpa.free(path);
+        const id = (try rt.openFile(path)) orelse return rt.setNote("cannot open {s}", .{path});
+        const target = rt.ws.bufferOf(id) orelse return;
+        const offset = lspOffset(target.text(), client.session.encoding, place.line, place.col);
+        try rt.jumps.append(rt.gpa, .{ .buffer = pending.doc, .offset = pending.caret });
+        try rt.ws.run(.{ .move = .{ .to = offset } });
+        rt.redraw = true;
     }
 
     /// `.definition_back`: pops `jumps` until one whose buffer is still open, switches to it and puts the caret at the offset (clamped to the
     /// text). Nothing when there is none.
     fn jumpBack(rt: *Runtime) Error!void {
-        _ = rt;
-        @panic("TODO");
+        while (rt.jumps.pop()) |j| {
+            _ = rt.ws.bufferOf(j.buffer) orelse continue; // closed since: nothing to go back to there
+            try rt.ws.run(.{ .buffer = .{ .switch_to = j.buffer } });
+            const ed = rt.ws.bufferOf(j.buffer) orelse continue;
+            try rt.ws.run(.{ .move = .{ .to = @min(j.offset, ed.text().len()) } });
+            rt.redraw = true;
+            return;
+        }
     }
 
     /// `.auto_complete`: flips `lsp_auto_complete` and sets the note "completion as you type: on" or "... off".
     fn toggleAutoComplete(rt: *Runtime) Error!void {
-        _ = rt;
-        @panic("TODO");
+        rt.lsp_auto_complete = !rt.lsp_auto_complete;
+        if (rt.lsp_auto_complete) {
+            try rt.setNote("completion as you type: on", .{});
+        } else {
+            try rt.setNote("completion as you type: off", .{});
+        }
     }
 
     /// After a command, with `lsp_auto_complete` on: when the command was `.insert` of text whose last byte is `.` or a word byte
@@ -1028,8 +1142,25 @@ pub const Runtime = struct {
     /// completion list is not open already (an open list narrows by itself). Does nothing when `lsp_auto_complete` is off.
     fn autoCompleteAfter(rt: *Runtime, cmd: core.Command) Error!void {
         if (!rt.lsp_auto_complete) return;
-        _ = cmd;
-        @panic("TODO");
+        const typed = switch (cmd) {
+            .insert => |t| t,
+            else => return,
+        };
+        if (typed.len == 0) return;
+        const last = typed[typed.len - 1];
+        if (last == '.') return rt.requestCompletion('.'); // the trigger character, even after other text
+        // a word byte only counts when it was typed: one byte, not a paste
+        if (typed.len != 1 or !completion.isWordByte(last)) return;
+        const ed = rt.ws.current();
+        if (ed.sels.items.len != 1) return;
+        const text = ed.text();
+        const caret = ed.sels.items[ed.primary].head;
+        const line_start = text.lineStart(text.lineOf(caret));
+        var start = caret;
+        while (start > line_start and completion.isWordByte(text.byteAt(start - 1))) start -= 1;
+        if (caret - start < 2) return;
+        if (ed.completionOpen()) return; // it narrows by itself
+        try rt.requestCompletion(null);
     }
 
     // ---- debugging ----

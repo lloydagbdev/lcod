@@ -104,6 +104,9 @@ pub const root: []const Entry = &.{
             .{ .key = 'v', .label = "paste from the system clipboard", .node = .{ .run = .{ .shell = .paste_system } } },
         } } },
     } } },
+    .{ .key = 'l', .label = "language", .node = .{ .menu = &.{
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "completion.request" } } },
+    } } },
     .{ .key = 'g', .label = "search", .node = .{ .menu = &.{
         .{ .key = 'f', .label = "find...", .node = .{ .run = .{ .shell = .find } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "search.next" } } },

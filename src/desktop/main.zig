@@ -220,8 +220,12 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         } else {
             ui.chord.cancel();
         }
+    } else if (ui.completing(rt) and try ui.completionKey(gpa, rt, nav(key, mods) orelse .{ .text = "" })) {
+        // the completion list took the key
     } else if (isLeader(key, mods)) {
         ui.chord.begin();
+    } else if (mods.ctrl and key == .space) {
+        try ui.complete(gpa, rt);
     } else if (mods.ctrl and key == .s) {
         try rt.run(.{ .file = .save });
     } else if (mods.ctrl and key == .o) {
@@ -261,6 +265,7 @@ fn nav(key: gris.Key, mods: gris.Mods) ?keymap.Ui.Nav {
     };
     return switch (key) {
         .escape => .escape,
+        .tab => .tab,
         .enter => .enter,
         .backspace => .backspace,
         .delete => .delete,
@@ -377,6 +382,19 @@ fn drawFilePicker(canvas: *gris.Canvas, font: gris.Font, rt: *const editor.Runti
     }
 }
 
+/// The completion list: a box under the word being completed (or above it when there is no room below), one row per entry, the selected
+/// row highlighted. Geometry (the tests check it): the box's left edge is where the word starts, `lay.text.x + completion_cell * cell_width`;
+/// its first row is the row below the word's line, `(completion_line - snap.top + 1)` rows from the top of the text area (when that and
+/// the rows after it do not fit above `lay.text.h`, the box is put above the word's line instead, ending where that line starts); a row is
+/// one `lay.line_h` high. Its width is `(longest + 2) * cell_width` where `longest` is the longest row text in characters: the label, then,
+/// when there is a detail, two spaces and the detail; clipped to the window's right edge. The box is `colors.popup`; the selected row
+/// (`snap.completion_selected`) is `colors.selection`; the text is `colors.text` (the detail `colors.dim`), one `cell_width` in from the
+/// left edge.
+fn drawCompletion(canvas: *gris.Canvas, font: gris.Font, snap: *const editor.Snapshot, lay: Layout, w: f32) void {
+    _ = .{ canvas, font, snap, lay, w };
+    // TODO
+}
+
 /// One line of text in `r`, centered vertically, aligned to its left or right edge.
 fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
     const m = font.metrics();
@@ -419,6 +437,8 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         for (snap_row.carets) |at| drawCaret(canvas, font, snap_row, r, at, colors.caret_extra);
         if (snap_row.primary) |at| drawCaret(canvas, font, snap_row, r, at, colors.caret);
     }
+
+    if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, font, snap, lay, w);
 
     if (ui.files.open) {
         drawFilePicker(canvas, font, rt, &ui.files, lay, w);
@@ -1119,4 +1139,73 @@ test "Ctrl+F finds as it is typed, F3 steps, Ctrl+R replaces, and Esc ends the s
 
     try app.key(.escape, 0, .{}); // ends the search; the next Esc would be the editor's
     try std.testing.expect(!app.rt.searchStatus().active);
+}
+
+test "the completion list is drawn under the word with the selected row highlighted, or above it when there is no room (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 220);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+    const cw = font.metrics().cell_width;
+
+    const rows = [_]editor.CompletionRow{
+        .{ .label = "alpha", .detail = "fn", .kind = 3 },
+        .{ .label = "alphabet", .detail = "", .kind = 6 },
+    };
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    snap.completion_open = true;
+    snap.completion_rows = &rows;
+    snap.completion_selected = 1;
+    snap.completion_total = 2;
+    snap.completion_cell = 4;
+
+    var pixels: [320 * 220 * 4]u8 = undefined;
+    // under the word: the anchor is on the first row, so the box starts on the second
+    {
+        snap.completion_line = 0;
+        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+        canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
+        drawCompletion(&canvas, font, &snap, lay, frame.bounds.w);
+        canvas.end();
+        try h.gpu.readPixels(&h.window, &pixels);
+        const x0 = lay.text.x + 4 * cw;
+        const y1 = lay.line_h; // the first row of the box
+        const width = (@as(f32, "alpha  fn".len) + 2) * cw; // the longest row text is `alpha  fn`
+        try expectPixel(&pixels, x0 + 1, y1 + 1, colors.popup); // the first row, in the padding left of the text
+        try expectPixel(&pixels, x0 + 1, y1 + lay.line_h + 1, colors.selection); // the second row is the selected one
+        try expectPixel(&pixels, x0 + width - 2, y1 + 1, colors.popup); // up to the width
+        try expectPixel(&pixels, x0 + width + 4, y1 + 1, colors.bg); // and not past it
+        try expectPixel(&pixels, x0 - 4, y1 + 1, colors.bg); // nor to the left
+        try expectPixel(&pixels, x0 + 1, y1 + 2 * lay.line_h + 3, colors.bg); // nor below the two rows
+        try expectPixel(&pixels, x0 + 1, y1 - 3, colors.bg); // nor on the word's own line
+    }
+    // no room below: the anchor is on the last row that fits, so the box goes above the word's line
+    {
+        const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+        snap.completion_line = fit - 1;
+        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+        canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
+        drawCompletion(&canvas, font, &snap, lay, frame.bounds.w);
+        canvas.end();
+        try h.gpu.readPixels(&h.window, &pixels);
+        const x0 = lay.text.x + 4 * cw;
+        const top = @as(f32, @floatFromInt(fit - 3)) * lay.line_h; // two rows, ending where the word's line starts
+        try expectPixel(&pixels, x0 + 1, top + 1, colors.popup);
+        try expectPixel(&pixels, x0 + 1, top + lay.line_h + 1, colors.selection);
+        try expectPixel(&pixels, x0 + 1, @as(f32, @floatFromInt(fit - 1)) * lay.line_h + 1, colors.bg); // the word's line itself is left alone
+    }
+    // closed: nothing is drawn
+    {
+        snap.completion_open = false;
+        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+        canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
+        canvas.end();
+        try h.gpu.readPixels(&h.window, &pixels);
+        try expectPixel(&pixels, lay.text.x + 4 * cw + 1, lay.line_h + 1, colors.bg);
+    }
 }

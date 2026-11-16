@@ -1027,3 +1027,88 @@ test "a .zig file without a language server configured is edited as usual (they 
     _ = try s.pump(600);
     try std.testing.expect(!try s.screenHas("fake error"));
 }
+
+/// The path of the fake language server as the editor is told it (absolute: it is started in the project's directory).
+fn fakeServerPath(gpa: std.mem.Allocator) ![:0]u8 {
+    const cwd = try std.process.currentPathAlloc(std.testing.io, gpa);
+    defer gpa.free(cwd);
+    const fake = try std.fs.path.resolveAlloc(gpa, &.{ cwd, std.mem.span(fake_lsp_path) });
+    defer gpa.free(fake);
+    return gpa.dupeSentinel(u8, fake, 0);
+}
+
+test "Ctrl+Space opens the completion list under the word; Down and Enter put one in; Esc closes it" {
+    var d = try Dir.init(&.{.{ "a.zig", "const x = al\n" }});
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+    try s.send(key.end);
+    // the server needs a moment to start, so ask until the list is there
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("saw: const x = al")) {
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.NoCompletionList;
+        }
+        try s.send("\x00"); // Ctrl+Space: a terminal sends NUL
+        _ = try s.pump(300);
+    }
+    // under the word: the text starts at column 5 (the gutter) and `al` at cell 10, so the box is at column 15, one row below the line
+    const first = try s.rowText(1);
+    defer s.gpa.free(first);
+    try std.testing.expect(std.mem.startsWith(u8, first[15..], " alpha  saw: const x = al"));
+    const second = try s.rowText(2);
+    defer s.gpa.free(second);
+    try std.testing.expect(std.mem.startsWith(u8, second[15..], " alphabet"));
+    try expectRow(&s, 0, "1 const x = al"); // the code is still there above it
+
+    try s.send(key.down); // alphabet
+    try s.send("\r");
+    try s.waitForText("const x = alphabet");
+    try std.testing.expect(!try s.screenHas("saw:")); // the list closed
+
+    // Esc closes the list without touching the text
+    var t = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer t.deinit();
+    try t.send(key.end);
+    const deadline2 = Session.nowMs() + 8000;
+    while (!try t.screenHas("saw: const x = al")) {
+        if (Session.nowMs() > deadline2) return error.NoCompletionList;
+        try t.send("\x00");
+        _ = try t.pump(300);
+    }
+    try t.send(key.escape);
+    try t.waitForText("Ln 1");
+    try std.testing.expect(!try t.screenHas("saw:"));
+}
+
+test "typing narrows the list, and the chord Alt+K l c asks too" {
+    var d = try Dir.init(&.{.{ "a.zig", "const x = al\n" }});
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+    try s.send(key.end);
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("saw: const x = al")) {
+        if (Session.nowMs() > deadline) return error.NoCompletionList;
+        try s.send(key.leader ++ "lc"); // the same request, through the leader's language menu
+        _ = try s.pump(300);
+    }
+    try s.send("phabe"); // `alphabe`: only alphabet is left
+    try s.waitForText("const x = alphabe");
+    const row = try s.rowText(1);
+    defer s.gpa.free(row);
+    try std.testing.expect(std.mem.startsWith(u8, row[15..], " alphabet"));
+    try std.testing.expect(!try s.screenHas("saw:")); // alpha, whose detail it was, is out
+}
+
+test "Ctrl+Space with no language server says so" {
+    var s = try Session.start(std.testing.allocator, 24, 80); // servers are off in these sessions
+    defer s.deinit();
+    try s.send("\x00");
+    try s.waitForText("no completion here");
+}

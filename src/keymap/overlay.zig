@@ -47,30 +47,78 @@ pub const Overlay = struct {
 /// The which-key list for the chord in progress: the header is ` Alt+K` and the keys so far, each after a space; a row is `  {key}  {label}`
 /// and ` >` after it for a menu; a row whose action does not apply now (`rt.available`) is `.dim`. No selection.
 pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *const keymap.Chord) !Overlay {
-    _ = .{ frame, rt, chord };
-    @panic("TODO");
+    var header: std.ArrayList(u8) = .empty;
+    try header.appendSlice(frame, " Alt+K");
+    for (chord.path()) |k| {
+        try header.append(frame, ' ');
+        try header.append(frame, k);
+    }
+    const entries = chord.entries();
+    const rows = try frame.alloc(Row, entries.len);
+    for (entries, rows) |e, *row| {
+        row.* = .{
+            .text = try std.fmt.allocPrint(frame, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), if (e.node == .menu) " >" else "" }),
+            .style = if (keymap.actionOf(e)) |a| (if (rt.available(a.command)) .normal else .dim) else .normal,
+        };
+    }
+    return .{ .header = header.items, .rows = rows };
 }
 
 /// The buffer picker: the header ` Buffers   Up/Down, Enter, Esc`; a row is ` {name}`, ` *` after it when modified, then `  {n} lines`, then
 /// `  (current)` for the current buffer. The selection is `p.selected`.
 pub fn picker(frame: std.mem.Allocator, p: *const keymap.Picker) !Overlay {
-    _ = .{ frame, p };
-    @panic("TODO");
+    const rows = try frame.alloc(Row, p.items.len);
+    for (p.items, rows) |item, *row| {
+        row.* = .{ .text = try std.fmt.allocPrint(frame, " {s}{s}  {d} lines{s}", .{
+            item.name,
+            if (item.dirty) " *" else "",
+            item.lines,
+            if (item.current) "  (current)" else "",
+        }) };
+    }
+    return .{ .header = " Buffers   Up/Down, Enter, Esc", .rows = rows, .selected = p.selected };
 }
 
 /// The fuzzy list: the header ` {title}  {query}`; a row is ` {label}` with the item's detail; the selection is `f.selected`. With no match `empty` is
 /// ` nothing matches`.
 pub fn finder(frame: std.mem.Allocator, f: *const keymap.Finder) !Overlay {
-    _ = .{ frame, f };
-    @panic("TODO");
+    const rows = try frame.alloc(Row, f.count());
+    for (0..f.count()) |i| {
+        const item = f.at(i) orelse unreachable; // cannot happen: `count` is `shown`'s length
+        rows[i] = .{
+            .text = try std.fmt.allocPrint(frame, " {s}", .{item.label}),
+            .detail = item.detail,
+        };
+    }
+    return .{
+        .header = try std.fmt.allocPrint(frame, " {s}  {s}", .{ f.title, f.query.items }),
+        .rows = rows,
+        .selected = f.selected,
+        .empty = " nothing matches",
+    };
 }
 
 /// The file picker: the header ` Open  {dir}/  {filter}` where `{dir}` is `.` for the root and else `rt.nameFor(fp.dir)`; a row is ` {name}`
 /// with `/` after a directory's, `.emphasis` for a directory. The selection is `fp.selected`. With nothing shown `empty` is
 /// ` nothing matches: Enter makes a new file with this name` when something is typed and ` empty` when not.
 pub fn filePicker(frame: std.mem.Allocator, rt: *const editor.Runtime, fp: *const keymap.FilePicker) !Overlay {
-    _ = .{ frame, rt, fp };
-    @panic("TODO");
+    const shown_dir = if (std.mem.eql(u8, fp.dir, rt.root)) "." else rt.nameFor(fp.dir);
+    const rows = try frame.alloc(Row, fp.shown.items.len);
+    for (fp.shown.items, rows) |item, *row| {
+        row.* = .{
+            .text = try std.fmt.allocPrint(frame, " {s}{s}", .{ item.name, if (item.kind == .directory) "/" else "" }),
+            .style = if (item.kind == .directory) .emphasis else .normal,
+        };
+    }
+    return .{
+        .header = try std.fmt.allocPrint(frame, " Open  {s}/  {s}", .{ shown_dir, fp.filter.items }),
+        .rows = rows,
+        .selected = fp.selected,
+        .empty = if (fp.filter.items.len > 0)
+            " nothing matches: Enter makes a new file with this name"
+        else
+            " empty",
+    };
 }
 
 test "height and first: the header and the rows, at most what fits, and the window follows the selection" {

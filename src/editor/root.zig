@@ -1760,4 +1760,5 @@ test {
     _ = @import("runtime_files_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
+    _ = @import("fuzz_test.zig");
 }

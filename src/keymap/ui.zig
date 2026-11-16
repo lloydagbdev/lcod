@@ -13,6 +13,8 @@ pub const Ui = struct {
     picker: keymap.Picker = .{},
     files: keymap.FilePicker = .{},
     prompt: keymap.Prompt = .{},
+    /// The host's clipboard, filled in at startup; empty, copies go nowhere and pastes find nothing.
+    clipboard: keymap.Clipboard = .{},
     /// Shown in the status bar in place of the position, until the next key.
     message: std.ArrayList(u8) = .empty,
     /// Quit was asked while there was unsaved work: asking again quits.
@@ -189,6 +191,12 @@ pub const Ui = struct {
                 .file_open_path => try ui.prompt.show(gpa, .open_path, ""),
                 .file_save_as => try ui.prompt.show(gpa, .save_as, rt.currentPath() orelse ""),
                 .file_set_root => try ui.prompt.show(gpa, .set_root, rt.root),
+                .copy => try ui.copy(gpa, rt),
+                .cut => try ui.cut(gpa, rt),
+                .paste => try ui.paste(gpa, rt),
+                .copy_system => try ui.copySystem(gpa, rt, false),
+                .cut_system => try ui.copySystem(gpa, rt, true),
+                .paste_system => try ui.pasteSystem(gpa, rt),
             },
         }
     }
@@ -197,6 +205,72 @@ pub const Ui = struct {
     pub fn openFilePicker(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         const here = if (rt.currentPath()) |path| std.fs.path.dirname(path) orelse rt.root else rt.root;
         _ = try ui.files.show(gpa, rt, here);
+    }
+
+    // ---- the clipboard ----
+
+    /// Puts the selected text on the clipboard.
+    pub fn copy(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        const text = (try rt.copyText(gpa)) orelse return ui.say(gpa, "nothing selected to copy", .{});
+        defer gpa.free(text);
+        try ui.took(gpa, "copied", text);
+    }
+
+    /// Puts the selected text on the clipboard and deletes it (one undo step).
+    pub fn cut(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        const text = (try rt.cut(gpa)) orelse return ui.say(gpa, "nothing selected to cut", .{});
+        defer gpa.free(text);
+        try ui.took(gpa, "cut", text);
+    }
+
+    fn took(ui: *Ui, gpa: std.mem.Allocator, verb: []const u8, text: []const u8) !void {
+        if (!ui.clipboard.set(text)) return ui.say(gpa, "{s}: there is no clipboard to put it on", .{verb});
+        const chars = std.unicode.utf8CountCodepoints(text) catch text.len;
+        try ui.say(gpa, "{s} {d} characters", .{ verb, chars });
+    }
+
+    /// Pastes what is on the clipboard at the carets (see `Command.paste` for how it is spread over several).
+    pub fn paste(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        const text = ui.clipboard.get(gpa) orelse return ui.say(gpa, "the clipboard is empty", .{});
+        defer gpa.free(text);
+        try rt.run(.{ .paste = text });
+    }
+
+    /// Copy or cut to the system clipboard. Where that is the ordinary clipboard this is the same as `copy` and `cut`;
+    /// otherwise the text goes to both, so Ctrl+V still has it.
+    pub fn copySystem(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, delete: bool) !void {
+        if (!ui.clipboard.hasSystem()) return if (delete) ui.cut(gpa, rt) else ui.copy(gpa, rt);
+        const text = (if (delete) try rt.cut(gpa) else try rt.copyText(gpa)) orelse
+            return ui.say(gpa, "nothing selected to {s}", .{if (delete) "cut" else "copy"});
+        defer gpa.free(text);
+        _ = ui.clipboard.set(text);
+        _ = ui.clipboard.setSystem(text);
+        const chars = std.unicode.utf8CountCodepoints(text) catch text.len;
+        try ui.say(gpa, "{s} {d} characters to the system clipboard", .{ if (delete) "cut" else "copied", chars });
+    }
+
+    /// Paste from the system clipboard. Where that is the ordinary clipboard this is `paste`; otherwise it asks, and the text
+    /// arrives later as a paste (`pasted`), if the system answers.
+    pub fn pasteSystem(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (!ui.clipboard.hasSystem() and ui.clipboard.requestSystemFn == null) return ui.paste(gpa, rt);
+        if (ui.clipboard.requestSystem()) {
+            try ui.say(gpa, "asked for the system clipboard (the terminal may not allow it)", .{});
+        } else {
+            try ui.say(gpa, "cannot ask for the system clipboard here", .{});
+        }
+    }
+
+    /// Text that arrived from outside as one piece (a terminal's bracketed paste): into the prompt or the file picker's filter
+    /// when one is open (the first line only, those are one line), else into the buffer as one paste.
+    pub fn pasted(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, text: []const u8) !void {
+        const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+        if (ui.prompt.open) {
+            try ui.prompt.insert(gpa, std.mem.trimEnd(u8, first, "\r"));
+        } else if (ui.files.open) {
+            try ui.files.type_(gpa, std.mem.trimEnd(u8, first, "\r"));
+        } else if (!ui.modal() and !ui.chord.active()) {
+            try rt.run(.{ .paste = text });
+        }
     }
 
     // ---- what the runtime says ----
@@ -281,4 +355,100 @@ test "any other key disarms the quit" {
     try std.testing.expect(!ui.quit_armed);
     try ui.requestQuit(gpa, &rt);
     try std.testing.expect(ui.running);
+}
+
+test "copy, cut and paste go through the host's clipboard" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var mem = keymap.MemoryClipboard.init(gpa);
+    defer mem.deinit();
+    var ui: Ui = .{ .clipboard = mem.clipboard() };
+    defer ui.deinit(gpa);
+
+    try rt.run(.{ .insert = "hello world" });
+    try ui.copy(gpa, &rt);
+    try std.testing.expectEqualStrings("nothing selected to copy", ui.message.items);
+    try rt.run(.{ .move = .{ .to = 0 } });
+    for (0..5) |_| try rt.run(.{ .extend = .right });
+    try ui.copy(gpa, &rt);
+    try std.testing.expectEqualStrings("copied 5 characters", ui.message.items);
+    try std.testing.expectEqualStrings("hello", mem.text.items);
+
+    try ui.cut(gpa, &rt); // takes "hello" out
+    try std.testing.expectEqualStrings("cut 5 characters", ui.message.items);
+    try rt.run(.{ .move = .line_end });
+    try ui.paste(gpa, &rt);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    _ = try rt.snapshot(&snap, 3, 0);
+    try std.testing.expectEqualStrings(" worldhello", snap.rows()[0].text);
+
+    var empty: Ui = .{};
+    defer empty.deinit(gpa);
+    try empty.paste(gpa, &rt);
+    try std.testing.expectEqualStrings("the clipboard is empty", empty.message.items);
+    try rt.run(.select_all);
+    try empty.copy(gpa, &rt);
+    try std.testing.expect(std.mem.indexOf(u8, empty.message.items, "no clipboard") != null);
+}
+
+test "the system clipboard menu falls back to the ordinary one where they are the same" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var mem = keymap.MemoryClipboard.init(gpa);
+    defer mem.deinit();
+    var ui: Ui = .{ .clipboard = mem.clipboard() };
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "abc" });
+    try rt.run(.select_all);
+    try ui.copySystem(gpa, &rt, false); // no separate system clipboard: a plain copy
+    try std.testing.expectEqualStrings("copied 3 characters", ui.message.items);
+    try rt.run(.{ .move = .line_end });
+    try ui.pasteSystem(gpa, &rt); // and a plain paste
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    _ = try rt.snapshot(&snap, 2, 0);
+    try std.testing.expectEqualStrings("abcabc", snap.rows()[0].text);
+}
+
+const FakeSystem = struct {
+    wrote: std.ArrayList(u8) = .empty,
+    asked: bool = false,
+
+    fn setSystem(ctx: ?*anyopaque, text: []const u8) void {
+        const f: *FakeSystem = @ptrCast(@alignCast(ctx.?));
+        f.wrote.appendSlice(std.testing.allocator, text) catch unreachable;
+    }
+
+    fn request(ctx: ?*anyopaque) bool {
+        const f: *FakeSystem = @ptrCast(@alignCast(ctx.?));
+        f.asked = true;
+        return true;
+    }
+};
+
+test "with a separate system clipboard, copy and cut write it and paste asks for it" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var fake: FakeSystem = .{};
+    defer fake.wrote.deinit(gpa);
+    var ui: Ui = .{ .clipboard = .{ .ctx = &fake, .setSystemFn = FakeSystem.setSystem, .requestSystemFn = FakeSystem.request } };
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "hello" });
+    try rt.run(.select_all);
+    try ui.copySystem(gpa, &rt, true); // a cut: it also deletes
+    try std.testing.expectEqualStrings("hello", fake.wrote.items);
+    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "system clipboard") != null);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    _ = try rt.snapshot(&snap, 2, 0);
+    try std.testing.expectEqualStrings("", snap.rows()[0].text);
+    try ui.pasteSystem(gpa, &rt);
+    try std.testing.expect(fake.asked);
+    try ui.pasted(gpa, &rt, "back"); // the answer arrives as a paste
+    _ = try rt.snapshot(&snap, 2, 0);
+    try std.testing.expectEqualStrings("back", snap.rows()[0].text);
 }

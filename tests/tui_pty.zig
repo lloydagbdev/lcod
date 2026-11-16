@@ -793,3 +793,92 @@ test "a file that is not text is refused with a message, and nothing opens" {
     defer s.deinit();
     try std.testing.expect(try s.screenHas("untitled")); // the first, empty buffer is all there is
 }
+
+test "tabs are drawn as spaces to the next stop, and a click lands by display cell, on either half of a wide character" {
+    var d = try Dir.init(&.{.{ "t.txt", "a\tb\n日本x\nlast" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"t.txt"});
+    defer s.deinit();
+    try s.waitForText("a   b"); // a, a tab that reaches cell 4, then b
+
+    // the text starts at column 6 (five of gutter, 1-based): cell 2 is column 8 and the left half of 本, cell 3 its right half
+    try s.send(key.click(8, 2));
+    try s.waitForText("Ln 2, Col 2"); // before 本: one character in
+    try s.send(key.click(9, 2));
+    try s.waitForText("Ln 2, Col 3"); // after 本
+    // vertical moves keep the cell: down from after 本 (cell 4) to a line where cell 4 is the end of "last"
+    try s.send(key.down);
+    try s.waitForText("Ln 3, Col 5");
+    // a click on the tab's right half goes after it: cell 3 of line 1 is column 9
+    try s.send(key.click(9, 1));
+    try s.waitForText("Ln 1, Col 3");
+}
+
+test "copy and paste go through the editor's register, and cut leaves the rest" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.ctrl_a); // select all
+    try s.send("\x03"); // Ctrl+C
+    try s.waitForText("copied 94 characters");
+    try s.send(key.right); // the selection collapses to its end
+    try s.send("\x16"); // Ctrl+V: the whole text again, after itself
+    try s.waitForText("11 lines");
+    try s.send(key.ctrl_z); // one paste, one undo step
+    try s.waitForText("6 lines");
+
+    try s.send(key.ctrl_a);
+    try s.send("\x18"); // Ctrl+X
+    try s.waitForText("cut 94 characters");
+    try expectRow(&s, 0, "1");
+    try std.testing.expect(!try s.screenHas("const std"));
+    try s.send("\x16"); // the cut text comes back
+    try s.waitForText("6 lines");
+}
+
+test "a bracketed paste is one piece: its lines come in whole, and one undo takes them all back" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.ctrl_a);
+    try s.send("\x18"); // an empty buffer
+    try s.waitForText("cut 94 characters");
+    try s.send("\x1b[200~alpha\nbeta\x1b[201~");
+    try s.waitForText("2 lines");
+    try expectRow(&s, 0, "1 alpha");
+    try expectRow(&s, 1, "2 beta");
+    try s.send(key.ctrl_z);
+    try s.waitForText("1 lines");
+    try std.testing.expect(!try s.screenHas("alpha"));
+}
+
+test "the leader's edit menu copies and pastes too" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.ctrl_a);
+    try s.send(key.leader ++ "ec");
+    try s.waitForText("copied 94 characters");
+    try s.send(key.leader ++ "ev"); // over the selection: the text replaces itself
+    try s.waitForText("Ln 6, Col 1"); // the caret is after the pasted text, which ends in a newline
+    try s.waitForText("6 lines");
+    try expectRow(&s, 0, "1 const std");
+}
+
+test "the system clipboard menu writes the terminal's clipboard and asks it for a paste" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.ctrl_a);
+    try s.send(key.leader ++ "esc"); // copy to the system clipboard
+    try s.waitForText("copied 94 characters to the system clipboard");
+    // the terminal was sent an OSC 52 write
+    try std.testing.expect(std.mem.indexOf(u8, s.out.items, "\x1b]52;c;") != null);
+
+    try s.send(key.ctrl_a);
+    try s.send(key.leader ++ "esx"); // cut to it: the buffer is empty
+    try s.waitForText("cut 94 characters to the system clipboard");
+
+    try s.send(key.leader ++ "esv"); // paste from it: the editor asks, and the terminal answers
+    try s.waitForText("asked for the system clipboard");
+    try std.testing.expect(std.mem.indexOf(u8, s.out.items, "\x1b]52;c;?") != null);
+    try s.send("\x1b]52;c;aGVsbG8=\x1b\\"); // what a terminal replies with: "hello"
+    try s.waitForText("1 lines");
+    try expectRow(&s, 0, "1 hello");
+}

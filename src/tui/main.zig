@@ -26,7 +26,49 @@ const Event = union(enum) {
     key_press: vaxis.Key,
     mouse: vaxis.Mouse,
     winsize: vaxis.Winsize,
+    /// A bracketed paste: the keys between these two are one piece of text, not typing.
+    paste_start,
+    paste_end,
+    /// The terminal's answer to a request for its clipboard (OSC 52); the text is ours to free.
+    paste: []const u8,
     tick,
+};
+
+/// The clipboard of a terminal editor: a register in the editor (what Ctrl+V pastes, since a terminal cannot be asked for
+/// its clipboard) and, on a copy, the terminal's own clipboard too (OSC 52, when the terminal allows it). Pasting from the
+/// system is the terminal's: its paste shortcut sends the text as a bracketed paste.
+const TermClipboard = struct {
+    gpa: std.mem.Allocator,
+    register: keymap.MemoryClipboard,
+    vx: *vaxis.Vaxis,
+    tty: *vaxis.Tty,
+
+    fn clipboard(c: *TermClipboard) keymap.Clipboard {
+        return .{ .ctx = c, .getFn = get, .setFn = set, .setSystemFn = setSystem, .requestSystemFn = requestSystem };
+    }
+
+    fn setSystem(ctx: ?*anyopaque, text: []const u8) void {
+        const c: *TermClipboard = @ptrCast(@alignCast(ctx.?));
+        c.vx.copyToSystemClipboard(c.tty.writer(), text, c.gpa) catch {};
+    }
+
+    /// Asks the terminal to send its clipboard; the answer is a `paste` event, if it allows that.
+    fn requestSystem(ctx: ?*anyopaque) bool {
+        const c: *TermClipboard = @ptrCast(@alignCast(ctx.?));
+        c.vx.requestSystemClipboard(c.tty.writer()) catch return false;
+        return true;
+    }
+
+    fn get(ctx: ?*anyopaque, gpa: std.mem.Allocator) ?[]u8 {
+        const c: *TermClipboard = @ptrCast(@alignCast(ctx.?));
+        return c.register.copyOut(gpa);
+    }
+
+    fn set(ctx: ?*anyopaque, text: []const u8) void {
+        const c: *TermClipboard = @ptrCast(@alignCast(ctx.?));
+        c.register.put(text);
+        c.vx.copyToSystemClipboard(c.tty.writer(), text, c.gpa) catch {}; // a terminal without OSC 52 still has the register
+    }
 };
 
 fn ticker(io: std.Io, loop: *vaxis.Loop(Event), stop: *std.atomic.Value(bool)) void {
@@ -154,15 +196,21 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         var cuts: std.ArrayList(editor.Segment) = .empty;
         try editor.segments(snap_row, frame, &cuts);
         var pieces: std.ArrayList(vaxis.Segment) = .empty;
-        for (cuts.items) |seg| try pieces.append(frame, .{ .text = content[seg.start..seg.end], .style = segmentStyle(seg) });
+        for (cuts.items) |seg| {
+            // tabs are spaces on the screen: the editor's cells and the terminal's agree only if they are drawn as such
+            var shown: std.ArrayList(u8) = .empty;
+            try editor.expandTabs(content[seg.start..seg.end], snap_row.cell(seg.start), editor.tab_width, frame, &shown);
+            try pieces.append(frame, .{ .text = shown.items, .style = segmentStyle(seg) });
+        }
         if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content });
         _ = line.print(pieces.items, .{ .wrap = .none });
         // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses)
         for (snap_row.carets) |caret| {
             const next = if (caret < content.len) nextBoundary(content, caret) else caret;
-            const cell: []const u8 = if (next > caret) content[caret..next] else " ";
-            line.writeCell(win.gwidth(content[0..caret]), 0, .{
-                .char = .{ .grapheme = cell, .width = 1 },
+            const under: []const u8 = if (next > caret and content[caret] != '\t') content[caret..next] else " ";
+            const cells: u8 = if (under.len == 1) 1 else @intCast(@max(1, snap_row.cell(next) - snap_row.cell(caret)));
+            line.writeCell(@intCast(snap_row.cell(caret)), 0, .{
+                .char = .{ .grapheme = under, .width = cells },
                 .style = .{ .bg = .{ .index = 3 }, .fg = .{ .index = 0 } },
             });
         }
@@ -209,7 +257,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         win.hideCursor();
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
-            win.showCursor(gutter + win.gwidth(snap_row.text[0..at]), @intCast(row_i));
+            win.showCursor(gutter + @as(u16, @intCast(snap_row.cell(at))), @intCast(row_i));
             break;
         }
     }
@@ -308,20 +356,6 @@ fn nextBoundary(line: []const u8, at: usize) usize {
     return i;
 }
 
-/// The codepoint column a click at cell `x` lands on, in `line`.
-fn columnAt(win: vaxis.Window, line: []const u8, x: u16) usize {
-    var col: usize = 0;
-    var i: usize = 0;
-    while (i < line.len) {
-        var j = i + 1;
-        while (j < line.len and line[j] & 0xC0 == 0x80) j += 1;
-        if (win.gwidth(line[0..j]) > x) break;
-        i = j;
-        col += 1;
-    }
-    return col;
-}
-
 /// A printable key with no shortcut modifier: the text it types.
 fn typedText(key: vaxis.Key) ?[]const u8 {
     const text = key.text orelse return null;
@@ -355,6 +389,12 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try rt.run(.{ .file = .save });
     } else if (key.matches('o', .{ .ctrl = true })) {
         try ui.openFilePicker(gpa, rt);
+    } else if (key.matches('c', .{ .ctrl = true })) {
+        try ui.copy(gpa, rt);
+    } else if (key.matches('x', .{ .ctrl = true })) {
+        try ui.cut(gpa, rt);
+    } else if (key.matches('v', .{ .ctrl = true })) {
+        try ui.paste(gpa, rt);
     } else if (command(key)) |cmd| {
         try rt.run(cmd);
     } else if (typedText(key)) |text| {
@@ -392,7 +432,7 @@ pub fn main(init: std.process.Init) !void {
     var tty_buffer: [4096]u8 = undefined;
     var tty = try vaxis.Tty.init(io, &tty_buffer);
     defer tty.deinit();
-    var vx = try vaxis.init(io, gpa, init.environ_map, .{});
+    var vx = try vaxis.init(io, gpa, init.environ_map, .{ .system_clipboard_allocator = gpa });
     defer vx.deinit(gpa, tty.writer());
 
     var loop: vaxis.Loop(Event) = .init(io, &tty, &vx);
@@ -404,6 +444,7 @@ pub fn main(init: std.process.Init) !void {
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
     try vx.setMouseMode(tty.writer(), true);
+    try vx.setBracketedPaste(tty.writer(), true);
 
     // with files on the command line the first buffer is empty and gives way to the first file; with none, the sample
     var rt = if (files.len > 0)
@@ -412,8 +453,12 @@ pub fn main(init: std.process.Init) !void {
         try editor.Runtime.init(gpa, io, ".", "sample.zig", sample);
     defer rt.deinit();
 
-    var ui: keymap.Ui = .{};
+    var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
+    defer term_clipboard.register.deinit();
+    var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     defer ui.deinit(gpa);
+    var pasting: ?std.ArrayList(u8) = null; // between a bracketed paste's start and end
+    defer if (pasting) |*p| p.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
 
@@ -433,7 +478,30 @@ pub fn main(init: std.process.Init) !void {
     while (ui.running) {
         const event = loop.nextEvent() catch break;
         switch (event) {
-            .key_press => |key| try handleKey(gpa, &rt, &ui, key),
+            .key_press => |key| if (pasting) |*p| {
+                // the keys of a paste are its text: what they type, a line end for Enter, a tab for Tab
+                if (key.matches(vaxis.Key.enter, .{}) or key.matches('j', .{ .ctrl = true })) { // a terminal sends \r or \n
+                    try p.append(gpa, '\n');
+                } else if (key.matches(vaxis.Key.tab, .{})) {
+                    try p.append(gpa, '\t');
+                } else if (key.text) |text| {
+                    try p.appendSlice(gpa, text);
+                }
+            } else try handleKey(gpa, &rt, &ui, key),
+            .paste => |text| {
+                defer gpa.free(text);
+                _ = ui.beginKey(false);
+                try ui.pasted(gpa, &rt, text);
+            },
+            .paste_start => pasting = .empty,
+            .paste_end => if (pasting) |*p| {
+                defer {
+                    p.deinit(gpa);
+                    pasting = null;
+                }
+                _ = ui.beginKey(false);
+                try ui.pasted(gpa, &rt, p.items);
+            },
             .mouse => |mouse| if (!ui.modal()) switch (mouse.button) {
                 .wheel_up => try rt.run(.{ .scroll_lines = -3 }),
                 .wheel_down => try rt.run(.{ .scroll_lines = 3 }),
@@ -445,8 +513,8 @@ pub fn main(init: std.process.Init) !void {
                         const gutter = gutterWidth(snap.total_lines);
                         const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
                         const x: u16 = @intCast(mouse.col);
-                        const col = if (x >= gutter) columnAt(win, clicked.text, x - gutter) else 0;
-                        const to: editor.Motion = .{ .to_line_col = .{ .line = clicked.line, .col = col } };
+                        const cell: usize = if (x >= gutter) x - gutter else 0;
+                        const to: editor.Motion = .{ .to_line_cell = .{ .line = clicked.line, .cell = cell } };
                         try rt.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
                     }
                 },

@@ -15,6 +15,9 @@ pub const Picker = @import("picker.zig").Picker;
 /// The file picker over a directory, and the one-line prompt: state shared by the hosts, each of which draws them.
 pub const FilePicker = @import("file_picker.zig").FilePicker;
 pub const Prompt = @import("prompt.zig").Prompt;
+/// Where copied text goes and pasted text comes from: the host's, filled in at startup.
+pub const Clipboard = @import("clipboard.zig").Clipboard;
+pub const MemoryClipboard = @import("clipboard.zig").Memory;
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
 pub const Ui = @import("ui.zig").Ui;
 
@@ -31,6 +34,15 @@ pub const Shell = enum {
     file_save_as,
     /// A prompt for a new root directory.
     file_set_root,
+    /// The clipboard: copy the selection, cut it, paste at the carets.
+    copy,
+    cut,
+    paste,
+    /// The same on the system clipboard, for a host whose ordinary clipboard is something else (the terminal's is a register
+    /// in the editor): copy and cut write it, paste asks for it, and the text arrives as a paste.
+    copy_system,
+    cut_system,
+    paste_system,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -75,6 +87,17 @@ pub const root: []const Entry = &.{
         .{ .key = 'p', .node = .{ .run = .{ .editor = "buffer.previous" } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "buffer.new" } } },
         .{ .key = 'd', .node = .{ .run = .{ .editor = "buffer.close" } } },
+    } } },
+    .{ .key = 'e', .label = "edit", .node = .{ .menu = &.{
+        .{ .key = 'c', .label = "copy", .node = .{ .run = .{ .shell = .copy } } },
+        .{ .key = 'x', .label = "cut", .node = .{ .run = .{ .shell = .cut } } },
+        .{ .key = 'v', .label = "paste", .node = .{ .run = .{ .shell = .paste } } },
+        .{ .key = 'd', .node = .{ .run = .{ .editor = "edit.delete_selection" } } },
+        .{ .key = 's', .label = "system clipboard", .node = .{ .menu = &.{
+            .{ .key = 'c', .label = "copy to the system clipboard", .node = .{ .run = .{ .shell = .copy_system } } },
+            .{ .key = 'x', .label = "cut to the system clipboard", .node = .{ .run = .{ .shell = .cut_system } } },
+            .{ .key = 'v', .label = "paste from the system clipboard", .node = .{ .run = .{ .shell = .paste_system } } },
+        } } },
     } } },
     .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
         .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },
@@ -262,5 +285,6 @@ test {
     _ = @import("picker.zig");
     _ = @import("file_picker.zig");
     _ = @import("prompt.zig");
+    _ = @import("clipboard.zig");
     _ = @import("ui.zig");
 }

@@ -113,11 +113,18 @@ const Layout = struct {
     }
 };
 
+/// Where display cell `cell` of a row starts, in pixels: the view is a grid of cells (the editor's, see `width.zig`), so
+/// nothing about the text is measured.
+fn cellX(font: gris.Font, r: gris.Rect, cell: usize) f32 {
+    return r.x + @as(f32, @floatFromInt(cell)) * font.metrics().cell_width;
+}
+
 /// A row's text, in the pieces where a syntax class or a mark starts or ends: colored by class, with a background for a
-/// search match and an underline for a diagnostic. (The selection is drawn behind, by the caller.)
+/// search match and an underline for a diagnostic, each piece at its cell with the tabs drawn as spaces. (The selection is
+/// drawn behind, by the caller.)
 fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.Rect) void {
-    var buf: [64]editor.Segment = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(std.mem.sliceAsBytes(&buf));
+    var scratch: [8192]u8 align(8) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&scratch);
     var segs: std.ArrayList(editor.Segment) = .empty;
     editor.segments(row, fixed.allocator(), &segs) catch {
         // too many pieces for the frame's scratch: the line in one color is still right
@@ -127,15 +134,17 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
     if (segs.items.len == 0) return;
     const m = font.metrics();
     for (segs.items) |seg| {
-        const x0 = r.x + font.measure(row.text[0..seg.start]);
-        const x1 = r.x + font.measure(row.text[0..seg.end]);
+        const x0 = cellX(font, r, row.cell(seg.start));
+        const x1 = cellX(font, r, row.cell(seg.end));
         if (seg.mark) |kind| switch (kind) {
             .match => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = colors.match }),
             .match_current => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = colors.match_current }),
             else => {},
         };
         const color = if (seg.syntax) |class| colors.syntax(class) else colors.text;
-        drawText(canvas, font, row.text[seg.start..seg.end], .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
+        var shown: std.ArrayList(u8) = .empty;
+        const piece = if (editor.expandTabs(row.text[seg.start..seg.end], row.cell(seg.start), editor.tab_width, fixed.allocator(), &shown)) |_| shown.items else |_| row.text[seg.start..seg.end];
+        drawText(canvas, font, piece, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
         if (seg.mark) |kind| switch (kind) {
             .diagnostic_error, .diagnostic_warning, .diagnostic_info, .diagnostic_hint => {
                 const c = switch (kind) {
@@ -150,9 +159,9 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
     }
 }
 
-/// A caret at byte `at` of `line`, drawn on the row `r`.
-fn drawCaret(canvas: *gris.Canvas, font: gris.Font, line: []const u8, r: gris.Rect, at: usize, color: gris.Color) void {
-    canvas.rect(.{ .x = r.x + font.measure(line[0..at]), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
+/// A caret at byte `at` of the row, drawn on the row's rectangle `r`.
+fn drawCaret(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.Rect, at: usize, color: gris.Color) void {
+    canvas.rect(.{ .x = cellX(font, r, row.cell(at)), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
 }
 
 /// The leader: Alt+K, or Ctrl+K as a fallback.
@@ -167,6 +176,30 @@ fn letterOf(key: gris.Key, char: u21) ?u21 {
     const name = @tagName(key);
     return if (name.len == 1 and std.ascii.isAlphabetic(name[0])) name[0] else null;
 }
+
+/// The window's own clipboard, which is the system's.
+const WindowClipboard = struct {
+    window: *gris.Window,
+    gpa: std.mem.Allocator,
+
+    fn clipboard(c: *WindowClipboard) keymap.Clipboard {
+        return .{ .ctx = c, .getFn = get, .setFn = set };
+    }
+
+    fn get(ctx: ?*anyopaque, gpa: std.mem.Allocator) ?[]u8 {
+        const c: *WindowClipboard = @ptrCast(@alignCast(ctx.?));
+        const text = c.window.clipboard() orelse return null;
+        if (text.len == 0) return null;
+        return gpa.dupe(u8, text) catch null;
+    }
+
+    fn set(ctx: ?*anyopaque, text: []const u8) void {
+        const c: *WindowClipboard = @ptrCast(@alignCast(ctx.?));
+        const z = c.gpa.dupeSentinel(u8, text, 0) catch return;
+        defer c.gpa.free(z);
+        c.window.setClipboard(z); // the platform keeps its own copy
+    }
+};
 
 /// One key press, by who has the keys: the prompt or a picker, a chord in progress, or the editor. The pickers, the
 /// prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates gris's keys.
@@ -193,6 +226,12 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try rt.run(.{ .file = .save });
     } else if (mods.ctrl and key == .o) {
         try ui.openFilePicker(gpa, rt);
+    } else if (mods.ctrl and key == .c) {
+        try ui.copy(gpa, rt);
+    } else if (mods.ctrl and key == .x) {
+        try ui.cut(gpa, rt);
+    } else if (mods.ctrl and key == .v) {
+        try ui.paste(gpa, rt);
     } else if (command(key, mods)) |cmd| {
         try rt.run(cmd);
     }
@@ -357,15 +396,14 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.current_line });
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
         drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text else colors.dim);
-        const line = snap_row.text;
         for (snap_row.ranges) |range| {
-            const x0 = r.x + font.measure(line[0..range.start]);
-            const x1 = r.x + font.measure(line[0..range.end]);
+            const x0 = cellX(font, r, snap_row.cell(range.start));
+            const x1 = cellX(font, r, snap_row.cell(range.end));
             canvas.rect(.{ .x = x0, .y = r.y, .w = @max(x1 - x0, 1), .h = r.h }, .{ .fill = colors.selection });
         }
         drawRowText(canvas, font, snap_row, r);
-        for (snap_row.carets) |at| drawCaret(canvas, font, line, r, at, colors.caret_extra);
-        if (snap_row.primary) |at| drawCaret(canvas, font, line, r, at, colors.caret);
+        for (snap_row.carets) |at| drawCaret(canvas, font, snap_row, r, at, colors.caret_extra);
+        if (snap_row.primary) |at| drawCaret(canvas, font, snap_row, r, at, colors.caret);
     }
 
     if (ui.files.open) {
@@ -418,22 +456,14 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     }
 }
 
-/// The line and codepoint column a click at `(x, y)` lands on.
-fn hit(snap: *const editor.Snapshot, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, col: usize } {
+/// The line and display cell a click at `(x, y)` lands on: the cell that covers the point (the editor decides which side of a
+/// wide character or a tab it is).
+fn hit(snap: *const editor.Snapshot, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, cell: usize } {
     const lay = Layout.compute(w, h, font, snap.total_lines);
     if (y >= lay.text.h or y < 0 or snap.rows().len == 0) return null;
     const row = snap.rows()[@min(@as(usize, @intFromFloat(y / lay.line_h)), snap.rows().len - 1)];
-    const line = row.text;
-    // the first column whose right edge is past the click
-    var col: usize = 0;
-    var i: usize = 0;
-    while (i < line.len) : (col += 1) {
-        var j = i + 1;
-        while (j < line.len and line[j] & 0xC0 == 0x80) j += 1;
-        if (lay.text.x + font.measure(line[0..j]) > x) break;
-        i = j;
-    }
-    return .{ .line = row.line, .col = col };
+    const cell: usize = if (x <= lay.text.x) 0 else @intFromFloat(@floor((x - lay.text.x) / font.metrics().cell_width));
+    return .{ .line = row.line, .cell = cell };
 }
 
 // ---- the loop ----
@@ -457,7 +487,8 @@ pub fn main(init: std.process.Init) !void {
     else
         try editor.Runtime.init(gpa, init.io, ".", "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
     defer rt.deinit();
-    var ui: keymap.Ui = .{};
+    var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
+    var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
@@ -483,7 +514,7 @@ pub fn main(init: std.process.Init) !void {
             .button => |b| if (b.pressed and b.button == .left and !ui.modal()) {
                 _ = try refresh(&rt, &snap, font, w, h); // the rows as they are now, after the keys in this batch
                 if (hit(&snap, font, w, h, b.pos.x, b.pos.y)) |at| {
-                    const to: editor.Motion = .{ .to_line_col = .{ .line = at.line, .col = at.col } };
+                    const to: editor.Motion = .{ .to_line_cell = .{ .line = at.line, .cell = at.cell } };
                     try rt.run(if (b.mods.shift) .{ .extend = to } else .{ .move = to });
                 }
             },
@@ -527,12 +558,18 @@ test "typing arrives as events in a headless window, and what is drawn can be re
 const App = struct {
     rt: editor.Runtime,
     ui: keymap.Ui = .{},
+    clipboard: keymap.MemoryClipboard,
 
     fn init(app: *App, name: []const u8, contents: []const u8) !void {
-        app.* = .{ .rt = try editor.Runtime.init(std.testing.allocator, std.testing.io, ".", name, contents) };
+        app.* = .{
+            .rt = try editor.Runtime.init(std.testing.allocator, std.testing.io, ".", name, contents),
+            .clipboard = .init(std.testing.allocator),
+        };
+        app.ui.clipboard = app.clipboard.clipboard();
     }
 
     fn deinit(app: *App) void {
+        app.clipboard.deinit();
         app.ui.deinit(std.testing.allocator);
         app.rt.deinit();
     }
@@ -611,11 +648,12 @@ test "a selection and the carets are drawn in their own colors (headless)" {
     const second = lay.lineRect(1);
 
     // the middle of the selected "bc", on the row's top edge (no glyph reaches it)
-    const mid = first.x + (font.measure("a") + font.measure("abc")) / 2;
+    const cw = font.metrics().cell_width;
+    const mid = first.x + 2 * cw; // the middle of cells 1 and 2, the selected "bc"
     try expectPixel(&pixels, mid, first.y + 1, colors.selection);
     // the extra caret, at the head of the selection, and the primary caret on the next line
-    try expectPixel(&pixels, first.x + font.measure("abc") + 1, first.y + first.h / 2, colors.caret_extra);
-    try expectPixel(&pixels, second.x + font.measure("abc") + 1, second.y + second.h / 2, colors.caret);
+    try expectPixel(&pixels, first.x + 3 * cw + 1, first.y + first.h / 2, colors.caret_extra);
+    try expectPixel(&pixels, second.x + 3 * cw + 1, second.y + second.h / 2, colors.caret);
 }
 
 fn expectPixel(pixels: []const u8, x: f32, y: f32, want: gris.Color) !void {
@@ -650,8 +688,9 @@ test "a search match is drawn behind its text, from the editor's decorations (he
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
     const r = lay.lineRect(0);
     // on the row's top edge, in the middle of "cd" (no glyph reaches it), and outside the match
-    try expectPixel(&pixels, r.x + (font.measure("ab") + font.measure("abcd")) / 2, r.y + 1, colors.match);
-    try expectPixel(&pixels, r.x + font.measure("abcde") + 1, r.y + 1, colors.current_line);
+    const cw = font.metrics().cell_width;
+    try expectPixel(&pixels, r.x + 3 * cw, r.y + 1, colors.match); // the middle of cells 2 and 3, "cd"
+    try expectPixel(&pixels, r.x + 5 * cw + 1, r.y + 1, colors.current_line);
 }
 
 test "the leader walks the chord tree, and an action runs only when it applies" {
@@ -804,7 +843,8 @@ const FileFixture = struct {
         for (files) |f| try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = f[0], .data = f[1] });
         fx.root = try fx.tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
         errdefer gpa.free(fx.root);
-        fx.app = .{ .rt = try editor.Runtime.init(gpa, std.testing.io, fx.root, "untitled", "") };
+        fx.app = .{ .rt = try editor.Runtime.init(gpa, std.testing.io, fx.root, "untitled", ""), .clipboard = .init(gpa) };
+        fx.app.ui.clipboard = fx.app.clipboard.clipboard();
     }
 
     fn deinit(fx: *FileFixture) void {
@@ -942,5 +982,67 @@ test "the file picker and the prompt are drawn (headless)" {
         const i = (@as(usize, @intFromFloat(row_y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
         const want = if (open) colors.selection else colors.bg; // `..` is the selected row
         try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
+    }
+}
+
+test "Ctrl+C, Ctrl+X and Ctrl+V go through the clipboard, and the edit chords do the same" {
+    var app: App = undefined;
+    try app.init("t", "one two");
+    defer app.deinit();
+
+    try app.rt.run(.{ .move = .{ .to = 0 } });
+    for (0..3) |_| try app.rt.run(.{ .extend = .right });
+    try app.key(.c, 0, .{ .ctrl = true });
+    try std.testing.expectEqualStrings("one", app.clipboard.text.items);
+    try app.rt.run(.{ .move = .line_end });
+    try app.key(.v, 0, .{ .ctrl = true });
+    try app.expectText("one twoone");
+
+    try app.rt.run(.{ .move = .{ .to = 0 } });
+    for (0..4) |_| try app.rt.run(.{ .extend = .right });
+    try app.key(.x, 0, .{ .ctrl = true }); // "one " out
+    try std.testing.expectEqualStrings("one ", app.clipboard.text.items);
+    try app.expectText("twoone");
+
+    try app.chord("ev"); // paste again, from the edit menu, at the caret
+    try app.expectText("one twoone");
+    try app.rt.run(.undo);
+    try app.expectText("twoone");
+}
+
+test "a click lands by display cell: the left half of a wide character is before it, the right half after" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 120);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var app: App = undefined;
+    try app.init("t", "a日b\tc");
+    defer app.deinit();
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    const lay = try refresh(&app.rt, &snap, font, 320, 120);
+    const cw = font.metrics().cell_width;
+    const y = lay.line_h / 2;
+    const x_of = struct {
+        fn at(l: Layout, w: f32, cell: f32) f32 {
+            return l.text.x + cell * w;
+        }
+    }.at;
+
+    // cells: a=0, 日=1..2, b=3, tab=4..7, c=8
+    for ([_]struct { cell: f32, col: usize }{
+        .{ .cell = 1.2, .col = 1 }, // the left half of 日: before it
+        .{ .cell = 2.2, .col = 2 }, // its right half: after it
+        .{ .cell = 5.0, .col = 3 }, // the left half of the tab: before it
+        .{ .cell = 7.2, .col = 4 }, // its right half: after it
+        .{ .cell = 8.5, .col = 4 }, // c: before it, as the tab ended
+    }) |c| {
+        const at = hit(&snap, font, 320, 120, x_of(lay, cw, c.cell), y).?;
+        try app.rt.run(.{ .move = .{ .to_line_cell = .{ .line = at.line, .cell = at.cell } } });
+        _ = try app.rt.snapshot(&snap, 3, 0);
+        try std.testing.expectEqual(c.col, snap.position.col);
     }
 }

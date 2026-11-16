@@ -14,9 +14,13 @@ pub const Diagnostic = @import("session.zig").Diagnostic;
 pub const Published = @import("session.zig").Published;
 pub const Completion = @import("session.zig").Completion;
 pub const CompletionItem = @import("session.zig").CompletionItem;
+pub const Hover = @import("session.zig").Hover;
+pub const Place = @import("session.zig").Place;
+pub const Definition = @import("session.zig").Definition;
 
 test {
     _ = @import("proto.zig");
     _ = @import("session.zig");
     _ = @import("session_completion_test.zig");
+    _ = @import("session_navigation_test.zig");
 }

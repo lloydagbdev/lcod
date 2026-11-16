@@ -66,6 +66,39 @@ pub fn pathToUri(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
     return out.toOwnedSlice(alloc);
 }
 
+/// The path in a `file://` URI, owned; null for other schemes.
+pub fn uriToPath(alloc: std.mem.Allocator, uri: []const u8) !?[]u8 {
+    const prefix = "file://";
+    if (!std.mem.startsWith(u8, uri, prefix)) return null;
+    const rest = uri[prefix.len..];
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var i: usize = 0;
+    while (i < rest.len) : (i += 1) {
+        if (rest[i] == '%' and i + 2 < rest.len) {
+            if (std.fmt.parseInt(u8, rest[i + 1 ..][0..2], 16)) |b| {
+                try out.append(alloc, b);
+                i += 2;
+                continue;
+            } else |_| {}
+        }
+        try out.append(alloc, rest[i]);
+    }
+    if (@import("builtin").os.tag == .windows) {
+        // `/c:/dir/a.zig` is the path `C:\dir\a.zig`: no slash before the drive,
+        // an upper-case letter (zls sends it lower-case), backslashes.
+        var p = out.items;
+        if (p.len >= 3 and p[0] == '/' and std.ascii.isAlphabetic(p[1]) and p[2] == ':') {
+            std.mem.copyForwards(u8, p[0 .. p.len - 1], p[1..]);
+            out.shrinkRetainingCapacity(p.len - 1);
+            p = out.items;
+            p[0] = std.ascii.toUpper(p[0]);
+        }
+        std.mem.replaceScalar(u8, p, '/', '\\');
+    }
+    return try out.toOwnedSlice(alloc);
+}
+
 /// Whether two URIs name the same file. Servers do not always echo the URI
 /// we sent: zls canonicalises a Windows drive letter (`file:///C:/...` we
 /// sent comes back as `file:///c:/...`). Compare the decoded paths, and on
@@ -117,10 +150,25 @@ test "UTF-16 columns: ascii, accents, astral characters" {
     try testing.expectEqual(@as(usize, 3), byteOff(l, 2));
 }
 
-test "a path becomes a file URI, percent-encoded: spaces and non-ASCII" {
+test "URIs round-trip, with spaces and non-ASCII" {
     const u = try pathToUri(testing.allocator, "/home/me/my proj/é.zig");
     defer testing.allocator.free(u);
     try testing.expectEqualStrings("file:///home/me/my%20proj/%C3%A9.zig", u);
+    const p = (try uriToPath(testing.allocator, u)).?;
+    defer testing.allocator.free(p);
+    // (a Windows path comes back with backslashes)
+    const want = try testing.allocator.dupe(u8, "/home/me/my proj/é.zig");
+    defer testing.allocator.free(want);
+    if (@import("builtin").os.tag == .windows) std.mem.replaceScalar(u8, want, '/', '\\');
+    try testing.expectEqualStrings(want, p);
+    try testing.expect((try uriToPath(testing.allocator, "https://x")) == null);
+}
+
+test "a Windows drive URI becomes a drive path" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    const p = (try uriToPath(testing.allocator, "file:///c:/Users/me/a%20b.zig")).?;
+    defer testing.allocator.free(p);
+    try testing.expectEqualStrings("C:\\Users\\me\\a b.zig", p);
 }
 
 test "sameUri: servers may re-case a Windows drive letter" {

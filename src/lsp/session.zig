@@ -6,7 +6,7 @@
 //! What it speaks, for now: the handshake (`initialize`, `initialized`), the document lifecycle with full-text sync (`didOpen`,
 //! `didChange`, `didSave`, `didClose`), diagnostics (`publishDiagnostics`), and `shutdown` and `exit`. It answers the server's own
 //! requests with an empty result, so a server that asks for configuration or to create a progress token does not wait for us.
-//! Hover, completion and definition are later steps: each needs a place in the snapshot to be shown.
+//! Code actions, references and rename are later steps: each needs a place in the snapshot to be shown.
 const std = @import("std");
 const proto = @import("proto.zig");
 
@@ -88,6 +88,37 @@ pub const Completion = struct {
     }
 };
 
+/// The answer to one hover request.
+pub const Hover = struct {
+    id: i64,
+    /// What the server says about the place, as plain lines: Markdown code fences are dropped (their lines are kept), several parts are
+    /// joined with a newline. Empty when the server has nothing there (a `null` result, an error, empty contents). Owned.
+    text: []u8,
+
+    pub fn deinit(h: *Hover, gpa: std.mem.Allocator) void {
+        gpa.free(h.text);
+    }
+};
+
+/// A place in a file the server pointed at: the file as a URI and where in it (0-based, in the session's encoding).
+pub const Place = struct {
+    uri: []u8,
+    line: usize,
+    col: usize,
+};
+
+/// The answer to one definition request.
+pub const Definition = struct {
+    id: i64,
+    /// In the order sent; empty when there is none (a `null` result, an error, an empty list). Each owned.
+    places: []Place,
+
+    pub fn deinit(d: *Definition, gpa: std.mem.Allocator) void {
+        for (d.places) |p| gpa.free(p.uri);
+        gpa.free(d.places);
+    }
+};
+
 pub const Session = struct {
     gpa: std.mem.Allocator,
     state: State = .starting,
@@ -103,6 +134,11 @@ pub const Session = struct {
     pending_completions: std.ArrayList(i64) = .empty,
     /// Completion answers that have not been taken yet.
     completions: std.ArrayList(Completion) = .empty,
+    /// The same for hover and definition requests.
+    pending_hovers: std.ArrayList(i64) = .empty,
+    hovers: std.ArrayList(Hover) = .empty,
+    pending_definitions: std.ArrayList(i64) = .empty,
+    definitions: std.ArrayList(Definition) = .empty,
 
     pub fn init(gpa: std.mem.Allocator) Session {
         return .{ .gpa = gpa };
@@ -116,6 +152,12 @@ pub const Session = struct {
         s.pending_completions.deinit(s.gpa);
         for (s.completions.items) |*c| c.deinit(s.gpa);
         s.completions.deinit(s.gpa);
+        s.pending_hovers.deinit(s.gpa);
+        for (s.hovers.items) |*h| h.deinit(s.gpa);
+        s.hovers.deinit(s.gpa);
+        s.pending_definitions.deinit(s.gpa);
+        for (s.definitions.items) |*d| d.deinit(s.gpa);
+        s.definitions.deinit(s.gpa);
     }
 
     fn queue(s: *Session, body: []u8) !void {
@@ -223,6 +265,33 @@ pub const Session = struct {
             if (c.id == id) return s.completions.orderedRemove(i);
         }
         return null;
+    }
+
+    // ---- hover and definition ----
+
+    /// Queues a `textDocument/hover` request for `line` and `col` (0-based, in the session's encoding) and returns its id. The `initialize`
+    /// request already says plain text and Markdown are understood (`hover.contentFormat`).
+    pub fn requestHover(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
+        _ = .{ s, uri, line, col };
+        @panic("TODO");
+    }
+
+    /// The answer to hover request `id`, removed from the session; the caller deinits it. Null while it has not come.
+    pub fn takeHover(s: *Session, id: i64) ?Hover {
+        _ = .{ s, id };
+        @panic("TODO");
+    }
+
+    /// Queues a `textDocument/definition` request (same arguments) and returns its id.
+    pub fn requestDefinition(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
+        _ = .{ s, uri, line, col };
+        @panic("TODO");
+    }
+
+    /// The answer to definition request `id`, removed from the session; the caller deinits it. Null while it has not come.
+    pub fn takeDefinition(s: *Session, id: i64) ?Definition {
+        _ = .{ s, id };
+        @panic("TODO");
     }
 
     // ---- what the server says ----

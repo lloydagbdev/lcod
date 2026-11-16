@@ -269,6 +269,19 @@ pub const Session = struct {
         return null;
     }
 
+    /// Forgets completion request `id` (it was superseded or given up on): removes it from the pending list, so an answer that comes
+    /// later is ignored, and frees an answer already stored for it.
+    pub fn cancelCompletion(s: *Session, id: i64) void {
+        if (std.mem.indexOfScalar(i64, s.pending_completions.items, id)) |i| {
+            _ = s.pending_completions.orderedRemove(i);
+            return;
+        }
+        if (s.takeCompletion(id)) |taken| {
+            var c = taken;
+            c.deinit(s.gpa);
+        }
+    }
+
     // ---- hover and definition ----
 
     /// Queues a `textDocument/hover` request for `line` and `col` (0-based, in the session's encoding) and returns its id. The `initialize`
@@ -293,6 +306,19 @@ pub const Session = struct {
         return null;
     }
 
+    /// Forgets hover request `id` (it was superseded or given up on): removes it from the pending list, so an answer that comes later is
+    /// ignored, and frees an answer already stored for it.
+    pub fn cancelHover(s: *Session, id: i64) void {
+        if (std.mem.indexOfScalar(i64, s.pending_hovers.items, id)) |i| {
+            _ = s.pending_hovers.orderedRemove(i);
+            return;
+        }
+        if (s.takeHover(id)) |taken| {
+            var h = taken;
+            h.deinit(s.gpa);
+        }
+    }
+
     /// Queues a `textDocument/definition` request (same arguments) and returns its id.
     pub fn requestDefinition(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
         const id = s.next_id;
@@ -312,6 +338,19 @@ pub const Session = struct {
             if (d.id == id) return s.definitions.orderedRemove(i);
         }
         return null;
+    }
+
+    /// Forgets definition request `id` (it was superseded or given up on): removes it from the pending list, so an answer that comes
+    /// later is ignored, and frees an answer already stored for it.
+    pub fn cancelDefinition(s: *Session, id: i64) void {
+        if (std.mem.indexOfScalar(i64, s.pending_definitions.items, id)) |i| {
+            _ = s.pending_definitions.orderedRemove(i);
+            return;
+        }
+        if (s.takeDefinition(id)) |taken| {
+            var d = taken;
+            d.deinit(s.gpa);
+        }
     }
 
     // ---- what the server says ----

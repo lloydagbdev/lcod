@@ -353,12 +353,14 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
 fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32) void {
     const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
     const rows = ov.height(fit);
+    if (rows == 0) return; // no room even for the header
     const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
     const top = lay.text.h - height;
     canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
     const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
     canvas.rect(bar, .{ .fill = colors.status });
     drawText(canvas, font, ov.header, bar, false, colors.text);
+    if (rows == 1) return; // the header fills the area: no room for a row or the note
     if (ov.rows.len == 0) {
         drawText(canvas, font, ov.empty, .{ .x = 0, .y = top + lay.line_h, .w = w, .h = lay.line_h }, false, colors.dim);
         return;
@@ -379,7 +381,7 @@ fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay
         };
         drawText(canvas, font, row.text, row_rect, false, color);
         if (row.detail.len > 0) {
-            const cells = std.unicode.utf8CountCodepoints(row.text) catch row.text.len;
+            const cells = editor.cellOf(row.text, row.text.len, editor.tab_width);
             const detail_x = row_rect.x + @as(f32, @floatFromInt(cells + 2)) * cw;
             drawText(canvas, font, row.detail, .{ .x = detail_x, .y = row_rect.y, .w = @max(0, row_rect.x + row_rect.w - detail_x), .h = row_rect.h }, false, colors.dim);
         }
@@ -716,11 +718,12 @@ pub fn main(init: std.process.Init) !void {
                     }
                 }
             },
-            .preedit, .focus => {},
+            .preedit => {},
+            .focus => |f| if (!f) pointer.release(), // the release may never arrive once focus is gone
         };
 
         // a drag: gris sends no motion events, but the frame says where the pointer is; ask for frames while the button is down
-        if (pointer.down and !ui.modal()) {
+        if (pointer.down and !ui.modal() and frame.pointer != null) {
             window.requestFrameAfter(0.03);
             if (frame.pointer) |p| {
                 _ = try refresh(&rt, &snap, font, w, h);
@@ -1505,4 +1508,32 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
     try expectPixel(&pixels, x, top + 2 * lay.line_h + 1, colors.selection); // `Find...`, selected
     try expectPixel(&pixels, x, top + 3 * lay.line_h + 1, colors.popup); // `Quit`
     try expectPixel(&pixels, x, top - 3, colors.bg); // nothing above it
+}
+
+test "a list in a window too short for any row draws nothing and does not panic (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 20); // less than the status bar: no text area at all
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    try std.testing.expectEqual(@as(usize, 0), fit);
+
+    var finder: keymap.Finder = .{};
+    defer finder.hide(gpa);
+    try finder.show(gpa, "Run", &.{ .{ .label = "Select all" }, .{ .label = "Quit" } });
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const ov = try keymap.overlay.finder(arena.allocator(), &finder);
+
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
+    drawOverlay(&canvas, font, ov, lay, frame.bounds.w); // used to underflow at `rows - 1`
+    canvas.end();
+    var pixels: [320 * 20 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+    try expectPixel(&pixels, 1, 1, colors.bg);
 }

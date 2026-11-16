@@ -70,10 +70,14 @@ fn wrapLine(frame: std.mem.Allocator, out: *std.ArrayList([]const u8), line: []c
                 j += c.len;
             }
             if (i > start and cells + 1 + word > max_cells) {
-                try out.append(frame, line[start..i]);
+                // the whole run of spaces around the break is dropped: neither line starts or ends with one
+                var end = i;
+                while (end > start and line[end - 1] == ' ') end -= 1;
+                if (end > start) try out.append(frame, line[start..end]);
                 start = i + 1;
+                while (start < line.len and line[start] == ' ') start += 1;
                 cells = 0;
-                i += 1;
+                i = start;
                 continue;
             }
             cells += 1;
@@ -176,6 +180,7 @@ test "wrap breaks after a space where the next word does not fit" {
     try expectLines(&.{"alpha beta gamma"}, try wrap(a, "alpha beta gamma", 16));
     try expectLines(&.{ "alpha", "beta", "gamma" }, try wrap(a, "alpha beta gamma", 5));
     try expectLines(&.{ "a  b", "c" }, try wrap(a, "a  b c", 4)); // spaces inside a line are kept, the one at the break is dropped
+    try expectLines(&.{ "a", "b" }, try wrap(a, "a    b", 4)); // a whole run of spaces at the break is dropped
 }
 
 test "wrap cuts a word that is longer than the width, and keeps paragraphs and drops \\r and the trailing empty line" {

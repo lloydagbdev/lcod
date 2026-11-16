@@ -13,6 +13,8 @@ const completion = @import("completion.zig");
 /// A hover or definition request in flight.
 const PendingNav = struct {
     doc: core.BufferId,
+    /// The document's language, which says which server's session the id belongs to (for a cancellation).
+    lang: syntax.Lang,
     id: i64,
     /// The buffer's change-log number and caret when it was asked: the answer is dropped when the text has changed.
     seq: u64,
@@ -25,6 +27,8 @@ const Jump = struct { buffer: core.BufferId, offset: usize };
 
 const PendingCompletion = struct {
     doc: core.BufferId,
+    /// The document's language, which says which server's session the id belongs to (for a cancellation).
+    lang: syntax.Lang,
     id: i64,
     seq: u64,
     anchor: usize,
@@ -139,6 +143,21 @@ fn serverClient(rt: *const Runtime, lang: syntax.Lang) ?*lsp.Client {
         if (sv.lang == lang) return sv.client;
     }
     return null;
+}
+
+/// Forgets a completion request that was superseded or given up on, in the session of the server it went to.
+fn cancelCompletionRequest(rt: *Runtime, pending: PendingCompletion) void {
+    const client = serverClient(rt, pending.lang) orelse return;
+    client.session.cancelCompletion(pending.id);
+}
+
+/// Forgets a hover or definition request that was superseded or given up on, in the session of the server it went to.
+fn cancelNavRequest(rt: *Runtime, pending: PendingNav, comptime kind: enum { hover, definition }) void {
+    const client = serverClient(rt, pending.lang) orelse return;
+    switch (kind) {
+        .hover => client.session.cancelHover(pending.id),
+        .definition => client.session.cancelDefinition(pending.id),
+    }
 }
 
 /// Tells the server the buffer's whole text as it is now, as the document's next version. The caller has found that the text
@@ -284,8 +303,10 @@ pub fn requestCompletion(rt: *Runtime, trigger: ?u8) Runtime.Error!void {
         .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
     };
     const id = try client.session.requestCompletion(doc.uri, line, col, trigger);
+    if (rt.lsp.completion) |old| cancelCompletionRequest(rt, old); // a newer request replaces it
     rt.lsp.completion = .{
         .doc = doc.id,
+        .lang = doc.lang,
         .id = id,
         .seq = seq,
         .anchor = anchor,
@@ -304,6 +325,7 @@ fn takeCompletionReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.
     if (pending.doc != d.id) return;
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
     if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `complete` can ask again
+        cancelCompletionRequest(rt, pending);
         rt.lsp.completion = null;
         return;
     }
@@ -434,8 +456,10 @@ pub fn requestHover(rt: *Runtime) Runtime.Error!void {
         .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
     };
     const id = try client.session.requestHover(doc.uri, line, col);
+    if (rt.lsp.hover) |old| cancelNavRequest(rt, old, .hover); // a newer request replaces it
     rt.lsp.hover = .{
         .doc = doc.id,
+        .lang = doc.lang,
         .id = id,
         .seq = seq,
         .caret = caret,
@@ -464,8 +488,10 @@ pub fn requestDefinition(rt: *Runtime) Runtime.Error!void {
         .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
     };
     const id = try client.session.requestDefinition(doc.uri, line, col);
+    if (rt.lsp.definition) |old| cancelNavRequest(rt, old, .definition); // a newer request replaces it
     rt.lsp.definition = .{
         .doc = doc.id,
+        .lang = doc.lang,
         .id = id,
         .seq = seq,
         .caret = caret,
@@ -489,6 +515,7 @@ fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *ls
         if (pending.doc == d.id) {
             if (now - pending.asked > 5 * std.time.ns_per_s) {
                 // never answered: give up, so `hover` can ask again
+                cancelNavRequest(rt, pending, .hover);
                 rt.lsp.hover = null;
             } else if (client.session.takeHover(pending.id)) |taken| {
                 var h = taken;
@@ -516,6 +543,7 @@ fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *ls
     const pending = rt.lsp.definition orelse return;
     if (pending.doc != d.id) return; // left for that document's turn
     if (now - pending.asked > 5 * std.time.ns_per_s) {
+        cancelNavRequest(rt, pending, .definition);
         rt.lsp.definition = null;
         return;
     }

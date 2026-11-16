@@ -311,6 +311,25 @@ pub const Position = struct {
 
 /// An editor buffer over any storage that meets the contract in `text.zig` (`Text`, `GapText`). `Buffer` is the one the
 /// editor uses; the others exist to prove the seam (`conformance.zig`).
+/// A place in the text as a parser wants it: a line and the byte offset into it (not a display cell or a character).
+pub const Point = struct { row: usize, col: usize };
+
+/// One change to the text, in the form tree-sitter's `ts_tree_edit` takes and a language server can be told: a range of the
+/// old text, `[start, old_end)`, was replaced by a range of the new, `[start, new_end)`, with the same positions as lines
+/// and bytes into the line. A transaction that touches several places is one change from the first start to the last end
+/// (so a replace-all costs one note, not thousands). Offsets are the text's before (`old_end`) and after (`new_end`).
+pub const Change = struct {
+    start: usize,
+    old_end: usize,
+    new_end: usize,
+    start_pt: Point,
+    old_end_pt: Point,
+    new_end_pt: Point,
+};
+
+/// How many changes a buffer remembers. A consumer that falls further behind than this starts over from the whole text.
+const max_changes = 512;
+
 /// The active search of a buffer: the query, the matches (absolute byte ranges, in order), which one is current, and the
 /// text version they were found in (a change to the text makes them stale until they are found again).
 const SearchState = struct {
@@ -357,6 +376,10 @@ pub fn BufferOf(comptime Store: type) type {
     decos: std.EnumArray(decoration.Owner, std.ArrayList(Decoration)) = .initFill(.empty),
     /// The active search, if any.
     search: ?SearchState = null,
+    /// The changes to the text, oldest first: `change_base` is the sequence number of the first, so a consumer (the syntax
+    /// parser, a language server) that remembers the number it has seen up to asks for the rest with `changesSince`.
+    changes: std.ArrayList(Change) = .empty,
+    change_base: u64 = 0,
 
     pub fn init(gpa: std.mem.Allocator) !Self {
         var ed: Self = .{ .store = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
@@ -376,6 +399,7 @@ pub fn BufferOf(comptime Store: type) type {
         ed.sels.deinit(gpa);
         for (&ed.decos.values) |*list| list.deinit(gpa);
         if (ed.search) |*st| st.deinit(gpa);
+        ed.changes.deinit(gpa);
         ed.store.deinit();
     }
 
@@ -440,6 +464,9 @@ pub fn BufferOf(comptime Store: type) type {
         ed.version_counter +%= 1;
         ed.text_version +%= 1;
         ed.clearDecorations();
+        // the whole text is new: every consumer of the change log starts over
+        ed.change_base = ed.changeSeq() + 1;
+        ed.changes.clearRetainingCapacity();
         ed.saved_text_version = ed.text_version;
         for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
         ed.undo_stack.clearRetainingCapacity();
@@ -858,6 +885,70 @@ pub fn BufferOf(comptime Store: type) type {
         return try out.toOwnedSlice(gpa);
     }
 
+    // ---- changes ----
+
+    /// The sequence number after the last change: what a consumer keeps, and passes to `changesSince` next time.
+    pub fn changeSeq(ed: *const Self) u64 {
+        return ed.change_base + ed.changes.items.len;
+    }
+
+    /// The changes made since the consumer last looked (`seq` is what `changeSeq` returned then), oldest first, valid until
+    /// the next command. Null when they cannot be had: the buffer was loaded again, or the consumer fell too far behind. It
+    /// then starts over from the whole text.
+    pub fn changesSince(ed: *const Self, seq: u64) ?[]const Change {
+        if (seq < ed.change_base or seq > ed.changeSeq()) return null;
+        return ed.changes.items[@intCast(seq - ed.change_base)..];
+    }
+
+    fn pointAt(ed: *const Self, off: usize) Point {
+        const l = ed.store.lineOf(off);
+        return .{ .row = l, .col = off - ed.store.lineStart(l) };
+    }
+
+    /// Records a change; room was made first, so it cannot fail. Call it after the text has changed.
+    fn noteChange(ed: *Self, start: usize, old_end: usize, new_end: usize, start_pt: Point, old_end_pt: Point) void {
+        if (ed.changes.items.len >= max_changes) {
+            const drop = max_changes / 2;
+            ed.changes.replaceRangeAssumeCapacity(0, drop, &.{});
+            ed.change_base += drop;
+        }
+        ed.changes.appendAssumeCapacity(.{
+            .start = start,
+            .old_end = old_end,
+            .new_end = new_end,
+            .start_pt = start_pt,
+            .old_end_pt = old_end_pt,
+            .new_end_pt = ed.pointAt(new_end),
+        });
+    }
+
+    /// Moves the decorations through edits (ascending, not overlapping, in the old text's offsets) so they keep covering what
+    /// they covered while the services that set them catch up with the change. Ones that were replaced away are dropped.
+    fn mapDecorations(ed: *Self, edits: []const Edit) void {
+        var any = false;
+        for (&ed.decos.values) |*list| {
+            if (list.items.len == 0) continue;
+            any = true;
+            var n: usize = 0;
+            for (list.items) |d| {
+                // entirely inside what an edit replaced: it described text that is gone
+                var gone = false;
+                for (edits) |e| {
+                    if (e.end > e.start and d.start >= e.start and d.end <= e.end) gone = true;
+                }
+                if (gone) continue;
+                var m = d;
+                m.start = mapStart(edits, d.start);
+                m.end = mapEnd(edits, d.end);
+                if (m.end <= m.start) continue;
+                list.items[n] = m;
+                n += 1;
+            }
+            list.shrinkRetainingCapacity(n);
+        }
+        if (any) ed.version_counter +%= 1;
+    }
+
     // ---- search ----
 
     /// Where the search stands: whether there is one, how many matches, which is current.
@@ -1144,8 +1235,13 @@ pub fn BufferOf(comptime Store: type) type {
         try ed.store.reserve(growth);
         try ed.sels.ensureTotalCapacity(gpa, new_len);
         try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
+        try ed.changes.ensureUnusedCapacity(gpa, 1);
 
         // from here nothing fails
+        const first = edits[0].start;
+        const last_end = edits[edits.len - 1].end;
+        const first_pt = ed.pointAt(first);
+        const last_end_pt = ed.pointAt(last_end);
         const old_primary = ed.sels.items[ed.primary];
         const primary_before = ed.primary;
         var i = edits.len;
@@ -1182,7 +1278,10 @@ pub fn BufferOf(comptime Store: type) type {
         @memcpy(after_buf[0..ed.sels.items.len], ed.sels.items);
 
         ed.text_version +%= 1;
-        ed.clearDecorations();
+        ed.mapDecorations(edits);
+        var net: isize = 0;
+        for (edits) |e| net += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
+        ed.noteChange(first, last_end, @intCast(@as(isize, @intCast(last_end)) + net), first_pt, last_end_pt);
         ed.undo_stack.appendAssumeCapacity(.{
             .edits = records,
             .before = before,
@@ -1230,7 +1329,21 @@ pub fn BufferOf(comptime Store: type) type {
         try ed.store.reserve(growth);
         try ed.sels.ensureTotalCapacity(gpa, t.before.len);
         try ed.redo_stack.ensureUnusedCapacity(gpa, 1);
+        try ed.changes.ensureUnusedCapacity(gpa, 1);
+        // the undo as edits of the text as it is now, to move the decorations and describe the change
+        const maps = try gpa.alloc(Edit, t.edits.len);
+        defer gpa.free(maps);
+        var net: isize = 0;
+        for (t.edits, maps, 0..) |r, *m, k| {
+            const at = postStart(t.edits, k);
+            m.* = .{ .start = at, .end = at + r.inserted.len, .text = r.removed };
+            net += @as(isize, @intCast(r.removed.len)) - @as(isize, @intCast(r.inserted.len));
+        }
         // from here nothing fails
+        const first = maps[0].start;
+        const last_end = maps[maps.len - 1].end;
+        const first_pt = ed.pointAt(first);
+        const last_end_pt = ed.pointAt(last_end);
         _ = ed.undo_stack.pop();
         var i = t.edits.len;
         while (i > 0) {
@@ -1242,7 +1355,8 @@ pub fn BufferOf(comptime Store: type) type {
         ed.sels.appendSliceAssumeCapacity(t.before);
         ed.primary = t.primary_before;
         ed.text_version +%= 1;
-        ed.clearDecorations();
+        ed.mapDecorations(maps);
+        ed.noteChange(first, last_end, @intCast(@as(isize, @intCast(last_end)) + net), first_pt, last_end_pt);
         ed.redo_stack.appendAssumeCapacity(t);
     }
 
@@ -1255,6 +1369,18 @@ pub fn BufferOf(comptime Store: type) type {
         try ed.store.reserve(growth);
         try ed.sels.ensureTotalCapacity(gpa, t.after_len);
         try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
+        try ed.changes.ensureUnusedCapacity(gpa, 1);
+        const maps = try gpa.alloc(Edit, t.edits.len);
+        defer gpa.free(maps);
+        var net: isize = 0;
+        for (t.edits, maps) |r, *m| {
+            m.* = .{ .start = r.pre_start, .end = r.pre_start + r.removed.len, .text = r.inserted };
+            net += @as(isize, @intCast(r.inserted.len)) - @as(isize, @intCast(r.removed.len));
+        }
+        const first = maps[0].start;
+        const last_end = maps[maps.len - 1].end;
+        const first_pt = ed.pointAt(first);
+        const last_end_pt = ed.pointAt(last_end);
         _ = ed.redo_stack.pop();
         var i = t.edits.len;
         while (i > 0) {
@@ -1266,7 +1392,8 @@ pub fn BufferOf(comptime Store: type) type {
         ed.sels.appendSliceAssumeCapacity(t.after[0..t.after_len]);
         ed.primary = t.primary_after;
         ed.text_version +%= 1;
-        ed.clearDecorations();
+        ed.mapDecorations(maps);
+        ed.noteChange(first, last_end, @intCast(@as(isize, @intCast(last_end)) + net), first_pt, last_end_pt);
         ed.undo_stack.appendAssumeCapacity(t);
     }
 

@@ -386,6 +386,97 @@ pub fn bufferSuite(comptime B: type) !void {
         try ed.run(.replay); // a recording holds the query and the text, and runs them again
         try expectDoc(&ed, "Z Z");
     }
+    // the change log: what a parser or a language server is told, one note per transaction, with lines and byte columns
+    {
+        var ed = try made(B, "ab\ncdé\nfg");
+        defer ed.deinit();
+        const seq0 = ed.changeSeq();
+        try testing.expectEqual(@as(usize, 0), ed.changesSince(seq0).?.len);
+        try ed.run(.{ .move = .{ .to = 4 } }); // a move is not a change
+        try testing.expectEqual(seq0, ed.changeSeq());
+        try ed.run(.{ .insert = "\nXY" }); // inside line 1, after "c"... at byte 4, which is after "cd"? it is inside é's line
+        const one = ed.changesSince(seq0).?;
+        try testing.expectEqual(@as(usize, 1), one.len);
+        try testing.expectEqual(@as(usize, 4), one[0].start);
+        try testing.expectEqual(@as(usize, 4), one[0].old_end);
+        try testing.expectEqual(@as(usize, 7), one[0].new_end);
+        try testing.expectEqual(core.Point{ .row = 1, .col = 1 }, one[0].start_pt); // byte columns, not cells
+        try testing.expectEqual(core.Point{ .row = 1, .col = 1 }, one[0].old_end_pt);
+        try testing.expectEqual(core.Point{ .row = 2, .col = 2 }, one[0].new_end_pt);
+        const seq1 = ed.changeSeq();
+        try ed.run(.undo); // an undo is a change too, back the other way
+        const back = ed.changesSince(seq1).?;
+        try testing.expectEqual(@as(usize, 1), back.len);
+        try testing.expectEqual(@as(usize, 4), back[0].start);
+        try testing.expectEqual(@as(usize, 7), back[0].old_end);
+        try testing.expectEqual(@as(usize, 4), back[0].new_end);
+        try ed.run(.redo);
+        try testing.expectEqual(@as(usize, 3), ed.changesSince(seq0).?.len);
+        // several carets: one note from the first start to the last end
+        try ed.run(.select_all);
+        try ed.run(.{ .insert = "a\nb\nc" });
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.add_cursor_below);
+        try ed.run(.add_cursor_below);
+        const seq2 = ed.changeSeq();
+        try ed.run(.{ .insert = "-" });
+        const multi = ed.changesSince(seq2).?;
+        try testing.expectEqual(@as(usize, 1), multi.len);
+        try testing.expectEqual(@as(usize, 0), multi[0].start);
+        try testing.expectEqual(@as(usize, 4), multi[0].old_end); // the last caret's position, in the old text
+        try testing.expectEqual(@as(usize, 7), multi[0].new_end);
+        // a load starts everyone over
+        try ed.load("fresh");
+        try testing.expect(ed.changesSince(seq0) == null);
+        try testing.expect(ed.changesSince(seq2) == null);
+        try testing.expectEqual(@as(usize, 0), ed.changesSince(ed.changeSeq()).?.len);
+    }
+    // decorations move with the text: shifted after an edit, stretched by one inside them, dropped when replaced away
+    {
+        var ed = try made(B, "let x = foo(1);");
+        defer ed.deinit();
+        try ed.setDecorations(.syntax, &.{
+            .{ .start = 0, .end = 3, .kind = .syntax, .class = .keyword }, // let
+            .{ .start = 8, .end = 11, .kind = .syntax, .class = .function }, // foo
+        });
+        try ed.setDecorations(.diagnostics, &.{.{ .start = 4, .end = 5, .kind = .diagnostic_warning }}); // x
+        var out: std.ArrayList(core.Decoration) = .empty;
+        defer out.deinit(testing.allocator);
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.{ .insert = "// " }); // before everything
+        try ed.decorationsBetween(testing.allocator, 0, ed.text().len(), &out);
+        try testing.expectEqual(@as(usize, 3), out.items.len);
+        try testing.expectEqual(@as(usize, 3), out.items[0].start); // let, shifted by three
+        try testing.expectEqual(@as(usize, 6), out.items[0].end);
+        try ed.run(.{ .move = .{ .to = 13 } }); // inside foo: "// let x = fo|o"
+        try ed.run(.{ .insert = "__" });
+        out.clearRetainingCapacity();
+        try ed.decorationsBetween(testing.allocator, 0, ed.text().len(), &out);
+        var foo: ?core.Decoration = null;
+        for (out.items) |d| {
+            if (d.kind == .syntax and d.class == .function) foo = d;
+        }
+        try testing.expectEqual(@as(usize, 11), foo.?.start); // 8 + 3
+        try testing.expectEqual(@as(usize, 16), foo.?.end); // stretched by the two inserted bytes: foo is now fo__o
+        // undo and redo move them too
+        try ed.run(.undo);
+        try ed.run(.undo);
+        out.clearRetainingCapacity();
+        try ed.decorationsBetween(testing.allocator, 0, ed.text().len(), &out);
+        try testing.expectEqual(@as(usize, 3), out.items.len);
+        try testing.expectEqual(@as(usize, 0), out.items[0].start);
+        try testing.expectEqual(@as(usize, 3), out.items[0].end);
+        try ed.run(.redo);
+        out.clearRetainingCapacity();
+        try ed.decorationsBetween(testing.allocator, 0, ed.text().len(), &out);
+        try testing.expectEqual(@as(usize, 3), out.items[0].start);
+        // a range replaced away is dropped
+        try ed.run(.select_all);
+        try ed.run(.{ .insert = "z" });
+        out.clearRetainingCapacity();
+        try ed.decorationsBetween(testing.allocator, 0, ed.text().len(), &out);
+        try testing.expectEqual(@as(usize, 0), out.items.len);
+    }
     // load resets everything; a reload of the same text leaves the buffer clean
     {
         var ed = try made(B, "one");

@@ -99,6 +99,9 @@ pub fn segments(row: Row, gpa: std.mem.Allocator, out: *std.ArrayList(Segment)) 
     }
 }
 
+/// What a language server said about the place under the caret: how serious, and in words.
+pub const Diagnostic = struct { kind: core.DecorationKind, message: []const u8 };
+
 /// What the runtime knows about the current document that the buffer does not: where it sits in the workspace.
 pub const Meta = struct {
     /// The buffer's name, as a tab or a picker shows it.
@@ -134,6 +137,10 @@ pub const Snapshot = struct {
     /// Where the search of this buffer stands: whether there is one, how many matches, which is current.
     search: core.SearchStatus = .{},
 
+    /// The most serious diagnostic under the primary caret, if any: how serious, and what it says (owned here).
+    diagnostic_kind: ?core.DecorationKind = null,
+    diagnostic_message: []const u8 = "",
+
     // from `setMeta`
     name: []const u8 = "",
     path: ?[]const u8 = null,
@@ -149,6 +156,7 @@ pub const Snapshot = struct {
     decos_pool: std.ArrayList(core.Decoration) = .empty,
     /// The name and the path, owned (`path_len` is how much of it is the path; `has_path` whether there is one).
     meta_pool: std.ArrayList(u8) = .empty,
+    diag_pool: std.ArrayList(u8) = .empty,
     name_len: usize = 0,
     has_path: bool = false,
     /// How many rows were asked for the last time, so a different request rebuilds even when nothing else changed.
@@ -169,6 +177,7 @@ pub const Snapshot = struct {
         s.carets_pool.deinit(s.gpa);
         s.decos_pool.deinit(s.gpa);
         s.meta_pool.deinit(s.gpa);
+        s.diag_pool.deinit(s.gpa);
         s.drafts.deinit(s.gpa);
     }
 
@@ -255,6 +264,21 @@ pub const Snapshot = struct {
         s.version = ed.version();
         s.buffer = ed.id;
         s.asked = wanted;
+        return true;
+    }
+
+    /// Sets the diagnostic under the caret (null for none). True if it changed.
+    pub fn setDiagnostic(s: *Snapshot, d: ?Diagnostic) !bool {
+        const kind: ?core.DecorationKind = if (d) |x| x.kind else null;
+        const message: []const u8 = if (d) |x| x.message else "";
+        if (kind == s.diagnostic_kind and std.mem.eql(u8, message, s.diagnostic_message)) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, message);
+        s.diag_pool.deinit(s.gpa);
+        s.diag_pool = fresh;
+        s.diagnostic_message = s.diag_pool.items;
+        s.diagnostic_kind = kind;
         return true;
     }
 
@@ -438,7 +462,7 @@ test "the snapshot owns its text and names: they outlive the commands that follo
     try std.testing.expectEqualStrings("b", snap.name);
 }
 
-test "decorations reach the rows clipped to each line, and any text change clears them" {
+test "decorations reach the rows clipped to each line, and move with the text when it changes" {
     var ed = try make("let x = 1\nlet y");
     defer ed.deinit();
     var snap = Snapshot.init(std.testing.allocator);
@@ -465,9 +489,10 @@ test "decorations reach the rows clipped to each line, and any text change clear
     try std.testing.expectEqual(@as(?core.SyntaxClass, null), segs.items[1].syntax);
     try std.testing.expectEqual(@as(?core.DecorationKind, .diagnostic_error), segs.items[2].mark);
 
-    try ed.run(.{ .insert = "x" }); // a text change: the ranges would be stale
+    try ed.run(.{ .insert = "x" }); // at the start: everything after it shifts by one
     try std.testing.expect(try snap.update(&ed, 2, 0));
-    try std.testing.expectEqual(@as(usize, 0), snap.rows()[0].decorations.len);
+    try std.testing.expectEqual(core.Decoration{ .start = 1, .end = 4, .kind = .syntax, .class = .keyword }, snap.rows()[0].decorations[0]);
+    try std.testing.expectEqual(core.Decoration{ .start = 9, .end = 10, .kind = .diagnostic_error }, snap.rows()[0].decorations[1]);
 }
 
 test "a selection and a decoration split a row into segments where either starts or ends" {

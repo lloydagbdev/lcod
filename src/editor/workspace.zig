@@ -119,6 +119,15 @@ pub const Workspace = struct {
         return ws.cur;
     }
 
+    /// The id and the file of the `i`th buffer in tab order, for a service that goes over all of them.
+    pub fn idAt(ws: *const Workspace, i: usize) core.BufferId {
+        return ws.entries.items[i].id;
+    }
+
+    pub fn pathAtIndex(ws: *const Workspace, i: usize) ?[]const u8 {
+        return ws.entries.items[i].path;
+    }
+
     pub fn count(ws: *const Workspace) usize {
         return ws.entries.items.len;
     }

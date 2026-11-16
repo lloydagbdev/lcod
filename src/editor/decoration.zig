@@ -6,9 +6,10 @@
 //! In the buffer the ranges are in bytes from the start of the text; in a snapshot row they are in bytes from the start of
 //! the row's line, clipped to it.
 //!
-//! Placeholder behaviour that the real services will replace: every text change clears all decorations (an owner sets them
-//! again for the new text, and can ask `Buffer.textVersion` when). The final editor maps them through the edits instead, so
-//! highlighting does not flicker while a parse or a server catches up.
+//! When the text changes, the decorations are moved through the edit (a range after it shifts, one that spans it stretches or
+//! shrinks, one that was replaced away is dropped), so highlighting and diagnostics stay on what they covered while the
+//! service that set them catches up. The service finds out what changed from the buffer's change log (`Buffer.changesSince`)
+//! and sets them again. Loading new text clears them.
 const std = @import("std");
 
 /// Who set a group of decorations. Setting a group replaces what that owner set before.
@@ -46,6 +47,9 @@ pub const Decoration = struct {
     kind: Kind,
     /// Only for `.syntax`.
     class: Class = .plain,
+    /// Which of its owner's messages this is about (a diagnostic's text): the owner keeps the list and sets the ids, and the
+    /// decoration carries its id through edits, so what is under the caret can be told in words.
+    id: u32 = 0,
 };
 
 pub fn lessThan(_: void, a: Decoration, b: Decoration) bool {

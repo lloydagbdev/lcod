@@ -391,8 +391,41 @@ fn drawFilePicker(canvas: *gris.Canvas, font: gris.Font, rt: *const editor.Runti
 /// (`snap.completion_selected`) is `colors.selection`; the text is `colors.text` (the detail `colors.dim`), one `cell_width` in from the
 /// left edge.
 fn drawCompletion(canvas: *gris.Canvas, font: gris.Font, snap: *const editor.Snapshot, lay: Layout, w: f32) void {
-    _ = .{ canvas, font, snap, lay, w };
-    // TODO
+    const rows = snap.completion_rows;
+    if (rows.len == 0) return;
+    const cw = font.metrics().cell_width;
+
+    // The widest row's text in characters: the label, then two spaces and the detail when there is one.
+    var longest: usize = 0;
+    for (rows) |row| {
+        const label_len = std.unicode.utf8CountCodepoints(row.label) catch row.label.len;
+        const detail_len = std.unicode.utf8CountCodepoints(row.detail) catch row.detail.len;
+        longest = @max(longest, label_len + if (row.detail.len > 0) 2 + detail_len else 0);
+    }
+
+    const x = lay.text.x + @as(f32, @floatFromInt(snap.completion_cell)) * cw;
+    const width = @min(@as(f32, @floatFromInt(longest + 2)) * cw, @max(0, w - x));
+    const height = @as(f32, @floatFromInt(rows.len)) * lay.line_h;
+
+    // Below the word's line, or above it (ending where that line starts) when the rows do not fit below.
+    const line = if (snap.completion_line >= snap.top) snap.completion_line - snap.top else 0;
+    const word_y = @as(f32, @floatFromInt(line)) * lay.line_h;
+    const below_y = word_y + lay.line_h;
+    const y = if (below_y + height > lay.text.h) @max(0, word_y - height) else below_y;
+
+    canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = colors.popup });
+
+    for (rows, 0..) |row, i| {
+        const r: gris.Rect = .{ .x = x, .y = y + @as(f32, @floatFromInt(i)) * lay.line_h, .w = width, .h = lay.line_h };
+        if (i == snap.completion_selected) canvas.rect(r, .{ .fill = colors.selection });
+        const text_x = r.x + cw;
+        drawText(canvas, font, row.label, .{ .x = text_x, .y = r.y, .w = @max(0, r.x + r.w - text_x), .h = r.h }, false, colors.text);
+        if (row.detail.len > 0) {
+            const label_len = std.unicode.utf8CountCodepoints(row.label) catch row.label.len;
+            const detail_x = text_x + @as(f32, @floatFromInt(label_len + 2)) * cw;
+            drawText(canvas, font, row.detail, .{ .x = detail_x, .y = r.y, .w = @max(0, r.x + r.w - detail_x), .h = r.h }, false, colors.dim);
+        }
+    }
 }
 
 /// One line of text in `r`, centered vertically, aligned to its left or right edge.

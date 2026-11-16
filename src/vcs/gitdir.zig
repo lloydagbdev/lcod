@@ -19,9 +19,51 @@ pub const Repo = struct {
 /// directory or a file `gitdir: <path>` (the path is relative to the file's directory, or absolute). Null when there is none, or when the
 /// `.git` file is not of that form. Does not look at what is in `HEAD`.
 pub fn find(gpa: std.mem.Allocator, io: std.Io, start: []const u8) !?Repo {
-    _ = .{ gpa, io, start };
-    @panic("TODO");
+    // A normalized absolute start: `.git` paths are made out of it, so no `.` or `..` may survive into the answer.
+    var dir: []u8 = try std.fs.path.resolveAlloc(gpa, &.{start});
+    errdefer gpa.free(dir);
+    while (true) {
+        if (try gitDirAt(gpa, io, dir)) |git_dir| {
+            errdefer gpa.free(git_dir);
+            const root = try gpa.dupe(u8, dir);
+            gpa.free(dir);
+            return .{ .root = root, .git_dir = git_dir };
+        }
+        const parent = std.fs.path.dirname(dir) orelse {
+            gpa.free(dir);
+            return null;
+        };
+        const up = try gpa.dupe(u8, parent);
+        gpa.free(dir);
+        dir = up;
+    }
 }
+
+/// The git directory of the repository rooted exactly at `dir`, or null when `dir` has no `.git` (or the `.git` file is not a gitdir).
+fn gitDirAt(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !?[]u8 {
+    const git_path = try std.fs.path.join(gpa, &.{ dir, ".git" });
+    errdefer gpa.free(git_path);
+    // A directory is the common case (and a submodule or a linked worktree has a file there instead).
+    if (std.Io.Dir.cwd().openDir(io, git_path, .{})) |d| {
+        d.close(io);
+        return git_path;
+    } else |_| {}
+    const data = std.Io.Dir.cwd().readFileAlloc(io, git_path, gpa, .limited(max_git_file_bytes)) catch {
+        gpa.free(git_path);
+        return null;
+    };
+    defer gpa.free(data);
+    defer gpa.free(git_path);
+    const line = std.mem.trim(u8, data, " \t\r\n");
+    if (!std.mem.startsWith(u8, line, "gitdir:")) return null;
+    const target = std.mem.trim(u8, line["gitdir:".len..], " \t\r\n");
+    if (target.len == 0) return null;
+    // Relative to the directory of the `.git` file, which is `dir`; absolute paths go through as they are. Either way it is normalized.
+    return try std.fs.path.resolveAlloc(gpa, &.{ dir, target });
+}
+
+/// The most bytes a `.git` file (two lines of text at most) or a `HEAD` is read from.
+const max_git_file_bytes = 4096;
 
 pub const Head = union(enum) {
     /// The checked-out branch, without `refs/heads/` (`feature/x`); owned.
@@ -48,13 +90,32 @@ pub const Head = union(enum) {
 /// as it stands); a 40 or 64 digit hexadecimal number is a detached head. Surrounding whitespace is ignored. Null when the file is missing, empty
 /// or none of that.
 pub fn readHead(gpa: std.mem.Allocator, io: std.Io, repo: Repo) !?Head {
-    _ = .{ gpa, io, repo };
-    @panic("TODO");
+    const path = try std.fs.path.join(gpa, &.{ repo.git_dir, "HEAD" });
+    defer gpa.free(path);
+    const data = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_git_file_bytes)) catch return null;
+    defer gpa.free(data);
+    const text = std.mem.trim(u8, data, " \t\r\n");
+    if (std.mem.startsWith(u8, text, "ref:")) {
+        const ref = std.mem.trim(u8, text["ref:".len..], " \t\r\n");
+        if (!std.mem.startsWith(u8, ref, "refs/")) return null;
+        var name = ref["refs/".len..];
+        // A branch is `refs/heads/<name>`, shown without the `refs/heads/`; anything else keeps the name after `refs/`.
+        if (std.mem.startsWith(u8, name, "heads/")) name = name["heads/".len..];
+        if (name.len == 0) return null;
+        return .{ .branch = try gpa.dupe(u8, name) };
+    }
+    if (text.len == 40 or text.len == 64) {
+        for (text) |c| {
+            if (!std.ascii.isHex(c)) return null;
+        }
+        return .{ .detached = try gpa.dupe(u8, text[0..7]) };
+    }
+    return null;
 }
 
 const testing = std.testing;
 
-fn tmpRoot(tmp: *testing.TmpDir) ![]u8 {
+fn tmpRoot(tmp: *testing.TmpDir) ![:0]u8 {
     return tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
 }
 
@@ -108,13 +169,26 @@ test "find: a .git file points at the git directory, relative or absolute; nothi
     defer abs.deinit(testing.allocator);
     try testing.expectEqualStrings(want, abs.git_dir);
 
-    // a .git file that is not of that form is no repository (and the search goes on above it, where there is nothing)
+    // A `.git` file that is not of that form is no repository: the search goes on above it. When the tests run from the repository
+    // root their temporary directory is under its `.zig-cache`, so the answer above is that repository; here it must never be `wt`
+    // itself (nor anything between it and the repository found).
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "wt/.git", .data = "garbage\n" });
-    try testing.expect((try find(testing.allocator, testing.io, wt)) == null);
-    // no .git anywhere above: null
+    try expectRepoOnlyAbove(wt);
+    // no .git in `sub` or in `root`: a repository can only be found above them
     const sub = try std.fs.path.join(testing.allocator, &.{ root, "sub" });
     defer testing.allocator.free(sub);
-    try testing.expect((try find(testing.allocator, testing.io, sub)) == null);
+    try expectRepoOnlyAbove(sub);
+}
+
+/// Checks that `find(start)` is null, or a repository that holds `start` without being `start` itself. The strict "null when nothing is
+/// above" holds only when the machine running the tests keeps its temporary files outside any repository; that is not so when the test's
+/// temporary directory is inside the checkout's own `.zig-cache`, and then the repository above is the right answer.
+fn expectRepoOnlyAbove(start: []const u8) !void {
+    var found = (try find(testing.allocator, testing.io, start)) orelse return;
+    defer found.deinit(testing.allocator);
+    try testing.expect(found.root.len < start.len);
+    try testing.expect(std.mem.startsWith(u8, start, found.root));
+    try testing.expect(std.fs.path.isSep(start[found.root.len]));
 }
 
 test "readHead: a branch, a nested branch name, a detached commit, and what is none of those" {

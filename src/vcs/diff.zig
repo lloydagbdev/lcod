@@ -21,8 +21,226 @@ pub const Hunk = struct {
 /// A minimal line diff (as few changed lines as possible: Myers' algorithm, or anything that gives the same counts). Null when either text has
 /// more than `max_lines` lines. The caller owns the slice.
 pub fn diffLines(gpa: std.mem.Allocator, base: []const u8, new: []const u8) !?[]Hunk {
-    _ = .{ gpa, base, new };
-    @panic("TODO");
+    const base_count = lineCount(base);
+    const new_count = lineCount(new);
+    if (base_count > max_lines or new_count > max_lines) return null;
+    if (base_count == 0 and new_count == 0) return try gpa.alloc(Hunk, 0);
+
+    const base_lines = try splitLines(gpa, base, base_count);
+    defer gpa.free(base_lines);
+    const new_lines = try splitLines(gpa, new, new_count);
+    defer gpa.free(new_lines);
+
+    // Two scratch arrays for the furthest-reaching D-paths of Myers' middle-snake search; one set is enough because the search of a
+    // region finishes before the two halves are searched.
+    const scratch_len = base_count + new_count + 3;
+    const v1 = try gpa.alloc(i64, scratch_len);
+    defer gpa.free(v1);
+    const v2 = try gpa.alloc(i64, scratch_len);
+    defer gpa.free(v2);
+
+    var out: std.ArrayList(Hunk) = .empty;
+    errdefer out.deinit(gpa);
+    try solve(gpa, base_lines, new_lines, 0, base_count, 0, new_count, &out, .{ .v1 = v1, .v2 = v2 });
+    return try out.toOwnedSlice(gpa);
+}
+
+/// The lines of `text` as slices of it: `count` of them, the piece after a final newline left out.
+fn splitLines(gpa: std.mem.Allocator, text: []const u8, count: usize) ![]const []const u8 {
+    const lines = try gpa.alloc([]const u8, count);
+    errdefer gpa.free(lines);
+    var start: usize = 0;
+    for (lines) |*line| {
+        const end = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
+        line.* = text[start..end];
+        start = end + 1;
+    }
+    return lines;
+}
+
+/// Lines are equal when they are equal but for a `\r` before the `\n`.
+fn lineEql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, withoutCr(a), withoutCr(b));
+}
+
+fn withoutCr(line: []const u8) []const u8 {
+    if (line.len > 0 and line[line.len - 1] == '\r') return line[0 .. line.len - 1];
+    return line;
+}
+
+/// The furthest-reaching D-paths of the forward and backward searches, in local coordinates.
+const Scratch = struct { v1: []i64, v2: []i64 };
+
+/// Records the change from `base[base_start..base_end]` to `new[new_start..new_end]`: the same lines at the two ends are left out, then
+/// either one side is empty (all the rest was added or removed) or the region is split at the middle snake of Myers' linear-space search
+/// and the two halves are done the same way. Between two recorded hunks there is at least one equal line, so the result is already in order
+/// and apart.
+fn solve(
+    gpa: std.mem.Allocator,
+    base: []const []const u8,
+    new: []const []const u8,
+    base_start_in: usize,
+    base_end_in: usize,
+    new_start_in: usize,
+    new_end_in: usize,
+    out: *std.ArrayList(Hunk),
+    scratch: Scratch,
+) !void {
+    var base_start = base_start_in;
+    var new_start = new_start_in;
+    while (base_start < base_end_in and new_start < new_end_in and lineEql(base[base_start], new[new_start])) {
+        base_start += 1;
+        new_start += 1;
+    }
+    var base_end = base_end_in;
+    var new_end = new_end_in;
+    while (base_end > base_start and new_end > new_start and lineEql(base[base_end - 1], new[new_end - 1])) {
+        base_end -= 1;
+        new_end -= 1;
+    }
+    if (base_start == base_end or new_start == new_end) {
+        if (base_start < base_end or new_start < new_end)
+            try appendMerged(gpa, out, .{
+                .base_start = base_start,
+                .base_len = base_end - base_start,
+                .new_start = new_start,
+                .new_len = new_end - new_start,
+            });
+        return;
+    }
+    const split = middleSnake(base, new, base_start, base_end, new_start, new_end, scratch);
+    // A split at one of the ends would leave the same region to do again; it cannot happen with both sides non-empty and no line the same
+    // at the ends, but if the search gives nothing usable the region is recorded as one change rather than looping.
+    if (split) |p| {
+        const x = p[0];
+        const y = p[1];
+        if (x >= base_start and x <= base_end and y >= new_start and y <= new_end and
+            (x > base_start or y > new_start) and (x < base_end or y < new_end))
+        {
+            try solve(gpa, base, new, base_start, x, new_start, y, out, scratch);
+            try solve(gpa, base, new, x, base_end, y, new_end, out, scratch);
+            return;
+        }
+    }
+    try appendMerged(gpa, out, .{
+        .base_start = base_start,
+        .base_len = base_end - base_start,
+        .new_start = new_start,
+        .new_len = new_end - new_start,
+    });
+}
+
+/// Appends a hunk, merging it into the last one when nothing separates them in either text (the end of the last is the start of this).
+fn appendMerged(gpa: std.mem.Allocator, out: *std.ArrayList(Hunk), h: Hunk) !void {
+    if (out.items.len > 0) {
+        const last = &out.items[out.items.len - 1];
+        if (last.base_start + last.base_len == h.base_start and last.new_start + last.new_len == h.new_start) {
+            last.base_len += h.base_len;
+            last.new_len += h.new_len;
+            return;
+        }
+    }
+    try out.append(gpa, h);
+}
+
+/// The middle snake of the region: the point where a forward D-path and a backward D-path meet (Myers, "An O(ND) Difference Algorithm and
+/// Its Variations", the linear-space refinement). Coordinates are absolute; null when the two paths do not meet before the search ends.
+fn middleSnake(
+    base: []const []const u8,
+    new: []const []const u8,
+    base_start: usize,
+    base_end: usize,
+    new_start: usize,
+    new_end: usize,
+    scratch: Scratch,
+) ?[2]usize {
+    const n: i64 = @intCast(base_end - base_start);
+    const m: i64 = @intCast(new_end - new_start);
+    const max_d: i64 = @divTrunc(n + m + 1, 2);
+    const v_offset = max_d;
+    const v_len: usize = @intCast(2 * max_d + 2);
+    std.debug.assert(v_len <= scratch.v1.len and v_len <= scratch.v2.len);
+    const v1 = scratch.v1[0..v_len];
+    const v2 = scratch.v2[0..v_len];
+    @memset(v1, -1);
+    @memset(v2, -1);
+    v1[@intCast(v_offset + 1)] = 0;
+    v2[@intCast(v_offset + 1)] = 0;
+    const delta = n - m;
+    const front = @mod(delta, 2) != 0;
+    const v_len_signed: i64 = @intCast(v_len);
+    var k1_start: i64 = 0;
+    var k1_end: i64 = 0;
+    var k2_start: i64 = 0;
+    var k2_end: i64 = 0;
+    var d: i64 = 0;
+    while (d < max_d) : (d += 1) {
+        // The forward path, one step further.
+        var k1 = -d + k1_start;
+        while (k1 <= d - k1_end) : (k1 += 2) {
+            const k1_offset = v_offset + k1;
+            var x1: i64 = if (k1 == -d or (k1 != d and v1[@intCast(k1_offset - 1)] < v1[@intCast(k1_offset + 1)]))
+                v1[@intCast(k1_offset + 1)]
+            else
+                v1[@intCast(k1_offset - 1)] + 1;
+            var y1 = x1 - k1;
+            while (x1 < n and y1 < m and
+                lineEql(base[base_start + @as(usize, @intCast(x1))], new[new_start + @as(usize, @intCast(y1))]))
+            {
+                x1 += 1;
+                y1 += 1;
+            }
+            v1[@intCast(k1_offset)] = x1;
+            if (x1 > n) {
+                k1_end += 2;
+            } else if (y1 > m) {
+                k1_start += 2;
+            } else if (front) {
+                const k2_offset = v_offset + delta - k1;
+                if (k2_offset >= 0 and k2_offset < v_len_signed and v2[@intCast(k2_offset)] != -1) {
+                    const x2 = n - v2[@intCast(k2_offset)];
+                    if (x1 >= x2) return .{
+                        base_start + @as(usize, @intCast(x1)),
+                        new_start + @as(usize, @intCast(y1)),
+                    };
+                }
+            }
+        }
+        // The backward path, one step further.
+        var k2 = -d + k2_start;
+        while (k2 <= d - k2_end) : (k2 += 2) {
+            const k2_offset = v_offset + k2;
+            var x2: i64 = if (k2 == -d or (k2 != d and v2[@intCast(k2_offset - 1)] < v2[@intCast(k2_offset + 1)]))
+                v2[@intCast(k2_offset + 1)]
+            else
+                v2[@intCast(k2_offset - 1)] + 1;
+            var y2 = x2 - k2;
+            while (x2 < n and y2 < m and
+                lineEql(base[base_end - 1 - @as(usize, @intCast(x2))], new[new_end - 1 - @as(usize, @intCast(y2))]))
+            {
+                x2 += 1;
+                y2 += 1;
+            }
+            v2[@intCast(k2_offset)] = x2;
+            if (x2 > n) {
+                k2_end += 2;
+            } else if (y2 > m) {
+                k2_start += 2;
+            } else if (!front) {
+                const k1_offset = v_offset + delta - k2;
+                if (k1_offset >= 0 and k1_offset < v_len_signed and v1[@intCast(k1_offset)] != -1) {
+                    const x1 = v1[@intCast(k1_offset)];
+                    const y1 = v_offset + x1 - k1_offset;
+                    const x2_absolute = n - x2;
+                    if (x1 >= x2_absolute) return .{
+                        base_start + @as(usize, @intCast(x1)),
+                        new_start + @as(usize, @intCast(y1)),
+                    };
+                }
+            }
+        }
+    }
+    return null;
 }
 
 /// What the gutter shows for a line of the new text.
@@ -40,14 +258,27 @@ pub const Mark = enum(u8) {
 /// `added`; a hunk with `base_len > new_len` also puts `removed` on the line that follows its new lines (see `Mark.removed`) when that line is
 /// otherwise `none`. The caller owns the slice.
 pub fn marks(gpa: std.mem.Allocator, hunks: []const Hunk, new_line_count: usize) ![]Mark {
-    _ = .{ gpa, hunks, new_line_count };
-    @panic("TODO");
+    const m = try gpa.alloc(Mark, new_line_count);
+    @memset(m, .none);
+    for (hunks) |h| {
+        const changed = @min(h.base_len, h.new_len);
+        for (0..changed) |i| m[h.new_start + i] = .modified;
+        for (changed..h.new_len) |i| m[h.new_start + i] = .added;
+        if (h.base_len > h.new_len and new_line_count > 0) {
+            // The line that now follows the removed ones; a removal at the end of the text sits on the last line.
+            const follow = @min(h.new_start + h.new_len, new_line_count - 1);
+            if (m[follow] == .none) m[follow] = .removed;
+        }
+    }
+    return m;
 }
 
 /// How many lines the text has, by the rule above (an empty text has none; `"a"` and `"a\n"` have one; `"a\n\n"` has two).
 pub fn lineCount(text: []const u8) usize {
-    _ = text;
-    @panic("TODO");
+    if (text.len == 0) return 0;
+    var count = std.mem.count(u8, text, "\n");
+    if (text[text.len - 1] != '\n') count += 1;
+    return count;
 }
 
 const testing = std.testing;

@@ -86,6 +86,17 @@ const SyntaxEntry = struct {
     too_big: bool = false,
 };
 
+/// A completion request that has gone to the server and not come back: which buffer, the id it got, the change-log number the text had
+/// when it was asked, and where the word being completed starts (a byte offset in the text at that time).
+const PendingCompletion = struct {
+    doc: core.BufferId,
+    id: i64,
+    seq: u64,
+    anchor: usize,
+    /// When it was asked (monotonic nanoseconds), so one that never comes back is given up on.
+    asked: i96,
+};
+
 /// One language server (per language), started when the first file of its language is open. `client` is null when it could not
 /// be started (not installed) or has gone: it is not tried again.
 const LspServer = struct {
@@ -164,6 +175,8 @@ pub const Runtime = struct {
     lsp_commands: std.EnumArray(syntax.Lang, ?[]const []const u8) = .init(.{ .zig = &.{"zls"}, .c = &.{"clangd"}, .json = null }),
     lsp_servers: std.ArrayList(LspServer) = .empty,
     lsp_docs: std.ArrayList(LspDoc) = .empty,
+    /// The completion request in flight, if any (a newer request replaces it).
+    lsp_completion: ?PendingCompletion = null,
     /// What a service changed (colours arrived), so a host with nothing else to draw still redraws (see `takeRedraw`).
     redraw: bool = false,
     /// How often `poll` looks at the disk.
@@ -311,6 +324,7 @@ pub const Runtime = struct {
                 .revert => try rt.reload(true),
                 .set_root => |p| try rt.setRoot(p),
             },
+            .complete => try rt.requestCompletion(),
             else => try rt.ws.run(cmd),
         }
     }
@@ -331,6 +345,7 @@ pub const Runtime = struct {
                     .revert => has_path and (dirty or conflict),
                 };
             },
+            .complete => return rt.completionReady(),
             else => return rt.ws.available(cmd),
         }
     }
@@ -510,7 +525,7 @@ pub const Runtime = struct {
         client.session.didSave(doc.uri) catch {};
     }
 
-    fn serverClient(rt: *Runtime, lang: syntax.Lang) ?*lsp.Client {
+    fn serverClient(rt: *const Runtime, lang: syntax.Lang) ?*lsp.Client {
         for (rt.lsp_servers.items) |sv| {
             if (sv.lang == lang) return sv.client;
         }
@@ -597,6 +612,7 @@ pub const Runtime = struct {
                     try client.session.didChange(d.uri, d.version, text);
                 }
             }
+            try rt.takeCompletionReply(d, ed, client);
             if (client.session.takePublished(d.uri)) |taken| {
                 var p = taken;
                 defer p.deinit(rt.gpa);
@@ -607,6 +623,43 @@ pub const Runtime = struct {
         }
         // what was queued goes out now, not at the next call
         for (rt.lsp_servers.items) |sv| if (sv.client) |c| c.update();
+    }
+
+    // ---- completion ----
+
+    /// Whether `.complete` would do something: language servers are on, the current buffer has a document the server has been told
+    /// about, and the server has finished starting.
+    fn completionReady(rt: *const Runtime) bool {
+        if (!rt.lsp_enabled) return false;
+        const id = rt.ws.currentId();
+        const doc = for (rt.lsp_docs.items) |*d| {
+            if (d.id == id) break d;
+        } else return false;
+        if (!doc.opened) return false;
+        const client = rt.serverClient(doc.lang) orelse return false;
+        return client.ready();
+    }
+
+    /// `.complete`: asks the server for completions at the primary caret of the current buffer. Nothing when `completionReady` is
+    /// false or the buffer has more than one caret. The server must have the text as it is now: when the buffer has changed since
+    /// the server was last told (the debounce has not run out), it is told at once, before the request. The word being completed
+    /// is the run of word bytes (`completion.isWordByte`) before the caret on its line; its start is the anchor. The position goes
+    /// in the encoding the session negotiated (`lsp.proto.utf16Col` for UTF-16). A newer request replaces one in flight.
+    fn requestCompletion(rt: *Runtime) Error!void {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// Called for each document in the server loop: when the answer to the request in flight is in (`client.session.takeCompletion`),
+    /// turns it into offers and gives it to the buffer (`ed.offerCompletion`). The answer is dropped, and nothing opened, when it is for
+    /// another document, when the text has been edited before the anchor since it was asked (`ed.changesSince(pending.seq)`: null, or
+    /// a change that starts before the anchor), or when the request is more than 5 seconds old. Positions of an item's `textEdit` range
+    /// are converted with `lspOffset`, in the session's encoding. The offers are borrowed, so they live until `offerCompletion` returns.
+    fn takeCompletionReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Error!void {
+        const pending = rt.lsp_completion orelse return;
+        if (pending.doc != d.id) return;
+        _ = .{ ed, client };
+        @panic("TODO");
     }
 
     /// Shows what a server said about a document: each diagnostic as a decoration over its range, carrying the index of its text.

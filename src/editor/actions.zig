@@ -89,6 +89,7 @@ pub const catalog = [_]Action{
     .{ .id = "search.clear", .group = .search, .label = "Clear search", .description = "Forget the search and stop highlighting its matches.", .command = .search_clear },
 
     // the completion list (what is in it comes from the language server; moving in it and putting one in do not need an argument)
+    .{ .id = "completion.request", .group = .completion, .label = "Complete", .description = "Ask the language server for completions at the caret.", .command = .complete },
     .{ .id = "completion.next", .group = .completion, .label = "Next completion", .description = "Move down the completion list, wrapping around.", .command = .completion_next },
     .{ .id = "completion.previous", .group = .completion, .label = "Previous completion", .description = "Move up the completion list, wrapping around.", .command = .completion_previous },
     .{ .id = "completion.accept", .group = .completion, .label = "Accept completion", .description = "Put in the selected completion.", .command = .completion_accept },

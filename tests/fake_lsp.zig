@@ -23,6 +23,8 @@ pub fn main(init: std.process.Init) !void {
     var in_buf: [4096]u8 = undefined;
     const stdin = std.Io.File.stdin();
 
+    // the text of each open document, to answer completion at a position in it
+    var texts: std.StringHashMapUnmanaged([]u8) = .empty;
     while (true) {
         const got = stdin.readStreaming(io, &.{&in_buf}) catch return;
         if (got == 0) return;
@@ -54,7 +56,21 @@ pub fn main(init: std.process.Init) !void {
                         if (lsp.proto.getString(changes.array.items[0], "text")) |t| text = t;
                     }
                 }
+                const owned = try gpa.dupe(u8, text);
+                if (texts.fetchRemove(uri)) |old| {
+                    gpa.free(old.key);
+                    gpa.free(old.value);
+                }
+                try texts.put(gpa, try gpa.dupe(u8, uri), owned);
                 try publish(gpa, out, uri, version, text, utf16);
+            } else if (std.mem.eql(u8, method, "textDocument/completion")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                const pos = lsp.proto.get(params, "position") orelse continue;
+                const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
+                const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
+                try completionReply(gpa, out, id.?, texts.get(uri) orelse "", line, col, utf16);
             } else if (id) |i| {
                 const reply = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = i, .result = null }, .{});
                 defer gpa.free(reply);
@@ -111,6 +127,46 @@ fn publish(gpa: std.mem.Allocator, out: *std.Io.Writer, uri: []const u8, version
         try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"version\":{d},\"diagnostics\":[{s}]}}}}", .{ uri, v, list.items })
     else
         try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"diagnostics\":[{s}]}}}}", .{ uri, list.items });
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+fn isWord(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
+}
+
+/// Answers a completion request at (`line`, `col`): three plain items, and one that names the range of the word before the position.
+/// Columns are bytes, or UTF-16 units when that is the encoding the server offered.
+fn completionReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, text: []const u8, line: usize, col: usize, utf16: bool) !void {
+    var l: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |one| : (n += 1) {
+        if (n == line) {
+            l = one;
+            break;
+        }
+    }
+    const at = if (utf16) lsp.proto.byteOff(l, col) else @min(col, l.len);
+    var start = at;
+    while (start > 0 and isWord(l[start - 1])) start -= 1;
+    const start_col = if (utf16) lsp.proto.utf16Col(l, start) else start;
+    // what the server has of the line before the position, so a test can tell it has the text as it is now
+    const saw = try std.fmt.allocPrint(gpa, "saw: {s}", .{l[0..at]});
+    defer gpa.free(saw);
+    const body = try std.json.Stringify.valueAlloc(gpa, .{
+        .jsonrpc = "2.0",
+        .id = id,
+        .result = .{ .isIncomplete = false, .items = .{
+            .{ .label = "alpha", .kind = 3, .detail = saw },
+            .{ .label = "alphabet", .kind = 6 },
+            .{ .label = "beta", .kind = 6 },
+            .{ .label = "gamma_ranged", .kind = 3, .textEdit = .{
+                .range = .{ .start = .{ .line = line, .character = start_col }, .end = .{ .line = line, .character = col } },
+                .newText = "gamma_ranged",
+            } },
+        } },
+    }, .{});
     defer gpa.free(body);
     try send(gpa, out, body);
 }

@@ -266,6 +266,9 @@ pub const Command = union(enum) {
     completion_previous,
     completion_accept,
     completion_dismiss,
+    /// Asks the language server for completions at the caret; the answer opens the completion list (`completion_*`). The runtime's: a
+    /// buffer alone has no server and ignores it.
+    complete,
 
     undo,
     redo,
@@ -607,7 +610,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
-            .buffer, .file => false, // a buffer on its own has no other buffers and no files; a `Workspace` or a `Runtime` answers
+            .buffer, .file, .complete => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
             .record_start => !ed.recording,
             .record_stop => ed.recording,
             .replay => !ed.recording and ed.macro.items.len > 0,
@@ -713,7 +716,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_dismiss => ed.closeCompletion(),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
-            .buffer, .file => {}, // the workspace's and the runtime's
+            .buffer, .file, .complete => {}, // the workspace's and the runtime's
             .record_start, .record_stop, .replay => {},
         }
     }
@@ -1964,6 +1967,7 @@ test {
     _ = @import("conformance.zig");
     _ = @import("completion.zig");
     _ = @import("completion_buffer_test.zig");
+    _ = @import("runtime_completion_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
 }

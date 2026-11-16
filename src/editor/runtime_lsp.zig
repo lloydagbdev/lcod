@@ -190,7 +190,7 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
     for (rt.lsp.docs.items) |*d| {
         const client = (try serverFor(rt, d.lang)) orelse continue;
-        if (client.dead()) {
+        if (client.session.state == .dead) {
             // the server went away: it is not started again, and what it said is no longer true
             client.deinit();
             for (rt.lsp.servers.items) |*sv| {
@@ -208,7 +208,7 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
     for (rt.lsp.servers.items) |sv| if (sv.client) |c| c.update();
     for (rt.lsp.docs.items) |*d| {
         const client = serverClient(rt, d.lang) orelse continue;
-        if (!client.ready()) continue;
+        if (client.session.state != .ready) continue;
         const ed = rt.ws.bufferOf(d.id) orelse continue;
         const seq = ed.changeSeq();
         if (!d.opened) {
@@ -251,7 +251,7 @@ pub fn completionReady(rt: *const Runtime) bool {
     } else return false;
     if (!doc.opened) return false;
     const client = serverClient(rt, doc.lang) orelse return false;
-    return client.ready();
+    return client.session.state == .ready;
 }
 
 /// `.complete`: asks the server for completions at the primary caret of the current buffer. Nothing when `completionReady` is

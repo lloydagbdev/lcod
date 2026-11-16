@@ -11,7 +11,7 @@ module behind the same marks).
 - **The branch** in the status bar (the short commit when the head is detached). Nothing when the directory is not in a repository.
 - **Jump between changes**: next and previous change (the first line of the next/previous hunk), in the catalog like every action, so
   the palette and the leader chords have them: `Alt+K v n` and `Alt+K v p`.
-- A **file that is new** (not in the last commit) shows every line as added, like VS Code does.
+- A **file that is not in the last commit** (new, or ignored by git) shows no marks: see decision 7.
 - Later (see "Not yet"): revert a hunk, stage a hunk, changed files in the pickers, blame for the line, a diff view.
 
 ## How it fits
@@ -58,9 +58,25 @@ Decisions made so far (change them here before the code gets in the way):
    - **Blame** of the caret's line in the status bar (`git blame --porcelain`, polled).
    - **A diff view** (a UX decision: split or inline).
 
+7. **An untracked file has no marks** (the base is `untracked`). Showing every line as added would paint build output and caches (`zig-out`,
+   `.zig-cache`, anything in `.gitignore`) as walls of green, and telling a new file from an ignored one needs a second process
+   (`git check-ignore`). When the changed-files status exists (see "Order of work", 4), a new file that is not ignored can show as added.
+8. **Marks are told apart by shape as well as colour**: added and modified are a bar in the gutter (a thin vertical line in the window, `▎` in
+   the terminal), removed is a different shape (a small wedge in the window, `▔` at the top edge of the line in the terminal). So the three
+   read without telling red from green.
+9. **Colours**: the terminal uses its own palette so the user's theme decides the exact shade (added: green, modified: blue, removed: red, the ANSI
+   indexes 2, 4 and 1); the window has three named colours next to the others in its `colors` table (`vcs_added`, `vcs_modified`,
+   `vcs_removed`), the usual green, blue and red, dimmer than the text so a bar beside a breakpoint dot does not shout. The breakpoint dot
+   and the execution arrow keep their column; the change bar is drawn in the last column of the gutter, next to the text.
+10. **The branch is in the status bar, right after the file name**, in parentheses: `main.zig (main)`, and `main.zig (@0123456)` for a detached head
+    (the `@` says it is a commit, not a branch). No icon: a glyph that needs a patched font does not belong in a default. Hidden when the
+    directory is not in a repository. It is plain text in the same colours as the name.
+11. **Staging and committing are not the editor's.** Writing to the index or the history changes shared state outside the buffer, in ways that
+    are easy to get wrong and that the user's own tools already do well (the terminal, `lazygit`); an editor that reads git is safe, one that
+    writes it needs far more care. So: marks, branch, jumping, and **revert hunk** (which only edits the buffer, as one undo step) are in;
+    stage hunk and commit are out until there is a clear need, and then as an explicit action, never implicit.
+
 ## Open questions for the user
 
-- Colours (the TUI uses the terminal's palette: green, blue, red; the desktop has its own theme).
-- A new file: every line added (proposed), or no marks?
-- Where the branch goes in the status bar (proposed: after the file name).
-- Is staging part of the editor, or is the terminal the place for it?
+None right now; the list of decisions above is the answer to the earlier ones (colours, new files, the branch's place, staging). Say if a
+decision is wrong for how you work.

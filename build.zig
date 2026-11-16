@@ -219,6 +219,7 @@ pub fn build(b: *std.Build) void {
     const tui_options = b.addOptions();
     tui_options.addOptionPath("tui_bin", tui.getEmittedBin());
     tui_options.addOptionPath("fake_lsp", fake_lsp.getEmittedBin());
+    tui_options.addOptionPath("fake_dap", fake_dap.getEmittedBin());
     const run_tui_tests = b.addRunArtifact(b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/tui_pty.zig"),

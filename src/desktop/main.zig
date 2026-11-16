@@ -32,6 +32,10 @@ const colors = struct {
     const diag_error = gris.Color.rgb(229, 83, 83);
     const diag_warning = gris.Color.rgb(224, 190, 78);
     const diag_info = gris.Color.rgb(86, 156, 214);
+    /// Debugging: the breakpoint's dot, the mark at the line the program is stopped at, and that line's background.
+    const breakpoint = gris.Color.rgb(219, 68, 68);
+    const execution_mark = gris.Color.rgb(240, 200, 60);
+    const execution_line = gris.Color.rgb(64, 60, 30);
 
     /// What a syntax class looks like: the host's theme.
     fn syntax(class: editor.SyntaxClass) gris.Color {
@@ -437,6 +441,28 @@ fn drawCompletion(canvas: *gris.Canvas, font: gris.Font, snap: *const editor.Sna
 }
 
 /// One line of text in `r`, centered vertically, aligned to its left or right edge.
+/// The background of the line the debugger is stopped at (`snap_row.execution`), over the current-line tint, from the gutter's edge to the
+/// window's right edge, in `colors.execution_line`; nothing for any other row. `r` is the row's rectangle (`lay.lineRect`), `w` the window's width.
+fn drawExecutionLine(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: editor.Row, w: f32) void {
+    _ = .{ canvas, lay, r, snap_row, w };
+    // TODO
+}
+
+/// The marks in the gutter for one row: a breakpoint (`snap_row.breakpoint`) is a filled square of side `r.h / 2`, centered vertically in the
+/// row and horizontally at `cell_width` from the window's left edge, in `colors.breakpoint`; the line the debugger is stopped at
+/// (`snap_row.execution`) gets the same square in `colors.execution_mark`, over the breakpoint's if it has one. Nothing for other rows.
+fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: editor.Row) void {
+    _ = .{ canvas, font, r, snap_row };
+    // TODO
+}
+
+/// The debugger's words for the status line: four spaces and `snap.debug_message` (the first line of it), then nothing else; an empty string
+/// when the message is empty. Written into `buf`.
+fn debugStatus(buf: []u8, snap: *const editor.Snapshot) []const u8 {
+    _ = .{ buf, snap };
+    return ""; // TODO
+}
+
 fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
     const m = font.metrics();
     const baseline = r.y + (r.h - (m.ascent + m.descent)) / 2 + m.ascent;
@@ -467,8 +493,10 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         const n = snap_row.line;
         const r = lay.lineRect(row);
         if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.current_line });
+        drawExecutionLine(canvas, lay, r, snap_row, w);
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
         drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text else colors.dim);
+        drawLineMarks(canvas, font, r, snap_row);
         for (snap_row.ranges) |range| {
             const x0 = cellX(font, r, snap_row.cell(range.start));
             const x1 = cellX(font, r, snap_row.cell(range.end));
@@ -504,9 +532,11 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     var buf: [512]u8 = undefined;
     var find_buf: [40]u8 = undefined;
     const finding = if (snap.search.active) std.fmt.bufPrint(&find_buf, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) catch "" else "";
+    var debug_buf: [320]u8 = undefined;
+    const debugging = debugStatus(&debug_buf, snap);
     var diag_buf: [256]u8 = undefined;
     const diagnostic = if (snap.diagnostic_kind) |kind| std.fmt.bufPrint(&diag_buf, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) catch "" else "";
-    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}", .{
+    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}", .{
         which,
         pos.line + 1,
         pos.col + 1,
@@ -516,6 +546,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         if (snap.recording) "    REC" else "",
         finding,
         diagnostic,
+        debugging,
         if (ui.chord.active()) "    LEADER" else "",
     }) catch "";
     const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
@@ -1249,4 +1280,51 @@ test "the completion list is drawn under the word with the selected row highligh
         try h.gpu.readPixels(&h.window, &pixels);
         try expectPixel(&pixels, lay.text.x + 4 * cw + 1, lay.line_h + 1, colors.bg);
     }
+}
+
+test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinted row, and the debugger's words are in the status (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 160);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var app: App = undefined;
+    try app.init("t", "one\ntwo\nthree\nfour\n");
+    defer app.deinit();
+    // breakpoints on lines 2 and 3, and the program stopped at line 3 (line marks: the first byte of each line)
+    const infos = try app.rt.buffers(gpa);
+    const buffer = infos[0].id;
+    gpa.free(infos);
+    try app.rt.setDecorations(buffer, .debug, &.{
+        .{ .start = 4, .end = 5, .kind = .breakpoint },
+        .{ .start = 8, .end = 9, .kind = .breakpoint },
+        .{ .start = 8, .end = 9, .kind = .execution },
+    });
+    app.rt.dap_message = try gpa.dupe(u8, "stopped at breakpoint in main (a.zig:3)"); // the runtime frees it
+
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, frame.bounds.w, frame.bounds.h);
+    canvas.end();
+    var pixels: [320 * 160 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, snap.total_lines);
+    const cw = font.metrics().cell_width;
+    const r1 = lay.lineRect(1); // line 2: a breakpoint
+    const r2 = lay.lineRect(2); // line 3: a breakpoint, and where it is stopped
+    const r3 = lay.lineRect(3); // line 4: nothing
+    try expectPixel(&pixels, cw, r1.y + r1.h / 2, colors.breakpoint);
+    try expectPixel(&pixels, cw, r2.y + r2.h / 2, colors.execution_mark); // the marker over the dot
+    try expectPixel(&pixels, cw, r3.y + r3.h / 2, colors.gutter);
+    try expectPixel(&pixels, 1, r1.y + r1.h / 2, colors.gutter); // the dot is small
+    // the stopped line is tinted from the gutter's edge on, the others are not
+    try expectPixel(&pixels, lay.gutter_w + 3 * cw, r2.y + 1, colors.execution_line);
+    try expectPixel(&pixels, lay.gutter_w + 3 * cw, r1.y + 1, colors.bg);
+    try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", snap.debug_message);
+    var status_buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", debugStatus(&status_buf, &snap));
 }

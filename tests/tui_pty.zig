@@ -18,6 +18,7 @@ const pr_set_pdeathsig = 1;
 
 const tui_path: [*:0]const u8 = (options.tui_bin ++ "\x00")[0..options.tui_bin.len :0];
 const fake_lsp_path: [*:0]const u8 = (options.fake_lsp ++ "\x00")[0..options.fake_lsp.len :0];
+const fake_dap_path: [*:0]const u8 = (options.fake_dap ++ "\x00")[0..options.fake_dap.len :0];
 
 // ---- keys, as a terminal sends them ----
 
@@ -39,6 +40,10 @@ const key = struct {
     const alt_up = "\x1b[1;3A";
     const alt_down = "\x1b[1;3B";
     const shift_right = "\x1b[1;2C";
+    const f5 = "\x1b[15~";
+    const shift_f5 = "\x1b[15;2~";
+    const f9 = "\x1b[20~";
+    const f10 = "\x1b[21~";
     /// The leader (Alt+K, an escape then k) and its fallback (Ctrl+K).
     const leader = "\x1bk";
     const ctrl_k = "\x0b";
@@ -1111,4 +1116,61 @@ test "Ctrl+Space with no language server says so" {
     defer s.deinit();
     try s.send("\x00");
     try s.waitForText("no completion here");
+}
+
+test "debugging in the terminal: F9 puts a dot in the gutter, F5 runs to it and marks the line, F10 steps, F5 runs on to the end" {
+    var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\nthree\nfour\nfive\n" }});
+    defer d.deinit();
+    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
+    try d.write(".fugon/launch.json", "{\"configurations\":[{\"name\":\"run\",\"program\":\"${workspaceFolder}/prog\"}]}");
+    const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
+    defer std.testing.allocator.free(cwd);
+    const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
+    defer std.testing.allocator.free(fake);
+    const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
+    defer std.testing.allocator.free(fake_z);
+    _ = setenv("FUGON_DAP", fake_z, 1); // the editor starts the fake adapter as `lldb-dap`
+    defer _ = unsetenv("FUGON_DAP");
+
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.down ++ key.down); // line 3
+    try s.send(key.f9);
+    try expectRow(&s, 2, "\u{25cf}"); // the dot, in the first column of that row
+    const dotted = try s.rowText(2);
+    defer s.gpa.free(dotted);
+    try std.testing.expect(std.mem.startsWith(u8, dotted, "\u{25cf}"));
+    const plain = try s.rowText(1);
+    defer s.gpa.free(plain);
+    try std.testing.expect(!std.mem.startsWith(u8, plain, "\u{25cf}"));
+
+    try s.send(key.f5);
+    try s.waitForText("stopped at breakpoint in main (a.zig:3)"); // the status line
+    const stopped = try s.rowText(2);
+    defer s.gpa.free(stopped);
+    try std.testing.expect(std.mem.startsWith(u8, stopped, "\u{25b6}")); // the marker replaces the dot
+
+    try s.send(key.f10); // step over: the fake goes to the next line
+    try s.waitForText("a.zig:4");
+    const stepped = try s.rowText(3);
+    defer s.gpa.free(stepped);
+    try std.testing.expect(std.mem.startsWith(u8, stepped, "\u{25b6}"));
+    const left = try s.rowText(2);
+    defer s.gpa.free(left);
+    try std.testing.expect(std.mem.startsWith(u8, left, "\u{25cf}")); // the dot is back where it was stopped
+
+    try s.send(key.f5); // no breakpoint after line 3: the program ends
+    try s.waitForText("exited with code 0");
+    try std.testing.expect(!try s.screenHas("\u{25b6}"));
+}
+
+test "Shift+F5 stops debugging, and F5 with no launch file says so" {
+    var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.f5);
+    try s.waitForText("no .fugon/launch.json");
+    try s.send(key.shift_f5);
+    try s.waitForText("not debugging");
 }

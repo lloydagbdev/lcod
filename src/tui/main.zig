@@ -115,6 +115,20 @@ fn command(key: vaxis.Key) ?editor.Command {
     return null;
 }
 
+/// The marks in the gutter of screen row `row`, in its first column (the line number is right-aligned and never reaches it): `●` in red
+/// (palette index 1) for a breakpoint (`snap_row.breakpoint`), `▶` in yellow (index 3, bold) for the line the debugger is stopped at
+/// (`snap_row.execution`), which wins when a line has both. Nothing for other rows.
+fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
+    _ = .{ win, row, snap_row };
+    // TODO
+}
+
+/// The debugger's words for the status line: four spaces and `snap.debug_message` (its first line), or "" when it is empty. Allocated from `frame`.
+fn debugStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
+    _ = .{ frame, snap };
+    return ""; // TODO
+}
+
 /// Where the text starts: a gutter wide enough for the line numbers.
 fn gutterWidth(total_lines: usize) u16 {
     const digits = @max(3, std.fmt.count("{d}", .{total_lines}));
@@ -203,6 +217,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
             &.{.{ .text = label, .style = .{ .dim = n != cur_line, .bold = n == cur_line } }},
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
+        drawLineMarks(win, row, snap_row);
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
         const content = snap_row.text;
         // the line in pieces, where the selection, a syntax class or a mark starts or ends (`editor.segments`)
@@ -243,7 +258,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
     });
     const diagnostic = if (snap.diagnostic_kind) |kind| try std.fmt.allocPrint(frame, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) else "";
     const finding = if (snap.search.active) try std.fmt.allocPrint(frame, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) else "";
-    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}", .{
+    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}", .{
         which,
         cur_line + 1,
         pos.col + 1,
@@ -253,6 +268,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         if (snap.recording) "    REC" else "",
         finding,
         diagnostic,
+        try debugStatus(frame, snap),
     });
     const shown = if (ui.message.items.len > 0)
         try std.fmt.allocPrint(frame, "{s}{s}", .{ which, ui.message.items })

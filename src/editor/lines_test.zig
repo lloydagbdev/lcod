@@ -148,6 +148,24 @@ pub fn suite(comptime B: type) !void {
         try testing.expectEqual(@as(usize, 3), ed.sels.items[0].head);
     }
     {
+        var ed = try made(B, "a\nb\nc", 0);
+        defer ed.deinit();
+        try select(&ed, 0, 4); // `a\nb`, ending at the very start of `c`
+        try ed.run(.move_lines_down);
+        try expectDoc(&ed, "c\na\nb");
+        try testing.expectEqual(@as(usize, 2), ed.sels.items[0].anchor); // `a` went along, below `c`
+        try testing.expectEqual(@as(usize, 5), ed.sels.items[0].head); // the end is the end of the text: `a\nb` is still what is selected
+    }
+    { // the same selection with a line below `c`: the end of the selection goes with the lines
+        var ed = try made(B, "a\nb\nc\nd", 0);
+        defer ed.deinit();
+        try select(&ed, 0, 4);
+        try ed.run(.move_lines_down);
+        try expectDoc(&ed, "c\na\nb\nd");
+        try testing.expectEqual(@as(usize, 2), ed.sels.items[0].anchor);
+        try testing.expectEqual(@as(usize, 6), ed.sels.items[0].head);
+    }
+    {
         var ed = try made(B, "a\nb\n", 0); // the text ends with a newline: it still does
         defer ed.deinit();
         try ed.run(.move_lines_down);

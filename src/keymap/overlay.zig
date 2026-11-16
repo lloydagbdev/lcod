@@ -32,14 +32,17 @@ pub const Overlay = struct {
     /// Shown dimmed in place of the rows when there are none.
     empty: []const u8 = "",
 
-    /// How many lines the list takes (the header and the rows, or the note) in a text area that fits `fit` lines.
+    /// How many lines the list takes (the header and the rows, or the note) in a text area that fits `fit` lines. 0 when `fit` is 0:
+    /// there is no room even for the header.
     pub fn height(ov: Overlay, fit: usize) usize {
         return @min(@max(ov.rows.len, 1) + 1, fit);
     }
 
-    /// The first row shown when `visible` rows are: the window scrolls just far enough to show the selected row.
+    /// The first row shown when `visible` rows are: the window scrolls just far enough to show the selected row. A selection past the
+    /// end is clamped to the last row, so the result is always a valid start for `rows[first..]` (0 for an empty list).
     pub fn first(ov: Overlay, visible: usize) usize {
-        const s = ov.selected orelse return 0;
+        if (ov.rows.len == 0) return 0;
+        const s = @min(ov.selected orelse return 0, ov.rows.len -| 1);
         return if (s >= visible) s + 1 - visible else 0;
     }
 };
@@ -130,10 +133,16 @@ test "height and first: the header and the rows, at most what fits, and the wind
     ov.selected = 3;
     try std.testing.expectEqual(@as(usize, 2), ov.first(2)); // rows 2 and 3 are shown
     try std.testing.expectEqual(@as(usize, 0), ov.first(4));
+    ov.selected = 9; // past the end: clamped to the last row
+    try std.testing.expectEqual(@as(usize, 2), ov.first(2));
+    try std.testing.expectEqual(@as(usize, 0), ov.first(4));
     ov.selected = null;
     try std.testing.expectEqual(@as(usize, 0), ov.first(1));
     const none: Overlay = .{ .header = " H", .rows = &.{}, .empty = " nothing" };
     try std.testing.expectEqual(@as(usize, 2), none.height(20)); // the header and the note
+    try std.testing.expectEqual(@as(usize, 0), none.height(0)); // no room at all
+    const empty_selected: Overlay = .{ .header = " H", .rows = &.{}, .selected = 5 };
+    try std.testing.expectEqual(@as(usize, 0), empty_selected.first(0));
 }
 
 fn arenaFor(gpa: std.mem.Allocator) std.heap.ArenaAllocator {

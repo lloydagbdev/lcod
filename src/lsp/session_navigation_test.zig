@@ -170,3 +170,92 @@ test "completion, hover and definition answers are routed by id and do not mix" 
     var cc = s.takeCompletion(c) orelse return error.NoAnswer;
     cc.deinit(testing.allocator);
 }
+
+test "a superseded hover or definition is cancelled: its answer is not kept, and one already stored is freed" {
+    var s = try ready();
+    defer s.deinit();
+
+    const first = try s.requestHover("file:///a", 0, 0);
+    const second = try s.requestHover("file:///a", 1, 0);
+    s.cancelHover(first); // what the runtime does when the newer request replaces it
+    try testing.expectEqual(@as(usize, 1), s.pending_hovers.items.len);
+    try reply(&s, first, "{\"contents\":\"old\"}"); // too late: ignored
+    try testing.expectEqual(@as(usize, 1), s.pending_hovers.items.len);
+    try testing.expectEqual(@as(usize, 0), s.hovers.items.len);
+    try reply(&s, second, "{\"contents\":\"new\"}");
+    try testing.expectEqual(@as(usize, 0), s.pending_hovers.items.len);
+    try testing.expectEqual(@as(usize, 1), s.hovers.items.len);
+    var h = s.takeHover(second) orelse return error.NoAnswer;
+    try testing.expectEqualStrings("new", h.text);
+    h.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), s.hovers.items.len);
+
+    // an answer already stored when the cancel arrives is freed too (the testing allocator checks the leak)
+    const third = try s.requestHover("file:///a", 2, 0);
+    try reply(&s, third, "{\"contents\":\"kept?\"}");
+    try testing.expectEqual(@as(usize, 1), s.hovers.items.len);
+    s.cancelHover(third);
+    try testing.expectEqual(@as(usize, 0), s.hovers.items.len);
+    try testing.expectEqual(@as(usize, 0), s.pending_hovers.items.len);
+
+    // both answered before the cancel: only the second is taken, and the first's text is freed
+    const fourth = try s.requestHover("file:///a", 3, 0);
+    const fifth = try s.requestHover("file:///a", 4, 0);
+    try reply(&s, fourth, "{\"contents\":\"superseded\"}");
+    try reply(&s, fifth, "{\"contents\":\"latest\"}");
+    try testing.expectEqual(@as(usize, 0), s.pending_hovers.items.len);
+    try testing.expectEqual(@as(usize, 2), s.hovers.items.len);
+    s.cancelHover(fourth);
+    try testing.expectEqual(@as(usize, 1), s.hovers.items.len);
+    var latest = s.takeHover(fifth) orelse return error.NoAnswer;
+    try testing.expectEqualStrings("latest", latest.text);
+    latest.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), s.hovers.items.len);
+
+    const d1 = try s.requestDefinition("file:///a", 0, 0);
+    const d2 = try s.requestDefinition("file:///a", 1, 0);
+    s.cancelDefinition(d1);
+    try testing.expectEqual(@as(usize, 1), s.pending_definitions.items.len);
+    try reply(&s, d1, "[{\"uri\":\"file:///old\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}}}]");
+    try testing.expectEqual(@as(usize, 0), s.definitions.items.len);
+    try reply(&s, d2, "[{\"uri\":\"file:///new\",\"range\":{\"start\":{\"line\":2,\"character\":3},\"end\":{\"line\":2,\"character\":4}}}]");
+    try testing.expectEqual(@as(usize, 0), s.pending_definitions.items.len);
+    var d = s.takeDefinition(d2) orelse return error.NoAnswer;
+    try testing.expectEqual(@as(usize, 1), d.places.len);
+    try testing.expectEqualStrings("file:///new", d.places[0].uri);
+    d.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), s.definitions.items.len);
+
+    const d3 = try s.requestDefinition("file:///a", 2, 0);
+    try reply(&s, d3, "null");
+    try testing.expectEqual(@as(usize, 1), s.definitions.items.len);
+    s.cancelDefinition(d3);
+    try testing.expectEqual(@as(usize, 0), s.definitions.items.len);
+    try testing.expectEqual(@as(usize, 0), s.pending_definitions.items.len);
+}
+
+test "completion has the same cancel: a superseded answer is ignored, and a stored one freed" {
+    var s = try ready();
+    defer s.deinit();
+
+    const first = try s.requestCompletion("file:///a", 0, 0, null);
+    const second = try s.requestCompletion("file:///a", 0, 1, null);
+    s.cancelCompletion(first);
+    try testing.expectEqual(@as(usize, 1), s.pending_completions.items.len);
+    try reply(&s, first, "[]");
+    try testing.expectEqual(@as(usize, 0), s.completions.items.len);
+    try reply(&s, second, "[{\"label\":\"a\",\"detail\":\"d\"}]");
+    try testing.expectEqual(@as(usize, 0), s.pending_completions.items.len);
+    try testing.expectEqual(@as(usize, 1), s.completions.items.len);
+    var c = s.takeCompletion(second) orelse return error.NoAnswer;
+    try testing.expectEqual(@as(usize, 1), c.items.len);
+    try testing.expectEqualStrings("a", c.items[0].label);
+    c.deinit(testing.allocator);
+
+    const third = try s.requestCompletion("file:///a", 0, 2, null);
+    try reply(&s, third, "[{\"label\":\"b\"}]");
+    try testing.expectEqual(@as(usize, 1), s.completions.items.len);
+    s.cancelCompletion(third);
+    try testing.expectEqual(@as(usize, 0), s.completions.items.len);
+    try testing.expectEqual(@as(usize, 0), s.pending_completions.items.len);
+}

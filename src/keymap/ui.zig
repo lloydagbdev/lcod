@@ -520,9 +520,10 @@ pub const Ui = struct {
                 const binding = keymap.Binding{ .shell = s };
                 var hint_buf: [64]u8 = undefined;
                 const hint = keymap.chordHint(&hint_buf, binding);
+                const detail = if (hint) |h| try arena.dupe(u8, h) else "";
                 const value = ui.finder_bindings.items.len;
                 try ui.finder_bindings.append(gpa, binding);
-                try items.append(gpa, .{ .label = keymap.shellLabel(s), .detail = hint orelse "", .value = value });
+                try items.append(gpa, .{ .label = keymap.shellLabel(s), .detail = detail, .value = value });
             }
         }
 
@@ -570,7 +571,8 @@ pub const Ui = struct {
 
         ui.hideFinder(gpa); // the list that was open, and what it stood for
         ui.finder_kind = .project_hits;
-        try ui.finder.show(gpa, if (hits.truncated) "Search (first 500)" else "Search", items.items);
+        const title = if (hits.truncated) try std.fmt.allocPrint(arena, "Search (first {d})", .{editor.SearchHits.hits_max}) else "Search";
+        try ui.finder.show(gpa, title, items.items);
         ui.finder_hits = hits.items;
     }
 
@@ -691,14 +693,16 @@ pub const Ui = struct {
         }
     }
 
-    /// Text that arrived from outside as one piece (a terminal's bracketed paste): into the prompt or the file picker's filter
-    /// when one is open (the first line only, those are one line), else into the buffer as one paste.
+    /// Text that arrived from outside as one piece (a terminal's bracketed paste): into the prompt, the file picker's filter or the
+    /// fuzzy list's query when one is open (the first line only, those are one line), else into the buffer as one paste.
     pub fn pasted(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, text: []const u8) !void {
         const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
         if (ui.prompt.open) {
             try ui.prompt.insert(gpa, std.mem.trimEnd(u8, first, "\r"));
         } else if (ui.files.open) {
             try ui.files.type_(gpa, std.mem.trimEnd(u8, first, "\r"));
+        } else if (ui.finder.open) {
+            try ui.finder.typeText(gpa, std.mem.trimEnd(u8, first, "\r"));
         } else if (!ui.modal() and !ui.chord.active()) {
             try rt.run(.{ .paste = text });
         }
@@ -1029,6 +1033,22 @@ test "the palette lists what applies, narrows by typing, and runs the chosen act
     try ui.openPalette(gpa, &rt);
     _ = try ui.modalKey(gpa, &rt, .escape);
     try std.testing.expect(!ui.finder.open);
+}
+
+test "a paste goes into the fuzzy list's query: its first line, without a trailing carriage return" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.openPalette(gpa, &rt);
+    try std.testing.expect(ui.finder.open);
+    try ui.pasted(gpa, &rt, "select all\r\nUndo");
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqualStrings("select all", ui.finder.query.items);
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    try std.testing.expectEqualStrings("Select all", ui.finder.chosen().?.label);
 }
 
 test "quick open lists the project's files and opens the chosen one" {

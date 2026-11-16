@@ -453,6 +453,7 @@ fn drawOverlay(win: vaxis.Window, ov: keymap.overlay.Overlay, text_h: u16) !void
     pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
     _ = pop.print(&.{.{ .text = ov.header, .style = reverse }}, .{ .wrap = .none });
     const rows: usize = height - 1;
+    if (rows == 0) return; // the header fills the area: no room for a row or the note
     if (ov.rows.len == 0) {
         _ = pop.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = ov.empty, .style = .{ .dim = true } }}, .{ .wrap = .none });
         return;
@@ -695,7 +696,10 @@ pub fn main(init: std.process.Init) !void {
                 _ = ui.beginKey(false);
                 try ui.pasted(gpa, &rt, p.items);
             },
-            .mouse => |mouse| if (!ui.modal()) {
+            .mouse => |mouse| if (mouse.type == .release and mouse.button == .left) {
+                // the button went up, even while a prompt or a list is open: the desktop does the same
+                pointer.release();
+            } else if (!ui.modal()) {
                 const over_hover = if (ui.hover_visible and mouse.col >= 0 and mouse.row >= 0) blk: {
                     const col: usize = @intCast(mouse.col);
                     const row: usize = @intCast(mouse.row);
@@ -708,9 +712,7 @@ pub fn main(init: std.process.Init) !void {
                     .left => if (mouse.row >= 0 and mouse.col >= 0) {
                         const win = vx.window();
                         const row: usize = @intCast(mouse.row);
-                        if (mouse.type == .release) {
-                            pointer.release();
-                        } else if (mouse.type != .motion) {
+                        if (mouse.type != .motion) {
                             try refresh(&rt, &snap, win.height); // the rows as they are now, after the keys in this batch
                             // a drag below the text keeps extending to the last row, like a click there
                             if (snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {

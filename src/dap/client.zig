@@ -22,7 +22,7 @@ const Hooks = struct {
         if (session.state != .idle and session.state != .ended) session.terminate() catch {};
     }
 
-    /// A broken stream leaves the adapter gone; the session says so itself.
+    /// A broken stream leaves the adapter gone. This hook does nothing; `Client.gone` says so (and `serviceDap` checks it).
     pub fn broke(session: *Session) void {
         _ = session;
     }

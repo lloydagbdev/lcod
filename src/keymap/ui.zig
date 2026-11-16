@@ -287,6 +287,25 @@ pub const Ui = struct {
         try rt.run(.complete);
     }
 
+    // ---- debugging ----
+
+    /// What a debugging key asks for. `run` is F5: start when there is no session, continue when the program is stopped.
+    pub const Debug = enum { breakpoint, run, next, step_in, step_out, stop };
+
+    /// A debugging key. The runtime says in its status message when it cannot (not stopped, debugging off, no launch file), so the command is
+    /// always run: the host shows `snapshot.debug_message`.
+    pub fn debug(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, what: Debug) !void {
+        _ = .{ ui, gpa };
+        switch (what) {
+            .breakpoint => try rt.run(.debug_breakpoint),
+            .run => try rt.run(if (rt.available(.debug_continue)) .debug_continue else .debug_start),
+            .next => try rt.run(.debug_next),
+            .step_in => try rt.run(.debug_step_in),
+            .step_out => try rt.run(.debug_step_out),
+            .stop => try rt.run(.debug_stop),
+        }
+    }
+
     // ---- chords ----
 
     /// A letter after the leader. Esc leaving and Backspace going up a level are the host's to call on the chord.

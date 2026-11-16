@@ -107,6 +107,15 @@ pub const root: []const Entry = &.{
     .{ .key = 'l', .label = "language", .node = .{ .menu = &.{
         .{ .key = 'c', .node = .{ .run = .{ .editor = "completion.request" } } },
     } } },
+    .{ .key = 'd', .label = "debug", .node = .{ .menu = &.{
+        .{ .key = 'b', .node = .{ .run = .{ .editor = "debug.breakpoint" } } },
+        .{ .key = 's', .node = .{ .run = .{ .editor = "debug.start" } } },
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "debug.continue" } } },
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "debug.next" } } },
+        .{ .key = 'i', .node = .{ .run = .{ .editor = "debug.step_in" } } },
+        .{ .key = 'o', .node = .{ .run = .{ .editor = "debug.step_out" } } },
+        .{ .key = 'x', .node = .{ .run = .{ .editor = "debug.stop" } } },
+    } } },
     .{ .key = 'g', .label = "search", .node = .{ .menu = &.{
         .{ .key = 'f', .label = "find...", .node = .{ .run = .{ .shell = .find } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "search.next" } } },

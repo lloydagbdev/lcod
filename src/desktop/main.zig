@@ -234,6 +234,14 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try ui.openFind(gpa, rt);
     } else if (mods.ctrl and key == .r) {
         try ui.openReplace(gpa, rt, false);
+    } else if (key == .f9) {
+        try ui.debug(gpa, rt, .breakpoint);
+    } else if (key == .f5) {
+        try ui.debug(gpa, rt, if (mods.shift) .stop else .run);
+    } else if (key == .f10) {
+        try ui.debug(gpa, rt, .next);
+    } else if (key == .f11) {
+        try ui.debug(gpa, rt, if (mods.shift) .step_out else .step_in);
     } else if (key == .f3) {
         const step: editor.Command = if (mods.shift) .search_previous else .search_next;
         if (rt.available(step)) try rt.run(step);

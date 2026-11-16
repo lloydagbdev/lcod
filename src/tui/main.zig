@@ -472,6 +472,18 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try ui.openFind(gpa, rt);
     } else if (key.matches('r', .{ .ctrl = true })) {
         try ui.openReplace(gpa, rt, false);
+    } else if (key.matches(vaxis.Key.f9, .{})) {
+        try ui.debug(gpa, rt, .breakpoint);
+    } else if (key.matches(vaxis.Key.f5, .{})) {
+        try ui.debug(gpa, rt, .run);
+    } else if (key.matches(vaxis.Key.f5, .{ .shift = true })) {
+        try ui.debug(gpa, rt, .stop);
+    } else if (key.matches(vaxis.Key.f10, .{})) {
+        try ui.debug(gpa, rt, .next);
+    } else if (key.matches(vaxis.Key.f11, .{})) {
+        try ui.debug(gpa, rt, .step_in);
+    } else if (key.matches(vaxis.Key.f11, .{ .shift = true })) {
+        try ui.debug(gpa, rt, .step_out);
     } else if (key.matches(vaxis.Key.f3, .{})) {
         if (rt.available(.search_next)) try rt.run(.search_next);
     } else if (key.matches(vaxis.Key.f3, .{ .shift = true })) {

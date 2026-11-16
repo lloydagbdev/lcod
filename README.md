@@ -2,6 +2,23 @@
 
 A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same UX in a terminal and in a window. See [docs/ROADMAP.md](docs/ROADMAP.md) and the [user guide](docs/USER_GUIDE.md).
 
+## Install
+
+Linux is the only packaged platform so far.
+
+From a source checkout, with Zig 0.17.1 on `PATH`:
+
+```
+scripts/install.sh                 # builds ReleaseSafe, installs under ~/.local
+scripts/install.sh --prefix DIR    # installs under DIR instead
+scripts/install.sh --no-desktop    # skips the desktop editor (no GUI stack needed)
+scripts/install.sh --uninstall     # removes what it installed
+```
+
+A release tarball (`fugon-<version>-linux-<arch>.tar.gz`) needs no compiler: unpack it, then run `./install.sh` with the same options, or `./uninstall.sh`. `scripts/package-linux.sh` builds that tarball into `dist/` with a `SHA256SUMS`, and `scripts/test-package.sh` smoke-tests it.
+
+The terminal editor needs only glibc. The desktop editor needs the GL/EGL, X11 or Wayland, xkbcommon, freetype, fontconfig and harfbuzz runtime libraries; the tarball's `README.txt` lists the libraries found with `ldd`, with Fedora and Debian/Ubuntu package names. Building needs Zig 0.17.1, `wayland-scanner`, wayland-protocols and the development headers for that stack.
+
 ## Frontends
 
 The editor core (`src/editor/`, the `editor` module) knows nothing about how the text is drawn or driven: no window system, terminal, keys, menus, fonts or pixels. It does keep the view of the text (which lines are shown). It exposes a `Command` and `Buffer.run`. Two frontends sit on it, each with its own keymap and painting:

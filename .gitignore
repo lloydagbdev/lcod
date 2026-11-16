@@ -50,3 +50,6 @@ x/
 
 # Fetched dependencies
 zig-pkg/
+
+# Release tarballs (scripts/package-linux.sh)
+/dist/

@@ -1,10 +1,11 @@
-//! The desktop editor, on gris: `main` owns the loop. The text and editing are the `editor` module, shared with the
-//! terminal editor in `src/tui/`; this file is the gris side: mapping its events in, layout, painting, and a loop that
-//! `Window.nextFrame` keeps asleep until something changed.
+//! The desktop editor, on gris: `main` owns the loop. Run with `zig build run-desktop`. The text and editing are the
+//! `editor` module, shared with the terminal editor in `src/tui/`; this file is the gris side: mapping its events in,
+//! layout, painting, and a loop that `Window.nextFrame` keeps asleep until something changed.
 //!
 //! Keys: arrows, Home/End, PageUp/PageDown, Backspace, Delete, Enter, Tab, Ctrl+Q quits. Type to insert
 //! (including non-ASCII). Click to place the cursor, scroll wheel to scroll. Ctrl+S saves, Ctrl+O opens the file picker;
-//! the rest of the file actions are behind the leader (Alt+K f ...). `fugon [files...]` opens the files given.
+//! the rest of the file actions are behind the leader (Alt+K f ...). `fugon-desktop [files...]` opens the files given;
+//! `--help` and `--version` print and exit before a window is opened.
 //!
 //! Files are the core's, as in the terminal editor: this file only asks (`editor.Runtime`) and shows what comes back. The
 //! pickers, the prompt, the quit guard and the status message are the shared `keymap.Ui`; the runtime looks at the disk
@@ -14,6 +15,12 @@ const gris = @import("gris");
 
 const editor = @import("editor");
 const keymap = @import("keymap");
+const build_options = @import("build_options");
+
+/// The environment variables the desktop editor reads, in the order `--help` lists them.
+const cli_env: []const []const u8 = &.{
+    "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP",
+};
 
 const colors = struct {
     const bg = gris.Color.rgb(28, 30, 38);
@@ -672,10 +679,31 @@ fn hit(snap: *const editor.Snapshot, font: gris.Font, w: f32, h: f32, x: f32, y:
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const files = if (args.len > 1) args[1..] else args[0..0];
+    const io = init.io;
 
-    var window = try gris.Window.init(gpa, .{ .title = "gris editor", .size = .{ .w = 800, .h = 520 } });
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    var cli_buffer: [4096]u8 = undefined;
+    const files = switch (try keymap.cli.parse(init.arena.allocator(), args)) {
+        .version => {
+            var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeVersion(&out.interface, "fugon-desktop", build_options.version);
+            return out.flush();
+        },
+        .help => {
+            var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeUsage(&out.interface, "fugon-desktop", cli_env);
+            return out.flush();
+        },
+        .unknown => |option| {
+            var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeUnknown(&out.interface, "fugon-desktop", option);
+            try out.flush();
+            std.process.exit(2);
+        },
+        .run => |files| files,
+    };
+
+    var window = try gris.Window.init(gpa, .{ .title = "fugon", .size = .{ .w = 800, .h = 520 } });
     defer window.deinit();
     var gpu = try gris.Gpu.init(gpa, &window);
     defer gpu.deinit();

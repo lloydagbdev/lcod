@@ -1,10 +1,11 @@
-//! The terminal editor, on libvaxis: `main` owns the loop. Run with `zig build run-tui`. The text and editing are the
+//! The terminal editor, on libvaxis: `main` owns the loop. Run with `zig build run`. The text and editing are the
 //! `editor` module, shared with the desktop editor in `src/desktop/`: this file is the terminal side, mapping libvaxis
 //! events in and drawing cells.
 //!
 //! Keys: arrows, Home/End, PageUp/PageDown, Backspace, Delete, Enter, Tab, Ctrl+Q quits. Type to insert
 //! (including non-ASCII). Click to place the cursor, wheel to scroll. Ctrl+S saves, Ctrl+O opens the file picker; the
-//! rest of the file actions are behind the leader (Alt+K f ...). `fugon-tui [files...]` opens the files given.
+//! rest of the file actions are behind the leader (Alt+K f ...). `fugon [files...]` opens the files given; `--help`
+//! and `--version` print and exit before the terminal is set up.
 //!
 //! Files are the core's: this file only asks (`editor.Runtime`: open, save, reload, list a directory, watch) and shows
 //! what comes back (the file picker, the prompts, a message in the status bar). It does no file I/O of its own.
@@ -16,6 +17,12 @@ const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
 const keymap = @import("keymap");
+const build_options = @import("build_options");
+
+/// The environment variables the terminal editor reads, in the order `--help` lists them.
+const cli_env: []const []const u8 = &.{
+    "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP", "FUGON_TUI_TRACE",
+};
 
 /// Restores the terminal before the default panic handler runs.
 pub const panic = vaxis.Panic;
@@ -801,7 +808,26 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const files = if (args.len > 1) args[1..] else args[0..0];
+    var cli_buffer: [4096]u8 = undefined;
+    const files = switch (try keymap.cli.parse(init.arena.allocator(), args)) {
+        .version => {
+            var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeVersion(&out.interface, "fugon", build_options.version);
+            return out.flush();
+        },
+        .help => {
+            var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeUsage(&out.interface, "fugon", cli_env);
+            return out.flush();
+        },
+        .unknown => |option| {
+            var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeUnknown(&out.interface, "fugon", option);
+            try out.flush();
+            std.process.exit(2);
+        },
+        .run => |files| files,
+    };
 
     var tty_buffer: [4096]u8 = undefined;
     var tty = try vaxis.Tty.init(io, &tty_buffer);

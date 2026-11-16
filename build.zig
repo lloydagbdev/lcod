@@ -1,7 +1,31 @@
 const std = @import("std");
 
+/// The package manifest, so the editors and the installed files all carry the one version it declares.
+const manifest = @import("build.zig.zon");
+
 /// The C flags the tree-sitter runtime and the grammars are built with.
 const c_flags: []const []const u8 = &.{ "-std=c11", "-D_DEFAULT_SOURCE", "-fno-sanitize=undefined" };
+
+/// The version the editors print and the release installs: a pre-release that is one letter is written tight
+/// ("0.0.1-a" is "0.0.1a"), so it reads as a release; any other version is shown as it is in the manifest.
+fn displayVersion(b: *std.Build, version: []const u8) []const u8 {
+    const parsed = std.SemanticVersion.parse(version) catch return version;
+    const pre = parsed.pre orelse return version;
+    if (pre.len != 1 or !std.ascii.isAlphabetic(pre[0]) or parsed.build != null) return version;
+    return std.fmt.allocPrint(b.graph.arena, "{d}.{d}.{d}{s}", .{ parsed.major, parsed.minor, parsed.patch, pre }) catch @panic("OOM");
+}
+
+/// Whether `sub_path` (relative to the build root) exists now: the install skips a document another task may add.
+fn fileExists(b: *std.Build, sub_path: []const u8) bool {
+    const full = b.root.joinString(b.graph.arena, sub_path) catch @panic("OOM");
+    std.Io.Dir.cwd().access(b.graph.io, full, .{}) catch return false;
+    return true;
+}
+
+/// Installs a document at the repository root (or `docs/`) into `<prefix>/share/doc/fugon/`, keeping its name.
+fn installDoc(b: *std.Build, sub_path: []const u8) void {
+    b.installFile(sub_path, b.pathJoin(&.{ "share/doc/fugon", std.fs.path.basename(sub_path) }));
+}
 
 /// A pinned grammar dependency: its name in build.zig.zon, where its parser and optional scanner are, and where its highlight
 /// query is. The query reaches `syntax.zig` as an embedded file under `query_name`.
@@ -55,6 +79,11 @@ fn createSyntax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const version = displayVersion(b, manifest.version);
+
+    // What both editors import as `build_options`: the version they print (`--version`) and install in `VERSION`.
+    const build_options = b.addOptions();
+    build_options.addOption([]const u8, "version", version);
 
     const gris = b.dependency("gris", .{ .target = target, .optimize = optimize }).module("gris");
     const vaxis = b.dependency("vaxis", .{ .target = target, .optimize = optimize }).module("vaxis");
@@ -138,9 +167,9 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    // The desktop editor, on gris.
+    // The desktop editor, on gris: `fugon-desktop`, and `zig build run-desktop`.
     const desktop = b.addExecutable(.{
-        .name = "fugon",
+        .name = "fugon-desktop",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/desktop/main.zig"),
             .target = target,
@@ -149,17 +178,18 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "gris", .module = gris },
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
+                .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),
     });
     b.installArtifact(desktop);
     const run_desktop = b.addRunArtifact(desktop);
     run_desktop.addPassthruArgs();
-    b.step("run", "Run the desktop editor").dependOn(&run_desktop.step);
+    b.step("run-desktop", "Run the desktop editor").dependOn(&run_desktop.step);
 
-    // The terminal editor, on libvaxis.
+    // The terminal editor, on libvaxis: `fugon`, and `zig build run`.
     const tui = b.addExecutable(.{
-        .name = "fugon-tui",
+        .name = "fugon",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tui/main.zig"),
             .target = target,
@@ -168,13 +198,27 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "vaxis", .module = vaxis },
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
+                .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),
     });
     b.installArtifact(tui);
     const run_tui = b.addRunArtifact(tui);
     run_tui.addPassthruArgs();
-    b.step("run-tui", "Run the terminal editor").dependOn(&run_tui.step);
+    b.step("run", "Run the terminal editor").dependOn(&run_tui.step);
+
+    // `zig build install` (or just `zig build`): the programs, a desktop entry, the documents and the version.
+    b.installFile("packaging/linux/fugon-desktop.desktop", "share/applications/fugon-desktop.desktop");
+    installDoc(b, "README.md");
+    installDoc(b, "LICENSE");
+    installDoc(b, "THIRD_PARTY_NOTICES.md");
+    installDoc(b, "docs/ROADMAP.md");
+    // written by the user-guide task; it may not be here yet, and a missing document must not fail the install. Watching
+    // the directory (which exists) makes a guide that appears later re-run the configure phase, so it is installed then.
+    b.dependOnDirectoryMetadata(b.path("docs"));
+    if (fileExists(b, "docs/USER_GUIDE.md")) installDoc(b, "docs/USER_GUIDE.md");
+    const version_file = b.addWriteFiles().add("VERSION", b.fmt("{s}\n", .{version}));
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(version_file, .prefix, "share/fugon/VERSION").step);
 
     // compile both programs without running either (the run steps open windows and terminals)
     const check_step = b.step("check", "Compile the desktop and terminal editors without running them");
@@ -248,6 +292,20 @@ pub fn build(b: *std.Build) void {
     run_seam.setCwd(b.path("."));
     run_seam.has_side_effects = true; // it reads the sources at run time, which the cache cannot see: always run it
     test_step.dependOn(&run_seam.step);
+
+    // the command line of both programs, run for real and without a pty: version, help and an unknown option
+    const cli_options = b.addOptions();
+    cli_options.addOptionPath("tui_bin", tui.getEmittedBin());
+    cli_options.addOptionPath("desktop_bin", desktop.getEmittedBin());
+    cli_options.addOption([]const u8, "version", version);
+    const run_cli_tests = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/cli.zig"),
+            .target = target,
+            .imports = &.{.{ .name = "options", .module = cli_options.createModule() }},
+        }),
+    }));
+    test_step.dependOn(&run_cli_tests.step);
 
     // the terminal editor driven through a pseudo-terminal (POSIX only: no pty on Windows)
     const tui_options = b.addOptions();

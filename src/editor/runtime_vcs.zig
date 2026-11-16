@@ -22,11 +22,14 @@ pub const State = struct {
     enabled: bool = false,
     /// How long the text must be unchanged before the marks are made again: typing does not wait for a diff.
     quiet_ms: u32 = 150,
-    /// How often `.git/HEAD` is looked at (a checkout, a commit); every `poll` when 0.
+    /// How often the files that say what is checked out are looked at (a checkout, a commit); every `poll` when 0.
     head_poll_ms: u32 = 500,
     /// The repository the runtime's root is in (null when it is in none) and what `HEAD` said last.
     repo: ?vcs.gitdir.Repo = null,
     head: ?vcs.gitdir.Head = null,
+    /// The stamp of `HEAD` and the refs (`gitdir.headStamp`) when `head` was last read: a commit on the current branch rewrites the ref
+    /// file and leaves `HEAD` alone, so comparing the text of `HEAD` alone misses it.
+    head_stamp: ?u64 = null,
     last_head_check: ?i96 = null,
     entries: std.ArrayList(Entry) = .empty,
     /// The root `repo` was found from: a `set_root` changes it, and the repository is looked for again.
@@ -51,9 +54,10 @@ pub fn vcsBranch(rt: *const Runtime) []const u8 {
 }
 
 /// Called by `poll`. Does nothing when `enabled` is off. Otherwise: finds the repository when it has not (the root changes with `set_root`: look
-/// again then), re-reads `HEAD` every `head_poll_ms` and, when it changed (a different branch or commit), loads the committed text of every
-/// entry again and makes its marks; for each open file with an entry, when the buffer's text changed since the marks were made and has been quiet
-/// for `quiet_ms`, makes the marks again; and gives the buffer the marks (`Buffer.setChangeMarks`).
+/// again then), checks the stamp of `HEAD` and the ref files every `head_poll_ms` and, when it changed (a different branch or commit, or a
+/// commit on the current branch), re-reads `HEAD` and loads the committed text of every entry again and makes its marks; for each open file
+/// with an entry, when the buffer's text changed since the marks were made and has been quiet for `quiet_ms`, makes the marks again; and gives
+/// the buffer the marks (`Buffer.setChangeMarks`).
 pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
     if (!rt.vcs.enabled) return;
     _ = try syncRepo(rt);
@@ -76,7 +80,14 @@ pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
     else
         true;
     if (due) {
-        if (try readHeadNow(rt, &repo)) try reloadAndMarkAll(rt);
+        rt.vcs.last_head_check = now;
+        const stamp = vcs.gitdir.headStamp(rt.io, repo);
+        // A checkout or a commit from outside: the ref files changed even when `HEAD` still names the same branch.
+        if (rt.vcs.head_stamp == null or rt.vcs.head_stamp.? != stamp) {
+            rt.vcs.head_stamp = stamp;
+            _ = try readHeadNow(rt, &repo);
+            try reloadAndMarkAll(rt);
+        }
     }
 
     const quiet_ns = @as(i96, rt.vcs.quiet_ms) * std.time.ns_per_ms;
@@ -133,6 +144,7 @@ fn syncRepo(rt: *Runtime) Runtime.Error!bool {
     rt.vcs.repo = try vcs.gitdir.find(rt.gpa, rt.io, rt.root);
     const repo = rt.vcs.repo orelse return true;
     _ = try readHeadNow(rt, &repo); // a first head is not a change: there is nothing to compare yet
+    rt.vcs.head_stamp = vcs.gitdir.headStamp(rt.io, repo);
     var i: usize = 0;
     while (i < rt.ws.count()) : (i += 1) try refreshEntry(rt, rt.ws.idAt(i));
     return true;
@@ -149,6 +161,7 @@ fn readHeadNow(rt: *Runtime, repo: *const vcs.gitdir.Repo) Runtime.Error!bool {
     }
     if (rt.vcs.head) |*h| h.deinit(rt.gpa);
     rt.vcs.head = head;
+    rt.redraw = true;
     rt.vcs.label.clearRetainingCapacity();
     if (head) |h| switch (h) {
         .branch => |b| try rt.vcs.label.appendSlice(rt.gpa, b),
@@ -163,6 +176,7 @@ fn readHeadNow(rt: *Runtime, repo: *const vcs.gitdir.Repo) Runtime.Error!bool {
 fn clearHead(rt: *Runtime) void {
     if (rt.vcs.head) |*h| h.deinit(rt.gpa);
     rt.vcs.head = null;
+    rt.vcs.head_stamp = null;
     rt.vcs.last_head_check = null;
     rt.vcs.label.clearRetainingCapacity();
 }
@@ -215,7 +229,10 @@ fn dropEntry(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
 /// Removes the change marks of a buffer that has nothing to be compared with (it is gone from the repository, or outside it).
 fn clearMarks(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
     const ed = rt.ws.bufferOf(id) orelse return;
-    if (ed.changeMarks().len > 0) try ed.setChangeMarks(&.{});
+    if (ed.changeMarks().len > 0) {
+        try ed.setChangeMarks(&.{});
+        rt.redraw = true;
+    }
 }
 
 /// Loads the committed text of a file (`rel` relative to the repository root), replacing the entry's base.
@@ -256,7 +273,10 @@ fn markEntry(rt: *Runtime, e: *Entry) Runtime.Error!void {
         .text => |t| t,
         // Untracked and unavailable have no marks: showing every line added would paint build output green (design decision 7).
         .untracked, .unavailable => {
-            if (ed.changeMarks().len > 0) try ed.setChangeMarks(&.{});
+            if (ed.changeMarks().len > 0) {
+                try ed.setChangeMarks(&.{});
+                rt.redraw = true; // a host with nothing else to draw must repaint the gutter
+            }
             e.seq = seq;
             e.changed_at = null;
             return;
@@ -269,8 +289,10 @@ fn markEntry(rt: *Runtime, e: *Entry) Runtime.Error!void {
         const m = try vcs.diff.marks(rt.gpa, hunks, vcs.diff.lineCount(text));
         defer rt.gpa.free(m);
         try ed.setChangeMarks(m);
+        rt.redraw = true;
     } else if (ed.changeMarks().len > 0) {
         try ed.setChangeMarks(&.{});
+        rt.redraw = true;
     }
     e.seq = seq;
     e.changed_at = null;

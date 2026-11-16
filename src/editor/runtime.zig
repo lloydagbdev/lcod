@@ -241,6 +241,12 @@ pub const Runtime = struct {
         if (rt.ws.bufferOf(id)) |ed| try ed.setDecorations(owner, items);
     }
 
+    /// What the version-control service says about a buffer's lines against the last commit (`runtime_vcs.zig`): the gutter's change
+    /// marks. A buffer that is gone ignores it. (The service sets them itself; a test drives them through here.)
+    pub fn setChangeMarks(rt: *Runtime, id: core.BufferId, marks: []const core.ChangeMark) !void {
+        if (rt.ws.bufferOf(id)) |ed| try ed.setChangeMarks(marks);
+    }
+
     // ---- doing ----
 
     /// Runs a command: the file commands here, everything else on the workspace.

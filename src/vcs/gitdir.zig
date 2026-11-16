@@ -113,6 +113,81 @@ pub fn readHead(gpa: std.mem.Allocator, io: std.Io, repo: Repo) !?Head {
     return null;
 }
 
+/// A number that changes when what is checked out changes: the modification time and size of `<git_dir>/HEAD`, of the loose ref file
+/// `<common_dir>/refs/heads/<branch>` when `HEAD` is a branch, and of `<common_dir>/packed-refs`, combined. A commit on the current branch
+/// leaves `HEAD` alone and rewrites the ref file, which is why `HEAD` is not enough. `common_dir` is the git dir itself, or what a linked
+/// worktree's `<git_dir>/commondir` names (relative to the git dir, or absolute). A missing file counts as 0. No allocation; a path that does
+/// not fit the fixed buffer is ignored, like a missing file.
+pub fn headStamp(io: std.Io, repo: Repo) u64 {
+    var stamp: u64 = 0;
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const head_path = joinInto(&path_buf, repo.git_dir, "HEAD") orelse return 0;
+    stamp = combine(stamp, fileStamp(io, head_path));
+
+    var head_buf: [max_git_file_bytes]u8 = undefined;
+    const head_text = readSmall(io, head_path, &head_buf) orelse return stamp;
+
+    var common_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const common = commonDir(io, repo, &common_buf);
+
+    var rel_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (std.mem.startsWith(u8, head_text, "ref: refs/heads/")) {
+        const branch = std.mem.trim(u8, head_text["ref: refs/heads/".len..], " \t\r\n");
+        if (branch.len > 0) {
+            const rel = std.fmt.bufPrint(&rel_buf, "refs/heads/{s}", .{branch}) catch "";
+            if (rel.len > 0) {
+                if (joinInto(&path_buf, common, rel)) |path| stamp = combine(stamp, fileStamp(io, path));
+            }
+        }
+    }
+    if (joinInto(&path_buf, common, "packed-refs")) |path| stamp = combine(stamp, fileStamp(io, path));
+    return stamp;
+}
+
+/// `base/rel` in `buf`, or null when it does not fit (or either part is empty).
+fn joinInto(buf: []u8, base: []const u8, rel: []const u8) ?[]const u8 {
+    if (base.len == 0 or rel.len == 0) return null;
+    return std.fmt.bufPrint(buf, "{s}{c}{s}", .{ base, std.fs.path.sep, rel }) catch null;
+}
+
+/// The file at `path` read whole into `buf`, trimmed; null when it is missing or too big for the buffer.
+fn readSmall(io: std.Io, path: []const u8, buf: []u8) ?[]const u8 {
+    const data = std.Io.Dir.cwd().readFile(io, path, buf) catch return null;
+    return std.mem.trim(u8, data, " \t\r\n");
+}
+
+/// The directory the repository's refs live in: the git dir itself, or what `<git_dir>/commondir` names (relative to the git dir, trimmed; an
+/// absolute path as it is). The answer is `buf` or `repo.git_dir`.
+fn commonDir(io: std.Io, repo: Repo, buf: []u8) []const u8 {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = joinInto(&path_buf, repo.git_dir, "commondir") orelse return repo.git_dir;
+    var text_buf: [max_git_file_bytes]u8 = undefined;
+    const text = readSmall(io, path, &text_buf) orelse return repo.git_dir;
+    if (text.len == 0) return repo.git_dir;
+    if (std.fs.path.isAbsolute(text)) {
+        if (text.len > buf.len) return repo.git_dir;
+        @memcpy(buf[0..text.len], text);
+        return buf[0..text.len];
+    }
+    return joinInto(buf, repo.git_dir, text) orelse repo.git_dir;
+}
+
+/// The modification time and size of a file, hashed; 0 when it is missing.
+fn fileStamp(io: std.Io, path: []const u8) u64 {
+    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return 0;
+    const when: u128 = @bitCast(@as(i128, st.mtime.nanoseconds));
+    var bytes: [16]u8 = undefined;
+    std.mem.writeInt(u64, bytes[0..8], @truncate(when), .little);
+    std.mem.writeInt(u64, bytes[8..16], st.size, .little);
+    return std.hash.Wyhash.hash(0, &bytes);
+}
+
+fn combine(h: u64, v: u64) u64 {
+    var x = h ^ (v +% 0x9E3779B97F4A7C15 +% (h << 6) +% (h >> 2));
+    x *%= 0xBF58476D1CE4E5B9;
+    return x ^ (x >> 32);
+}
+
 const testing = std.testing;
 
 fn tmpRoot(tmp: *testing.TmpDir) ![:0]u8 {
@@ -230,4 +305,49 @@ test "readHead: a branch, a nested branch name, a detached commit, and what is n
     // no HEAD at all
     try tmp.dir.deleteFile(testing.io, ".git/HEAD");
     try testing.expect((try readHead(testing.allocator, testing.io, repo)) == null);
+}
+
+test "headStamp: a rewritten loose ref changes it, writing nothing does not" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, ".git/refs/heads");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/HEAD", .data = "ref: refs/heads/main\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/refs/heads/main", .data = "0123456789abcdef0123456789abcdef01234567\n" });
+    const root = try tmpRoot(&tmp);
+    defer testing.allocator.free(root);
+    var repo = (try find(testing.allocator, testing.io, root)).?;
+    defer repo.deinit(testing.allocator);
+
+    const before = headStamp(testing.io, repo);
+    try testing.expect(before != 0);
+    // nothing written: the same stamp
+    try testing.expectEqual(before, headStamp(testing.io, repo));
+
+    // a commit on the current branch rewrites the ref file (HEAD is unchanged); a different size makes the mtime question moot
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/refs/heads/main", .data = "fedcba9876543210fedcba9876543210fedcba98\n" });
+    try testing.expect(before != headStamp(testing.io, repo));
+
+    // a branch checkout changes HEAD; packed-refs counts too
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/HEAD", .data = "ref: refs/heads/feature/x\n" });
+    try testing.expect(before != headStamp(testing.io, repo));
+    const after_head = headStamp(testing.io, repo);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/packed-refs", .data = "# pack-refs with: peeled fully-peeled sorted\nfedcba9876543210fedcba9876543210fedcba98 refs/heads/main\n" });
+    try testing.expect(after_head != headStamp(testing.io, repo));
+
+    // a linked worktree reads the refs from the directory its commondir names
+    try tmp.dir.createDirPath(testing.io, "main/.git/refs/heads");
+    try tmp.dir.createDirPath(testing.io, "wt");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "wt/.git", .data = "gitdir: ../main/.git/worktrees/wt\n" });
+    try tmp.dir.createDirPath(testing.io, "main/.git/worktrees/wt");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "main/.git/worktrees/wt/HEAD", .data = "ref: refs/heads/main\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "main/.git/worktrees/wt/commondir", .data = "../..\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "main/.git/refs/heads/main", .data = "0123456789abcdef0123456789abcdef01234567\n" });
+    const wt = try std.fs.path.join(testing.allocator, &.{ root, "wt" });
+    defer testing.allocator.free(wt);
+    var wt_repo = (try find(testing.allocator, testing.io, wt)).?;
+    defer wt_repo.deinit(testing.allocator);
+    const wt_before = headStamp(testing.io, wt_repo);
+    try testing.expectEqual(wt_before, headStamp(testing.io, wt_repo));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "main/.git/refs/heads/main", .data = "fedcba9876543210fedcba9876543210fedcba987\n" });
+    try testing.expect(wt_before != headStamp(testing.io, wt_repo));
 }

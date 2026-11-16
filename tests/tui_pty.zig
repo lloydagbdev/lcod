@@ -182,13 +182,22 @@ const Session = struct {
 
     /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
     fn startIn(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startExpecting(gpa, rows, cols, dir, args, "Ln 1, Col 1", null);
+        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, false);
+    }
+
+    /// Like `startIn`, with version control on (the tests that are not about it keep it off).
+    fn startInVcs(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
+        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, true);
     }
 
     /// Like `startIn`, waiting for `ready` on the screen (a message takes the place of the position in the status bar).
     /// The language servers are off in every session (the editor would start a real `zls` for any .zig file), except when
     /// `lsp_server` is given: then it is the command the editor runs for Zig.
     fn startExpecting(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8) !Session {
+        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false);
+    }
+
+    fn startFull(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, vcs: bool) !Session {
         var master: c_int = -1;
         // the editor's path may be relative to here, and the child changes directory before it runs it
         const cwd = try std.process.currentPathAlloc(std.testing.io, gpa);
@@ -206,7 +215,7 @@ const Session = struct {
             _ = setenv("TERM", "xterm-256color", 1);
             _ = unsetenv("NO_COLOR"); // the build runner may set it, and the editor would then (rightly) send no colours
             _ = setenv("FUGON_NO_LSP", "1", 1);
-            _ = setenv("FUGON_NO_VCS", "1", 1);
+            if (vcs) _ = unsetenv("FUGON_NO_VCS") else _ = setenv("FUGON_NO_VCS", "1", 1);
             if (lsp_server) |path| {
                 _ = unsetenv("FUGON_NO_LSP");
                 _ = setenv("FUGON_LSP_ZIG", path, 1);
@@ -746,6 +755,20 @@ const Dir = struct {
         try std.testing.expectEqualStrings(want, got);
     }
 };
+
+/// Runs `git` with `argv` in `dir`. These tests need a real git; when it cannot run (no git, a refusing configuration) the test is skipped.
+fn git(dir: []const u8, argv: []const []const u8) !void {
+    var full: [16][]const u8 = undefined;
+    full[0] = "git";
+    @memcpy(full[1 .. 1 + argv.len], argv);
+    const res = std.process.run(std.testing.allocator, std.testing.io, .{ .argv = full[0 .. 1 + argv.len], .cwd = .{ .path = dir } }) catch return error.SkipZigTest;
+    defer std.testing.allocator.free(res.stdout);
+    defer std.testing.allocator.free(res.stderr);
+    switch (res.term) {
+        .exited => |c| if (c != 0) return error.SkipZigTest,
+        else => return error.SkipZigTest,
+    }
+}
 
 test "files on the command line are opened, and Ctrl+S saves them" {
     var d = try Dir.init(&.{.{ "a.txt", "hello from a" }});
@@ -1451,4 +1474,61 @@ test "Ctrl+G asks for a line and goes there, and refuses what is not one" {
     try s.send(key.ctrl_g);
     try s.send("zz\r");
     try s.waitForText("not a line");
+}
+
+/// A repository on `main` with `a.txt` committed (three short lines); skips the test when git cannot run.
+fn gitRepo(d: *Dir) !void {
+    try git(d.path, &.{ "init", "-q" });
+    try git(d.path, &.{ "symbolic-ref", "HEAD", "refs/heads/main" });
+    try git(d.path, &.{ "add", "." });
+    try git(d.path, &.{ "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "first" });
+}
+
+test "version control: the branch is in the status, a changed line a bar in the gutter, a deleted one a wedge there" {
+    var d = try Dir.init(&.{.{ "a.txt", "one\ntwo\nthree\n" }});
+    defer d.deinit();
+    try gitRepo(&d);
+    var s = try Session.startInVcs(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.waitForText("a.txt (main)");
+    try expectRow(&s, 0, "1 one");
+
+    // the gutter is five columns wide for three lines (the numbers in the first four): the mark is in the last, column 4 (0-based)
+    const mark_col = 4;
+    try s.send(key.down);
+    try s.send("X"); // "Xtwo": line 2 is modified
+    try s.waitForText("Xtwo");
+    try s.waitForText("▎");
+    {
+        var sc = try s.screen();
+        defer sc.deinit(std.testing.allocator);
+        try std.testing.expectEqual(@as(u21, 0x258E), sc.cells[1 * sc.cols + mark_col]);
+    }
+
+    // delete line 2: the removal is marked on the line that follows it
+    try s.send(key.leader ++ "elk");
+    try s.waitForText("▔");
+    {
+        var sc = try s.screen();
+        defer sc.deinit(std.testing.allocator);
+        try std.testing.expectEqual(@as(u21, 0x2594), sc.cells[1 * sc.cols + mark_col]);
+    }
+    try expectRow(&s, 1, "three");
+    try s.waitForText("a.txt (main)");
+}
+
+test "with version control off there is no branch in the status and no change bar in the gutter" {
+    var d = try Dir.init(&.{.{ "a.txt", "one\ntwo\nthree\n" }});
+    defer d.deinit();
+    try gitRepo(&d);
+    // startIn leaves FUGON_NO_VCS set: the repository is there, the editor does not read it
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.waitForText("a.txt");
+    try std.testing.expect(!try s.screenHas("(main)"));
+    try s.send(key.down);
+    try s.send("X");
+    try s.waitForText("a.txt*");
+    try std.testing.expect(!try s.screenHas("(main)"));
+    try std.testing.expect(!try s.screenHas("▎"));
 }

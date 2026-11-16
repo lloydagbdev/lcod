@@ -192,6 +192,24 @@ test "a new commit or another branch is noticed: the marks and the branch are ma
     try fx.waitUntil("no marks: the buffer is the commit", marksGone);
 }
 
+test "a commit on the current branch is noticed: the marks go and the branch stays main" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.rt.open("a.txt");
+    try fx.waitUntil("the branch", branchIsMain);
+    try fx.rt.run(.{ .move = .{ .to_line_col = .{ .line = 1, .col = 0 } } });
+    try fx.rt.run(.{ .insert = "X" });
+    try fx.waitUntil("line 1 modified", line1Modified);
+    try fx.rt.run(.{ .file = .save });
+
+    // committed from a terminal on the same branch: `HEAD` still says `ref: refs/heads/main`, the ref file is what changed
+    try fx.commit("second");
+    try fx.waitUntil("no marks after the commit", marksGone);
+    try testing.expectEqualStrings("main", fx.snap.branch);
+    try testing.expect(branchIsMain(&fx));
+}
+
 test "a file that is not committed, and a directory that is not a repository, have no marks and no branch" {
     var fx: Fx = undefined;
     try fx.init();

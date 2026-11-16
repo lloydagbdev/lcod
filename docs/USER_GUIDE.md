@@ -10,7 +10,7 @@ Fugon is a code editor with two front ends: `fugon`, which runs in a terminal, a
 
 ### Installing
 
-See the release notes.
+The release tarball has an `install.sh` (`--prefix DIR`, default `~/.local`; `--no-desktop` to skip the window editor; `--uninstall`), and from a source checkout `scripts/install.sh` builds and installs the same way. The steps, the requirements and the uninstall are in `docs/RELEASE_0.0.1a.md` and the README. Both programs are built in ReleaseSafe mode for installs.
 
 ### Running
 
@@ -25,7 +25,7 @@ Each program takes any number of files and opens them as buffers; the first file
 
 The root directory is the directory you started the editor in. Relative paths in prompts and pickers are resolved against it, and a file inside it is shown by its path relative to it.
 
-A later build adds `fugon --version`, which prints the version and exits, and `fugon --help`, which prints the usage and exits. Neither is in this build: every argument is treated as a file to open.
+`fugon --version` (or `-V`) prints the version and the platform and exits; `fugon --help` (or `-h`) prints the usage, the options and the environment variables the editor reads, and exits. `fugon-desktop` takes the same options. An unknown option starting with `-` prints an error and exits with status 2; `--` ends the options, so a file whose name starts with `-` can follow it.
 
 ## 3. The basics
 

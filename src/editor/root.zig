@@ -58,6 +58,11 @@ pub const SyntaxClass = decoration.Class;
 const text_mod = @import("text.zig");
 const width = @import("width.zig");
 const search = @import("search.zig");
+const completion = @import("completion.zig");
+/// A completion as the runtime offers it to a buffer (see `Buffer.offerCompletion`).
+pub const CompletionOffer = completion.Offer;
+/// How many rows of the completion list a snapshot carries at most.
+pub const completion_rows_max = 8;
 /// What to look for, how case is treated, and where a search stands: see `search.zig`.
 pub const SearchSpec = search.Spec;
 pub const CaseMode = search.CaseMode;
@@ -255,6 +260,12 @@ pub const Command = union(enum) {
     replace_current: []const u8,
     /// Replaces every match with this text, in one undo step. Needs a search. The text is literal.
     replace_all: []const u8,
+    /// The completion list (see `Buffer.offerCompletion`): the selection moves down or up (wrapping), the selected one goes in
+    /// (replacing the word typed so far, or the range the server named; one undo step) and the list closes, or the list closes.
+    completion_next,
+    completion_previous,
+    completion_accept,
+    completion_dismiss,
 
     undo,
     redo,
@@ -380,9 +391,16 @@ pub fn BufferOf(comptime Store: type) type {
     /// parser, a language server) that remembers the number it has seen up to asks for the rest with `changesSince`.
     changes: std.ArrayList(Change) = .empty,
     change_base: u64 = 0,
+    /// The completion list, when `completion_open`: see `offerCompletion`.
+    completion: completion.State,
+    completion_open: bool = false,
+    /// The change-log number up to which the open list has checked the edits (an edit before the anchor closes it).
+    completion_seq: u64 = 0,
+    /// The first row of the list the last snapshot drew (the window moves only as far as it must).
+    completion_window: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) !Self {
-        var ed: Self = .{ .store = .{ .gpa = gpa }, .macro_arena = .init(gpa) };
+        var ed: Self = .{ .store = .{ .gpa = gpa }, .macro_arena = .init(gpa), .completion = .init(gpa) };
         errdefer ed.deinit();
         try ed.sels.append(gpa, .{ .anchor = 0, .head = 0 });
         return ed;
@@ -400,6 +418,7 @@ pub fn BufferOf(comptime Store: type) type {
         for (&ed.decos.values) |*list| list.deinit(gpa);
         if (ed.search) |*st| st.deinit(gpa);
         ed.changes.deinit(gpa);
+        ed.completion.deinit();
         ed.store.deinit();
     }
 
@@ -473,6 +492,7 @@ pub fn BufferOf(comptime Store: type) type {
         for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
         ed.redo_stack.clearRetainingCapacity();
         ed.refreshSearch() catch {}; // out of memory: the search keeps its old matches, which a later change finds again
+        ed.closeCompletion(); // the text it was about is gone
     }
 
     // ---- reading ----
@@ -584,6 +604,7 @@ pub fn BufferOf(comptime Store: type) type {
             .search_clear => ed.search != null,
             .replace_current => if (ed.search) |st| st.current != null else false,
             .replace_all => if (ed.search) |st| st.matches.items.len > 0 else false,
+            .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
             .buffer, .file => false, // a buffer on its own has no other buffers and no files; a `Workspace` or a `Runtime` answers
@@ -616,6 +637,7 @@ pub fn BufferOf(comptime Store: type) type {
     pub fn run(ed: *Self, cmd: Command) error{OutOfMemory}!void {
         try ed.runCommand(cmd);
         try ed.refreshSearch(); // the text may have changed under the matches
+        try ed.refreshCompletion(); // and under the completion list, and the caret may have left its word
         ed.version_counter +%= 1;
     }
 
@@ -685,6 +707,10 @@ pub fn BufferOf(comptime Store: type) type {
             .search_clear => ed.clearSearch(),
             .replace_current => |with| try ed.replaceCurrent(with),
             .replace_all => |with| try ed.replaceAll(with),
+            .completion_next => ed.completionMove(1),
+            .completion_previous => ed.completionMove(-1),
+            .completion_accept => try ed.acceptCompletion(),
+            .completion_dismiss => ed.closeCompletion(),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
             .buffer, .file => {}, // the workspace's and the runtime's
@@ -947,6 +973,60 @@ pub fn BufferOf(comptime Store: type) type {
             list.shrinkRetainingCapacity(n);
         }
         if (any) ed.version_counter +%= 1;
+    }
+
+    // ---- completion ----
+
+    /// Whether the completion list is open.
+    pub fn completionOpen(ed: *const Self) bool {
+        return ed.completion_open;
+    }
+
+    /// Opens the completion list with what a language server offered. `anchor` is the byte offset where the word being completed
+    /// starts; what has been typed since, up to the caret, narrows the list (see `completion.zig`). Replaces any list that was open.
+    /// The list is not opened (and one that was open is closed) when it could not be shown: there is more than one caret, the caret is
+    /// not on that word (before `anchor`, on another line, or the text between has something that is not a word byte), or nothing
+    /// matches. Not being shown is not an error. If it runs out of memory nothing has changed.
+    pub fn offerCompletion(ed: *Self, anchor: usize, is_incomplete: bool, offers: []const completion.Offer) !void {
+        _ = .{ ed, anchor, is_incomplete, offers };
+        @panic("TODO");
+    }
+
+    /// Checks the open list against the text and the caret as they are now, after a command: it closes when there is more than one
+    /// caret, when an edit since it was last checked started before the anchor (the anchor no longer means what it did; the change
+    /// log says), when the caret is before the anchor or on another line, or when the text between the anchor and the caret has a byte
+    /// that is not a word byte (`completion.isWordByte`); otherwise it narrows to what that text matches, and closes when nothing does.
+    fn refreshCompletion(ed: *Self) !void {
+        if (!ed.completion_open) return;
+        @panic("TODO");
+    }
+
+    fn closeCompletion(ed: *Self) void {
+        ed.completion_open = false;
+        ed.completion.clear();
+        ed.completion_window = 0;
+    }
+
+    /// Moves the selection of the open list by `delta` rows.
+    fn completionMove(ed: *Self, delta: isize) void {
+        _ = .{ ed, delta };
+        @panic("TODO");
+    }
+
+    /// Puts the selected completion in: its text replaces the range the server named (from its start to the end of the range or to the
+    /// caret, whichever is later, because more may have been typed since the server answered), or, when it named none, the word
+    /// typed so far (from the anchor to the caret). The caret goes after the new text, as one undo step, and the list closes.
+    fn acceptCompletion(ed: *Self) !void {
+        _ = ed;
+        @panic("TODO");
+    }
+
+    /// What the list looks like now, for a snapshot: the first row to draw out of a window of at most `rows`, the selected row's
+    /// index among all that match, how many match, and the line and display cell where the word being completed starts. Null when
+    /// the list is not open. Moves the stored window start as little as possible (see `completion.State.windowStart`).
+    pub fn completionWindow(ed: *Self, rows: usize) ?struct { start: usize, selected: usize, total: usize, line: usize, cell: usize } {
+        _ = .{ ed, rows };
+        @panic("TODO");
     }
 
     // ---- search ----
@@ -1811,6 +1891,7 @@ test {
     _ = @import("runtime.zig");
     _ = @import("conformance.zig");
     _ = @import("completion.zig");
+    _ = @import("completion_buffer_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
 }

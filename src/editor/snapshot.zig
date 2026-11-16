@@ -99,6 +99,15 @@ pub fn segments(row: Row, gpa: std.mem.Allocator, out: *std.ArrayList(Segment)) 
     }
 }
 
+/// One row of the completion list.
+pub const CompletionRow = struct {
+    label: []const u8,
+    /// A short description (a signature, a type); empty when there is none.
+    detail: []const u8,
+    /// The language server protocol's `CompletionItemKind` number, 0 when unknown.
+    kind: u8,
+};
+
 /// What a language server said about the place under the caret: how serious, and in words.
 pub const Diagnostic = struct { kind: core.DecorationKind, message: []const u8 };
 
@@ -136,6 +145,18 @@ pub const Snapshot = struct {
     recording: bool = false,
     /// Where the search of this buffer stands: whether there is one, how many matches, which is current.
     search: core.SearchStatus = .{},
+
+    /// The completion list, when one is open: a window of at most `core.completion_rows_max` of the matches (owned here), which row of
+    /// the window is selected, how many match in all, and where the word being completed starts (a line and a display cell), so a host
+    /// can put the list under it.
+    completion_open: bool = false,
+    completion_rows: []const CompletionRow = &.{},
+    completion_selected: usize = 0,
+    completion_total: usize = 0,
+    completion_line: usize = 0,
+    completion_cell: usize = 0,
+    completion_pool: std.ArrayList(u8) = .empty,
+    completion_row_list: std.ArrayList(CompletionRow) = .empty,
 
     /// The most serious diagnostic under the primary caret, if any: how serious, and what it says (owned here).
     diagnostic_kind: ?core.DecorationKind = null,
@@ -178,6 +199,8 @@ pub const Snapshot = struct {
         s.decos_pool.deinit(s.gpa);
         s.meta_pool.deinit(s.gpa);
         s.diag_pool.deinit(s.gpa);
+        s.completion_pool.deinit(s.gpa);
+        s.completion_row_list.deinit(s.gpa);
         s.drafts.deinit(s.gpa);
     }
 
@@ -261,10 +284,25 @@ pub const Snapshot = struct {
         s.selecting = ed.isSelecting();
         s.recording = ed.isRecording();
         s.search = ed.searchStatus();
+        try s.updateCompletion(ed);
         s.version = ed.version();
         s.buffer = ed.id;
         s.asked = wanted;
         return true;
+    }
+
+    /// Copies the completion list of `ed` (its window of rows, the selection, the anchor) into the snapshot, or marks it closed.
+    fn updateCompletion(s: *Snapshot, ed: anytype) !void {
+        if (!ed.completionOpen()) {
+            s.completion_open = false;
+            s.completion_rows = &.{};
+            s.completion_selected = 0;
+            s.completion_total = 0;
+            return;
+        }
+        // TODO: `ed.completionWindow(core.completion_rows_max)` gives the window; copy its rows (label, detail, kind) into
+        // `completion_pool` / `completion_row_list`, set `completion_rows` to the list, and fill the other `completion_*` fields.
+        @panic("TODO");
     }
 
     /// Sets the diagnostic under the caret (null for none). True if it changed.

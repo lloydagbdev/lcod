@@ -35,6 +35,10 @@ pub const Row = struct {
     /// What services said about ranges of this line (syntax classes, diagnostics, search matches), in bytes from the start
     /// of the line, in the order the owners set them. Empty until a service sets some.
     decorations: []const core.Decoration,
+    /// There is a breakpoint on this line, and the debugger is stopped at this line: marks for the gutter and the line (`Buffer.toggleBreakpoint`,
+    /// `Buffer.setExecutionLine`).
+    breakpoint: bool = false,
+    execution: bool = false,
 
     /// The display cell a byte of this row lands on (tabs and wide characters counted): where to place a caret, a selection
     /// edge or a segment.
@@ -66,6 +70,7 @@ fn markRank(k: core.DecorationKind) u8 {
         .diagnostic_info => 4,
         .diagnostic_warning => 5,
         .diagnostic_error => 6,
+        .breakpoint, .execution => 0, // line marks, never in a row's decorations
     };
 }
 
@@ -185,7 +190,7 @@ pub const Snapshot = struct {
     /// Per row, where its pieces start in the pools, while the rows are being built.
     drafts: std.ArrayList(Draft) = .empty,
 
-    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize };
+    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, ex: bool };
 
     pub fn init(gpa: std.mem.Allocator) Snapshot {
         return .{ .gpa = gpa };
@@ -250,6 +255,15 @@ pub const Snapshot = struct {
             try s.carets_pool.appendSlice(s.gpa, marks.extraCarets());
             const d0 = s.decos_pool.items.len;
             try ed.decorationsBetween(s.gpa, ls, ls + text_len, &s.decos_pool);
+            // line marks of the debug owner: on this line when they start from its first byte through its newline
+            var bp = false;
+            var ex = false;
+            for (ed.decos.get(.debug).items) |d| {
+                if (d.start < ls) continue;
+                if (d.start > ls + text_len) break;
+                if (d.kind == .breakpoint) bp = true;
+                if (d.kind == .execution) ex = true;
+            }
             s.drafts.appendAssumeCapacity(.{
                 .line = line,
                 .t0 = t0,
@@ -261,6 +275,8 @@ pub const Snapshot = struct {
                 .d0 = d0,
                 .d1 = s.decos_pool.items.len,
                 .primary = marks.primary,
+                .bp = bp,
+                .ex = ex,
             });
             ls += text_len + 1;
         }
@@ -275,6 +291,8 @@ pub const Snapshot = struct {
             .carets = s.carets_pool.items[d.c0..d.c1],
             .primary = d.primary,
             .decorations = s.decos_pool.items[d.d0..d.d1],
+            .breakpoint = d.bp,
+            .execution = d.ex,
         });
         s.top = view.top;
         s.visible = view.visible;

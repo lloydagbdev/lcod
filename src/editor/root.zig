@@ -270,6 +270,15 @@ pub const Command = union(enum) {
     /// Asks the language server for completions at the caret; the answer opens the completion list (`completion_*`). The runtime's: a
     /// buffer alone has no server and ignores it.
     complete,
+    /// Debugging, all the runtime's (a buffer alone has no debugger and ignores them): toggle a breakpoint on the caret's line, start
+    /// debugging the program of `.fugon/launch.json`, run on, step over a line, into a call, out of the function, and stop.
+    debug_breakpoint,
+    debug_start,
+    debug_continue,
+    debug_next,
+    debug_step_in,
+    debug_step_out,
+    debug_stop,
 
     undo,
     redo,
@@ -463,7 +472,8 @@ pub fn BufferOf(comptime Store: type) type {
     /// Appends the decorations that touch the line `[ls, le]` to `out`, clipped to it and relative to `ls`. A scan of every
     /// range for now: the real store is searched.
     pub fn decorationsBetween(ed: *const Self, gpa: std.mem.Allocator, ls: usize, le: usize, out: *std.ArrayList(Decoration)) !void {
-        for (ed.decos.values) |list| {
+        for (ed.decos.values, 0..) |list, owner| {
+            if (owner == @intFromEnum(decoration.Owner.debug)) continue; // line marks: the snapshot flags the row, they are not ranges to draw
             for (list.items) |d| {
                 if (d.start > le) break; // sorted by start: nothing after this one reaches the line
                 if (d.end <= ls) continue;
@@ -611,7 +621,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
             .undo => ed.undo_stack.items.len > 0,
             .redo => ed.redo_stack.items.len > 0,
-            .buffer, .file, .complete => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+            .buffer, .file, .complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
             .record_start => !ed.recording,
             .record_stop => ed.recording,
             .replay => !ed.recording and ed.macro.items.len > 0,
@@ -717,7 +727,7 @@ pub fn BufferOf(comptime Store: type) type {
             .completion_dismiss => ed.closeCompletion(),
             .undo => try ed.undo(),
             .redo => try ed.redo(),
-            .buffer, .file, .complete => {}, // the workspace's and the runtime's
+            .buffer, .file, .complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => {}, // the workspace's and the runtime's
             .record_start, .record_stop, .replay => {},
         }
     }
@@ -977,6 +987,81 @@ pub fn BufferOf(comptime Store: type) type {
             list.shrinkRetainingCapacity(n);
         }
         if (any) ed.version_counter +%= 1;
+    }
+
+    // ---- debug marks ----
+
+    /// Toggles a breakpoint on the line of the primary caret and says whether there is one now. A line mark that moves with the text (it is
+    /// a `debug` decoration covering the first byte of the line, `[line start, line start + 1)`; the newline counts as a byte, so an empty line
+    /// can have one). The last line, when it is empty and at the end of the text, has no byte to mark: nothing is set and the answer is false.
+    /// The `execution` mark, if there is one, is left as it is.
+    pub fn toggleBreakpoint(ed: *Self) !bool {
+        const caret = ed.sels.items[ed.primary].head;
+        const line = ed.store.lineOf(caret);
+        const ls = ed.store.lineStart(line);
+        const le = ls + ed.store.line(line).len;
+        if (ls >= ed.store.len()) return false; // the empty last line at the end of the text: no byte to mark
+
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var items: std.ArrayList(Decoration) = .empty;
+        var found = false;
+        for (ed.decos.get(.debug).items) |d| {
+            if (d.kind == .breakpoint and d.start >= ls and d.start <= le) {
+                found = true;
+                continue;
+            }
+            try items.append(a, d);
+        }
+        if (!found) try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .breakpoint });
+        try ed.setDecorations(.debug, items.items);
+        return !found;
+    }
+
+    /// The lines that have a breakpoint, 1-based, ascending. The caller frees the slice.
+    pub fn breakpointLines(ed: *const Self, gpa: std.mem.Allocator) ![]u32 {
+        var lines: std.ArrayList(u32) = .empty;
+        errdefer lines.deinit(gpa);
+        for (ed.decos.get(.debug).items) |d| {
+            if (d.kind != .breakpoint) continue;
+            const line: u32 = @intCast(ed.store.lineOf(d.start) + 1);
+            var seen = false;
+            for (lines.items) |l| {
+                if (l == line) seen = true;
+            }
+            if (!seen) try lines.append(gpa, line);
+        }
+        std.mem.sort(u32, lines.items, {}, std.sort.asc(u32));
+        return lines.toOwnedSlice(gpa);
+    }
+
+    /// Marks the line (1-based) the debugger has stopped at, replacing any earlier mark, or clears it with null. A line past the end of the
+    /// text clears it. The caret does not move. The breakpoints are left as they are.
+    pub fn setExecutionLine(ed: *Self, line: ?usize) !void {
+        var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var items: std.ArrayList(Decoration) = .empty;
+        for (ed.decos.get(.debug).items) |d| {
+            if (d.kind == .execution) continue;
+            try items.append(a, d);
+        }
+        if (line) |l| {
+            if (l >= 1 and l - 1 < ed.store.lineCount()) {
+                const ls = ed.store.lineStart(l - 1);
+                if (ls < ed.store.len()) try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .execution });
+            }
+        }
+        try ed.setDecorations(.debug, items.items);
+    }
+
+    /// The line (1-based) the debugger has stopped at, if marked.
+    pub fn executionLine(ed: *const Self) ?usize {
+        for (ed.decos.get(.debug).items) |d| {
+            if (d.kind == .execution) return ed.store.lineOf(d.start) + 1;
+        }
+        return null;
     }
 
     // ---- completion ----
@@ -1968,6 +2053,7 @@ test {
     _ = @import("conformance.zig");
     _ = @import("completion.zig");
     _ = @import("completion_buffer_test.zig");
+    _ = @import("debug_buffer_test.zig");
     _ = @import("runtime_completion_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");

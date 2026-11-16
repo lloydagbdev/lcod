@@ -157,7 +157,7 @@ fn segmentStyle(seg: editor.Segment) vaxis.Style {
         .operator => style.fg = .{ .index = 1 },
     };
     if (seg.mark) |kind| switch (kind) {
-        .syntax => {},
+        .syntax, .breakpoint, .execution => {},
         .match => style.bg = .{ .index = 238 },
         .match_current => {
             style.bg = .{ .index = 3 };

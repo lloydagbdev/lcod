@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, macro };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, debug, macro };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -94,6 +94,15 @@ pub const catalog = [_]Action{
     .{ .id = "completion.previous", .group = .completion, .label = "Previous completion", .description = "Move up the completion list, wrapping around.", .command = .completion_previous },
     .{ .id = "completion.accept", .group = .completion, .label = "Accept completion", .description = "Put in the selected completion.", .command = .completion_accept },
     .{ .id = "completion.dismiss", .group = .completion, .label = "Dismiss completion", .description = "Close the completion list.", .command = .completion_dismiss },
+
+    // debugging (the runtime does them: the program, the breakpoints and the adapter are its)
+    .{ .id = "debug.breakpoint", .group = .debug, .label = "Toggle breakpoint", .description = "Set or remove a breakpoint on the caret's line.", .command = .debug_breakpoint },
+    .{ .id = "debug.start", .group = .debug, .label = "Start debugging", .description = "Run the program of .fugon/launch.json under the debugger.", .command = .debug_start },
+    .{ .id = "debug.continue", .group = .debug, .label = "Continue", .description = "Run on to the next breakpoint.", .command = .debug_continue },
+    .{ .id = "debug.next", .group = .debug, .label = "Step over", .description = "Run to the next line of this function.", .command = .debug_next },
+    .{ .id = "debug.step_in", .group = .debug, .label = "Step into", .description = "Run to the first line of the call on this line.", .command = .debug_step_in },
+    .{ .id = "debug.step_out", .group = .debug, .label = "Step out", .description = "Run until this function returns.", .command = .debug_step_out },
+    .{ .id = "debug.stop", .group = .debug, .label = "Stop debugging", .description = "End the program and the debugging.", .command = .debug_stop },
 
     // macro
     .{ .id = "macro.record", .group = .macro, .label = "Start recording", .description = "Record the commands that follow.", .command = .record_start },

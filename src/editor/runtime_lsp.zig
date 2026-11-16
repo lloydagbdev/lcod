@@ -390,15 +390,26 @@ fn lspOffset(text: anytype, encoding: lsp.Encoding, line: usize, col: usize) usi
     return start + within;
 }
 
-/// The hover text to show now: `lsp.hover_text` while the current buffer is the one it was said for, its caret and its text are as they were
+/// Forgets the hover text (the user dismissed the box): asking again shows it again.
+pub fn clearHover(rt: *Runtime) void {
+    rt.gpa.free(rt.lsp.hover_text);
+    rt.lsp.hover_text = &.{};
+    rt.lsp.hover_doc = null;
+}
+
+/// The hover text to show now, forgetting it for good when it no longer applies: `lsp.hover_text` while the current buffer is the one it was said for, its caret and its text are as they were
 /// (`changeSeq` and the primary caret unchanged), and "" otherwise.
-pub fn hoverShown(rt: *const Runtime) []const u8 {
+pub fn hoverShown(rt: *Runtime) []const u8 {
     const id = rt.lsp.hover_doc orelse return "";
-    if (id != rt.ws.currentId()) return "";
-    const ed = rt.ws.current();
-    if (ed.sels.items[ed.primary].head != rt.lsp.hover_caret) return "";
-    if (ed.changeSeq() != rt.lsp.hover_seq) return "";
-    return rt.lsp.hover_text;
+    const here = id == rt.ws.currentId() and blk: {
+        const ed = rt.ws.current();
+        break :blk ed.sels.items[ed.primary].head == rt.lsp.hover_caret and ed.changeSeq() == rt.lsp.hover_seq;
+    };
+    if (here) return rt.lsp.hover_text;
+    // The caret moved, the text changed or another buffer became current: this hover was asked for somewhere that is no longer where the
+    // user is, so it is forgotten. Keeping it would show it again whenever the caret came back, without the user asking.
+    clearHover(rt);
+    return "";
 }
 
 /// `.hover`: asks the server what it says about the primary caret of the current buffer (like `requestCompletion`: nothing when

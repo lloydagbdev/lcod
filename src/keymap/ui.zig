@@ -321,6 +321,7 @@ pub const Ui = struct {
         _ = gpa;
         if (ui.hover_visible) {
             ui.hoverDismiss();
+            rt.clearHover(); // forgotten, not just hidden: asking again must show it again
             return true;
         }
         if (!rt.searchStatus().active) return false;

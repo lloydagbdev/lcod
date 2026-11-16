@@ -260,3 +260,45 @@ test "with completion as you type on, a word of two letters opens the list, one 
     try fx.listen();
     try testing.expect(!fx.listOpen());
 }
+
+test "hover is asked for, not remembered: once the caret has moved away the text is gone, and coming back does not show it again" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.zig", "const x = value;\n", 12);
+    try fx.rt.run(.hover);
+    try fx.waitUntil("the hover text", Fx.hovering);
+
+    try fx.rt.run(.{ .move = .left });
+    _ = try fx.rt.snapshot(&fx.snap, 4, 0);
+    try testing.expectEqualStrings("", fx.snap.hover_text);
+    try fx.rt.run(.{ .move = .right }); // the very place it was asked at
+    _ = try fx.rt.snapshot(&fx.snap, 4, 0);
+    try testing.expectEqualStrings("", fx.snap.hover_text);
+
+    // the same through a click-like jump to the other end and back, and across another snapshot
+    try fx.rt.run(.{ .move = .line_end });
+    _ = try fx.rt.snapshot(&fx.snap, 4, 0);
+    try fx.rt.run(.{ .move = .{ .to = 12 } });
+    _ = try fx.rt.snapshot(&fx.snap, 4, 0);
+    try testing.expectEqualStrings("", fx.snap.hover_text);
+
+    // asking again shows it again; once dismissed (`clearHover`) it is gone from the same place too, and asking again brings it back
+    try fx.rt.run(.hover);
+    try fx.waitUntil("the hover text", Fx.hovering);
+    try testing.expectEqualStrings("fn value\nhover 0:12", fx.snap.hover_text);
+    fx.rt.clearHover();
+    _ = try fx.rt.snapshot(&fx.snap, 4, 0);
+    try testing.expectEqualStrings("", fx.snap.hover_text);
+    try fx.rt.run(.hover);
+    try fx.waitUntil("the hover text", Fx.hovering);
+    try testing.expectEqualStrings("fn value\nhover 0:12", fx.snap.hover_text);
+
+    // and so does a hover shown before another buffer was current: switching away and back does not bring it back
+    try fx.rt.run(.{ .buffer = .new });
+    _ = try fx.rt.snapshot(&fx.snap, 4, 0);
+    try testing.expectEqualStrings("", fx.snap.hover_text);
+    try fx.rt.run(.{ .buffer = .previous });
+    _ = try fx.rt.snapshot(&fx.snap, 4, 0);
+    try testing.expectEqualStrings("", fx.snap.hover_text);
+}

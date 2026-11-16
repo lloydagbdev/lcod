@@ -738,6 +738,8 @@ pub const Runtime = struct {
     const completionReady = runtime_lsp.completionReady;
     const requestCompletion = runtime_lsp.requestCompletion;
     const hoverShown = runtime_lsp.hoverShown;
+    /// Forgets the hover text (the box was dismissed); `.hover` asks again.
+    pub const clearHover = runtime_lsp.clearHover;
     const requestHover = runtime_lsp.requestHover;
     const requestDefinition = runtime_lsp.requestDefinition;
     const jumpBack = runtime_lsp.jumpBack;

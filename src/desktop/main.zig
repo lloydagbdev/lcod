@@ -218,6 +218,20 @@ const WindowClipboard = struct {
     }
 };
 
+/// The keys the hover box takes while it is visible: Ctrl+Down and Ctrl+Up scroll it a line, Ctrl+PageDown and Ctrl+PageUp a boxful.
+/// True when the key was the box's.
+fn hoverKey(ui: *keymap.Ui, key: gris.Key, mods: gris.Mods) bool {
+    if (!mods.ctrl or mods.alt or mods.shift) return false;
+    switch (key) {
+        .down => ui.hoverScroll(1),
+        .up => ui.hoverScroll(-1),
+        .page_down => ui.hoverScroll(keymap.Ui.hover_max_height),
+        .page_up => ui.hoverScroll(-@as(isize, keymap.Ui.hover_max_height)),
+        else => return false,
+    }
+    return true;
+}
+
 /// One key press, by who has the keys: the prompt or a picker, a chord in progress, or the editor. The pickers, the
 /// prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates gris's keys.
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: gris.Key, char: u21, mods: gris.Mods) !void {
@@ -239,6 +253,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         }
     } else if (ui.completing(rt) and try ui.completionKey(gpa, rt, nav(key, mods) orelse .{ .text = "" })) {
         // the completion list took the key
+    } else if (ui.hover_visible and hoverKey(ui, key, mods)) {
+        // the hover box took the key
     } else if (isLeader(key, mods)) {
         ui.chord.begin();
     } else if (mods.ctrl and key == .space) {
@@ -440,13 +456,35 @@ fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: 
     if (snap_row.execution) canvas.rect(mark, .{ .fill = colors.execution_mark });
 }
 
-/// What the language server said about the place under the caret, for the status line: four spaces, `hover: `, the first line of
-/// `snap.hover_text`, and ` (+N lines)` when it has more; "" when there is none or it does not fit `buf`.
-fn hoverStatus(buf: []u8, snap: *const editor.Snapshot) []const u8 {
-    if (snap.hover_text.len == 0) return "";
-    const more = std.mem.count(u8, snap.hover_text, "\n");
-    if (more == 0) return std.fmt.bufPrint(buf, "    hover: {s}", .{snap.hover_text}) catch "";
-    return std.fmt.bufPrint(buf, "    hover: {s} (+{d} lines)", .{ firstLine(snap.hover_text), more }) catch "";
+/// The hover box at `view.spot` (cells and rows of the text area, in the grid): a cell of padding on each side, `colors.popup` behind,
+/// the lines in `colors.text`; when the text is longer than the box, a thin bar at the right edge of the box, its size and place from
+/// `first`, `lines.len` and `total`.
+fn drawHover(canvas: *gris.Canvas, font: gris.Font, view: keymap.hover.View, lay: Layout) void {
+    const spot = view.spot;
+    if (spot.w == 0 or spot.h == 0) return;
+    const cw = font.metrics().cell_width;
+    const x = lay.text.x + @as(f32, @floatFromInt(spot.x)) * cw;
+    const y = @as(f32, @floatFromInt(spot.y)) * lay.line_h;
+    const width = @as(f32, @floatFromInt(spot.w)) * cw;
+    const height = @as(f32, @floatFromInt(spot.h)) * lay.line_h;
+    canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = colors.popup });
+    for (view.lines, 0..) |line, i| {
+        const r: gris.Rect = .{
+            .x = x + cw,
+            .y = y + @as(f32, @floatFromInt(i)) * lay.line_h,
+            .w = @max(0, width - 2 * cw),
+            .h = lay.line_h,
+        };
+        drawText(canvas, font, line, r, false, colors.text);
+    }
+    if (view.total > view.lines.len) {
+        const bar_w = @max(@as(f32, 2), cw / 6);
+        const bar_h = @max(lay.line_h, height * @as(f32, @floatFromInt(view.lines.len)) / @as(f32, @floatFromInt(view.total)));
+        const room = height - bar_h;
+        const hidden = view.total - view.lines.len;
+        const bar_y = y + room * @as(f32, @floatFromInt(view.first)) / @as(f32, @floatFromInt(hidden));
+        canvas.rect(.{ .x = x + width - bar_w, .y = bar_y, .w = bar_w, .h = bar_h }, .{ .fill = colors.dim });
+    }
 }
 
 /// The debugger's words for the status line: four spaces and `snap.debug_message` (the first line of it), then nothing else; an empty string
@@ -471,7 +509,7 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: gris.Font, w: f32,
     return Layout.compute(w, h, font, snap.total_lines);
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
+fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
     const chord = &ui.chord;
     const lay = try refresh(rt, snap, font, w, h);
     const pos = snap.position;
@@ -501,6 +539,28 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
 
     if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, font, snap, lay, w);
 
+    // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
+    var hovered = false;
+    if (!ui.modal() and !chord.active() and !snap.completion_open) {
+        const cw = font.metrics().cell_width;
+        var caret: ?struct { x: usize, y: usize } = null;
+        for (snap.rows(), 0..) |snap_row, row| {
+            if (snap_row.primary) |at| {
+                caret = .{ .x = snap_row.cell(at), .y = row };
+                break;
+            }
+        }
+        if (caret) |c| {
+            const area_w: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
+            const area_h: usize = @intFromFloat(@max(0, @floor(lay.text.h / lay.line_h)));
+            if (try ui.hoverView(frame, snap.hover_text, c.x, c.y, area_w, area_h)) |view| {
+                drawHover(canvas, font, view, lay);
+                hovered = true;
+            }
+        }
+    }
+    if (!hovered) ui.hover_visible = false;
+
     if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w);
 
     // drawn last: it covers a line cut off at the bottom
@@ -520,11 +580,9 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     const finding = if (snap.search.active) std.fmt.bufPrint(&find_buf, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) catch "" else "";
     var debug_buf: [320]u8 = undefined;
     const debugging = debugStatus(&debug_buf, snap);
-    var hover_buf: [320]u8 = undefined;
-    const hovering = hoverStatus(&hover_buf, snap);
     var diag_buf: [256]u8 = undefined;
     const diagnostic = if (snap.diagnostic_kind) |kind| std.fmt.bufPrint(&diag_buf, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) catch "" else "";
-    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}{s}", .{
+    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}", .{
         which,
         pos.line + 1,
         pos.col + 1,
@@ -535,7 +593,6 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         finding,
         diagnostic,
         debugging,
-        hovering,
         if (ui.chord.active()) "    LEADER" else "",
     }) catch "";
     const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
@@ -631,7 +688,23 @@ pub fn main(init: std.process.Init) !void {
                 if (in_chord or ui.chord.active() or k.mods.ctrl or k.mods.alt) drop_text = true;
             },
             .text => |cp| if (!drop_text) try handleText(gpa, &rt, &ui, cp),
-            .scroll => |s| if (!ui.modal()) try rt.run(.{ .scroll_lines = @intFromFloat(-@round(s.delta.y * 3)) }),
+            .scroll => |s| if (!ui.modal()) {
+                const delta: isize = @intFromFloat(-@round(s.delta.y * 3));
+                var scrolled_box = false;
+                if (ui.hover_visible) if (frame.pointer) |p| {
+                    const lay = Layout.compute(w, h, font, snap.total_lines);
+                    const cw = font.metrics().cell_width;
+                    const x0 = lay.text.x + @as(f32, @floatFromInt(ui.hover_spot.x)) * cw;
+                    const y0 = @as(f32, @floatFromInt(ui.hover_spot.y)) * lay.line_h;
+                    const x1 = x0 + @as(f32, @floatFromInt(ui.hover_spot.w)) * cw;
+                    const y1 = y0 + @as(f32, @floatFromInt(ui.hover_spot.h)) * lay.line_h;
+                    if (p.x >= x0 and p.x < x1 and p.y >= y0 and p.y < y1) {
+                        ui.hoverScroll(delta);
+                        scrolled_box = true;
+                    }
+                };
+                if (!scrolled_box) try rt.run(.{ .scroll_lines = delta });
+            },
             .button => |b| if (b.button == .left) {
                 if (!b.pressed) {
                     pointer.release();
@@ -1296,6 +1369,57 @@ test "the completion list is drawn under the word with the selected row highligh
     }
 }
 
+test "the hover box is drawn at the caret in the popup colour, and Ctrl+Down and Esc scroll and dismiss it (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 160);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var app: App = undefined;
+    try app.init("t", "one\ntwo\n");
+    defer app.deinit();
+
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    for (0..20) |i| try text.print(gpa, "hover line {d}\n", .{i});
+
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 2);
+    const cw = font.metrics().cell_width;
+    const area_w: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
+    const area_h: usize = @intFromFloat(@max(0, @floor(lay.text.h / lay.line_h)));
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const view = (try app.ui.hoverView(arena.allocator(), text.items, 2, 0, area_w, area_h)).?;
+    const spot = view.spot;
+
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
+    drawHover(&canvas, font, view, lay);
+    canvas.end();
+    var pixels: [320 * 160 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+
+    // the first cell of the padding at the box's top left, and just past its right edge
+    const box_x = lay.text.x + @as(f32, @floatFromInt(spot.x)) * cw;
+    const box_y = @as(f32, @floatFromInt(spot.y)) * lay.line_h;
+    try expectPixel(&pixels, box_x + 1, box_y + 1, colors.popup);
+    try expectPixel(&pixels, box_x + @as(f32, @floatFromInt(spot.w)) * cw + 1, box_y + 1, colors.bg);
+
+    // Ctrl+Down scrolls it a line, Esc dismisses it without collapsing the carets
+    try app.rt.run(.add_cursor_below); // two carets: Esc must dismiss the box, not collapse them
+    try app.key(.down, 0, .{ .ctrl = true });
+    try std.testing.expectEqual(@as(usize, 1), app.ui.hover_scroll);
+    try app.key(.escape, 0, .{});
+    try std.testing.expect(!app.ui.hover_visible);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try app.meta(&snap);
+    try std.testing.expectEqual(@as(usize, 2), snap.selection_count);
+}
+
 test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinted row, and the debugger's words are in the status (headless)" {
     const gpa = std.testing.allocator;
     var h = try headless(gpa, 320, 160);
@@ -1341,13 +1465,6 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", snap.debug_message);
     var status_buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", debugStatus(&status_buf, &snap));
-    _ = try snap.setHover("fn value\nhover 0:12");
-    var hover_buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("    hover: fn value (+1 lines)", hoverStatus(&hover_buf, &snap));
-    _ = try snap.setHover("fn value");
-    try std.testing.expectEqualStrings("    hover: fn value", hoverStatus(&hover_buf, &snap));
-    _ = try snap.setHover("");
-    try std.testing.expectEqualStrings("", hoverStatus(&hover_buf, &snap));
 }
 
 test "the fuzzy list is a bar and rows at the bottom of the text area, the selected row highlighted (headless)" {

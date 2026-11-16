@@ -46,6 +46,10 @@ const key = struct {
     const ctrl_g = "\x07";
     const ctrl_left = "\x1b[1;5D";
     const ctrl_right = "\x1b[1;5C";
+    const ctrl_up = "\x1b[1;5A";
+    const ctrl_down = "\x1b[1;5B";
+    const ctrl_page_up = "\x1b[5;5~";
+    const ctrl_page_down = "\x1b[6;5~";
     const ctrl_home = "\x1b[1;5H";
     const ctrl_end = "\x1b[1;5F";
     const alt_backspace = "\x1b\x7f";
@@ -1259,27 +1263,44 @@ test "F12 goes to the definition under the caret, and Alt+Left goes back to wher
     try s.waitForText("nowhere to go back to");
 }
 
-test "the chord Alt+K l h shows what the server says under the caret in the status line, and typing clears it" {
-    var d = try Dir.init(&.{.{ "a.zig", "const x = value;\n" }});
+test "Alt+K l h shows the hover text in a box beside the caret, Ctrl+Down scrolls it, and Esc dismisses it" {
+    var d = try Dir.init(&.{.{ "a.zig", "const x = verbose;\nconst y = verbose;\n" }});
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
     var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
     defer s.deinit();
+
+    // one caret with `verbose` selected (cells 10 to 17): Esc must dismiss the box and leave the selection alone
     try s.send(key.home);
-    for (0..12) |_| try s.send(key.right); // inside `value`
+    for (0..10) |_| try s.send(key.right);
+    for (0..7) |_| try s.send(key.shift_right);
+    try s.waitForText("Ln 1, Col 18");
+
+    // the server needs a moment to start: ask until the box is there
     const deadline = Session.nowMs() + 8000;
-    while (!try s.screenHas("hover: fn value (+1 lines)")) {
+    while (!try s.screenHas("hover line 01")) {
         if (Session.nowMs() > deadline) {
             s.dump();
-            return error.NoHover;
+            return error.NoHoverBox;
         }
         try s.send(key.leader ++ "lh");
         _ = try s.pump(300);
     }
-    try s.send("e"); // typing: the text it was about is gone
-    try s.waitForText("Ln 1, Col 14");
-    try std.testing.expect(!try s.screenHas("hover:"));
+    // the whole text is in the box, not just the first line, and the rest is below the twelve lines shown
+    try std.testing.expect(try s.screenHas("fn verbose() void"));
+    try std.testing.expect(try s.screenHas("hover line 11"));
+    try std.testing.expect(!try s.screenHas("hover line 14"));
+
+    try s.send(key.ctrl_down); // one line down: the next one comes into view
+    try s.waitForText("hover line 12");
+    try std.testing.expect(!try s.screenHas("fn verbose() void"));
+
+    try s.send(key.escape); // the box goes, the selection stays (a collapsed caret would have nothing to copy)
+    try std.testing.expect(!try s.screenHas("hover line"));
+    try std.testing.expect(!try s.screenHas("fn verbose()"));
+    try s.send("\x03"); // Ctrl+C copies the selection: Esc did not collapse it
+    try s.waitForText("copied 7 characters");
 }
 
 test "completion as you type: off at first, switched on with Alt+K l a, and then a word of two letters opens the list" {

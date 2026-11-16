@@ -1,35 +1,11 @@
 #!/bin/sh
 # The checks for this repository, in order, stopping at the first failure.
-# Left out of the first step: src/editor/root.zig, src/editor/text.zig and src/editor/width.zig, which are not
-# format-clean as committed (see REPORT.md).
-
 set -e
 
 cd "$(dirname "$0")/.."
 
-echo "1/5 zig fmt --check (build.zig, the modules, tests, and src/editor except the three above)"
-zig fmt --check build.zig src/keymap src/tui src/desktop src/lsp src/dap src/rpc src/syntax tests \
-    src/editor/actions.zig \
-    src/editor/completion.zig \
-    src/editor/completion_buffer_test.zig \
-    src/editor/completion_test.zig \
-    src/editor/conformance.zig \
-    src/editor/debug_buffer_test.zig \
-    src/editor/decoration.zig \
-    src/editor/lines_test.zig \
-    src/editor/mouse_test.zig \
-    src/editor/runtime.zig \
-    src/editor/runtime_completion_test.zig \
-    src/editor/runtime_debug_test.zig \
-    src/editor/runtime_files_test.zig \
-    src/editor/runtime_navigation_test.zig \
-    src/editor/search.zig \
-    src/editor/snapshot.zig \
-    src/editor/text_gap.zig \
-    src/editor/viewport.zig \
-    src/editor/words.zig \
-    src/editor/words_test.zig \
-    src/editor/workspace.zig
+echo "1/5 zig fmt --check"
+zig fmt --check build.zig src tests
 
 echo "2/5 zig build test"
 zig build test --summary none

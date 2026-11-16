@@ -15,7 +15,7 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how the
 
 ## Checks
 
-`scripts/check.sh` runs what a change must pass, in order, stopping at the first failure: `zig fmt --check`, `zig build test`, `zig build check` (for this machine and for `x86_64-windows`), and `zig build test-tui` (saying so and skipping when `uname -s` is not Linux). The fmt step covers `build.zig`, the modules, `tests/` and every file of `src/editor` except `root.zig`, `text.zig` and `width.zig`, which are not format-clean as committed.
+`scripts/check.sh` runs what a change must pass, in order, stopping at the first failure: `zig fmt --check`, `zig build test`, `zig build check` (for this machine and for `x86_64-windows`), and `zig build test-tui` (saying so and skipping when `uname -s` is not Linux).
 
 ## Languages
 

@@ -1,6 +1,6 @@
 # Version control (git) awareness
 
-Draft for discussion. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
+**Status: built for 0.0.1a** (the line diff, the git directory and branch, the committed text, the runtime and snapshot, the change bars and the branch in both editors, the two jump actions on `Alt+K h n` / `Alt+K h p`, and a commit made outside the editor on the current branch is noticed). Not built: the "Not yet" items under "Order of work". Decisions 1 to 11 below are the ones the code follows. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
 commit, which branch is checked out, and a way to walk the changes. Git only (it is what the author uses; another system would be another
 module behind the same marks).
 

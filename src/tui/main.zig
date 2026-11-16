@@ -301,8 +301,51 @@ fn typedLetter(key: vaxis.Key) ?u21 {
 /// detail, padded with spaces to the width of the longest row plus one and clipped to the window's right edge. The box is cleared first, so
 /// the text behind it does not show. The selected row (`snap.completion_selected`) is in reverse video, the others plain; the detail is dim.
 fn drawCompletion(win: vaxis.Window, snap: *const editor.Snapshot, gutter: u16, text_h: u16, frame: std.mem.Allocator) !void {
-    _ = .{ win, snap, gutter, text_h, frame };
-    // TODO
+    _ = frame; // the rows need no allocation: the snapshot owns their text
+    const entries = snap.completion_rows;
+    if (entries.len == 0 or text_h == 0) return;
+    // the box's left edge, and the widest row plus one cell of padding
+    const x: i32 = @as(i32, @intCast(gutter)) + @as(i32, @intCast(snap.completion_cell));
+    if (x >= @as(i32, win.width)) return;
+    var widest: u32 = 0;
+    for (entries) |entry| {
+        var width: u32 = 1 + win.gwidth(entry.label);
+        if (entry.detail.len > 0) width += 2 + win.gwidth(entry.detail);
+        widest = @max(widest, width);
+    }
+    const room: u32 = @as(u32, win.width) - @as(u32, @intCast(x));
+    const box_width: u16 = @intCast(@min(widest + 1, room));
+    // below the word's line, or above it when the rows do not all fit in the text area
+    const line_row: i32 = @as(i32, @intCast(snap.completion_line)) - @as(i32, @intCast(snap.top));
+    const height: i32 = @intCast(@min(entries.len, @as(usize, text_h)));
+    var top: i32 = line_row + 1;
+    if (top + height > @as(i32, @intCast(text_h))) top = line_row - height;
+    if (top < 0) top = 0; // clipped at the top of the window
+    const shown: u16 = @intCast(@min(height, @as(i32, @intCast(text_h)) - top));
+    if (shown == 0) return;
+    const box = win.child(.{ .x_off = @intCast(x), .y_off = @intCast(top), .width = box_width, .height = shown });
+    box.clear();
+    const reverse: vaxis.Style = .{ .reverse = true };
+    for (entries[0..shown], 0..) |entry, i| {
+        const selected = i == snap.completion_selected;
+        const plain: vaxis.Style = if (selected) reverse else .{};
+        const dim: vaxis.Style = if (selected) .{ .reverse = true, .dim = true } else .{ .dim = true };
+        const row = box.child(.{ .y_off = @intCast(i), .height = 1 });
+        if (selected) row.fill(.{ .style = reverse });
+        if (entry.detail.len > 0) {
+            _ = row.print(&.{
+                .{ .text = " ", .style = plain },
+                .{ .text = entry.label, .style = plain },
+                .{ .text = "  ", .style = plain },
+                .{ .text = entry.detail, .style = dim },
+            }, .{ .wrap = .none });
+        } else {
+            _ = row.print(&.{
+                .{ .text = " ", .style = plain },
+                .{ .text = entry.label, .style = plain },
+            }, .{ .wrap = .none });
+        }
+    }
 }
 
 /// The which-key list: what can follow, at the bottom of the text area. What does not apply right now is dim.

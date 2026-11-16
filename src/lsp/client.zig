@@ -2,11 +2,11 @@
 //! protocol), joined. Driven from the caller's thread: `update` does one non-blocking round (write what the pipe takes, read
 //! what is there, handle each message, queue the answers) and returns at once, so a host calls it on its tick.
 const std = @import("std");
-const transport_mod = @import("transport.zig");
+const rpc = @import("rpc");
 const session_mod = @import("session.zig");
 const proto = @import("proto.zig");
 
-pub const Transport = transport_mod.Transport;
+pub const Transport = rpc.Transport;
 pub const Session = session_mod.Session;
 
 pub const Client = struct {

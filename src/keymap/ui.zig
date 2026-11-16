@@ -931,3 +931,60 @@ test "go to line moves the caret, 1-based, and refuses what is not a line" {
     _ = try rt.snapshot(&snap, 4, 0);
     try std.testing.expectEqual(@as(usize, 2), snap.position.line); // stayed
 }
+
+test "search in files lists the matching lines, and the chosen one opens its file at its line" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "sub");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "one\nfind me\nthree" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sub/b.txt", .data = "x\ny\n  and find me too" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    // the chord: leader, g, s
+    var c: keymap.Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('g'));
+    try std.testing.expectEqual(keymap.Shell.project_search, c.press('s').run.shell);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    try std.testing.expect(ui.prompt.open);
+    try std.testing.expectEqual(keymap.Prompt.Kind.project_search, ui.prompt.kind);
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "find me" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.prompt.open);
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
+    try std.testing.expectEqualStrings("a.txt:2", ui.finder.at(0).?.label); // 1-based line
+    try std.testing.expectEqualStrings("find me", ui.finder.at(0).?.detail);
+    try std.testing.expectEqualStrings("sub/b.txt:3", ui.finder.at(1).?.label);
+    try std.testing.expectEqualStrings("and find me too", ui.finder.at(1).?.detail);
+
+    // the list can be narrowed like any other, and Enter opens the file with the caret on the match
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "sub" });
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "sub/b.txt"));
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 2), snap.position.line);
+    try std.testing.expectEqual(@as(usize, 6), snap.position.col); // at "find me too": after "  and "
+
+    // no match: a message, no list; an empty query does nothing
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "zzzzzz" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "no match") != null);
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(!ui.prompt.open);
+}

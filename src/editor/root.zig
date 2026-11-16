@@ -28,6 +28,8 @@ pub const Runtime = @import("runtime.zig").Runtime;
 /// What the runtime reports on its own: a file saved, reloaded, changed under unsaved edits, deleted, a command that failed.
 pub const Event = @import("runtime.zig").Event;
 pub const DirEntry = @import("runtime.zig").DirEntry;
+pub const SearchHit = @import("runtime_search.zig").Hit;
+pub const SearchHits = @import("runtime_search.zig").Hits;
 /// The catalog of named actions a host can bind or list: ids, labels, descriptions.
 pub const actions = @import("actions.zig");
 /// Everything a host needs to paint one frame, in one reusable value that owns what is in it.
@@ -1756,6 +1758,7 @@ test {
     _ = @import("words.zig");
     _ = @import("words_test.zig");
     _ = @import("mouse_test.zig");
+    _ = @import("runtime_search_test.zig");
     _ = @import("lines_test.zig");
     _ = @import("runtime_files_test.zig");
     _ = @import("width.zig");

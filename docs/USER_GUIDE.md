@@ -4,7 +4,7 @@ Fugon 0.0.1a, an alpha for Linux.
 
 ## 1. What fugon is
 
-Fugon is a code editor with two front ends: `fugon`, which runs in a terminal, and `fugon-desktop`, which runs in a window. Both drive the same editor core, so a file, a selection, a search or a language-server answer behaves the same in either. It is non-modal: typing always inserts text. Everything that is not typing is behind one leader key, `Alt+K`, whose chords are plain letters; a which-key list shows what can follow. Multiple carets are a first-class part of editing, and the text tools that many editors leave to plugins — case changes, sorting, sequences, trimming, recorded command sequences — are built in. It also has a language server (completion, hover, go to definition, diagnostics) and a debugger. Git awareness is designed but not in this build (see section 10). This is an alpha, for Linux only.
+Fugon is a code editor with two front ends: `fugon`, which runs in a terminal, and `fugon-desktop`, which runs in a window. Both drive the same editor core, so a file, a selection, a search or a language-server answer behaves the same in either. It is non-modal: typing always inserts text. Everything that is not typing is behind one leader key, `Alt+K`, whose chords are plain letters; a which-key list shows what can follow. Multiple carets are a first-class part of editing, and the text tools that many editors leave to plugins — case changes, sorting, sequences, trimming, recorded command sequences — are built in. It also has a language server (completion, hover, go to definition, diagnostics) and a debugger. Git awareness shows what changed since the last commit and the current branch (section 10). This is an alpha, for Linux only.
 
 ## 2. Install and run
 
@@ -403,9 +403,25 @@ The adapter is `lldb-dap`. `FUGON_DAP` replaces its command line (split at space
 
 ## 10. Git
 
-Git support is designed, but it is not in this build: there is no git code in the tree, no `Alt+K h` menu, and `FUGON_NO_VCS` is not read yet. What follows is the design, so you know what to expect when it lands.
+Fugon reads git so you can see what you have changed without leaving the editor. It needs the `git` program on your `PATH` and a file inside a repository; with neither, nothing is shown and nothing complains.
 
-The gutter marks changes against the last commit and follows the text as you type: green for added lines, blue for modified lines, and a red wedge for lines removed from the last commit. Files that are not in the last commit show no marks. The current branch is shown in the status bar. `Alt+K h n` goes to the next change and `Alt+K h p` to the previous one. `FUGON_NO_VCS` (any value) turns the marks and the branch off. Git staging is not part of the design yet.
+**Change marks.** The gutter shows how the text in the buffer differs from the last commit (`HEAD`), and follows the text as you type (it is recomputed about 150 milliseconds after you stop typing):
+
+| Mark | Meaning |
+|---|---|
+| green bar `▎` (terminal), green bar at the gutter's edge (window) | a line that was added |
+| blue bar | a line that was changed |
+| red `▔` on the top edge of a line (terminal), a small red bar (window) | lines were removed just above this line |
+
+In the terminal the bar is in the last column of the gutter, between the line numbers and the text; in the window it sits at the gutter's right edge. The three marks differ in shape as well as colour. A file that is not in the last commit (a new file, or one that git ignores) shows no marks. A file of more than 20,000 lines, or whose committed version is over 4 MiB, is not compared. A change that rewrites nearly everything is shown as one block.
+
+**The branch.** The status bar shows the checked-out branch right after the file name: `main.zig (main)`. With a detached head it shows `(@` and the first seven characters of the commit`)`. Outside a repository nothing is shown. A checkout, or a commit made from another tool, is noticed within about half a second and the marks are made again against the new commit.
+
+**Walking the changes.** `Alt+K h n` goes to the next changed stretch of lines and `Alt+K h p` to the previous one; past the last one it wraps to the first. A stretch is a run of lines with the same mark. The palette has them as "Next change" and "Previous change". With no changes they do nothing.
+
+**Turning it off.** `FUGON_NO_VCS` set to any value turns all of this off: no marks, no branch, and `git` is never started.
+
+Not in this version: staging or committing (use your terminal for that), blame, a diff view, and marks for a file that is new.
 
 ## 11. Search in files, quick open, the file picker and the root
 
@@ -462,7 +478,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - A settings file and themes. Tab width and the colours are fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
-- Git support itself (section 10), and git staging.
+- Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - `--version` and `--help` (section 2).
 - Regular expressions in search, and non-ASCII case folding.
 - References, rename, code actions and formatting in the language-server client.

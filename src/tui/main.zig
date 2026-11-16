@@ -452,8 +452,43 @@ fn drawPicker(win: vaxis.Window, picker: *const keymap.Picker, text_h: u16, fram
 /// the selected row (`finder.selected`) is in reverse video, and the rows scroll so it is always shown. With no match one dimmed row,
 /// ` nothing matches`. The height is the rows plus the header, at most `text_h`. Allocate from `frame`.
 fn drawFinder(win: vaxis.Window, finder: *const keymap.Finder, text_h: u16, frame: std.mem.Allocator) !void {
-    _ = .{ win, finder, text_h, frame };
-    // TODO
+    if (text_h == 0) return;
+    const height: u16 = @intCast(@min(@max(finder.count(), 1) + 1, text_h));
+    const pop = win.child(.{ .y_off = text_h - height, .height = height });
+    pop.clear();
+    const reverse: vaxis.Style = .{ .reverse = true };
+    const head = try std.fmt.allocPrint(frame, " {s}  {s}", .{ finder.title, finder.query.items });
+    pop.child(.{ .height = 1 }).fill(.{ .style = reverse });
+    _ = pop.print(&.{.{ .text = head, .style = reverse }}, .{ .wrap = .none });
+    const rows: usize = height - 1;
+    const first = if (finder.selected >= rows) finder.selected + 1 - rows else 0;
+    if (finder.count() == 0) {
+        _ = pop.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = " nothing matches", .style = .{ .dim = true } }}, .{ .wrap = .none });
+        return;
+    }
+    for (first..finder.count()) |i| {
+        const r = i - first;
+        if (r >= rows) break;
+        const item = finder.at(i) orelse break;
+        const selected = i == finder.selected;
+        const plain: vaxis.Style = if (selected) reverse else .{};
+        const dim: vaxis.Style = if (selected) .{ .reverse = true, .dim = true } else .{ .dim = true };
+        const row = pop.child(.{ .y_off = @intCast(r + 1), .height = 1 });
+        if (selected) row.fill(.{ .style = reverse });
+        if (item.detail.len > 0) {
+            _ = row.print(&.{
+                .{ .text = " ", .style = plain },
+                .{ .text = item.label, .style = plain },
+                .{ .text = "  ", .style = plain },
+                .{ .text = item.detail, .style = dim },
+            }, .{ .wrap = .none });
+        } else {
+            _ = row.print(&.{
+                .{ .text = " ", .style = plain },
+                .{ .text = item.label, .style = plain },
+            }, .{ .wrap = .none });
+        }
+    }
 }
 
 /// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the

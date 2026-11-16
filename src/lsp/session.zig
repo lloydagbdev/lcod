@@ -151,6 +151,8 @@ pub const Session = struct {
                 .textDocument = .{
                     .synchronization = .{ .didSave = true },
                     .publishDiagnostics = .{ .versionSupport = true },
+                    // Plain text, not `$1` placeholders: we have no snippet engine to expand them.
+                    .completion = .{ .completionItem = .{ .snippetSupport = false } },
                 },
             },
         }));
@@ -194,15 +196,33 @@ pub const Session = struct {
     /// Queues a `textDocument/completion` request for the caret at `line` and `col` (0-based, in the session's encoding) and returns
     /// its id. `trigger` is the character that was just typed when that is what asks (`.`), else null for an explicit request.
     pub fn requestCompletion(s: *Session, uri: []const u8, line: usize, col: usize, trigger: ?u8) !i64 {
-        _ = .{ s, uri, line, col, trigger };
-        @panic("TODO");
+        const id = s.next_id;
+        s.next_id += 1;
+        try s.pending_completions.append(s.gpa, id);
+        errdefer _ = s.pending_completions.pop();
+        if (trigger) |ch| {
+            try s.queue(try proto.message(s.gpa, id, "textDocument/completion", .{
+                .textDocument = .{ .uri = uri },
+                .position = .{ .line = line, .character = col },
+                .context = .{ .triggerKind = 2, .triggerCharacter = &[1]u8{ch} },
+            }));
+        } else {
+            try s.queue(try proto.message(s.gpa, id, "textDocument/completion", .{
+                .textDocument = .{ .uri = uri },
+                .position = .{ .line = line, .character = col },
+                .context = .{ .triggerKind = 1 },
+            }));
+        }
+        return id;
     }
 
     /// The answer to request `id`, removed from the session; the caller deinits it. Null while it has not come. A reply that is
     /// `null`, or an error, is an answer with no items.
     pub fn takeCompletion(s: *Session, id: i64) ?Completion {
-        _ = .{ s, id };
-        @panic("TODO");
+        for (s.completions.items, 0..) |c, i| {
+            if (c.id == id) return s.completions.orderedRemove(i);
+        }
+        return null;
     }
 
     // ---- what the server says ----
@@ -225,7 +245,15 @@ pub const Session = struct {
             return; // logs, progress, messages: not shown yet
         }
         const reply_id = id orelse return;
-        // TODO(completion): an answer whose id is in `pending_completions` is parsed into a `Completion` and put in `completions`
+        if (reply_id == .integer) {
+            if (std.mem.indexOfScalar(i64, s.pending_completions.items, reply_id.integer)) |i| {
+                var c = try s.parseCompletion(reply_id.integer, msg);
+                errdefer c.deinit(s.gpa);
+                _ = s.pending_completions.orderedRemove(i);
+                try s.completions.append(s.gpa, c);
+                return;
+            }
+        }
         if (reply_id != .integer or reply_id.integer != s.init_id) return; // an answer to something else
         if (proto.get(msg, "error") != null) {
             s.state = .dead;
@@ -239,6 +267,107 @@ pub const Session = struct {
         }
         s.state = .ready;
         try s.queue(try proto.message(s.gpa, null, "initialized", proto.empty));
+    }
+
+    fn freeItem(gpa: std.mem.Allocator, it: CompletionItem) void {
+        gpa.free(it.label);
+        gpa.free(it.detail);
+        gpa.free(it.filter_text);
+        gpa.free(it.new_text);
+    }
+
+    /// The reply `msg` as a `Completion` whose id is `id`, everything owned. A `null` result, a missing one, or an `error` is an
+    /// answer with no items; so is a result of any shape but an array or a `CompletionList`.
+    fn parseCompletion(s: *Session, id: i64, msg: proto.Value) !Completion {
+        // `sortText` is only for the order; keep it beside the items until the sort, then drop it.
+        const Entry = struct { key: []const u8, item: CompletionItem };
+        var entries: std.ArrayList(Entry) = .empty;
+        errdefer {
+            for (entries.items) |e| freeItem(s.gpa, e.item);
+            entries.deinit(s.gpa);
+        }
+
+        var is_incomplete = false;
+        var items: []const proto.Value = &.{};
+        if (proto.get(msg, "error") == null) {
+            if (proto.get(msg, "result")) |result| {
+                if (result == .array) {
+                    items = result.array.items;
+                } else if (result == .object) {
+                    if (proto.get(result, "isIncomplete")) |v| is_incomplete = v == .bool and v.bool;
+                    if (proto.get(result, "items")) |v| {
+                        if (v == .array) items = v.array.items;
+                    }
+                }
+            }
+        }
+
+        for (items) |item| {
+            const label = proto.getString(item, "label") orelse continue;
+            const detail = proto.getString(item, "detail") orelse "";
+            const filter_text = proto.getString(item, "filterText") orelse label;
+            var new_text: []const u8 = label;
+            if (proto.getString(item, "insertText")) |t| new_text = t;
+
+            var has_range = false;
+            var start_line: usize = 0;
+            var start_col: usize = 0;
+            var end_line: usize = 0;
+            var end_col: usize = 0;
+            if (proto.get(item, "textEdit")) |edit| {
+                if (proto.getString(edit, "newText")) |t| new_text = t;
+                // A plain edit has `range`; an `InsertReplaceEdit` has `insert` and `replace`, and the insert one is what goes in.
+                const range = proto.get(edit, "range") orelse proto.get(edit, "insert");
+                if (range) |r| {
+                    if (proto.get(r, "start")) |a| {
+                        if (proto.get(r, "end")) |b| {
+                            has_range = true;
+                            start_line = @intCast(@max(0, proto.getInt(a, "line") orelse 0));
+                            start_col = @intCast(@max(0, proto.getInt(a, "character") orelse 0));
+                            end_line = @intCast(@max(0, proto.getInt(b, "line") orelse 0));
+                            end_col = @intCast(@max(0, proto.getInt(b, "character") orelse 0));
+                        }
+                    }
+                }
+            }
+
+            const owned_label = try s.gpa.dupe(u8, label);
+            errdefer s.gpa.free(owned_label);
+            const owned_detail = try s.gpa.dupe(u8, detail);
+            errdefer s.gpa.free(owned_detail);
+            const owned_filter = try s.gpa.dupe(u8, filter_text);
+            errdefer s.gpa.free(owned_filter);
+            const owned_new = try s.gpa.dupe(u8, new_text);
+            errdefer s.gpa.free(owned_new);
+            try entries.append(s.gpa, .{
+                .key = proto.getString(item, "sortText") orelse label,
+                .item = .{
+                    .label = owned_label,
+                    .kind = @intCast(std.math.clamp(proto.getInt(item, "kind") orelse 0, 0, 255)),
+                    .detail = owned_detail,
+                    .filter_text = owned_filter,
+                    .new_text = owned_new,
+                    .has_range = has_range,
+                    .start_line = start_line,
+                    .start_col = start_col,
+                    .end_line = end_line,
+                    .end_col = end_col,
+                },
+            });
+        }
+
+        // Stable: items with the same sortText stay in the order the server sent them.
+        std.sort.insertion(Entry, entries.items, {}, struct {
+            fn lessThan(_: void, a: Entry, b: Entry) bool {
+                return std.mem.lessThan(u8, a.key, b.key);
+            }
+        }.lessThan);
+
+        const out = try s.gpa.alloc(CompletionItem, entries.items.len);
+        errdefer s.gpa.free(out);
+        for (entries.items, 0..) |e, i| out[i] = e.item;
+        entries.deinit(s.gpa);
+        return .{ .id = id, .is_incomplete = is_incomplete, .items = out };
     }
 
     fn publish(s: *Session, params: proto.Value) !void {

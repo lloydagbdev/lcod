@@ -15,9 +15,9 @@ const std = @import("std");
 
 /// What an implementation provides. Checked at compile time by `conformance.zig` (`checkContract`).
 pub const Contract = .{
-    "deinit", "setAll",    "insert", "remove",   "replace",   "reserve",
-    "len",    "byteAt",    "chunks", "copyRange", "toOwned",  "prev",
-    "next",   "lineCount", "lineStart", "line",   "lineOf",   "column",
+    "deinit",   "setAll",    "insert",    "remove",    "replace", "reserve",
+    "len",      "byteAt",    "chunks",    "copyRange", "toOwned", "prev",
+    "next",     "lineCount", "lineStart", "line",      "lineOf",  "column",
     "offsetAt",
 };
 

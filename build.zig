@@ -125,6 +125,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "syntax", .module = syntax },
             .{ .name = "lsp", .module = lsp },
             .{ .name = "dap", .module = dap },
+            .{ .name = "vcs", .module = vcs },
         },
     });
 
@@ -189,6 +190,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "syntax", .module = syntax },
             .{ .name = "lsp", .module = lsp },
             .{ .name = "dap", .module = dap },
+            .{ .name = "vcs", .module = vcs },
             .{ .name = "test_options", .module = editor_test_options.createModule() },
         },
     });

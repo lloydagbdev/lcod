@@ -39,6 +39,8 @@ pub const Row = struct {
     /// `Buffer.setExecutionLine`).
     breakpoint: bool = false,
     execution: bool = false,
+    /// How this line differs from the committed text: the gutter's change bar (`Snapshot.setLineChanges`, set by the runtime).
+    change: core.ChangeMark = .none,
 
     /// The display cell a byte of this row lands on (tabs and wide characters counted): where to place a caret, a selection
     /// edge or a segment.
@@ -175,6 +177,11 @@ pub const Snapshot = struct {
     diagnostic_message: []const u8 = "",
 
     /// What the language server said about the place under the caret (owned here; empty when nothing is shown); see `setHover`.
+    /// The checked-out branch (or `@` and the short commit when detached), "" when the directory is not in a repository (`setBranch`).
+    branch: []const u8 = "",
+    branch_pool: std.ArrayList(u8) = .empty,
+    /// The change marks of the current buffer, one per line (a copy), that `rows` take their `change` from.
+    line_changes: std.ArrayList(core.ChangeMark) = .empty,
     hover_text: []const u8 = "",
     hover_pool: std.ArrayList(u8) = .empty,
 
@@ -222,6 +229,8 @@ pub const Snapshot = struct {
         s.diag_pool.deinit(s.gpa);
         s.debug_pool.deinit(s.gpa);
         s.hover_pool.deinit(s.gpa);
+        s.branch_pool.deinit(s.gpa);
+        s.line_changes.deinit(s.gpa);
         s.completion_pool.deinit(s.gpa);
         s.completion_row_list.deinit(s.gpa);
         s.drafts.deinit(s.gpa);
@@ -373,6 +382,19 @@ pub const Snapshot = struct {
         s.completion_total = w.total;
         s.completion_line = w.line;
         s.completion_cell = w.cell;
+    }
+
+    /// Sets the branch text ("" for none). True if it changed.
+    pub fn setBranch(s: *Snapshot, text: []const u8) !bool {
+        _ = .{ s, text };
+        @panic("TODO");
+    }
+
+    /// Sets the change marks of the current buffer (copied); the `change` of each row built afterwards is the mark of its line, `.none` past the
+    /// end of the marks. True if they changed. The rows already built are not touched: call it before `update`.
+    pub fn setLineChanges(s: *Snapshot, marks: []const core.ChangeMark) !bool {
+        _ = .{ s, marks };
+        @panic("TODO");
     }
 
     /// Sets the hover text ("" for none). True if it changed.

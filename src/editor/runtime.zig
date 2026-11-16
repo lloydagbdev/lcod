@@ -36,6 +36,7 @@ const runtime_syntax = @import("runtime_syntax.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
+const runtime_vcs = @import("runtime_vcs.zig");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
 pub const Event = union(enum) {
@@ -96,6 +97,8 @@ pub const Runtime = struct {
     lsp: runtime_lsp.State = .{},
     /// Debugging: see `runtime_dap.zig`.
     dap: runtime_dap.State = .{},
+    /// Version control: the branch, and the committed text and change marks of the open files. Off unless the host turns it on: see `runtime_vcs.zig`.
+    vcs: runtime_vcs.State = .{},
     /// A word for the host to show once (`takeNote`): "no definition found", "completion as you type on". Owned.
     note: []u8 = &.{},
     note_new: bool = false,
@@ -121,6 +124,7 @@ pub const Runtime = struct {
         rt.gpa.free(rt.note);
         rt.lsp.deinit(rt.gpa);
         rt.dap.deinit(rt.gpa);
+        rt.vcs.deinit(rt.gpa);
         rt.syn.deinit(rt.gpa);
         rt.ws.deinit();
         rt.gpa.free(rt.root);
@@ -753,6 +757,11 @@ pub const Runtime = struct {
     /// Search in files (see `runtime_search.zig`); free the result with `freeHits`.
     pub const searchProject = runtime_search.searchProject;
     pub const freeHits = runtime_search.freeHits;
+
+    /// Version control (see `runtime_vcs.zig`): the branch for the status bar.
+    pub const vcsBranch = runtime_vcs.vcsBranch;
+    const serviceVcs = runtime_vcs.serviceVcs;
+    const vcsFileChanged = runtime_vcs.vcsFileChanged;
 };
 
 fn mapOpenError(err: anyerror) Runtime.IoError {

@@ -924,7 +924,9 @@ pub const Runtime = struct {
             .idle, .ended => .off,
             .starting => .starting,
             .running => .running,
-            .stopped => .stopped,
+            // `stopped` is reported once the stop has been shown (its place arrives a round after the event), so a host never sees a stop
+            // without a line; until then the program counts as running
+            .stopped => if (c.session.location != null and c.session.stops == rt.dap_stops) .stopped else .running,
         } else .off;
         return .{ .state = state, .message = rt.dap_message };
     }
@@ -932,8 +934,13 @@ pub const Runtime = struct {
     /// Whether a debug command would do something now: a breakpoint can be toggled in any buffer; start needs debugging enabled and no
     /// session; continue and the steps need a session stopped; stop needs a session.
     fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
-        _ = .{ rt, cmd };
-        @panic("TODO");
+        return switch (cmd) {
+            .debug_breakpoint => true,
+            .debug_start => rt.dap_enabled and rt.dap_client == null,
+            .debug_continue, .debug_next, .debug_step_in, .debug_step_out => if (rt.dap_client) |c| c.session.state == .stopped else false,
+            .debug_stop => rt.dap_client != null,
+            else => false,
+        };
     }
 
     /// The debug commands.
@@ -948,15 +955,144 @@ pub const Runtime = struct {
     /// - `debug_stop`: ends the session (`Session.terminate`), frees the client, clears the execution mark, says "stopped debugging".
     /// Every message goes to `dap_message` (`setDebugMessage`), and `redraw` is set when state or message changes.
     fn runDebug(rt: *Runtime, cmd: core.Command) Error!void {
-        _ = .{ rt, cmd };
-        @panic("TODO");
+        switch (cmd) {
+            .debug_breakpoint => {
+                _ = try rt.ws.current().toggleBreakpoint();
+                try rt.syncBreakpoints(rt.ws.currentId());
+                rt.redraw = true;
+            },
+            .debug_start => {
+                if (!rt.dap_enabled) return rt.setDebugMessage("debugging is off", .{});
+                if (rt.dap_client != null) return rt.setDebugMessage("already debugging", .{});
+
+                const path = try rt.resolve(".fugon/launch.json");
+                defer rt.gpa.free(path);
+                const r = rt.read(path) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.NotFound => return rt.setDebugMessage("no .fugon/launch.json", .{}),
+                    else => return rt.setDebugMessage("bad .fugon/launch.json", .{}),
+                };
+                defer rt.gpa.free(r.bytes);
+                var launch = dap.launch.parse(rt.gpa, r.bytes, rt.root) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return rt.setDebugMessage("bad .fugon/launch.json", .{}),
+                };
+                defer launch.deinit();
+
+                const client = dap.Client.start(rt.gpa, rt.io, rt.dap_command, rt.root, null) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {
+                        const argv0 = if (rt.dap_command.len > 0) rt.dap_command[0] else "";
+                        return rt.setDebugMessage("debug adapter not found: {s}", .{argv0});
+                    },
+                };
+                errdefer client.deinit();
+
+                rt.dap_synced.clearRetainingCapacity();
+                const infos = try rt.ws.buffers(rt.gpa);
+                defer rt.gpa.free(infos);
+                for (infos) |info| {
+                    const p = info.path orelse continue;
+                    const ed = rt.ws.bufferOf(info.id) orelse continue;
+                    const lines = try ed.breakpointLines(rt.gpa);
+                    defer rt.gpa.free(lines);
+                    if (lines.len == 0) continue;
+                    try client.session.setBreakpoints(p, lines);
+                    try rt.dap_synced.append(rt.gpa, info.id);
+                }
+                try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd });
+
+                try rt.setDebugMessage("starting debugger", .{});
+                rt.dap_client = client;
+                rt.dap_stops = 0;
+                client.push();
+            },
+            .debug_continue, .debug_next, .debug_step_in, .debug_step_out => {
+                const c = rt.dap_client orelse return rt.setDebugMessage("not stopped", .{});
+                if (c.session.state != .stopped) return rt.setDebugMessage("not stopped", .{});
+                try rt.syncAllBreakpoints();
+                const moved = switch (cmd) {
+                    .debug_continue => try c.session.resumeRun(),
+                    .debug_next => try c.session.stepOver(),
+                    .debug_step_in => try c.session.stepIn(),
+                    .debug_step_out => try c.session.stepOut(),
+                    else => unreachable,
+                };
+                if (!moved) return rt.setDebugMessage("not stopped", .{});
+                c.push();
+                rt.redraw = true;
+            },
+            .debug_stop => {
+                const c = rt.dap_client orelse return rt.setDebugMessage("not debugging", .{});
+                try c.session.terminate();
+                rt.dap_client = null;
+                rt.dap_stops = 0;
+                c.deinit();
+                rt.dap_synced.clearRetainingCapacity();
+                rt.clearExecution();
+                try rt.setDebugMessage("stopped debugging", .{});
+            },
+            else => {},
+        }
     }
 
     /// Tells the adapter the breakpoints of one buffer (lines are 1-based) when it has a path, or an empty list for a buffer that had some
     /// and has none now. Does nothing without a session. Absolute paths: that is what the adapter gets.
     fn syncBreakpoints(rt: *Runtime, id: core.BufferId) Error!void {
-        _ = .{ rt, id };
-        @panic("TODO");
+        const c = rt.dap_client orelse return;
+        const ed = rt.ws.bufferOf(id) orelse return;
+        const lines = try ed.breakpointLines(rt.gpa);
+        defer rt.gpa.free(lines);
+        const was = rt.dapSyncedIndex(id) != null;
+        const path = rt.ws.pathOf(id) orelse {
+            if (was) _ = rt.dap_synced.orderedRemove(rt.dapSyncedIndex(id).?);
+            return;
+        };
+        if (lines.len > 0) {
+            try c.session.setBreakpoints(path, lines);
+            if (!was) try rt.dap_synced.append(rt.gpa, id);
+        } else if (was) {
+            try c.session.setBreakpoints(path, lines);
+            _ = rt.dap_synced.orderedRemove(rt.dapSyncedIndex(id).?);
+        }
+    }
+
+    /// Tells the adapter every open buffer's breakpoints as they are now (lines move with edits).
+    fn syncAllBreakpoints(rt: *Runtime) Error!void {
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) try rt.syncBreakpoints(rt.ws.idAt(i));
+    }
+
+    fn dapSyncedIndex(rt: *const Runtime, id: core.BufferId) ?usize {
+        for (rt.dap_synced.items, 0..) |synced, i| {
+            if (synced == id) return i;
+        }
+        return null;
+    }
+
+    /// Removes the execution mark, if there is one.
+    fn clearExecution(rt: *Runtime) void {
+        const id = rt.dap_exec orelse return;
+        if (rt.ws.bufferOf(id)) |ed| ed.setExecutionLine(null) catch {};
+        rt.dap_exec = null;
+        rt.redraw = true;
+    }
+
+    /// Shows a stop: opens the file when the frame has one that exists, marks the line, puts the caret there, and says where it is.
+    fn showStop(rt: *Runtime, loc: dap.Location, reason: []const u8) Error!void {
+        const exists = if (rt.statOf(loc.path)) |_| true else |_| false;
+        if (loc.path.len > 0 and exists) {
+            if (try rt.openFile(loc.path)) |id| {
+                rt.clearExecution();
+                if (rt.ws.bufferOf(id)) |ed| ed.setExecutionLine(loc.line) catch {};
+                rt.dap_exec = id;
+                if (loc.line > 0) {
+                    try rt.ws.run(.{ .move = .{ .to_line_cell = .{ .line = loc.line - 1, .cell = 0 } } });
+                }
+                return rt.setDebugMessage("stopped at {s} in {s} ({s}:{d})", .{ reason, loc.name, std.fs.path.basename(loc.path), loc.line });
+            }
+        }
+        try rt.setDebugMessage("stopped at {s} in {s}", .{ reason, loc.name });
     }
 
     /// One round with the adapter, from `poll`: `Client.update`; a new stop (the session's `stops` counter) opens the stop's file (when it
@@ -965,13 +1101,44 @@ pub const Runtime = struct {
     /// (`exited with code N`, the failure message, or `debug adapter exited`), frees the client and returns to `off`. Without a session it
     /// does nothing.
     fn serviceDap(rt: *Runtime) Error!void {
-        if (rt.dap_client == null) return; // nothing to do without a session
-        @panic("TODO");
+        const c = rt.dap_client orelse return; // nothing to do without a session
+        c.update();
+
+        if (c.gone or c.session.state == .ended) {
+            rt.clearExecution();
+            if (c.session.exit_code) |code| {
+                try rt.setDebugMessage("exited with code {d}", .{code});
+            } else if (c.session.failure.len > 0) {
+                try rt.setDebugMessage("{s}", .{c.session.failure});
+            } else {
+                try rt.setDebugMessage("debug adapter exited", .{});
+            }
+            rt.dap_client = null;
+            rt.dap_stops = 0;
+            c.deinit();
+            rt.dap_synced.clearRetainingCapacity();
+            rt.redraw = true;
+            return;
+        }
+
+        if (c.session.state == .running) rt.clearExecution();
+
+        if (c.session.stops != rt.dap_stops) {
+            if (c.session.location) |loc| {
+                try rt.showStop(loc, c.session.reason);
+            } else {
+                try rt.setDebugMessage("stopped at {s}", .{c.session.reason});
+            }
+            rt.dap_stops = c.session.stops;
+            rt.redraw = true;
+        }
     }
 
     fn setDebugMessage(rt: *Runtime, comptime fmt: []const u8, args: anytype) Error!void {
-        _ = .{ rt, fmt, args };
-        @panic("TODO");
+        const message = try std.fmt.allocPrint(rt.gpa, fmt, args);
+        rt.gpa.free(rt.dap_message);
+        rt.dap_message = message;
+        rt.redraw = true;
     }
 
     // ---- watching ----

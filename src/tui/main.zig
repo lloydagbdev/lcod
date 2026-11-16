@@ -645,6 +645,7 @@ pub fn main(init: std.process.Init) !void {
         try editor.Runtime.init(gpa, io, ".", "sample.zig", sample);
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
+    rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();

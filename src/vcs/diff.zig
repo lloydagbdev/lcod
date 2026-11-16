@@ -7,6 +7,11 @@ const std = @import("std");
 /// wait.
 pub const max_lines = 20_000;
 
+/// The largest edit distance the search follows. Two texts that differ by more than this (two 20 000-line files with nothing in common, say) are
+/// not compared line by line: the region between the common prefix and the common suffix is reported as one hunk, which is correct (it turns the
+/// base into the new text) but no longer minimal. This is what keeps the worst case to a few tens of milliseconds instead of seconds.
+pub const max_edit_distance = 3000;
+
 /// One changed stretch, in lines, 0-based. Hunks come in order and never touch or overlap (between two there is at least one line the same
 /// in both). `base_len == 0`: lines were added (`new_len` of them, from `new_start`). `new_len == 0`: lines were removed, and `new_start` is
 /// the line of the new text that now follows them (the number of lines of the new text when they were removed at its end). Both non-zero: the
@@ -144,7 +149,8 @@ fn appendMerged(gpa: std.mem.Allocator, out: *std.ArrayList(Hunk), h: Hunk) !voi
 }
 
 /// The middle snake of the region: the point where a forward D-path and a backward D-path meet (Myers, "An O(ND) Difference Algorithm and
-/// Its Variations", the linear-space refinement). Coordinates are absolute; null when the two paths do not meet before the search ends.
+/// Its Variations", the linear-space refinement). Coordinates are absolute; null when the two paths do not meet before the search ends, or
+/// when they are still apart past `max_edit_distance` (the caller then reports the whole region as one change).
 fn middleSnake(
     base: []const []const u8,
     new: []const []const u8,
@@ -174,7 +180,11 @@ fn middleSnake(
     var k2_start: i64 = 0;
     var k2_end: i64 = 0;
     var d: i64 = 0;
+    // The depth `d` is about half the edit distance of the two paths: past this, the diff would cost more than it is worth, and the
+    // region is reported as one change instead (correct, not minimal).
+    const depth_limit: i64 = @intCast(max_edit_distance / 2 + 1);
     while (d < max_d) : (d += 1) {
+        if (d >= depth_limit) return null;
         // The forward path, one step further.
         var k1 = -d + k1_start;
         while (k1 <= d - k1_end) : (k1 += 2) {
@@ -333,6 +343,38 @@ test "separate changes are separate hunks, and a moved line is a removal and an 
     var changed: usize = 0;
     for (got) |h| changed += h.base_len + h.new_len;
     try testing.expectEqual(@as(usize, 2), changed);
+}
+
+test "a diff past max_edit_distance is one hunk between the common ends that turns the base into the new text" {
+    const gpa = testing.allocator;
+    var base: std.ArrayList(u8) = .empty;
+    defer base.deinit(gpa);
+    var new: std.ArrayList(u8) = .empty;
+    defer new.deinit(gpa);
+    // nothing in common, so the minimal diff would be 6000 edits: past the bound, one hunk instead
+    for (0..3000) |i| try base.print(gpa, "old {d}\n", .{i});
+    for (0..3000) |i| try new.print(gpa, "new {d}\n", .{i});
+    {
+        const hunks = (try diffLines(gpa, base.items, new.items)).?;
+        defer gpa.free(hunks);
+        try testing.expectEqualSlices(Hunk, &.{.{ .base_start = 0, .base_len = 3000, .new_start = 0, .new_len = 3000 }}, hunks);
+    }
+    // the common prefix and suffix are still left out of the one hunk
+    var with_ends_base: std.ArrayList(u8) = .empty;
+    defer with_ends_base.deinit(gpa);
+    var with_ends_new: std.ArrayList(u8) = .empty;
+    defer with_ends_new.deinit(gpa);
+    try with_ends_base.appendSlice(gpa, "same first\n");
+    try with_ends_new.appendSlice(gpa, "same first\n");
+    try with_ends_base.appendSlice(gpa, base.items);
+    try with_ends_new.appendSlice(gpa, new.items);
+    try with_ends_base.appendSlice(gpa, "same last\n");
+    try with_ends_new.appendSlice(gpa, "same last\n");
+    {
+        const hunks = (try diffLines(gpa, with_ends_base.items, with_ends_new.items)).?;
+        defer gpa.free(hunks);
+        try testing.expectEqualSlices(Hunk, &.{.{ .base_start = 1, .base_len = 3000, .new_start = 1, .new_len = 3000 }}, hunks);
+    }
 }
 
 test "too many lines: no diff" {

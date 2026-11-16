@@ -182,6 +182,8 @@ pub const Snapshot = struct {
     branch_pool: std.ArrayList(u8) = .empty,
     /// The change marks of the current buffer, one per line (a copy), that `rows` take their `change` from.
     line_changes: std.ArrayList(core.ChangeMark) = .empty,
+    /// New marks arrived and the rows built before them are stale, even when the buffer's version did not change.
+    line_changes_new: bool = false,
     hover_text: []const u8 = "",
     hover_pool: std.ArrayList(u8) = .empty,
 
@@ -248,7 +250,7 @@ pub const Snapshot = struct {
     pub fn update(s: *Snapshot, ed: anytype, visible: usize, extra: usize) !bool {
         ed.setViewSize(visible); // may move the view, which counts as a change
         const wanted = visible + extra;
-        if (s.version == ed.version() and s.buffer == ed.id and s.asked == wanted) return false;
+        if (s.version == ed.version() and s.buffer == ed.id and s.asked == wanted and !s.line_changes_new) return false;
 
         const buf = ed.text();
         const view = ed.viewport();
@@ -320,6 +322,7 @@ pub const Snapshot = struct {
             .decorations = s.decos_pool.items[d.d0..d.d1],
             .breakpoint = d.bp,
             .execution = d.ex,
+            .change = if (d.line < s.line_changes.items.len) s.line_changes.items[d.line] else .none,
         });
         s.top = view.top;
         s.visible = view.visible;
@@ -333,6 +336,7 @@ pub const Snapshot = struct {
         s.version = ed.version();
         s.buffer = ed.id;
         s.asked = wanted;
+        s.line_changes_new = false;
         return true;
     }
 
@@ -386,15 +390,27 @@ pub const Snapshot = struct {
 
     /// Sets the branch text ("" for none). True if it changed.
     pub fn setBranch(s: *Snapshot, text: []const u8) !bool {
-        _ = .{ s, text };
-        @panic("TODO");
+        if (std.mem.eql(u8, text, s.branch)) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, text);
+        s.branch_pool.deinit(s.gpa);
+        s.branch_pool = fresh;
+        s.branch = s.branch_pool.items;
+        return true;
     }
 
     /// Sets the change marks of the current buffer (copied); the `change` of each row built afterwards is the mark of its line, `.none` past the
     /// end of the marks. True if they changed. The rows already built are not touched: call it before `update`.
     pub fn setLineChanges(s: *Snapshot, marks: []const core.ChangeMark) !bool {
-        _ = .{ s, marks };
-        @panic("TODO");
+        if (std.mem.eql(core.ChangeMark, marks, s.line_changes.items)) return false;
+        var fresh: std.ArrayList(core.ChangeMark) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, marks);
+        s.line_changes.deinit(s.gpa);
+        s.line_changes = fresh;
+        s.line_changes_new = true;
+        return true;
     }
 
     /// Sets the hover text ("" for none). True if it changed.

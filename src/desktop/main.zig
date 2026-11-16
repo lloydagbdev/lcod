@@ -662,6 +662,7 @@ pub fn main(init: std.process.Init) !void {
         try editor.Runtime.init(gpa, init.io, ".", "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
+    rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
     var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     defer ui.deinit(gpa);

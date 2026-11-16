@@ -148,6 +148,10 @@ pub const root: []const Entry = &.{
         .{ .key = 'o', .node = .{ .run = .{ .editor = "debug.step_out" } } },
         .{ .key = 'x', .node = .{ .run = .{ .editor = "debug.stop" } } },
     } } },
+    .{ .key = 'h', .label = "changes (git)", .node = .{ .menu = &.{
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "vcs.next_change" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "vcs.previous_change" } } },
+    } } },
     .{ .key = 'g', .label = "search", .node = .{ .menu = &.{
         .{ .key = 'f', .label = "find...", .node = .{ .run = .{ .shell = .find } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "search.next" } } },

@@ -206,6 +206,7 @@ const Session = struct {
             _ = setenv("TERM", "xterm-256color", 1);
             _ = unsetenv("NO_COLOR"); // the build runner may set it, and the editor would then (rightly) send no colours
             _ = setenv("FUGON_NO_LSP", "1", 1);
+            _ = setenv("FUGON_NO_VCS", "1", 1);
             if (lsp_server) |path| {
                 _ = unsetenv("FUGON_NO_LSP");
                 _ = setenv("FUGON_LSP_ZIG", path, 1);

@@ -656,7 +656,9 @@ pub fn BufferOf(comptime Store: type) type {
                 .move, .extend, .scroll_lines, .select_word_at, .select_line_at, .insert, .paste, .newline, .tab, .delete_back, .delete_forward, .delete_word_back, .delete_word_forward => true,
                 .duplicate_lines, .delete_lines, .move_lines_up, .move_lines_down, .indent, .outdent => true,
                 .toggle_comment => ed.comment_prefix.len > 0,
-                .vcs_next_change, .vcs_previous_change => ed.change_marks.items.len > 0,
+                .vcs_next_change, .vcs_previous_change => for (ed.change_marks.items) |m| {
+                    if (m != .none) break true;
+                } else false,
                 .delete_selection => for (ed.sels.items) |s| {
                     if (!s.isEmpty()) break true;
                 } else false,

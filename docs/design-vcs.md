@@ -10,7 +10,7 @@ module behind the same marks).
   They follow the text as it is typed (the comparison is the buffer against the last commit, not the file on disk against it).
 - **The branch** in the status bar (the short commit when the head is detached). Nothing when the directory is not in a repository.
 - **Jump between changes**: next and previous change (the first line of the next/previous hunk), in the catalog like every action, so
-  the palette and the leader chords have them: `Alt+K v n` and `Alt+K v p`.
+  the palette and the leader chords have them: `Alt+K h n` and `Alt+K h p` (`h` for hunks: `v` is selection mode).
 - A **file that is not in the last commit** (new, or ignored by git) shows no marks: see decision 7.
 - Later (see "Not yet"): revert a hunk, stage a hunk, changed files in the pickers, blame for the line, a diff view.
 
@@ -29,7 +29,7 @@ src/editor   (the Runtime connects it to buffers)
                      and the marks, recomputed in `poll` once the text has been quiet for 150 ms (the same debounce idea as language-server sync).
    snapshot     `Row.change` (a `vcs.Mark`) beside `breakpoint` and `execution`, `Snapshot.branch`
    actions      `vcs.next_change`, `vcs.previous_change` (catalog entries, group `.vcs`), run by the buffer from the marks it is given
-hosts          draw the bar in the gutter, the branch in the status bar; chords `Alt+K v n` / `Alt+K v p`
+hosts          draw the bar in the gutter, the branch in the status bar; chords `Alt+K h n` / `Alt+K h p`
 ```
 
 Decisions made so far (change them here before the code gets in the way):

@@ -29,17 +29,25 @@ pub const State = struct {
     head: ?vcs.gitdir.Head = null,
     last_head_check: ?i96 = null,
     entries: std.ArrayList(Entry) = .empty,
+    /// The root `repo` was found from: a `set_root` changes it, and the repository is looked for again.
+    checked_root: ?[]u8 = null,
+    /// What the status bar shows for `head`: the branch, or `@` and the short commit (owned).
+    label: std.ArrayList(u8) = .empty,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
-        _ = .{ s, gpa };
-        @panic("TODO");
+        for (s.entries.items) |*e| e.base.deinit(gpa);
+        s.entries.deinit(gpa);
+        if (s.repo) |*r| r.deinit(gpa);
+        if (s.head) |*h| h.deinit(gpa);
+        if (s.checked_root) |root| gpa.free(root);
+        s.label.deinit(gpa);
     }
 };
 
 /// What the status bar shows: the branch, `@` and the short commit when the head is detached, "" when there is no repository or `enabled` is off.
 pub fn vcsBranch(rt: *const Runtime) []const u8 {
-    _ = rt;
-    @panic("TODO");
+    if (!rt.vcs.enabled or rt.vcs.head == null) return "";
+    return rt.vcs.label.items;
 }
 
 /// Called by `poll`. Does nothing when `enabled` is off. Otherwise: finds the repository when it has not (the root changes with `set_root`: look
@@ -47,13 +55,223 @@ pub fn vcsBranch(rt: *const Runtime) []const u8 {
 /// entry again and makes its marks; for each open file with an entry, when the buffer's text changed since the marks were made and has been quiet
 /// for `quiet_ms`, makes the marks again; and gives the buffer the marks (`Buffer.setChangeMarks`).
 pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
-    _ = rt;
-    @panic("TODO");
+    if (!rt.vcs.enabled) return;
+    _ = try syncRepo(rt);
+    const repo = rt.vcs.repo orelse return;
+
+    // entries of buffers that are gone are dropped before anything else looks at them
+    var i: usize = 0;
+    while (i < rt.vcs.entries.items.len) {
+        if (rt.ws.bufferOf(rt.vcs.entries.items[i].id) == null) {
+            rt.vcs.entries.items[i].base.deinit(rt.gpa);
+            _ = rt.vcs.entries.orderedRemove(i);
+        } else {
+            i += 1;
+        }
+    }
+
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    const due = if (rt.vcs.last_head_check) |last|
+        now - last >= @as(i96, rt.vcs.head_poll_ms) * std.time.ns_per_ms
+    else
+        true;
+    if (due) {
+        if (try readHeadNow(rt, &repo)) try reloadAndMarkAll(rt);
+    }
+
+    const quiet_ns = @as(i96, rt.vcs.quiet_ms) * std.time.ns_per_ms;
+    for (rt.vcs.entries.items) |*e| {
+        const ed = rt.ws.bufferOf(e.id) orelse continue;
+        const seq = ed.changeSeq();
+        if (seq == e.seq) {
+            e.changed_at = null;
+            continue;
+        }
+        const since = e.changed_at orelse now;
+        e.changed_at = since;
+        if (now - since >= quiet_ns) try markEntry(rt, e);
+    }
 }
 
 /// A file was opened, saved, reloaded or renamed (`save_as`): loads its committed text (`git show HEAD:<path>`; only for a file inside the repository)
 /// and makes its marks at once. A file with no committed text has no marks. Does nothing when `enabled` is off.
 pub fn vcsFileChanged(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
-    _ = .{ rt, id };
-    @panic("TODO");
+    if (!rt.vcs.enabled) return;
+    if (try syncRepo(rt)) return; // the root changed: every open file, this one included, was compared again
+    if (rt.vcs.repo == null) return; // outside any repository: no entry
+    try refreshEntry(rt, id);
+}
+
+/// Loads the committed text of one open file and makes its marks (or drops its entry when it has no path, or is outside the repository).
+fn refreshEntry(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
+    if (rt.ws.bufferOf(id) == null) return;
+    const path = rt.ws.pathOf(id) orelse return dropEntry(rt, id);
+    const rel = (try relativeTo(rt, path)) orelse return dropEntry(rt, id);
+    defer rt.gpa.free(rel);
+    const e = try entryFor(rt, id);
+    try loadBase(rt, e, rel);
+    try markEntry(rt, e);
+}
+
+/// Finds the repository again when the root changed (and the first time), and keeps `checked_root` from then on. When it changes, every entry is
+/// dropped, the buffer marks are cleared, and the open files are compared again from the new repository. True when that was done (nothing else
+/// needs looking at); false when the root is the one already known.
+fn syncRepo(rt: *Runtime) Runtime.Error!bool {
+    if (rt.vcs.checked_root) |root| {
+        if (std.mem.eql(u8, root, rt.root)) return false;
+    }
+    for (rt.vcs.entries.items) |*e| {
+        e.base.deinit(rt.gpa);
+        try clearMarks(rt, e.id);
+    }
+    rt.vcs.entries.clearRetainingCapacity();
+    if (rt.vcs.repo) |*r| r.deinit(rt.gpa);
+    rt.vcs.repo = null;
+    clearHead(rt);
+    if (rt.vcs.checked_root) |root| rt.gpa.free(root);
+    rt.vcs.checked_root = try rt.gpa.dupe(u8, rt.root);
+    rt.vcs.repo = try vcs.gitdir.find(rt.gpa, rt.io, rt.root);
+    const repo = rt.vcs.repo orelse return true;
+    _ = try readHeadNow(rt, &repo); // a first head is not a change: there is nothing to compare yet
+    var i: usize = 0;
+    while (i < rt.ws.count()) : (i += 1) try refreshEntry(rt, rt.ws.idAt(i));
+    return true;
+}
+
+/// Reads `HEAD` and records the time. True when it differs from the last one read; the old value is freed either way.
+fn readHeadNow(rt: *Runtime, repo: *const vcs.gitdir.Repo) Runtime.Error!bool {
+    rt.vcs.last_head_check = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    var head = try vcs.gitdir.readHead(rt.gpa, rt.io, repo.*);
+    const changed = !headEql(rt.vcs.head, head);
+    if (!changed) {
+        if (head) |*h| h.deinit(rt.gpa);
+        return false;
+    }
+    if (rt.vcs.head) |*h| h.deinit(rt.gpa);
+    rt.vcs.head = head;
+    rt.vcs.label.clearRetainingCapacity();
+    if (head) |h| switch (h) {
+        .branch => |b| try rt.vcs.label.appendSlice(rt.gpa, b),
+        .detached => |c| {
+            try rt.vcs.label.append(rt.gpa, '@');
+            try rt.vcs.label.appendSlice(rt.gpa, c);
+        },
+    };
+    return true;
+}
+
+fn clearHead(rt: *Runtime) void {
+    if (rt.vcs.head) |*h| h.deinit(rt.gpa);
+    rt.vcs.head = null;
+    rt.vcs.last_head_check = null;
+    rt.vcs.label.clearRetainingCapacity();
+}
+
+fn headEql(a: ?vcs.gitdir.Head, b: ?vcs.gitdir.Head) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return switch (a.?) {
+        .branch => |x| switch (b.?) {
+            .branch => |y| std.mem.eql(u8, x, y),
+            .detached => false,
+        },
+        .detached => |x| switch (b.?) {
+            .detached => |y| std.mem.eql(u8, x, y),
+            .branch => false,
+        },
+    };
+}
+
+/// The path of a buffer relative to the repository root, with `/` separators, or null when it is outside the repository. The caller frees it.
+fn relativeTo(rt: *Runtime, path: []const u8) Runtime.Error!?[]u8 {
+    const repo = rt.vcs.repo orelse return null;
+    if (path.len <= repo.root.len) return null;
+    if (!std.mem.startsWith(u8, path, repo.root)) return null;
+    if (!std.fs.path.isSep(path[repo.root.len])) return null;
+    const rel = try rt.gpa.dupe(u8, path[repo.root.len + 1 ..]);
+    for (rel) |*c| {
+        if (c.* == '\\') c.* = '/';
+    }
+    return rel;
+}
+
+fn entryFor(rt: *Runtime, id: core.BufferId) Runtime.Error!*Entry {
+    for (rt.vcs.entries.items) |*e| {
+        if (e.id == id) return e;
+    }
+    try rt.vcs.entries.append(rt.gpa, .{ .id = id, .base = .unavailable, .seq = 0 });
+    return &rt.vcs.entries.items[rt.vcs.entries.items.len - 1];
+}
+
+fn dropEntry(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
+    for (rt.vcs.entries.items, 0..) |*e, i| {
+        if (e.id != id) continue;
+        e.base.deinit(rt.gpa);
+        _ = rt.vcs.entries.orderedRemove(i);
+        break;
+    }
+    try clearMarks(rt, id);
+}
+
+/// Removes the change marks of a buffer that has nothing to be compared with (it is gone from the repository, or outside it).
+fn clearMarks(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
+    const ed = rt.ws.bufferOf(id) orelse return;
+    if (ed.changeMarks().len > 0) try ed.setChangeMarks(&.{});
+}
+
+/// Loads the committed text of a file (`rel` relative to the repository root), replacing the entry's base.
+fn loadBase(rt: *Runtime, e: *Entry, rel: []const u8) Runtime.Error!void {
+    const repo = rt.vcs.repo orelse {
+        var old = e.base;
+        e.base = .unavailable;
+        old.deinit(rt.gpa);
+        return;
+    };
+    const base = try vcs.git.headBase(rt.gpa, rt.io, repo, rel);
+    e.base.deinit(rt.gpa);
+    e.base = base;
+}
+
+/// Loads every entry's base again (after `HEAD` changed) and makes its marks.
+fn reloadAndMarkAll(rt: *Runtime) Runtime.Error!void {
+    for (rt.vcs.entries.items) |*e| {
+        const path = rt.ws.pathOf(e.id) orelse continue;
+        const rel = (try relativeTo(rt, path)) orelse {
+            e.base.deinit(rt.gpa);
+            e.base = .unavailable;
+            try markEntry(rt, e);
+            continue;
+        };
+        defer rt.gpa.free(rel);
+        try loadBase(rt, e, rel);
+        try markEntry(rt, e);
+    }
+}
+
+/// Compares the buffer with the entry's base and gives the buffer the marks. The sequence number is stored with them: they are for the text as it
+/// is now.
+fn markEntry(rt: *Runtime, e: *Entry) Runtime.Error!void {
+    const ed = rt.ws.bufferOf(e.id) orelse return;
+    const seq = ed.changeSeq();
+    const base: []const u8 = switch (e.base) {
+        .text => |t| t,
+        // Untracked and unavailable have no marks: showing every line added would paint build output green (design decision 7).
+        .untracked, .unavailable => {
+            if (ed.changeMarks().len > 0) try ed.setChangeMarks(&.{});
+            e.seq = seq;
+            e.changed_at = null;
+            return;
+        },
+    };
+    const text = try ed.text().toOwned(rt.gpa);
+    defer rt.gpa.free(text);
+    if (try vcs.diff.diffLines(rt.gpa, base, text)) |hunks| {
+        defer rt.gpa.free(hunks);
+        const m = try vcs.diff.marks(rt.gpa, hunks, vcs.diff.lineCount(text));
+        defer rt.gpa.free(m);
+        try ed.setChangeMarks(m);
+    } else if (ed.changeMarks().len > 0) {
+        try ed.setChangeMarks(&.{});
+    }
+    e.seq = seq;
+    e.changed_at = null;
 }

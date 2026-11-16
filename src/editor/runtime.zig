@@ -159,6 +159,9 @@ pub const Runtime = struct {
     /// carets and modes, and its name, file and state. True if anything changed since the last call.
     pub fn snapshot(rt: *Runtime, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
         const ed = rt.ws.current();
+        // before the rows are built: they take their change mark from these
+        const branch_changed = try snap.setBranch(rt.vcsBranch());
+        const changes_changed = try snap.setLineChanges(ed.changeMarks());
         const rows_changed = try snap.update(ed, visible, extra);
         const id = rt.ws.currentId();
         const meta_changed = try snap.setMeta(.{
@@ -172,7 +175,7 @@ pub const Runtime = struct {
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
         const debug_changed = try snap.setDebug(rt.debugStatus());
         const hover_changed = try snap.setHover(rt.hoverShown());
-        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed;
+        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or changes_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.
@@ -309,6 +312,7 @@ pub const Runtime = struct {
 
         if (rt.ws.findByPath(abs)) |id| {
             try rt.ws.run(.{ .buffer = .{ .switch_to = id } });
+            try rt.vcsFileChanged(id);
             return id;
         }
 
@@ -333,11 +337,13 @@ pub const Runtime = struct {
             const id = rt.ws.currentId();
             try rt.ws.setFile(id, abs, name, disk);
             try rt.ws.current().load(bytes);
+            try rt.vcsFileChanged(id);
             return id;
         }
         const id = try rt.ws.open(name, bytes);
         errdefer rt.ws.run(.{ .buffer = .close }) catch {};
         try rt.ws.setFile(id, abs, name, disk);
+        try rt.vcsFileChanged(id);
         return id;
     }
 
@@ -384,6 +390,7 @@ pub const Runtime = struct {
         ed.markSaved();
         rt.lspSaved(id);
         try rt.push(.{ .saved = id });
+        try rt.vcsFileChanged(id);
     }
 
     fn reload(rt: *Runtime, discard: bool) Error!void {
@@ -411,6 +418,7 @@ pub const Runtime = struct {
         rt.ws.setDisk(id, r.disk);
         rt.ws.setConflict(id, false);
         try rt.push(.{ .reloaded = id });
+        try rt.vcsFileChanged(id);
     }
 
     fn setRoot(rt: *Runtime, path: []const u8) Error!void {
@@ -482,6 +490,7 @@ pub const Runtime = struct {
         if (rt.syn.busy) try rt.serviceSyntax(); // a parse in slices goes on at every call, not once per interval
         try rt.serviceDap(); // the adapter, if there is one
         try rt.serviceLsp(); // servers are listened to at every call: one poll of a pipe when there is nothing
+        try rt.serviceVcs(); // the branch, and the marks once the text is quiet (nothing at all when it is off)
         const now = std.Io.Timestamp.now(rt.io, .awake);
         if (rt.last_poll) |last| {
             const elapsed_ms = @divTrunc(last.durationTo(now).nanoseconds, std.time.ns_per_ms);

@@ -44,6 +44,8 @@ pub const Ui = struct {
         /// In the find bar: match case or not (smart case otherwise), and whole words only or not.
         toggle_case,
         toggle_word,
+        /// Tab: accepts a completion when the list is open.
+        tab,
         /// Printable text.
         text: []const u8,
     };
@@ -147,7 +149,7 @@ pub const Ui = struct {
             .text => |t| try pr.insert(gpa, t),
             .toggle_case => ui.match_case = !ui.match_case,
             .toggle_word => ui.whole_word = !ui.whole_word,
-            .up, .down, .page_up, .page_down => {},
+            .up, .down, .page_up, .page_down, .tab => {},
         }
         // the find bar searches as it is typed, and again when an option changes
         if (finding and pr.open and nav != .escape and nav != .enter) try ui.runSearch(gpa, rt);
@@ -239,7 +241,7 @@ pub const Ui = struct {
             },
             .backspace => try fp.backspace(gpa, rt),
             .text => |t| try fp.type_(gpa, t),
-            .left, .right, .home, .end, .delete, .kill_line, .toggle_case, .toggle_word => {},
+            .left, .right, .home, .end, .delete, .kill_line, .toggle_case, .toggle_word, .tab => {},
         }
     }
 
@@ -255,6 +257,34 @@ pub const Ui = struct {
             },
             else => {},
         }
+    }
+
+    // ---- completion ----
+
+    /// Whether the completion list is open and so takes keys first.
+    pub fn completing(ui: *const Ui, rt: *const editor.Runtime) bool {
+        _ = ui;
+        return rt.available(.completion_accept);
+    }
+
+    /// A key while the completion list is open: Down and Up move in it, Enter and Tab put the selected one in, Esc closes it. Any other
+    /// key is not the list's (false): it goes on to the editor, and the list narrows or closes by itself as the text and the caret change.
+    pub fn completionKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !bool {
+        _ = .{ ui, gpa };
+        switch (nav) {
+            .down => try rt.run(.completion_next),
+            .up => try rt.run(.completion_previous),
+            .enter, .tab => try rt.run(.completion_accept),
+            .escape => try rt.run(.completion_dismiss),
+            else => return false,
+        }
+        return true;
+    }
+
+    /// Asks for completions at the caret; says so when there is nobody to ask (no language server for this file).
+    pub fn complete(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (!rt.available(.complete)) return ui.say(gpa, "no completion here: no language server for this file", .{});
+        try rt.run(.complete);
     }
 
     // ---- chords ----

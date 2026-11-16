@@ -33,6 +33,7 @@ pub const actions = @import("actions.zig");
 /// Everything a host needs to paint one frame, in one reusable value that owns what is in it.
 pub const Snapshot = @import("snapshot.zig").Snapshot;
 pub const Row = @import("snapshot.zig").Row;
+pub const CompletionRow = @import("snapshot.zig").CompletionRow;
 pub const Segment = @import("snapshot.zig").Segment;
 /// Splits a snapshot row into stretches that are drawn one way (selected, syntax class, mark).
 pub const segments = @import("snapshot.zig").segments;

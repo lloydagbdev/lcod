@@ -229,6 +229,8 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         }
     }
 
+    if (snap.completion_open and !ui.modal() and !chord.active()) try drawCompletion(win, snap, gutter, text_h, frame);
+
     const status = win.child(.{ .y_off = text_h, .height = 1 });
     const reverse: vaxis.Style = .{ .reverse = true };
     status.fill(.{ .style = reverse });
@@ -290,6 +292,60 @@ fn isLeader(key: vaxis.Key) bool {
 fn typedLetter(key: vaxis.Key) ?u21 {
     const cp: u21 = if (key.text) |t| (if (t.len == 1) t[0] else return null) else key.codepoint;
     return if (cp < 128 and std.ascii.isAlphabetic(@intCast(cp))) cp else null;
+}
+
+/// The completion list: a box under the word being completed (or above it when there is no room below), one row per entry. Geometry (the
+/// pty test checks it): the box's left column is `gutter + snap.completion_cell`; its first row is the row below the word's line,
+/// `snap.completion_line - snap.top + 1` rows from the top (when that and the rows after it do not fit above `text_h`, the box is put above
+/// the word's line, ending just above it); one row per entry. Each row is a space, the label, and, when there is a detail, two spaces and the
+/// detail, padded with spaces to the width of the longest row plus one and clipped to the window's right edge. The box is cleared first, so
+/// the text behind it does not show. The selected row (`snap.completion_selected`) is in reverse video, the others plain; the detail is dim.
+fn drawCompletion(win: vaxis.Window, snap: *const editor.Snapshot, gutter: u16, text_h: u16, frame: std.mem.Allocator) !void {
+    _ = frame; // the rows need no allocation: the snapshot owns their text
+    const entries = snap.completion_rows;
+    if (entries.len == 0 or text_h == 0) return;
+    // the box's left edge, and the widest row plus one cell of padding
+    const x: i32 = @as(i32, @intCast(gutter)) + @as(i32, @intCast(snap.completion_cell));
+    if (x >= @as(i32, win.width)) return;
+    var widest: u32 = 0;
+    for (entries) |entry| {
+        var width: u32 = 1 + win.gwidth(entry.label);
+        if (entry.detail.len > 0) width += 2 + win.gwidth(entry.detail);
+        widest = @max(widest, width);
+    }
+    const room: u32 = @as(u32, win.width) - @as(u32, @intCast(x));
+    const box_width: u16 = @intCast(@min(widest + 1, room));
+    // below the word's line, or above it when the rows do not all fit in the text area
+    const line_row: i32 = @as(i32, @intCast(snap.completion_line)) - @as(i32, @intCast(snap.top));
+    const height: i32 = @intCast(@min(entries.len, @as(usize, text_h)));
+    var top: i32 = line_row + 1;
+    if (top + height > @as(i32, @intCast(text_h))) top = line_row - height;
+    if (top < 0) top = 0; // clipped at the top of the window
+    const shown: u16 = @intCast(@min(height, @as(i32, @intCast(text_h)) - top));
+    if (shown == 0) return;
+    const box = win.child(.{ .x_off = @intCast(x), .y_off = @intCast(top), .width = box_width, .height = shown });
+    box.clear();
+    const reverse: vaxis.Style = .{ .reverse = true };
+    for (entries[0..shown], 0..) |entry, i| {
+        const selected = i == snap.completion_selected;
+        const plain: vaxis.Style = if (selected) reverse else .{};
+        const dim: vaxis.Style = if (selected) .{ .reverse = true, .dim = true } else .{ .dim = true };
+        const row = box.child(.{ .y_off = @intCast(i), .height = 1 });
+        if (selected) row.fill(.{ .style = reverse });
+        if (entry.detail.len > 0) {
+            _ = row.print(&.{
+                .{ .text = " ", .style = plain },
+                .{ .text = entry.label, .style = plain },
+                .{ .text = "  ", .style = plain },
+                .{ .text = entry.detail, .style = dim },
+            }, .{ .wrap = .none });
+        } else {
+            _ = row.print(&.{
+                .{ .text = " ", .style = plain },
+                .{ .text = entry.label, .style = plain },
+            }, .{ .wrap = .none });
+        }
+    }
 }
 
 /// The which-key list: what can follow, at the bottom of the text area. What does not apply right now is dim.
@@ -401,8 +457,13 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         } else {
             ui.chord.cancel();
         }
+    } else if (ui.completing(rt) and try ui.completionKey(gpa, rt, nav(key) orelse .{ .text = "" })) {
+        // the completion list took the key
     } else if (isLeader(key)) {
         ui.chord.begin();
+    } else if (key.matches('@', .{ .ctrl = true }) or key.matches(' ', .{ .ctrl = true })) {
+        // Ctrl+Space: a terminal sends NUL, which vaxis reports as Ctrl+@ (and as Ctrl+Space under the kitty protocol)
+        try ui.complete(gpa, rt);
     } else if (key.matches('s', .{ .ctrl = true })) {
         try rt.run(.{ .file = .save });
     } else if (key.matches('o', .{ .ctrl = true })) {
@@ -434,6 +495,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
 fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
     const none: vaxis.Key.Modifiers = .{};
     if (key.matches(vaxis.Key.escape, none)) return .escape;
+    if (key.matches(vaxis.Key.tab, none)) return .tab;
     if (key.matches(vaxis.Key.enter, none)) return .enter;
     if (key.matches(vaxis.Key.backspace, none)) return .backspace;
     if (key.matches(vaxis.Key.delete, none)) return .delete;

@@ -204,6 +204,30 @@ pub fn build(b: *std.Build) void {
     }));
     b.step("test-zls", "Run the editor against the real zls (skipped when it is not installed)").dependOn(&run_zls.step);
 
+    // the editor's debugging against the real lldb-dap (opt-in, like test-zls), on a program built with debug info
+    const debuggee = b.addExecutable(.{
+        .name = "debuggee",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/debuggee.zig"),
+            .target = target,
+            .optimize = .Debug,
+        }),
+    });
+    const dap_options = b.addOptions();
+    dap_options.addOptionPath("debuggee", debuggee.getEmittedBin());
+    dap_options.addOptionPath("debuggee_source", b.path("tests/debuggee.zig"));
+    const run_dap = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/dap_real.zig"),
+            .target = target,
+            .imports = &.{
+                .{ .name = "editor", .module = editor },
+                .{ .name = "options", .module = dap_options.createModule() },
+            },
+        }),
+    }));
+    b.step("test-dap", "Run the editor's debugging against the real lldb-dap (skipped when it is not installed)").dependOn(&run_dap.step);
+
     // the seam: hosts reach the editor only through its runtime (reads the sources, so it runs from the repository root)
     const run_seam = b.addRunArtifact(b.addTest(.{
         .root_module = b.createModule(.{

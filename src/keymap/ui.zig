@@ -20,6 +20,14 @@ pub const Ui = struct {
     finder_paths: [][]u8 = &.{},
     finder_hits: []editor.SearchHit = &.{},
     prompt: keymap.Prompt = .{},
+    /// The hover box: how far it is scrolled (lines, clamped when it is laid out), whether the user dismissed this text, a hash of the
+    /// text it was last laid out for (a new text shows again, from the top), whether it was shown at the last layout, and where (the
+    /// host's cells and rows, for a click or the wheel over it).
+    hover_scroll: usize = 0,
+    hover_hidden: bool = false,
+    hover_seen: u64 = 0,
+    hover_visible: bool = false,
+    hover_spot: keymap.hover.Spot = .{ .x = 0, .y = 0, .w = 0, .h = 0, .above = false },
     /// The host's clipboard, filled in at startup; empty, copies go nowhere and pastes find nothing.
     clipboard: keymap.Clipboard = .{},
     /// The find bar's options, and the last text searched for (what Ctrl+F offers again).
@@ -77,6 +85,32 @@ pub const Ui = struct {
         if (ui.picker.open) return try keymap.overlay.picker(frame, &ui.picker);
         if (ui.chord.active()) return try keymap.overlay.whichKey(frame, rt, &ui.chord);
         return null;
+    }
+
+    /// The widest the hover box is, in cells, and the most lines it shows at once.
+    pub const hover_max_width = 80;
+    pub const hover_max_height = 12;
+
+    /// The hover box for `text` (the snapshot's `hover_text`) with the caret at (`caret_x`, `caret_y`) cells and rows in a text area of `area_w` by
+    /// `area_h`: null when there is no text, the user dismissed it, or there is no room. The text is wrapped to the smaller of `hover_max_width` and
+    /// `area_w`, less a cell of padding on each side; the box is as wide as its widest line plus the padding and as tall as the lines, at most
+    /// `hover_max_height`, placed with `hover.place` and then scrolled by `hover_scroll` (clamped, and stored back). A text different from the last one
+    /// shown again from the top and no longer dismissed; no text forgets the last one. Sets `hover_visible` and `hover_spot`. Allocated from `frame`.
+    pub fn hoverView(ui: *Ui, frame: std.mem.Allocator, text: []const u8, caret_x: usize, caret_y: usize, area_w: usize, area_h: usize) !?keymap.hover.View {
+        _ = .{ ui, frame, text, caret_x, caret_y, area_w, area_h };
+        @panic("TODO");
+    }
+
+    /// Scrolls the hover box by `delta` lines (negative: up). Not below the top; the bottom is clamped at the next layout.
+    pub fn hoverScroll(ui: *Ui, delta: isize) void {
+        _ = .{ ui, delta };
+        @panic("TODO");
+    }
+
+    /// Hides the hover box until there is a different text.
+    pub fn hoverDismiss(ui: *Ui) void {
+        _ = ui;
+        @panic("TODO");
     }
 
     /// Whether a picker or the prompt has the keys.
@@ -1035,4 +1069,65 @@ test "search in files lists the matching lines, and the chosen one opens its fil
     _ = try ui.modalKey(gpa, &rt, .enter);
     try std.testing.expect(!ui.finder.open);
     try std.testing.expect(!ui.prompt.open);
+}
+
+test "the hover box: wrapped and placed, scrolled by the user, dismissed, and shown again for a new text" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var ui: Ui = .{};
+    var text: std.ArrayList(u8) = .empty;
+    for (0..20) |i| try text.print(a, "line {d}\n", .{i});
+
+    const v = (try ui.hoverView(a, text.items, 5, 3, 80, 24)).?;
+    try std.testing.expectEqual(@as(usize, 20), v.total);
+    try std.testing.expectEqual(@as(usize, 0), v.first);
+    try std.testing.expectEqual(@as(usize, Ui.hover_max_height), v.lines.len);
+    try std.testing.expectEqualStrings("line 0", v.lines[0]);
+    try std.testing.expectEqual(keymap.hover.Spot{ .x = 5, .y = 4, .w = 9, .h = 12, .above = false }, v.spot); // "line 10" is the widest: 7 cells and a cell of padding on each side
+    try std.testing.expect(ui.hover_visible);
+    try std.testing.expectEqual(v.spot, ui.hover_spot);
+
+    ui.hoverScroll(5);
+    try std.testing.expectEqual(@as(usize, 5), (try ui.hoverView(a, text.items, 5, 3, 80, 24)).?.first);
+    ui.hoverScroll(100);
+    const bottom = (try ui.hoverView(a, text.items, 5, 3, 80, 24)).?;
+    try std.testing.expectEqual(@as(usize, 8), bottom.first); // 20 lines, 12 at a time
+    try std.testing.expectEqualStrings("line 19", bottom.lines[bottom.lines.len - 1]);
+    ui.hoverScroll(-100);
+    try std.testing.expectEqual(@as(usize, 0), (try ui.hoverView(a, text.items, 5, 3, 80, 24)).?.first);
+
+    ui.hoverDismiss();
+    try std.testing.expect((try ui.hoverView(a, text.items, 5, 3, 80, 24)) == null);
+    try std.testing.expect(!ui.hover_visible);
+    ui.hoverScroll(3);
+    const fresh = (try ui.hoverView(a, "another text", 5, 3, 80, 24)).?; // a new text: shown again, from the top
+    try std.testing.expectEqual(@as(usize, 0), fresh.first);
+    try std.testing.expectEqual(@as(usize, 1), fresh.total);
+    try std.testing.expectEqual(@as(usize, 14), fresh.spot.w); // "another text" is 12 cells, and a cell of padding on each side
+    try std.testing.expectEqual(@as(usize, 1), fresh.spot.h);
+
+    // no text: nothing, and the text that was there is forgotten, so the same text comes back
+    try std.testing.expect((try ui.hoverView(a, "", 5, 3, 80, 24)) == null);
+    try std.testing.expect(!ui.hover_visible);
+    ui.hoverDismiss();
+    try std.testing.expect((try ui.hoverView(a, "another text", 5, 3, 80, 24)) == null);
+    try std.testing.expect((try ui.hoverView(a, "", 5, 3, 80, 24)) == null);
+    try std.testing.expect((try ui.hoverView(a, "another text", 5, 3, 80, 24)) != null);
+}
+
+test "the hover box is wrapped to the window, and has no room in a window with no rows" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var ui: Ui = .{};
+    var text: std.ArrayList(u8) = .empty;
+    for (0..60) |_| try text.appendSlice(a, "word ");
+    const wide = (try ui.hoverView(a, text.items, 0, 0, 200, 24)).?;
+    for (wide.lines) |l| try std.testing.expect(l.len <= Ui.hover_max_width - 2);
+    try std.testing.expect(wide.spot.w <= Ui.hover_max_width);
+    const narrow = (try ui.hoverView(a, text.items, 0, 0, 30, 24)).?;
+    for (narrow.lines) |l| try std.testing.expect(l.len <= 28);
+    try std.testing.expect(narrow.spot.w <= 30);
+    try std.testing.expect((try ui.hoverView(a, text.items, 0, 0, 30, 1)) == null); // the caret's row is all there is
 }

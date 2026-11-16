@@ -391,8 +391,35 @@ fn drawPicker(canvas: *gris.Canvas, font: gris.Font, picker: *const keymap.Picke
 /// `colors.dim`; the selected row (`finder.selected`) on `colors.selection`, the others on `colors.popup`; the rows scroll so the selected one is
 /// always shown. With no match one row, ` nothing matches` in `colors.dim`. Its height is the rows plus the header, at most the text area's.
 fn drawFinder(canvas: *gris.Canvas, font: gris.Font, finder: *const keymap.Finder, lay: Layout, w: f32) void {
-    _ = .{ canvas, font, finder, lay, w };
-    // TODO
+    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    const rows = @min(@max(finder.count(), 1) + 1, fit);
+    const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
+    const top = lay.text.h - height;
+    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
+    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
+    canvas.rect(bar, .{ .fill = colors.status });
+    var head: [512]u8 = undefined;
+    drawText(canvas, font, std.fmt.bufPrint(&head, " {s}  {s}", .{ finder.title, finder.query.items }) catch "", bar, false, colors.text);
+    const visible = rows - 1;
+    if (finder.count() == 0) {
+        drawText(canvas, font, " nothing matches", .{ .x = 0, .y = top + lay.line_h, .w = w, .h = lay.line_h }, false, colors.dim);
+        return;
+    }
+    const first = if (finder.selected >= visible) finder.selected + 1 - visible else 0;
+    for (first..finder.count()) |i| {
+        const r = i - first;
+        if (r >= visible) break;
+        const item = finder.at(i) orelse break;
+        const row: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * lay.line_h, .w = w, .h = lay.line_h };
+        if (i == finder.selected) canvas.rect(row, .{ .fill = colors.selection });
+        var line: [512]u8 = undefined;
+        drawText(canvas, font, std.fmt.bufPrint(&line, " {s}", .{item.label}) catch "", row, false, colors.text);
+        if (item.detail.len > 0) {
+            const label_len = std.unicode.utf8CountCodepoints(item.label) catch item.label.len;
+            const detail_x = row.x + @as(f32, @floatFromInt(label_len + 3)) * font.metrics().cell_width;
+            drawText(canvas, font, item.detail, .{ .x = detail_x, .y = row.y, .w = @max(0, row.x + row.w - detail_x), .h = row.h }, false, colors.dim);
+        }
+    }
 }
 
 /// The file picker: the directory (relative to the root when inside it), what has been typed, then the entries with the

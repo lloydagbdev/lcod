@@ -8,6 +8,10 @@
 //!
 //! Files are the core's: this file only asks (`editor.Runtime`: open, save, reload, list a directory, watch) and shows
 //! what comes back (the file picker, the prompts, a message in the status bar). It does no file I/O of its own.
+//!
+//! Set `FUGON_TUI_TRACE` to a file path to append one line per loop iteration, for diagnosis: a monotonic millisecond
+//! timestamp, the events handled in the batch, how many were wheel turns, the lines they summed to, and how long the
+//! draw and render took in microseconds. Without the variable nothing is traced.
 const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
@@ -614,6 +618,168 @@ fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
     return null;
 }
 
+/// The lines the wheel turned in one batch, for one target: the hover box or the text. `target` is null before the
+/// batch's first wheel turn.
+const Wheel = struct {
+    target: ?bool = null,
+    lines: isize = 0,
+};
+
+/// Whether this event is a wheel turn, which the loop gathers instead of handling at once.
+fn isWheel(event: Event) bool {
+    return switch (event) {
+        .mouse => |mouse| mouse.button == .wheel_up or mouse.button == .wheel_down,
+        else => false,
+    };
+}
+
+/// The loop's state between the events of one batch: everything handling an event needs, and the wheel turns gathered
+/// so far.
+const State = struct {
+    gpa: std.mem.Allocator,
+    rt: *editor.Runtime,
+    ui: *keymap.Ui,
+    snap: *editor.Snapshot,
+    vx: *vaxis.Vaxis,
+    tty: *vaxis.Tty,
+    pointer: *keymap.Mouse,
+    pasting: *?std.ArrayList(u8),
+    wheel: Wheel = .{},
+
+    /// Whether a wheel report is over the hover box (cells and rows of the text area).
+    fn overHover(st: *State, mouse: vaxis.Mouse) bool {
+        if (!st.ui.hover_visible or mouse.col < 0 or mouse.row < 0) return false;
+        const col: usize = @intCast(mouse.col);
+        const row: usize = @intCast(mouse.row);
+        const spot = st.ui.hover_spot;
+        return col >= spot.x and col < spot.x + spot.w and row >= spot.y and row < spot.y + spot.h;
+    }
+
+    /// Runs the wheel turns gathered so far as one scroll of their target. The command clamps at the ends of the text.
+    fn flushWheel(st: *State) !void {
+        const hover = st.wheel.target orelse return;
+        const lines = st.wheel.lines;
+        st.wheel = .{};
+        if (lines == 0) return;
+        if (hover) st.ui.hoverScroll(lines) else try st.rt.run(.{ .scroll_lines = lines });
+    }
+
+    /// Adds a wheel turn to the batch; a turn for the other target first flushes what came before, so the box and the
+    /// text never mix.
+    fn addWheel(st: *State, mouse: vaxis.Mouse) !void {
+        const hover = st.overHover(mouse);
+        if (st.wheel.target) |target| {
+            if (target != hover) try st.flushWheel();
+        }
+        if (st.wheel.target == null) st.wheel.target = hover;
+        st.wheel.lines += if (mouse.button == .wheel_up) -3 else 3;
+    }
+
+    /// Handles one event, as the loop body did for each. False when it left nothing to report or draw: a tick that found
+    /// no change. Wheel turns are only gathered here; the batch's turns run as one scroll when the next event is not a
+    /// wheel, and at the end of the batch.
+    fn handle(st: *State, event: Event) !bool {
+        if (!isWheel(event)) try st.flushWheel();
+        switch (event) {
+            .key_press => |key| if (st.pasting.*) |*p| {
+                // the keys of a paste are its text: what they type, a line end for Enter, a tab for Tab
+                if (key.matches(vaxis.Key.enter, .{}) or key.matches('j', .{ .ctrl = true })) { // a terminal sends \r or \n
+                    try p.append(st.gpa, '\n');
+                } else if (key.matches(vaxis.Key.tab, .{})) {
+                    try p.append(st.gpa, '\t');
+                } else if (key.text) |text| {
+                    try p.appendSlice(st.gpa, text);
+                }
+            } else try handleKey(st.gpa, st.rt, st.ui, key),
+            .paste => |text| {
+                defer st.gpa.free(text);
+                _ = st.ui.beginKey(false);
+                try st.ui.pasted(st.gpa, st.rt, text);
+            },
+            .paste_start => st.pasting.* = .empty,
+            .paste_end => if (st.pasting.*) |*p| {
+                defer {
+                    p.deinit(st.gpa);
+                    st.pasting.* = null;
+                }
+                _ = st.ui.beginKey(false);
+                try st.ui.pasted(st.gpa, st.rt, p.items);
+            },
+            .mouse => |mouse| {
+                if (mouse.type == .release and mouse.button == .left) {
+                    // the button went up, even while a prompt or a list is open: the desktop does the same
+                    st.pointer.release();
+                } else if (!st.ui.modal()) {
+                    switch (mouse.button) {
+                        .wheel_up, .wheel_down => try st.addWheel(mouse),
+                        .left => if (mouse.row >= 0 and mouse.col >= 0) {
+                            const win = st.vx.window();
+                            const row: usize = @intCast(mouse.row);
+                            if (mouse.type != .motion) {
+                                try refresh(st.rt, st.snap, win.height); // the rows as they are now, after the keys in this batch
+                                // a drag below the text keeps extending to the last row, like a click there
+                                if (st.snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {
+                                    const gutter = gutterWidth(st.snap.total_lines);
+                                    const clicked = st.snap.rows()[@min(row, st.snap.rows().len - 1)];
+                                    const x: u16 = @intCast(mouse.col);
+                                    const cell: usize = if (x >= gutter) x - gutter else 0;
+                                    const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(st.rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+                                    const cmd = if (mouse.type == .press) st.pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else st.pointer.drag(clicked.line, cell);
+                                    if (cmd) |c| try st.rt.run(c);
+                                }
+                            }
+                        },
+                        else => {},
+                    }
+                }
+            },
+            .winsize => |size| try st.vx.resize(st.gpa, st.tty.writer(), size),
+            .tick => {
+                try st.rt.poll();
+                if (st.rt.events().len == 0 and !st.rt.takeRedraw()) return false; // nothing changed: nothing to draw
+            },
+        }
+        return true;
+    }
+};
+
+/// A line per loop iteration when `FUGON_TUI_TRACE` names a file: a monotonic millisecond timestamp, the events in the
+/// batch, how many were wheel turns, the lines they summed to, and the draw and render in microseconds. When the file
+/// cannot be opened, nothing is traced.
+const Trace = struct {
+    io: std.Io,
+    file: ?std.Io.File = null,
+    buffer: [4096]u8 = undefined,
+    writer: std.Io.File.Writer = undefined,
+
+    fn start(t: *Trace, environ: *const std.process.Environ.Map) void {
+        const path = environ.get("FUGON_TUI_TRACE") orelse return;
+        const file = std.Io.Dir.cwd().createFile(t.io, path, .{ .truncate = false }) catch return;
+        const size = file.stat(t.io) catch {
+            file.close(t.io);
+            return;
+        };
+        t.file = file;
+        t.writer = file.writer(t.io, &t.buffer);
+        t.writer.seekTo(size.size) catch {
+            file.close(t.io);
+            t.file = null;
+        };
+    }
+
+    fn line(t: *Trace, timestamp_ms: i64, events: usize, wheels: usize, wheel_lines: isize, draw_us: u64) void {
+        if (t.file == null) return;
+        var buf: [192]u8 = undefined;
+        const text = std.fmt.bufPrint(&buf, "{d} {d} {d} {d} {d}\n", .{ timestamp_ms, events, wheels, wheel_lines, draw_us }) catch return;
+        t.writer.interface.writeAll(text) catch return;
+        t.writer.interface.flush() catch {};
+    }
+
+    fn deinit(t: *Trace) void {
+        if (t.file) |file| file.close(t.io);
+    }
+};
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -635,6 +801,8 @@ pub fn main(init: std.process.Init) !void {
 
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+    // the editor's mouse is cells, never pixels: a terminal that can report pixels (Ghostty does) must not be asked to
+    vx.caps.sgr_pixels = false;
     try vx.setMouseMode(tty.writer(), true);
     try vx.setBracketedPaste(tty.writer(), true);
 
@@ -659,6 +827,10 @@ pub fn main(init: std.process.Init) !void {
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
 
+    var trace: Trace = .{ .io = io };
+    trace.start(init.environ_map);
+    defer trace.deinit();
+
     var stop: std.atomic.Value(bool) = .init(false);
     const tick_thread = try std.Thread.spawn(.{}, ticker, .{ io, &loop, &stop });
     defer {
@@ -669,81 +841,62 @@ pub fn main(init: std.process.Init) !void {
     for (files) |path| _ = try rt.open(path);
     try ui.reportEvents(gpa, &rt);
 
-    while (ui.running) {
-        const event = loop.nextEvent() catch break;
-        switch (event) {
-            .key_press => |key| if (pasting) |*p| {
-                // the keys of a paste are its text: what they type, a line end for Enter, a tab for Tab
-                if (key.matches(vaxis.Key.enter, .{}) or key.matches('j', .{ .ctrl = true })) { // a terminal sends \r or \n
-                    try p.append(gpa, '\n');
-                } else if (key.matches(vaxis.Key.tab, .{})) {
-                    try p.append(gpa, '\t');
-                } else if (key.text) |text| {
-                    try p.appendSlice(gpa, text);
-                }
-            } else try handleKey(gpa, &rt, &ui, key),
-            .paste => |text| {
-                defer gpa.free(text);
-                _ = ui.beginKey(false);
-                try ui.pasted(gpa, &rt, text);
-            },
-            .paste_start => pasting = .empty,
-            .paste_end => if (pasting) |*p| {
-                defer {
-                    p.deinit(gpa);
-                    pasting = null;
-                }
-                _ = ui.beginKey(false);
-                try ui.pasted(gpa, &rt, p.items);
-            },
-            .mouse => |mouse| if (mouse.type == .release and mouse.button == .left) {
-                // the button went up, even while a prompt or a list is open: the desktop does the same
-                pointer.release();
-            } else if (!ui.modal()) {
-                const over_hover = if (ui.hover_visible and mouse.col >= 0 and mouse.row >= 0) blk: {
-                    const col: usize = @intCast(mouse.col);
-                    const row: usize = @intCast(mouse.row);
-                    const spot = ui.hover_spot;
-                    break :blk col >= spot.x and col < spot.x + spot.w and row >= spot.y and row < spot.y + spot.h;
-                } else false;
-                switch (mouse.button) {
-                    .wheel_up => if (over_hover) ui.hoverScroll(-3) else try rt.run(.{ .scroll_lines = -3 }),
-                    .wheel_down => if (over_hover) ui.hoverScroll(3) else try rt.run(.{ .scroll_lines = 3 }),
-                    .left => if (mouse.row >= 0 and mouse.col >= 0) {
-                        const win = vx.window();
-                        const row: usize = @intCast(mouse.row);
-                        if (mouse.type != .motion) {
-                            try refresh(&rt, &snap, win.height); // the rows as they are now, after the keys in this batch
-                            // a drag below the text keeps extending to the last row, like a click there
-                            if (snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {
-                                const gutter = gutterWidth(snap.total_lines);
-                                const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
-                                const x: u16 = @intCast(mouse.col);
-                                const cell: usize = if (x >= gutter) x - gutter else 0;
-                                const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
-                                const cmd = if (mouse.type == .press) pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else pointer.drag(clicked.line, cell);
-                                if (cmd) |c| try rt.run(c);
-                            }
-                        }
-                    },
-                    else => {},
-                }
-            },
-            .winsize => |size| try vx.resize(gpa, tty.writer(), size),
-            .tick => {
-                try rt.poll();
-                if (rt.events().len == 0 and !rt.takeRedraw()) continue; // nothing changed: nothing to draw
-            },
-        }
-        try ui.reportEvents(gpa, &rt);
-        if (!ui.running) break;
-        // a parse left unfinished: the next slice does not wait for the next tick
-        if (rt.busy()) _ = loop.tryPostEvent(.tick) catch false;
+    var state: State = .{
+        .gpa = gpa,
+        .rt = &rt,
+        .ui = &ui,
+        .snap = &snap,
+        .vx = &vx,
+        .tty = &tty,
+        .pointer = &pointer,
+        .pasting = &pasting,
+    };
 
-        // nothing to draw on until the first window size has arrived
-        if (vx.screen.width == 0) continue;
-        _ = frame_arena.reset(.retain_capacity);
-        try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator());
-        try vx.render(tty.writer());
+    // a flood of events (a touchpad sends a long stream of wheel turns) is one batch and one frame
+    const max_batch_events = 256;
+
+    while (ui.running) {
+        var event: Event = loop.nextEvent() catch break;
+        var batch: usize = 0;
+        var wheels: usize = 0;
+        var wheel_lines: isize = 0;
+        var acted = false;
+
+        while (true) {
+            batch += 1;
+            if (isWheel(event)) {
+                wheels += 1;
+                wheel_lines += if (event.mouse.button == .wheel_up) -3 else 3;
+            }
+            // a tick that changed nothing skips the report and the frame, not the rest of the batch
+            if (try state.handle(event)) {
+                acted = true;
+                try ui.reportEvents(gpa, &rt);
+                if (!ui.running) break;
+                // a parse left unfinished: the next slice does not wait for the next tick
+                if (rt.busy()) _ = loop.tryPostEvent(.tick) catch false;
+            }
+            if (!ui.running) break;
+            if (batch >= max_batch_events) break;
+            event = (loop.tryEvent() catch break) orelse break;
+        }
+        const had_wheel = state.wheel.target != null;
+        try state.flushWheel();
+        if (had_wheel) try ui.reportEvents(gpa, &rt);
+
+        var draw_us: u64 = 0;
+        if (acted and ui.running) {
+            // nothing to draw on until the first window size has arrived
+            if (vx.screen.width != 0) {
+                const began = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+                _ = frame_arena.reset(.retain_capacity);
+                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator());
+                try vx.render(tty.writer());
+                draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));
+            }
+        }
+        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+        trace.line(now_ms, batch, wheels, wheel_lines, draw_us);
+        if (!ui.running) break;
     }
 }

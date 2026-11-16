@@ -175,6 +175,9 @@ const Session = struct {
     cols: u16,
     out: std.ArrayList(u8) = .empty,
     exited: ?u8 = null,
+    /// How many frames the editor has drawn: each is wrapped in the terminal's synchronized-output pair.
+    frames: usize = 0,
+    scanned: usize = 0,
 
     fn start(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
         return startIn(gpa, rows, cols, null, &.{});
@@ -189,6 +192,11 @@ const Session = struct {
     /// The language servers are off in every session (the editor would start a real `zls` for any .zig file), except when
     /// `lsp_server` is given: then it is the command the editor runs for Zig.
     fn startExpecting(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8) !Session {
+        return startWithEnv(gpa, rows, cols, dir, args, ready, lsp_server, null);
+    }
+
+    /// Like `startExpecting`, with one more environment variable for the editor.
+    fn startWithEnv(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, env: ?[2][*:0]const u8) !Session {
         var master: c_int = -1;
         // the editor's path may be relative to here, and the child changes directory before it runs it
         const cwd = try std.process.currentPathAlloc(std.testing.io, gpa);
@@ -210,6 +218,7 @@ const Session = struct {
                 _ = unsetenv("FUGON_NO_LSP");
                 _ = setenv("FUGON_LSP_ZIG", path, 1);
             }
+            if (env) |pair| _ = setenv(pair[0], pair[1], 1);
             if (dir) |d| if (chdir(d) != 0) std.c._exit(126);
             var argv = [_:null]?[*:0]const u8{ exe_z, null, null, null, null };
             for (args, 1..) |a, i| argv[i] = a;
@@ -251,7 +260,21 @@ const Session = struct {
             const n = std.c.read(s.master, &buf, buf.len);
             if (n <= 0) return false;
             try s.out.appendSlice(s.gpa, buf[0..@intCast(n)]);
+            s.countFrames();
         }
+    }
+
+    /// Counts the new synchronized-output openings in what the editor has written: one per frame it drew.
+    fn countFrames(s: *Session) void {
+        const needle = "\x1b[?2026h";
+        var i = s.scanned;
+        while (i + needle.len <= s.out.items.len) : (i += 1) {
+            if (std.mem.startsWith(u8, s.out.items[i..], needle)) {
+                s.frames += 1;
+                i += needle.len - 1;
+            }
+        }
+        s.scanned = if (s.out.items.len >= needle.len - 1) s.out.items.len - (needle.len - 1) else 0;
     }
 
     fn write(s: *Session, bytes: []const u8) !void {
@@ -348,6 +371,32 @@ fn expectRow(s: *Session, n: usize, contains: []const u8) !void {
     }
 }
 
+/// Waits until row `n` contains `needle`.
+fn waitForRow(s: *Session, n: usize, needle: []const u8) !void {
+    const deadline = Session.nowMs() + 8000;
+    while (Session.nowMs() < deadline) {
+        const text = try s.rowText(n);
+        defer s.gpa.free(text);
+        if (std.mem.indexOf(u8, text, needle) != null) return;
+        if (!try s.pump(50)) break;
+    }
+    s.dump();
+    std.debug.print("row {d} should contain: {s}\n", .{ n + 1, needle });
+    return error.RowNeverAppeared;
+}
+
+/// A file's text: `L1` through `L<count>`, one per line. Caller frees.
+fn numberedLines(gpa: std.mem.Allocator, count: usize) ![]u8 {
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(gpa);
+    var buf: [32]u8 = undefined;
+    for (1..count + 1) |n| {
+        const line = try std.fmt.bufPrint(&buf, "L{d}\n", .{n});
+        try text.appendSlice(gpa, line);
+    }
+    return text.toOwnedSlice(gpa);
+}
+
 // ---- the tests ----
 
 const status_row = 23; // the last row of a 24-row terminal
@@ -428,6 +477,83 @@ test "the wheel scrolls without moving the cursor, and typing brings the cursor 
     try s.send("x"); // a command moves the cursor: it is revealed again
     try s.waitForText("Ln 1, Col 2");
     try expectRow(&s, 0, "1 xconst std");
+}
+
+test "300 wheel turns in one write scroll 900 lines and draw far fewer frames than events" {
+    var d = try Dir.init(&.{});
+    defer d.deinit();
+    const text = try numberedLines(std.testing.allocator, 5000);
+    defer std.testing.allocator.free(text);
+    try d.write("lines.txt", text);
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"lines.txt"});
+    defer s.deinit();
+
+    var burst: std.ArrayList(u8) = .empty;
+    defer burst.deinit(std.testing.allocator);
+    for (0..300) |_| try burst.appendSlice(std.testing.allocator, key.wheel_down(10, 5));
+    try s.write(burst.items);
+    _ = try s.pump(1000);
+
+    // 300 turns of 3 lines: the 901st line is the first row
+    try waitForRow(&s, 0, "901 L901");
+    try std.testing.expect(s.frames <= 60);
+}
+
+test "wheel turns sent one at a time each scroll three lines" {
+    var d = try Dir.init(&.{});
+    defer d.deinit();
+    const text = try numberedLines(std.testing.allocator, 5000);
+    defer std.testing.allocator.free(text);
+    try d.write("lines.txt", text);
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"lines.txt"});
+    defer s.deinit();
+
+    try s.send(key.wheel_down(10, 5));
+    try waitForRow(&s, 0, "4 L4");
+    try s.send(key.wheel_down(10, 5));
+    try waitForRow(&s, 0, "7 L7");
+    try s.send(key.wheel_down(10, 5));
+    try waitForRow(&s, 0, "10 L10");
+}
+
+test "FUGON_TUI_TRACE appends numeric fields, one line per loop iteration" {
+    var d = try Dir.init(&.{.{ "a.txt", "one\ntwo\nthree\n" }});
+    defer d.deinit();
+    const trace_path = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/trace.txt", .{d.path}, 0);
+    defer std.testing.allocator.free(trace_path);
+    var s = try Session.startWithEnv(
+        std.testing.allocator,
+        24,
+        80,
+        d.path,
+        &.{"a.txt"},
+        "Ln 1, Col 1",
+        null,
+        .{ "FUGON_TUI_TRACE", trace_path },
+    );
+    defer s.deinit();
+    try s.send(key.wheel_down(10, 5));
+    _ = try s.pump(200);
+
+    const data = try d.read("trace.txt");
+    defer std.testing.allocator.free(data);
+    var lines: usize = 0;
+    var by_line = std.mem.splitScalar(u8, data, '\n');
+    while (by_line.next()) |line| {
+        if (line.len == 0) continue;
+        lines += 1;
+        var fields: usize = 0;
+        var by_field = std.mem.splitScalar(u8, line, ' ');
+        while (by_field.next()) |field| {
+            _ = std.fmt.parseInt(i64, field, 10) catch {
+                std.debug.print("trace line: {s}\n", .{line});
+                return error.TraceFieldNotANumber;
+            };
+            fields += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 5), fields);
+    }
+    try std.testing.expect(lines > 0);
 }
 
 test "a page moves by a screenful: the screen is taller than the text, so Page Down goes to the end" {

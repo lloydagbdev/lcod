@@ -62,12 +62,20 @@ pub fn build(b: *std.Build) void {
     // The editor core: no window, no terminal, no UI. A module of its own, so the compiler keeps the direction: the
     // interfaces import it, and nothing in it can reach into them.
     const syntax = createSyntax(b, target, optimize);
-    // a language-server client: the wire format, the process, the protocol (no editor types)
+    // what a language server and a debug adapter share: the framing and the process on pipes
+    const rpc = b.addModule("rpc", .{
+        .root_source_file = b.path("src/rpc/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    // a language-server client: the wire format and the protocol (no editor types)
     const lsp = b.addModule("lsp", .{
         .root_source_file = b.path("src/lsp/root.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .imports = &.{.{ .name = "rpc", .module = rpc }},
     });
     // a language server for the tests: answers the handshake and publishes a diagnostic where the text says ERROR or WARN
     const fake_lsp = b.addExecutable(.{
@@ -157,6 +165,7 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = editor_tests })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);

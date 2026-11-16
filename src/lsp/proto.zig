@@ -2,7 +2,7 @@
 //! The wire format of the Language Server Protocol, pure: UTF-16 columns, `file://` URIs, the JSON navigation the
 //! client needs, and the JSON-RPC message builders. Framing and the JSON helpers come from `rpc` (shared with the debugger).
 const std = @import("std");
-const frame_mod = @import("frame.zig");
+const frame_mod = @import("rpc").frame;
 
 pub const frame = frame_mod.frame;
 pub const Framer = frame_mod.Framer;

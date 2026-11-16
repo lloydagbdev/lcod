@@ -55,6 +55,7 @@ pub const catalog = [_]Action{
     .{ .id = "edit.tab", .group = .edit, .label = "Insert tab", .description = "Insert a tab's worth of spaces at every caret.", .command = .tab },
     .{ .id = "edit.delete_back", .group = .edit, .label = "Delete backward", .description = "Delete the character before every caret, or the selection.", .command = .delete_back },
     .{ .id = "edit.delete_forward", .group = .edit, .label = "Delete forward", .description = "Delete the character after every caret, or the selection.", .command = .delete_forward },
+    .{ .id = "edit.delete_selection", .group = .edit, .label = "Delete selection", .description = "Delete what is selected; carets that select nothing are left alone.", .command = .delete_selection },
 
     // text tools
     .{ .id = "text.upper", .group = .text, .label = "Upper case", .description = "Change the selected text to upper case.", .command = .{ .change_case = .upper } },
@@ -97,7 +98,7 @@ pub fn byId(id: []const u8) ?*const Action {
 }
 
 /// Commands that take their argument from the moment and so are not in the catalog.
-const not_catalogued = [_][]const u8{ "insert", "scroll_lines" };
+const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines" };
 
 test "ids are unique, lower case and dotted, with a label and a description" {
     for (catalog, 0..) |a, i| {

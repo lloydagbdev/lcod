@@ -35,6 +35,12 @@ pub const Row = struct {
     /// What services said about ranges of this line (syntax classes, diagnostics, search matches), in bytes from the start
     /// of the line, in the order the owners set them. Empty until a service sets some.
     decorations: []const core.Decoration,
+
+    /// The display cell a byte of this row lands on (tabs and wide characters counted): where to place a caret, a selection
+    /// edge or a segment.
+    pub fn cell(row: Row, byte: usize) usize {
+        return core.cellOf(row.text, byte, core.tab_width);
+    }
 };
 
 /// A stretch of a row that is drawn one way: the selection, a syntax class and a mark (a diagnostic or a search match)
@@ -121,7 +127,7 @@ pub const Snapshot = struct {
     /// Lines in the whole text.
     total_lines: usize = 0,
     /// Where the primary caret is.
-    position: core.Position = .{ .line = 0, .col = 0, .byte_in_line = 0 },
+    position: core.Position = .{ .line = 0, .col = 0, .cell = 0, .byte_in_line = 0 },
     selection_count: usize = 1,
     selecting: bool = false,
     recording: bool = false,

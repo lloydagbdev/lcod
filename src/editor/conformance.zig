@@ -232,6 +232,79 @@ pub fn bufferSuite(comptime B: type) !void {
         try ed.run(.{ .move = .{ .to = ed.text().len() } });
         try testing.expect(ed.viewport().top >= 1);
     }
+    // display cells: a tab and wide characters take the room they take on the screen, and vertical moves keep the cell
+    {
+        var ed = try made(B, "a\tb\n日本語xyz\nabcdefgh");
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 2 } }); // after a and the tab
+        try testing.expectEqual(@as(usize, 2), ed.position().col); // two characters in
+        try testing.expectEqual(@as(usize, 4), ed.position().cell); // four cells in
+        try ed.run(.{ .move = .{ .lines = 1 } }); // cell 4 of the next line is the start of 語
+        try testing.expectEqual(@as(usize, 2), ed.position().col);
+        try testing.expectEqual(@as(usize, 4), ed.position().cell);
+        try ed.run(.{ .move = .{ .lines = 1 } }); // and cell 4 of the last line
+        try testing.expectEqual(@as(usize, 4), ed.position().col);
+        try ed.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 2 } } }); // the left half of 本: before it
+        try testing.expectEqual(@as(usize, 1), ed.position().col);
+        try ed.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 3 } } }); // its right half: after it
+        try testing.expectEqual(@as(usize, 2), ed.position().col);
+        try ed.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 99 } } }); // past the end
+        try testing.expectEqual(@as(usize, 6), ed.position().col);
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.add_cursor_below); // a caret on the next line at the same cell (0), then one more
+        try ed.run(.add_cursor_below);
+        try testing.expectEqual(@as(usize, 3), ed.selections().len);
+    }
+    // the clipboard: what a copy takes, what a cut leaves, and how a paste is shared out between carets
+    {
+        var ed = try made(B, "one two\nthree four\nfive");
+        defer ed.deinit();
+        try testing.expectEqual(@as(?[]u8, null), try ed.selectedText(testing.allocator)); // nothing selected
+        // select "one" and "thr" (two selections: a caret on each line, both extended three characters)
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.add_cursor_below);
+        try ed.run(.{ .extend = .right });
+        try ed.run(.{ .extend = .right });
+        try ed.run(.{ .extend = .right });
+        const text = (try ed.selectedText(testing.allocator)).?;
+        defer testing.allocator.free(text);
+        try testing.expectEqualStrings("one\nthr", text);
+        // as many lines as carets: one each; the selections are replaced
+        try ed.run(.{ .paste = "A\nB" });
+        try expectDoc(&ed, "A two\nBee four\nfive");
+        try ed.run(.undo); // the whole paste was one step
+        try expectDoc(&ed, "one two\nthree four\nfive");
+        // any other number of lines: the whole text at every caret, with `\r\n` as `\n`
+        try ed.run(.{ .paste = "x\r\ny\r\nz" });
+        try expectDoc(&ed, "x\ny\nz two\nx\ny\nzee four\nfive");
+    }
+    {
+        var ed = try made(B, "abc def");
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 4 } });
+        try ed.run(.add_cursor_below); // no line below: still one caret
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.{ .extend = .{ .to = 3 } }); // "abc" selected
+        try ed.run(.add_cursor_above); // none above either
+        try testing.expect(ed.available(.delete_selection));
+        try ed.run(.delete_selection);
+        try expectDoc(&ed, " def");
+        try testing.expect(!ed.available(.delete_selection)); // a caret only: nothing to delete
+        try ed.run(.delete_selection);
+        try expectDoc(&ed, " def");
+        // a trailing newline does not count as a line when sharing a paste out
+        try ed.run(.{ .move = .{ .to = 0 } });
+        try ed.run(.{ .paste = "P" });
+        try expectDoc(&ed, "P def");
+    }
+    {
+        var ed = try made(B, "a\nb");
+        defer ed.deinit();
+        try ed.run(.add_cursor_below); // carets at the start of each line... after the first move
+        try ed.run(.{ .move = .line_start });
+        try ed.run(.{ .paste = "1\n2\n" }); // two lines and a trailing newline: one line each
+        try expectDoc(&ed, "1a\n2b");
+    }
     // load resets everything; a reload of the same text leaves the buffer clean
     {
         var ed = try made(B, "one");

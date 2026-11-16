@@ -56,6 +56,12 @@ pub const DecorationOwner = decoration.Owner;
 pub const DecorationKind = decoration.Kind;
 pub const SyntaxClass = decoration.Class;
 const text_mod = @import("text.zig");
+const width = @import("width.zig");
+/// Cells a character takes on the screen, and tabs and wide characters in a line: see `width.zig`.
+pub const cellWidth = width.cellWidth;
+pub const cellOf = width.cellOf;
+pub const offsetAtCell = width.offsetAtCell;
+pub const expandTabs = width.expandTabs;
 /// For tests, here and in the hosts: the text equals this, with a readable diff when it does not.
 pub const expectText = text_mod.expectEqual;
 pub const GapText = @import("text_gap.zig").GapText;
@@ -67,7 +73,8 @@ pub const GapText = @import("text_gap.zig").GapText;
 pub const Selection = struct {
     anchor: usize,
     head: usize,
-    /// The column (in codepoints) vertical moves aim for, so a short line in between does not lose it.
+    /// The display cell (see `width.zig`: tabs, wide characters) vertical moves aim for, so a short line in between does
+    /// not lose it.
     goal_col: usize = 0,
 
     pub fn start(s: Selection) usize {
@@ -128,6 +135,9 @@ pub const Motion = union(enum) {
     to: usize,
     /// To `line` at `col` codepoints, clamped to the text (a click).
     to_line_col: struct { line: usize, col: usize },
+    /// To `line` at display cell `cell` (see `width.zig`), clamped to the text: what a click is, in a view of cells. Lands
+    /// before or after a wide character or a tab according to the half of it that was hit.
+    to_line_cell: struct { line: usize, cell: usize },
 };
 
 pub const CaseKind = enum { upper, lower, title };
@@ -195,6 +205,13 @@ pub const Command = union(enum) {
 
     /// Typed or pasted text, at every selection (replacing what it selects).
     insert: []const u8,
+    /// Inserts pasted text, replacing the selections. With several carets, and as many lines as carets (a trailing newline
+    /// does not count as one more), each caret gets its own line; otherwise every caret gets the whole text. `\r\n` becomes
+    /// `\n`. One undo step. Where the text comes from (the clipboard) is the host's: not in the catalog.
+    paste: []const u8,
+    /// Deletes what is selected, leaving carets that select nothing alone: what a cut does after the host has taken the text
+    /// (`Runtime.cut` does both).
+    delete_selection,
     newline,
     tab,
     delete_back,
@@ -266,6 +283,8 @@ pub const Position = struct {
     line: usize,
     /// Codepoints from the start of the line, 0-based.
     col: usize,
+    /// Display cells from the start of the line (tabs and wide characters counted): where the caret is on the screen.
+    cell: usize,
     /// Bytes from the start of the line: the prefix of the line before the caret is `line[0..byte_in_line]`.
     byte_in_line: usize,
 };
@@ -415,10 +434,23 @@ pub fn BufferOf(comptime Store: type) type {
         return &ed.view;
     }
 
+    /// The display cell of the byte offset `at` on its line.
+    pub fn cellAt(ed: *const Self, at: usize) usize {
+        const l = ed.store.lineOf(at);
+        const ls = ed.store.lineStart(l);
+        return width.cellOf(ed.store.line(l), at - ls, tab_width);
+    }
+
+    /// The byte offset in `line` that display cell `cell` maps to (clamped to the line).
+    pub fn offsetAtCell(ed: *const Self, line: usize, cell: usize) usize {
+        const ls = ed.store.lineStart(line);
+        return ls + width.offsetAtCell(ed.store.line(line), cell, tab_width);
+    }
+
     pub fn position(ed: *const Self) Position {
         const head = ed.sels.items[ed.primary].head;
         const line = ed.store.lineOf(head);
-        return .{ .line = line, .col = ed.store.column(head), .byte_in_line = head - ed.store.lineStart(line) };
+        return .{ .line = line, .col = ed.store.column(head), .cell = ed.cellAt(head), .byte_in_line = head - ed.store.lineStart(line) };
     }
 
     /// What to draw on `line`: the selected ranges and the carets.
@@ -465,7 +497,10 @@ pub fn BufferOf(comptime Store: type) type {
     pub fn available(ed: *const Self, cmd: Command) bool {
         const head_line = ed.store.lineOf(ed.sels.items[ed.primary].head);
         return switch (cmd) {
-            .move, .extend, .scroll_lines, .insert, .newline, .tab, .delete_back, .delete_forward => true,
+            .move, .extend, .scroll_lines, .insert, .paste, .newline, .tab, .delete_back, .delete_forward => true,
+            .delete_selection => for (ed.sels.items) |s| {
+                if (!s.isEmpty()) break true;
+            } else false,
             .select_all, .toggle_selecting, .insert_sequence, .trim_trailing => true,
             .add_cursor_above => head_line > 0,
             .add_cursor_below => head_line + 1 < ed.store.lineCount(),
@@ -542,6 +577,8 @@ pub fn BufferOf(comptime Store: type) type {
             .extend => |m| try ed.moveAll(m, true),
             .scroll_lines => |n| ed.view.scrollBy(n, b.lineCount()),
             .insert => |typed| try ed.insertEverywhere(typed),
+            .paste => |pasted| try ed.pasteEverywhere(pasted),
+            .delete_selection => try ed.deleteSelections(),
             .newline => try ed.insertEverywhere("\n"),
             .tab => {
                 const spaces: [tab_width]u8 = @splat(' ');
@@ -559,7 +596,7 @@ pub fn BufferOf(comptime Store: type) type {
                 ed.selecting = false;
             },
             .select_all => {
-                ed.sels.items[0] = .{ .anchor = 0, .head = b.len(), .goal_col = b.column(b.len()) };
+                ed.sels.items[0] = .{ .anchor = 0, .head = b.len(), .goal_col = ed.cellAt(b.len()) };
                 ed.sels.shrinkRetainingCapacity(1);
                 ed.primary = 0;
             },
@@ -588,6 +625,7 @@ pub fn BufferOf(comptime Store: type) type {
         var owned = cmd;
         switch (cmd) {
             .insert => |typed| owned = .{ .insert = try ed.macro_arena.allocator().dupe(u8, typed) },
+            .paste => |pasted| owned = .{ .paste = try ed.macro_arena.allocator().dupe(u8, pasted) },
             else => {},
         }
         try ed.macro.append(ed.store.gpa, owned);
@@ -615,6 +653,10 @@ pub fn BufferOf(comptime Store: type) type {
                 const l = @min(p.line, b.lineCount() - 1);
                 return .{ .head = b.offsetAt(l, p.col), .keeps_goal = false };
             },
+            .to_line_cell => |p| {
+                const l = @min(p.line, b.lineCount() - 1);
+                return .{ .head = ed.offsetAtCell(l, p.cell), .keeps_goal = false };
+            },
         }
     }
 
@@ -625,16 +667,16 @@ pub fn BufferOf(comptime Store: type) type {
         if (delta < 0 and cur == 0) return .{ .head = 0, .keeps_goal = false };
         if (delta > 0 and cur == last) return .{ .head = b.len(), .keeps_goal = false };
         const line: usize = @intCast(std.math.clamp(cur + delta, 0, last));
-        return .{ .head = b.offsetAt(line, s.goal_col), .keeps_goal = true };
+        return .{ .head = ed.offsetAtCell(line, s.goal_col), .keeps_goal = true };
     }
 
     fn moveAll(ed: *Self, m: Motion, extend: bool) !void {
         const ext = extend or ed.selecting;
         switch (m) {
-            .to, .to_line_col => { // a click: one caret, or the primary selection extended to it
+            .to, .to_line_col, .to_line_cell => { // a click: one caret, or the primary selection extended to it
                 const p = ed.sels.items[ed.primary];
                 const t = ed.target(p, m);
-                const col = ed.store.column(t.head);
+                const col = ed.cellAt(t.head);
                 ed.sels.items[0] = .{ .anchor = if (ext) p.anchor else t.head, .head = t.head, .goal_col = col };
                 ed.sels.shrinkRetainingCapacity(1);
                 ed.primary = 0;
@@ -646,12 +688,12 @@ pub fn BufferOf(comptime Store: type) type {
             // a plain move left or right from a selection goes to its edge instead of one step past it
             if (!ext and !s.isEmpty() and (m == .left or m == .right)) {
                 const at = if (m == .left) s.start() else s.end();
-                s.* = .{ .anchor = at, .head = at, .goal_col = ed.store.column(at) };
+                s.* = .{ .anchor = at, .head = at, .goal_col = ed.cellAt(at) };
                 continue;
             }
             const t = ed.target(s.*, m);
             s.head = t.head;
-            if (!t.keeps_goal) s.goal_col = ed.store.column(t.head);
+            if (!t.keeps_goal) s.goal_col = ed.cellAt(t.head);
             if (!ext) s.anchor = s.head;
         }
         ed.normalize();
@@ -661,7 +703,7 @@ pub fn BufferOf(comptime Store: type) type {
         const p = ed.sels.items[ed.primary];
         const line: isize = @as(isize, @intCast(ed.store.lineOf(p.head))) + delta;
         if (line < 0 or line >= @as(isize, @intCast(ed.store.lineCount()))) return;
-        const head = ed.store.offsetAt(@intCast(line), p.goal_col);
+        const head = ed.offsetAtCell(@intCast(line), p.goal_col);
         try ed.sels.append(ed.store.gpa, .{ .anchor = head, .head = head, .goal_col = p.goal_col });
         ed.primary = ed.sels.items.len - 1;
         ed.normalize();
@@ -711,6 +753,53 @@ pub fn BufferOf(comptime Store: type) type {
         defer ed.store.gpa.free(edits);
         for (ed.sels.items, 0..) |s, i| edits[i] = .{ .start = s.start(), .end = s.end(), .text = typed };
         try ed.transact(edits, .cursor_after);
+    }
+
+    /// Pastes `text`: see `Command.paste`.
+    fn pasteEverywhere(ed: *Self, pasted: []const u8) !void {
+        const gpa = ed.store.gpa;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        // line ends are `\n` inside the editor
+        var clean: []const u8 = pasted;
+        if (std.mem.indexOf(u8, pasted, "\r\n") != null) clean = try std.mem.replaceOwned(u8, a, pasted, "\r\n", "\n");
+        const n = ed.sels.items.len;
+        const edits = try a.alloc(Edit, n);
+        const lines = std.mem.count(u8, clean, "\n") + 1;
+        const each = n > 1 and (lines == n or (lines == n + 1 and clean[clean.len - 1] == '\n'));
+        var parts = std.mem.splitScalar(u8, clean, '\n');
+        for (ed.sels.items, edits) |sel, *e| {
+            e.* = .{ .start = sel.start(), .end = sel.end(), .text = if (each) parts.next().? else clean };
+        }
+        try ed.transact(edits, .cursor_after);
+    }
+
+    fn deleteSelections(ed: *Self) !void {
+        const gpa = ed.store.gpa;
+        var edits: std.ArrayList(Edit) = .empty;
+        defer edits.deinit(gpa);
+        for (ed.sels.items) |s| {
+            if (!s.isEmpty()) try edits.append(gpa, .{ .start = s.start(), .end = s.end(), .text = "" });
+        }
+        try ed.transact(edits.items, .cursor_after);
+    }
+
+    /// What a copy puts on the clipboard: the selected text, each selection in order with a newline between them; null when
+    /// nothing is selected. The caller frees it.
+    pub fn selectedText(ed: *const Self, gpa: std.mem.Allocator) !?[]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        var any = false;
+        for (ed.sels.items) |s| {
+            if (s.isEmpty()) continue;
+            if (any) try out.append(gpa, '\n');
+            any = true;
+            var parts = ed.store.chunks(s.start(), s.end());
+            while (parts.next()) |part| try out.appendSlice(gpa, part);
+        }
+        if (!any) return null;
+        return try out.toOwnedSlice(gpa);
     }
 
     fn deleteEverywhere(ed: *Self, forward: bool) !void {
@@ -887,7 +976,7 @@ pub fn BufferOf(comptime Store: type) type {
                 for (edits, after_buf, 0..) |e, *s, k| {
                     const pos: usize = @intCast(@as(isize, @intCast(e.start)) + delta + @as(isize, @intCast(e.text.len)));
                     delta += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
-                    s.* = .{ .anchor = pos, .head = pos, .goal_col = ed.store.column(pos) };
+                    s.* = .{ .anchor = pos, .head = pos, .goal_col = ed.cellAt(pos) };
                     if (e.start <= old_primary.start()) primary = k;
                 }
             },
@@ -897,7 +986,7 @@ pub fn BufferOf(comptime Store: type) type {
                     const hi = mapEnd(edits, old.end());
                     const forward = old.anchor <= old.head;
                     const head = if (forward) hi else lo;
-                    s.* = .{ .anchor = if (forward) lo else hi, .head = head, .goal_col = ed.store.column(head) };
+                    s.* = .{ .anchor = if (forward) lo else hi, .head = head, .goal_col = ed.cellAt(head) };
                 }
                 primary = ed.primary;
             },
@@ -1410,4 +1499,5 @@ test {
     _ = @import("workspace.zig");
     _ = @import("runtime.zig");
     _ = @import("conformance.zig");
+    _ = @import("width.zig");
 }

@@ -132,6 +132,21 @@ pub const Runtime = struct {
         return rt.ws.pathOf(rt.ws.currentId());
     }
 
+    /// What a copy puts on the clipboard: the selected text (several selections one per line), or null when nothing is
+    /// selected. The caller frees it. The clipboard itself is the host's: this only says what goes on it.
+    pub fn copyText(rt: *const Runtime, gpa: std.mem.Allocator) !?[]u8 {
+        return rt.ws.current().selectedText(gpa);
+    }
+
+    /// A cut: the same text as `copyText`, and the selections deleted (one undo step). Null, and nothing deleted, when
+    /// nothing is selected. The host puts the text on the clipboard.
+    pub fn cut(rt: *Runtime, gpa: std.mem.Allocator) !?[]u8 {
+        const text = (try rt.copyText(gpa)) orelse return null;
+        errdefer gpa.free(text);
+        try rt.ws.run(.delete_selection);
+        return text;
+    }
+
     /// What a service (tree-sitter, the language server, search) says about a buffer's text: see `decoration.zig`. A
     /// buffer that is gone ignores it.
     pub fn setDecorations(rt: *Runtime, id: core.BufferId, owner: core.DecorationOwner, items: []const core.Decoration) !void {

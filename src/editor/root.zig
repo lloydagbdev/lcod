@@ -2162,6 +2162,7 @@ test {
     _ = @import("words.zig");
     _ = @import("words_test.zig");
     _ = @import("lines_test.zig");
+    _ = @import("runtime_files_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
 }

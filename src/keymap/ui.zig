@@ -12,6 +12,12 @@ pub const Ui = struct {
     chord: keymap.Chord = .{},
     picker: keymap.Picker = .{},
     files: keymap.FilePicker = .{},
+    /// The fuzzy list: the command palette or quick open, and what its rows stand for.
+    finder: keymap.Finder = .{},
+    finder_kind: FinderKind = .palette,
+    /// The palette's rows' bindings, and quick open's paths (relative to the root), indexed by the rows' `value`.
+    finder_bindings: std.ArrayList(keymap.Binding) = .empty,
+    finder_paths: [][]u8 = &.{},
     prompt: keymap.Prompt = .{},
     /// The host's clipboard, filled in at startup; empty, copies go nowhere and pastes find nothing.
     clipboard: keymap.Clipboard = .{},
@@ -50,7 +56,11 @@ pub const Ui = struct {
         text: []const u8,
     };
 
+    pub const FinderKind = enum { palette, quick_open };
+
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
+        ui.hideFinder(gpa);
+        ui.finder_bindings.deinit(gpa);
         ui.picker.hide(gpa);
         ui.files.hide(gpa);
         ui.prompt.hide(gpa);
@@ -60,7 +70,7 @@ pub const Ui = struct {
 
     /// Whether a picker or the prompt has the keys.
     pub fn modal(ui: *const Ui) bool {
-        return ui.picker.open or ui.files.open or ui.prompt.open;
+        return ui.picker.open or ui.files.open or ui.prompt.open or ui.finder.open;
     }
 
     pub fn say(ui: *Ui, gpa: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
@@ -105,6 +115,8 @@ pub const Ui = struct {
     pub fn modalKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !bool {
         if (ui.prompt.open) {
             try ui.promptKey(gpa, rt, nav);
+        } else if (ui.finder.open) {
+            try ui.finderKey(gpa, rt, nav);
         } else if (ui.files.open) {
             try ui.filesKey(gpa, rt, nav);
         } else if (ui.picker.open) {
@@ -126,6 +138,16 @@ pub const Ui = struct {
                     defer gpa.free(text);
                     pr.hide(gpa);
                     try ui.replaceWith(gpa, rt, text, all);
+                },
+                .goto_line => {
+                    const place = keymap.goto.parse(pr.text());
+                    if (place) |p| {
+                        pr.hide(gpa);
+                        try rt.run(.{ .move = .{ .to_line_col = .{ .line = p.line, .col = p.col } } });
+                    } else {
+                        try ui.say(gpa, "not a line: {s}", .{pr.text()});
+                        pr.hide(gpa);
+                    }
                 },
                 .open_path, .save_as, .set_root => {
                     const kind = pr.kind;
@@ -360,7 +382,66 @@ pub const Ui = struct {
                 .copy_system => try ui.copySystem(gpa, rt, false),
                 .cut_system => try ui.copySystem(gpa, rt, true),
                 .paste_system => try ui.pasteSystem(gpa, rt),
+                .palette => try ui.openPalette(gpa, rt),
+                .quick_open => try ui.openQuickOpen(gpa, rt),
+                .goto_line => try ui.prompt.show(gpa, .goto_line, ""),
             },
+        }
+    }
+
+    // ---- the fuzzy list: palette and quick open ----
+
+    /// Opens the command palette: the actions that apply now (the editor's catalog, then the shell's), each with its description and its chord.
+    pub fn openPalette(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        _ = .{ ui, gpa, rt };
+        return error.OutOfMemory; // TODO
+    }
+
+    /// Opens quick open: every file of the project (`Runtime.projectFiles`) by its path relative to the root.
+    pub fn openQuickOpen(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        _ = .{ ui, gpa, rt };
+        return error.OutOfMemory; // TODO
+    }
+
+    /// Closes the fuzzy list and frees what it stood for.
+    pub fn hideFinder(ui: *Ui, gpa: std.mem.Allocator) void {
+        ui.finder.hide(gpa);
+        ui.finder_bindings.clearRetainingCapacity();
+        for (ui.finder_paths) |p| gpa.free(p);
+        if (ui.finder_paths.len > 0) gpa.free(ui.finder_paths);
+        ui.finder_paths = &.{};
+    }
+
+    /// A key in the fuzzy list: type to narrow, Backspace to widen, Up, Down, PageUp and PageDown to move, Enter to choose (the palette runs the
+    /// action, quick open opens the file), Esc to close.
+    fn finderKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !void {
+        const f = &ui.finder;
+        switch (nav) {
+            .escape => ui.hideFinder(gpa),
+            .up => f.move(-1),
+            .down => f.move(1),
+            .page_up => f.move(-10),
+            .page_down => f.move(10),
+            .text => |t| try f.typeText(gpa, t),
+            .backspace => try f.backspace(gpa),
+            .kill_line => try f.clearQuery(gpa),
+            .enter => {
+                const item = f.chosen() orelse return;
+                switch (ui.finder_kind) {
+                    .palette => {
+                        const binding = ui.finder_bindings.items[item.value];
+                        ui.hideFinder(gpa); // first: an action that opens a prompt or a picker must find the way clear
+                        try ui.runBinding(gpa, rt, binding);
+                    },
+                    .quick_open => {
+                        const path = try gpa.dupe(u8, ui.finder_paths[item.value]);
+                        defer gpa.free(path);
+                        ui.hideFinder(gpa);
+                        _ = try rt.open(path);
+                    },
+                }
+            },
+            else => {},
         }
     }
 
@@ -701,4 +782,93 @@ test "the search chords are in the leader's search menu" {
     c.begin();
     _ = c.press('g');
     try std.testing.expectEqualStrings("search.next", c.press('n').run.editor);
+}
+
+test "the palette lists what applies, narrows by typing, and runs the chosen action" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello\nworld");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.openPalette(gpa, &rt);
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expect(ui.modal());
+    try std.testing.expect(ui.finder.count() > 20); // the catalog, and the shell's own
+    // an action that does not apply is not listed: with one caret there is nothing to collapse
+    try ui.finder.typeText(gpa, "collapse");
+    try std.testing.expectEqual(@as(usize, 0), ui.finder.count());
+    try ui.finder.clearQuery(gpa);
+
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "select all" });
+    try std.testing.expectEqualStrings("Select all", ui.finder.chosen().?.label);
+    try std.testing.expect(std.mem.indexOf(u8, ui.finder.chosen().?.detail, "Alt+K a") != null); // its chord is shown
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open); // closed, and it ran
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expect(snap.rows()[0].ranges.len > 0);
+
+    // the shell's actions are in it too, and run through the same path
+    try ui.openPalette(gpa, &rt);
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "go to line" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(ui.prompt.open);
+    try std.testing.expectEqual(keymap.Prompt.Kind.goto_line, ui.prompt.kind);
+    // Esc closes the palette and runs nothing
+    ui.prompt.hide(gpa);
+    try ui.openPalette(gpa, &rt);
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try std.testing.expect(!ui.finder.open);
+}
+
+test "quick open lists the project's files and opens the chosen one" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "src");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/main.zig", .data = "main" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig", .data = "build" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.openQuickOpen(gpa, &rt);
+    try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "msn" }); // m, s, n in src/main.zig
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "src/main.zig"));
+}
+
+test "go to line moves the caret, 1-based, and refuses what is not a line" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "one\ntwo\nthree\nfour");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .goto_line });
+    try std.testing.expect(ui.prompt.open);
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "3:2" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.prompt.open);
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 2), snap.position.line);
+    try std.testing.expectEqual(@as(usize, 1), snap.position.col);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .goto_line });
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "nope" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.prompt.open);
+    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "not a line") != null);
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 2), snap.position.line); // stayed
 }

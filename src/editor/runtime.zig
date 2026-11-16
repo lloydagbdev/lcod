@@ -1452,6 +1452,22 @@ pub const Runtime = struct {
 
     // ---- directories ----
 
+    /// The most files `projectFiles` lists.
+    pub const project_files_max = 20_000;
+
+    /// Every file under the root, as paths relative to it with `/` separators, sorted by path, for a quick-open list. Directories that start
+    /// with a dot and the usual build and dependency folders (`zig-out`, `zig-pkg`, `node_modules`, `target`) are not entered; links are not
+    /// followed; at most `project_files_max` are listed. A directory that cannot be read is skipped. Free the list with `freeFiles`.
+    pub fn projectFiles(rt: *Runtime, gpa: std.mem.Allocator) Error![][]u8 {
+        _ = .{ rt, gpa };
+        return &.{}; // TODO
+    }
+
+    pub fn freeFiles(gpa: std.mem.Allocator, files: [][]u8) void {
+        for (files) |f| gpa.free(f);
+        gpa.free(files);
+    }
+
     /// The entries of a directory (relative to the root, or absolute; "" is the root), directories first, then by name.
     /// For a file picker or a tree. Hidden files are included: hiding them is the host's choice. Free it with
     /// `freeListing`. Null if the directory could not be read (an `Event.failed` says why).

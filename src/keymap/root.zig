@@ -18,6 +18,11 @@ pub const Prompt = @import("prompt.zig").Prompt;
 /// Where copied text goes and pasted text comes from: the host's, filled in at startup.
 pub const Clipboard = @import("clipboard.zig").Clipboard;
 pub const MemoryClipboard = @import("clipboard.zig").Memory;
+/// Fuzzy matching, the list the user narrows by typing (palette and quick open), and the go-to-line prompt's parser.
+pub const fuzzy = @import("fuzzy.zig");
+pub const Finder = @import("finder.zig").Finder;
+pub const FinderItem = @import("finder.zig").Item;
+pub const goto = @import("goto.zig");
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
 pub const Ui = @import("ui.zig").Ui;
 
@@ -48,6 +53,12 @@ pub const Shell = enum {
     /// Prompts for what to replace the current match, or every match, with.
     replace,
     replace_all,
+    /// The command palette: every action by name, narrowed by typing.
+    palette,
+    /// Quick open: every file of the project by name, narrowed by typing.
+    quick_open,
+    /// A prompt for a line (and column) to go to.
+    goto_line,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -127,9 +138,11 @@ pub const root: []const Entry = &.{
         .{ .key = 'r', .label = "replace...", .node = .{ .run = .{ .shell = .replace } } },
         .{ .key = 'a', .label = "replace all...", .node = .{ .run = .{ .shell = .replace_all } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "search.clear" } } },
+        .{ .key = 'l', .label = "go to line...", .node = .{ .run = .{ .shell = .goto_line } } },
     } } },
     .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
         .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },
+        .{ .key = 'k', .label = "quick open...", .node = .{ .run = .{ .shell = .quick_open } } },
         .{ .key = 'p', .label = "open path...", .node = .{ .run = .{ .shell = .file_open_path } } },
         .{ .key = 's', .node = .{ .run = .{ .editor = "file.save" } } },
         .{ .key = 'a', .label = "save as...", .node = .{ .run = .{ .shell = .file_save_as } } },
@@ -138,12 +151,26 @@ pub const root: []const Entry = &.{
         .{ .key = 'v', .node = .{ .run = .{ .editor = "file.revert" } } },
         .{ .key = 'd', .label = "change root directory...", .node = .{ .run = .{ .shell = .file_set_root } } },
     } } },
+    .{ .key = 'p', .label = "command palette", .node = .{ .run = .{ .shell = .palette } } },
     .{ .key = 'u', .node = .{ .run = .{ .editor = "history.undo" } } },
     .{ .key = 'y', .node = .{ .run = .{ .editor = "history.redo" } } },
     .{ .key = 'a', .node = .{ .run = .{ .editor = "select.all" } } },
     .{ .key = 'x', .node = .{ .run = .{ .editor = "cursor.collapse" } } },
     .{ .key = 'q', .label = "quit", .node = .{ .run = .{ .shell = .quit } } },
 };
+
+/// The words for a shell action in the palette (and anywhere a name is wanted).
+pub fn shellLabel(s: Shell) []const u8 {
+    _ = s;
+    return ""; // TODO
+}
+
+/// The chord that runs `binding`, as the user presses it: `Alt+K` and the letters, such as `Alt+K e l d`, written into `buf`; null when no chord runs
+/// it (or it does not fit `buf`). The first chord found walking the tree in order.
+pub fn chordHint(buf: []u8, binding: Binding) ?[]const u8 {
+    _ = .{ buf, binding };
+    return null; // TODO
+}
 
 /// The label to show for an entry.
 pub fn labelOf(e: Entry) []const u8 {
@@ -310,10 +337,32 @@ test "the file chords are where the leader's files menu says" {
     try std.testing.expectEqualStrings("file.save", c.press('s').run.editor);
 }
 
+test "every shell action has a name" {
+    inline for (std.meta.fields(Shell)) |f| {
+        try std.testing.expect(shellLabel(@field(Shell, f.name)).len > 0);
+    }
+}
+
+test "the chord of a binding is written out, and an action with none has none" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Alt+K q", chordHint(&buf, .{ .shell = .quit }).?);
+    try std.testing.expectEqualStrings("Alt+K u", chordHint(&buf, .{ .editor = "history.undo" }).?);
+    try std.testing.expectEqualStrings("Alt+K l c", chordHint(&buf, .{ .editor = "completion.request" }).?);
+    try std.testing.expectEqualStrings("Alt+K p", chordHint(&buf, .{ .shell = .palette }).?);
+    try std.testing.expectEqualStrings("Alt+K f k", chordHint(&buf, .{ .shell = .quick_open }).?);
+    try std.testing.expectEqualStrings("Alt+K g l", chordHint(&buf, .{ .shell = .goto_line }).?);
+    try std.testing.expect(chordHint(&buf, .{ .editor = "no.such.action" }) == null);
+    var tiny: [3]u8 = undefined;
+    try std.testing.expect(chordHint(&tiny, .{ .shell = .quit }) == null); // does not fit
+}
+
 test {
     _ = @import("picker.zig");
     _ = @import("file_picker.zig");
     _ = @import("prompt.zig");
     _ = @import("clipboard.zig");
     _ = @import("ui.zig");
+    _ = @import("fuzzy.zig");
+    _ = @import("goto.zig");
+    _ = @import("finder.zig");
 }

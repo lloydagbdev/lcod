@@ -1,8 +1,58 @@
 const std = @import("std");
 const core = @import("root.zig");
 
+const vcs = @import("vcs");
+
 pub fn MarksOf(comptime Self: type) type {
     return struct {
+        /// Sets what the gutter shows for each line against the committed text (a copy; one mark per line, `vcs.diff.marks`), replacing what was there. Not
+        /// an edit: no undo step, no change of the text's version, but the buffer's `version_counter` rises so a host redraws. Marks do not move with
+        /// the text; the runtime sets them again when it has compared the text with the commit (`runtime_vcs.zig`). An empty slice means none.
+        pub fn setChangeMarks(ed: *Self, marks: []const vcs.diff.Mark) !void {
+            const gpa = ed.store.gpa;
+            try ed.change_marks.ensureTotalCapacity(gpa, marks.len);
+            ed.change_marks.clearRetainingCapacity();
+            ed.change_marks.appendSliceAssumeCapacity(marks);
+            // not an edit: the text's version stays, but a host must redraw
+            ed.version_counter +%= 1;
+        }
+
+        /// The marks last set, one per line (or fewer than the lines: the rest are `none`).
+        pub fn changeMarks(ed: *const Self) []const vcs.diff.Mark {
+            return ed.change_marks.items;
+        }
+
+        /// `.vcs_next_change` (forward) and `.vcs_previous_change`: the primary caret goes to the start of the first line of the next (previous) stretch,
+        /// that is, a line whose mark is not `none` and differs from the mark of the line before it (so a run of added lines is one stretch, an added run
+        /// right after a modified run is another). Forward from the line of the caret's head (the next stretch that starts after it), backward the
+        /// previous one that starts before it; past the last (first) stretch it wraps to the first (last). One caret afterwards (other selections are
+        /// dropped, as for a click), no selection, `goal_col` set. With no marks nothing happens.
+        pub fn jumpToChange(ed: *Self, forward: bool) void {
+            const marks = ed.change_marks.items;
+            if (marks.len == 0) return;
+            const caret_line = ed.store.lineOf(ed.sels.items[ed.primary].head);
+            var first: ?usize = null;
+            var last: ?usize = null;
+            var found: ?usize = null;
+            for (marks, 0..) |mark, line| {
+                if (mark == .none) continue;
+                // the line a stretch of the same mark starts at
+                if (line > 0 and marks[line - 1] == mark) continue;
+                if (first == null) first = line;
+                last = line;
+                if (forward) {
+                    if (line > caret_line and found == null) found = line;
+                } else if (line < caret_line) {
+                    found = line; // the last one before the caret's line
+                }
+            }
+            const target = found orelse (if (forward) first else last) orelse return;
+            const at = ed.store.lineStart(target);
+            ed.sels.items[0] = .{ .anchor = at, .head = at, .goal_col = ed.cellAt(at) };
+            ed.sels.shrinkRetainingCapacity(1);
+            ed.primary = 0;
+        }
+
         /// Toggles a breakpoint on the line of the primary caret and says whether there is one now. A line mark that moves with the text (it is
         /// a `debug` decoration covering the first byte of the line, `[line start, line start + 1)`; the newline counts as a byte, so an empty line
         /// can have one). The last line, when it is empty and at the end of the text, has no byte to mark: nothing is set and the answer is false.

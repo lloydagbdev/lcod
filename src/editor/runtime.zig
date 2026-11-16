@@ -36,6 +36,7 @@ const runtime_syntax = @import("runtime_syntax.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
+const runtime_vcs = @import("runtime_vcs.zig");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
 pub const Event = union(enum) {
@@ -96,6 +97,8 @@ pub const Runtime = struct {
     lsp: runtime_lsp.State = .{},
     /// Debugging: see `runtime_dap.zig`.
     dap: runtime_dap.State = .{},
+    /// Version control: the branch, and the committed text and change marks of the open files. Off unless the host turns it on: see `runtime_vcs.zig`.
+    vcs: runtime_vcs.State = .{},
     /// A word for the host to show once (`takeNote`): "no definition found", "completion as you type on". Owned.
     note: []u8 = &.{},
     note_new: bool = false,
@@ -121,6 +124,7 @@ pub const Runtime = struct {
         rt.gpa.free(rt.note);
         rt.lsp.deinit(rt.gpa);
         rt.dap.deinit(rt.gpa);
+        rt.vcs.deinit(rt.gpa);
         rt.syn.deinit(rt.gpa);
         rt.ws.deinit();
         rt.gpa.free(rt.root);
@@ -155,6 +159,9 @@ pub const Runtime = struct {
     /// carets and modes, and its name, file and state. True if anything changed since the last call.
     pub fn snapshot(rt: *Runtime, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
         const ed = rt.ws.current();
+        // before the rows are built: they take their change mark from these
+        const branch_changed = try snap.setBranch(rt.vcsBranch());
+        const changes_changed = try snap.setLineChanges(ed.changeMarks());
         const rows_changed = try snap.update(ed, visible, extra);
         const id = rt.ws.currentId();
         const meta_changed = try snap.setMeta(.{
@@ -168,7 +175,7 @@ pub const Runtime = struct {
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
         const debug_changed = try snap.setDebug(rt.debugStatus());
         const hover_changed = try snap.setHover(rt.hoverShown());
-        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed;
+        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or changes_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.
@@ -232,6 +239,12 @@ pub const Runtime = struct {
     /// buffer that is gone ignores it.
     pub fn setDecorations(rt: *Runtime, id: core.BufferId, owner: core.DecorationOwner, items: []const core.Decoration) !void {
         if (rt.ws.bufferOf(id)) |ed| try ed.setDecorations(owner, items);
+    }
+
+    /// What the version-control service says about a buffer's lines against the last commit (`runtime_vcs.zig`): the gutter's change
+    /// marks. A buffer that is gone ignores it. (The service sets them itself; a test drives them through here.)
+    pub fn setChangeMarks(rt: *Runtime, id: core.BufferId, marks: []const core.ChangeMark) !void {
+        if (rt.ws.bufferOf(id)) |ed| try ed.setChangeMarks(marks);
     }
 
     // ---- doing ----
@@ -305,6 +318,7 @@ pub const Runtime = struct {
 
         if (rt.ws.findByPath(abs)) |id| {
             try rt.ws.run(.{ .buffer = .{ .switch_to = id } });
+            try rt.vcsFileChanged(id);
             return id;
         }
 
@@ -329,11 +343,13 @@ pub const Runtime = struct {
             const id = rt.ws.currentId();
             try rt.ws.setFile(id, abs, name, disk);
             try rt.ws.current().load(bytes);
+            try rt.vcsFileChanged(id);
             return id;
         }
         const id = try rt.ws.open(name, bytes);
         errdefer rt.ws.run(.{ .buffer = .close }) catch {};
         try rt.ws.setFile(id, abs, name, disk);
+        try rt.vcsFileChanged(id);
         return id;
     }
 
@@ -380,6 +396,7 @@ pub const Runtime = struct {
         ed.markSaved();
         rt.lspSaved(id);
         try rt.push(.{ .saved = id });
+        try rt.vcsFileChanged(id);
     }
 
     fn reload(rt: *Runtime, discard: bool) Error!void {
@@ -407,6 +424,7 @@ pub const Runtime = struct {
         rt.ws.setDisk(id, r.disk);
         rt.ws.setConflict(id, false);
         try rt.push(.{ .reloaded = id });
+        try rt.vcsFileChanged(id);
     }
 
     fn setRoot(rt: *Runtime, path: []const u8) Error!void {
@@ -478,6 +496,7 @@ pub const Runtime = struct {
         if (rt.syn.busy) try rt.serviceSyntax(); // a parse in slices goes on at every call, not once per interval
         try rt.serviceDap(); // the adapter, if there is one
         try rt.serviceLsp(); // servers are listened to at every call: one poll of a pipe when there is nothing
+        try rt.serviceVcs(); // the branch, and the marks once the text is quiet (nothing at all when it is off)
         const now = std.Io.Timestamp.now(rt.io, .awake);
         if (rt.last_poll) |last| {
             const elapsed_ms = @divTrunc(last.durationTo(now).nanoseconds, std.time.ns_per_ms);
@@ -753,6 +772,11 @@ pub const Runtime = struct {
     /// Search in files (see `runtime_search.zig`); free the result with `freeHits`.
     pub const searchProject = runtime_search.searchProject;
     pub const freeHits = runtime_search.freeHits;
+
+    /// Version control (see `runtime_vcs.zig`): the branch for the status bar.
+    pub const vcsBranch = runtime_vcs.vcsBranch;
+    const serviceVcs = runtime_vcs.serviceVcs;
+    const vcsFileChanged = runtime_vcs.vcsFileChanged;
 };
 
 fn mapOpenError(err: anyerror) Runtime.IoError {

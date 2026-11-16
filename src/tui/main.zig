@@ -152,6 +152,19 @@ fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
     _ = win.child(.{ .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
+/// The change bar in the gutter's last column (the line numbers never reach it): a green `▎` (palette index 2) for an added line, blue
+/// (index 4) for a modified one, a red `▔` (index 1) at the top of the row where lines were removed (`editor.ChangeMark`), and nothing for
+/// a line that is as committed.
+fn drawChangeMark(win: vaxis.Window, row: i17, gutter: u16, change: editor.ChangeMark) void {
+    const mark: vaxis.Segment = switch (change) {
+        .none => return,
+        .added => .{ .text = "▎", .style = .{ .fg = .{ .index = 2 } } },
+        .modified => .{ .text = "▎", .style = .{ .fg = .{ .index = 4 } } },
+        .removed => .{ .text = "▔", .style = .{ .fg = .{ .index = 1 } } },
+    };
+    _ = win.child(.{ .x_off = gutter - 1, .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
+}
+
 /// The debugger's words for the status line: four spaces and `snap.debug_message` (its first line), or "" when it is empty. Allocated from `frame`.
 fn debugStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
     if (snap.debug_message.len == 0) return "";
@@ -249,6 +262,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
         drawLineMarks(win, row, snap_row);
+        drawChangeMark(win, row, gutter, snap_row.change);
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
         const content = snap_row.text;
         // the line in pieces, where the selection, a syntax class or a mark starts or ends (`editor.segments`)
@@ -300,8 +314,10 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
     const reverse: vaxis.Style = .{ .reverse = true };
     status.fill(.{ .style = reverse });
     const carets = if (snap.selection_count > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{snap.selection_count}) else "";
-    const which = try std.fmt.allocPrint(frame, " {s}{s}{s}{s}  ", .{
+    const branch = if (snap.branch.len > 0) try std.fmt.allocPrint(frame, " ({s})", .{snap.branch}) else "";
+    const which = try std.fmt.allocPrint(frame, " {s}{s}{s}{s}{s}  ", .{
         snap.name,
+        branch,
         if (snap.dirty) "*" else "",
         if (snap.conflict) " [CHANGED ON DISK]" else "",
         if (snap.buffer_count > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) else "",
@@ -813,6 +829,7 @@ pub fn main(init: std.process.Init) !void {
         try editor.Runtime.init(gpa, io, ".", "sample.zig", sample);
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
+    rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();

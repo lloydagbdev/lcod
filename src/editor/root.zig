@@ -83,6 +83,9 @@ pub const GapText = @import("text_gap.zig").GapText;
 
 // Sections of BufferOf moved out to their own files; each is generic in the buffer type.
 const MarksOf = @import("buffer_marks.zig").MarksOf;
+const vcs = @import("vcs");
+/// What the gutter shows for a line against the committed text (see the `vcs` module).
+pub const ChangeMark = vcs.diff.Mark;
 const CompletionOf = @import("buffer_completion.zig").CompletionOf;
 const SearchOf = @import("buffer_search.zig").SearchOf;
 const LinesOf = @import("buffer_lines.zig").LinesOf;
@@ -262,6 +265,10 @@ pub const Command = union(enum) {
     indent,
     outdent,
     toggle_comment,
+    /// Moves the caret to the first line of the next / the previous changed stretch (a run of lines with the same change mark) of the buffer
+    /// against the committed text (`setChangeMarks`), wrapping at the ends of the text. Nothing when the buffer has no marks.
+    vcs_next_change,
+    vcs_previous_change,
 
     /// A caret on the line above or below the primary one.
     add_cursor_above,
@@ -442,6 +449,8 @@ pub fn BufferOf(comptime Store: type) type {
         macro_arena: std.heap.ArenaAllocator,
         /// What services say about ranges of text (syntax, diagnostics, search), per owner: see `decoration.zig`.
         decos: std.EnumArray(decoration.Owner, std.ArrayList(Decoration)) = .initFill(.empty),
+        /// What the gutter shows for each line against the committed text, set by the runtime (`setChangeMarks`); empty when there is no comparison.
+        change_marks: std.ArrayList(vcs.diff.Mark) = .empty,
         /// The active search, if any.
         search: ?SearchState = null,
         /// The changes to the text, oldest first: `change_base` is the sequence number of the first, so a consumer (the syntax
@@ -473,6 +482,7 @@ pub fn BufferOf(comptime Store: type) type {
             ed.macro_arena.deinit();
             ed.sels.deinit(gpa);
             for (&ed.decos.values) |*list| list.deinit(gpa);
+            ed.change_marks.deinit(gpa);
             if (ed.search) |*st| st.deinit(gpa);
             ed.changes.deinit(gpa);
             ed.completion.deinit();
@@ -646,6 +656,9 @@ pub fn BufferOf(comptime Store: type) type {
                 .move, .extend, .scroll_lines, .select_word_at, .select_line_at, .insert, .paste, .newline, .tab, .delete_back, .delete_forward, .delete_word_back, .delete_word_forward => true,
                 .duplicate_lines, .delete_lines, .move_lines_up, .move_lines_down, .indent, .outdent => true,
                 .toggle_comment => ed.comment_prefix.len > 0,
+                .vcs_next_change, .vcs_previous_change => for (ed.change_marks.items) |m| {
+                    if (m != .none) break true;
+                } else false,
                 .delete_selection => for (ed.sels.items) |s| {
                     if (!s.isEmpty()) break true;
                 } else false,
@@ -764,6 +777,8 @@ pub fn BufferOf(comptime Store: type) type {
                 .indent => try ed.indentLines(false),
                 .outdent => try ed.indentLines(true),
                 .toggle_comment => try ed.toggleComment(),
+                .vcs_next_change => ed.jumpToChange(true),
+                .vcs_previous_change => ed.jumpToChange(false),
                 .add_cursor_above => try ed.addCursor(-1),
                 .add_cursor_below => try ed.addCursor(1),
                 .collapse => {
@@ -1087,6 +1102,9 @@ pub fn BufferOf(comptime Store: type) type {
         pub const breakpointLines = MarksOf(Self).breakpointLines;
         pub const setExecutionLine = MarksOf(Self).setExecutionLine;
         pub const executionLine = MarksOf(Self).executionLine;
+        pub const setChangeMarks = MarksOf(Self).setChangeMarks;
+        pub const changeMarks = MarksOf(Self).changeMarks;
+        pub const jumpToChange = MarksOf(Self).jumpToChange;
 
         // ---- completion ---- (moved to buffer_completion.zig)
 
@@ -1759,6 +1777,8 @@ test {
     _ = @import("words_test.zig");
     _ = @import("mouse_test.zig");
     _ = @import("runtime_search_test.zig");
+    _ = @import("vcs_marks_test.zig");
+    _ = @import("runtime_vcs_test.zig");
     _ = @import("lines_test.zig");
     _ = @import("runtime_files_test.zig");
     _ = @import("width.zig");

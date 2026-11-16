@@ -36,6 +36,10 @@ const colors = struct {
     const breakpoint = gris.Color.rgb(219, 68, 68);
     const execution_mark = gris.Color.rgb(240, 200, 60);
     const execution_line = gris.Color.rgb(64, 60, 30);
+    /// Version control: a bar beside a line that changed against the last commit, dimmer than `text` on `gutter`.
+    const vcs_added = gris.Color.rgb(106, 168, 110);
+    const vcs_modified = gris.Color.rgb(92, 146, 204);
+    const vcs_removed = gris.Color.rgb(200, 96, 96);
 
     /// What a syntax class looks like: the host's theme.
     fn syntax(class: editor.SyntaxClass) gris.Color {
@@ -458,6 +462,20 @@ fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: 
     if (snap_row.execution) canvas.rect(mark, .{ .fill = colors.execution_mark });
 }
 
+/// The change bar in the gutter's last columns (`snap_row.change`): added and modified are a 3 px vertical bar over the row's height, in
+/// `colors.vcs_added` and `colors.vcs_modified`; removed is an 8 px wide, 3 px high bar at the top of the row, in `colors.vcs_removed`. Its
+/// right edge is the gutter's right edge, so it stays clear of the breakpoint dot (at `cell_width`) and of the text (which starts past the
+/// gutter). Nothing for a line that is as committed.
+fn drawChangeBar(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: editor.Row) void {
+    switch (snap_row.change) {
+        .none => {},
+        .added, .modified => canvas.rect(.{ .x = lay.gutter_w - 3, .y = r.y, .w = 3, .h = r.h }, .{
+            .fill = if (snap_row.change == .added) colors.vcs_added else colors.vcs_modified,
+        }),
+        .removed => canvas.rect(.{ .x = lay.gutter_w - 8, .y = r.y, .w = 8, .h = 3 }, .{ .fill = colors.vcs_removed }),
+    }
+}
+
 /// The hover box at `view.spot` (cells and rows of the text area, in the grid): a cell of padding on each side, `colors.popup` behind,
 /// the lines in `colors.text`; when the text is longer than the box, a thin bar at the right edge of the box, its size and place from
 /// `first`, `lines.len` and `total`.
@@ -496,6 +514,20 @@ fn debugStatus(buf: []u8, snap: *const editor.Snapshot) []const u8 {
     return std.fmt.bufPrint(buf, "    {s}", .{firstLine(snap.debug_message)}) catch "";
 }
 
+/// The start of the status line: a space, the file's name, `(branch)` right after it when there is one, the `*` of a modified buffer, the
+/// conflict flag and which buffer this is. Written into `buf` (and `index_buf` for the buffer number).
+fn statusName(buf: []u8, snap: *const editor.Snapshot, index_buf: []u8) []const u8 {
+    var branch_buf: [128]u8 = undefined;
+    const branch = if (snap.branch.len > 0) std.fmt.bufPrint(&branch_buf, " ({s})", .{snap.branch}) catch "" else "";
+    return std.fmt.bufPrint(buf, " {s}{s}{s}{s}{s}  ", .{
+        snap.name,
+        branch,
+        if (snap.dirty) "*" else "",
+        if (snap.conflict) " [CHANGED ON DISK]" else "",
+        if (snap.buffer_count > 1) std.fmt.bufPrint(index_buf, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) catch "" else "",
+    }) catch "";
+}
+
 fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
     const m = font.metrics();
     const baseline = r.y + (r.h - (m.ascent + m.descent)) / 2 + m.ascent;
@@ -526,6 +558,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         const r = lay.lineRect(row);
         if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.current_line });
         drawExecutionLine(canvas, lay, r, snap_row, w);
+        drawChangeBar(canvas, lay, r, snap_row);
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
         drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text else colors.dim);
         drawLineMarks(canvas, font, r, snap_row);
@@ -571,12 +604,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     const carets = if (snap.selection_count > 1) std.fmt.bufPrint(&carets_buf, "    {d} carets", .{snap.selection_count}) catch "" else "";
     var which_buf: [96]u8 = undefined;
     var index_buf: [24]u8 = undefined;
-    const which = std.fmt.bufPrint(&which_buf, " {s}{s}{s}{s}  ", .{
-        snap.name,
-        if (snap.dirty) "*" else "",
-        if (snap.conflict) " [CHANGED ON DISK]" else "",
-        if (snap.buffer_count > 1) std.fmt.bufPrint(&index_buf, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) catch "" else "",
-    }) catch "";
+    const which = statusName(&which_buf, snap, &index_buf);
     var buf: [512]u8 = undefined;
     var find_buf: [40]u8 = undefined;
     const finding = if (snap.search.active) std.fmt.bufPrint(&find_buf, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) catch "" else "";
@@ -662,6 +690,7 @@ pub fn main(init: std.process.Init) !void {
         try editor.Runtime.init(gpa, init.io, ".", "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
+    rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
     var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     defer ui.deinit(gpa);
@@ -1468,6 +1497,57 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", snap.debug_message);
     var status_buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", debugStatus(&status_buf, &snap));
+}
+
+test "the change marks are bars in the gutter, and the branch follows the name in the status (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 160);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var app: App = undefined;
+    try app.init("t", "one\ntwo\nthree\nfour\n");
+    defer app.deinit();
+    const infos = try app.rt.buffers(gpa);
+    const buffer = infos[0].id;
+    gpa.free(infos);
+    // line 2 added, line 3 modified, line 4 removed; line 1 as committed
+    try app.rt.setChangeMarks(buffer, &.{ .none, .added, .modified, .removed });
+
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
+    canvas.end();
+    var pixels: [320 * 160 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, snap.total_lines);
+    const r0 = lay.lineRect(0); // line 1: none
+    const r1 = lay.lineRect(1); // line 2: added
+    const r2 = lay.lineRect(2); // line 3: modified
+    const r3 = lay.lineRect(3); // line 4: removed
+    const bar_x = lay.gutter_w - 2; // inside the 3 px bar, left of its right edge
+    try expectPixel(&pixels, bar_x, r0.y + r0.h / 2, colors.gutter);
+    try expectPixel(&pixels, bar_x, r1.y + r1.h / 2, colors.vcs_added);
+    try expectPixel(&pixels, bar_x, r2.y + r2.h / 2, colors.vcs_modified);
+    // added and modified run the row's whole height
+    try expectPixel(&pixels, bar_x, r1.y + r1.h - 1, colors.vcs_added);
+    try expectPixel(&pixels, bar_x, r2.y + 1, colors.vcs_modified);
+    // removed is 8 px wide and 3 px high, at the top of the row only
+    try expectPixel(&pixels, lay.gutter_w - 7, r3.y + 1, colors.vcs_removed);
+    try expectPixel(&pixels, bar_x, r3.y + 5, colors.gutter);
+    // the breakpoint dot's column is untouched
+    try expectPixel(&pixels, font.metrics().cell_width, r1.y + r1.h / 2, colors.gutter);
+
+    try app.meta(&snap);
+    _ = try snap.setBranch("main");
+    var status_buf: [96]u8 = undefined;
+    var index_buf: [24]u8 = undefined;
+    const status = statusName(&status_buf, &snap, &index_buf);
+    try std.testing.expect(std.mem.indexOf(u8, status, "(main)") != null);
 }
 
 test "the fuzzy list is a bar and rows at the bottom of the text area, the selected row highlighted (headless)" {

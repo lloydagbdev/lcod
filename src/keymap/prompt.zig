@@ -25,6 +25,8 @@ pub const Prompt = struct {
         replace_all,
         /// A line, or a line and column, to go to (`goto.parse`).
         goto_line,
+        /// The text to search the project's files for; Enter lists the matching lines.
+        project_search,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -36,6 +38,7 @@ pub const Prompt = struct {
             .replace => "Replace with",
             .replace_all => "Replace all with",
             .goto_line => "Go to line",
+            .project_search => "Search in files",
         };
     }
 

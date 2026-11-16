@@ -6,7 +6,7 @@ const testing = std.testing;
 
 const Fixture = struct {
     tmp: testing.TmpDir,
-    root: []u8,
+    root: [:0]u8,
     rt: core.Runtime,
 
     fn init(fx: *Fixture) !void {

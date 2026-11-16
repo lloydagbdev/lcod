@@ -3,6 +3,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 const Runtime = @import("runtime.zig").Runtime;
+const search = @import("search.zig");
 
 /// One matching line: the first match on it.
 pub const Hit = struct {
@@ -31,11 +32,100 @@ pub const file_size_max = 2 * 1024 * 1024;
 /// at most `hits_max` of them. `spec.query` empty gives no hits. Search options are `spec` (smart case by default). A file that cannot be read
 /// is skipped. Free the result with `freeHits`.
 pub fn searchProject(rt: *Runtime, gpa: std.mem.Allocator, spec: core.SearchSpec) Runtime.Error!Hits {
-    _ = .{ rt, gpa, spec };
-    @panic("TODO");
+    var hits: std.ArrayList(Hit) = .empty;
+    errdefer freeHits(gpa, .{ .items = hits.items, .truncated = false });
+    if (spec.query.len == 0) return .{ .items = &.{}, .truncated = false };
+
+    const paths = try rt.projectFiles(gpa);
+    defer Runtime.freeFiles(gpa, paths);
+
+    var matches: std.ArrayList(search.Match) = .empty;
+    defer matches.deinit(gpa);
+
+    var truncated = false;
+    for (paths) |path| {
+        {
+            const abs = try std.fs.path.join(gpa, &.{ rt.root, path });
+            defer gpa.free(abs);
+            const bytes = (try readProjectFile(rt, abs)) orelse continue;
+            defer rt.gpa.free(bytes);
+
+            var line_no: usize = 0;
+            var rest = bytes;
+            while (true) {
+                const nl = std.mem.indexOfScalar(u8, rest, '\n');
+                const all = if (nl) |i| rest[0..i] else rest;
+                // the line ending is not part of the line: a `\r` before the `\n` goes too
+                const raw = if (all.len > 0 and all[all.len - 1] == '\r') all[0 .. all.len - 1] else all;
+
+                matches.clearRetainingCapacity();
+                _ = try search.findAll(gpa, raw, spec, &matches);
+                if (matches.items.len > 0) {
+                    if (hits.items.len >= hits_max) {
+                        truncated = true;
+                        break;
+                    }
+                    const at = matches.items[0].start;
+                    const col = std.unicode.utf8CountCodepoints(raw[0..at]) catch at;
+                    const text = try hitText(gpa, raw);
+                    errdefer gpa.free(text);
+                    const hit_path = try gpa.dupe(u8, path);
+                    errdefer gpa.free(hit_path);
+                    try hits.append(gpa, .{ .path = hit_path, .line = line_no, .col = col, .text = text });
+                }
+
+                if (nl == null) break;
+                rest = rest[nl.? + 1 ..];
+                line_no += 1;
+                if (rest.len == 0) break; // a trailing newline does not start another line
+            }
+        }
+        if (truncated) break;
+    }
+
+    return .{ .items = try hits.toOwnedSlice(gpa), .truncated = truncated };
+}
+
+/// The line without its leading blanks, cut to `hit_text_max` bytes on a codepoint boundary.
+fn hitText(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var start: usize = 0;
+    while (start < raw.len and (raw[start] == ' ' or raw[start] == '\t')) start += 1;
+    var len = raw.len - start;
+    if (len > hit_text_max) {
+        len = hit_text_max;
+        while (len > 0 and (raw[start + len] & 0xC0) == 0x80) len -= 1;
+    }
+    return gpa.dupe(u8, raw[start .. start + len]);
+}
+
+/// The file's bytes, or null when it is not searched: over `file_size_max`, binary (a NUL in the first `binary_probe` bytes), or
+/// unreadable (which includes text the runtime refuses, such as invalid UTF-8). The bytes are owned by the caller, and are freed
+/// with the runtime's allocator. Only memory running out is an error.
+fn readProjectFile(rt: *Runtime, abs: []const u8) error{OutOfMemory}!?[]u8 {
+    const disk = rt.statOf(abs) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    if (disk.size > file_size_max) return null;
+    const read = rt.read(abs) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    if (isBinary(read.bytes)) {
+        rt.gpa.free(read.bytes);
+        return null;
+    }
+    return read.bytes;
+}
+
+fn isBinary(bytes: []const u8) bool {
+    return std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, binary_probe)], 0) != null;
 }
 
 pub fn freeHits(gpa: std.mem.Allocator, hits: Hits) void {
-    _ = .{ gpa, hits };
-    @panic("TODO");
+    for (hits.items) |hit| {
+        gpa.free(hit.path);
+        gpa.free(hit.text);
+    }
+    gpa.free(hits.items);
 }

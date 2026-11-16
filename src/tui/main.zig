@@ -670,6 +670,7 @@ pub fn main(init: std.process.Init) !void {
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     defer ui.deinit(gpa);
+    var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
     var pasting: ?std.ArrayList(u8) = null; // between a bracketed paste's start and end
     defer if (pasting) |*p| p.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
@@ -718,17 +719,23 @@ pub fn main(init: std.process.Init) !void {
             .mouse => |mouse| if (!ui.modal()) switch (mouse.button) {
                 .wheel_up => try rt.run(.{ .scroll_lines = -3 }),
                 .wheel_down => try rt.run(.{ .scroll_lines = 3 }),
-                .left => if (mouse.type == .press and mouse.row >= 0 and mouse.col >= 0) {
+                .left => if (mouse.row >= 0 and mouse.col >= 0) {
                     const win = vx.window();
                     const row: usize = @intCast(mouse.row);
-                    try refresh(&rt, &snap, win.height); // the rows as they are now, after the keys in this batch
-                    if (row < win.height -| 1 and snap.rows().len > 0) {
-                        const gutter = gutterWidth(snap.total_lines);
-                        const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
-                        const x: u16 = @intCast(mouse.col);
-                        const cell: usize = if (x >= gutter) x - gutter else 0;
-                        const to: editor.Motion = .{ .to_line_cell = .{ .line = clicked.line, .cell = cell } };
-                        try rt.run(if (mouse.mods.shift) .{ .extend = to } else .{ .move = to });
+                    if (mouse.type == .release) {
+                        pointer.release();
+                    } else if (mouse.type != .motion) {
+                        try refresh(&rt, &snap, win.height); // the rows as they are now, after the keys in this batch
+                        // a drag below the text keeps extending to the last row, like a click there
+                        if (snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {
+                            const gutter = gutterWidth(snap.total_lines);
+                            const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
+                            const x: u16 = @intCast(mouse.col);
+                            const cell: usize = if (x >= gutter) x - gutter else 0;
+                            const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+                            const cmd = if (mouse.type == .press) pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else pointer.drag(clicked.line, cell);
+                            if (cmd) |c| try rt.run(c);
+                        }
                     }
                 },
                 else => {},

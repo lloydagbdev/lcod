@@ -700,6 +700,7 @@ pub fn main(init: std.process.Init) !void {
     defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
+    var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
 
     for (files) |path| _ = try rt.open(path);
     try ui.reportEvents(gpa, &rt);
@@ -719,15 +720,30 @@ pub fn main(init: std.process.Init) !void {
             },
             .text => |cp| if (!drop_text) try handleText(gpa, &rt, &ui, cp),
             .scroll => |s| if (!ui.modal()) try rt.run(.{ .scroll_lines = @intFromFloat(-@round(s.delta.y * 3)) }),
-            .button => |b| if (b.pressed and b.button == .left and !ui.modal()) {
-                _ = try refresh(&rt, &snap, font, w, h); // the rows as they are now, after the keys in this batch
-                if (hit(&snap, font, w, h, b.pos.x, b.pos.y)) |at| {
-                    const to: editor.Motion = .{ .to_line_cell = .{ .line = at.line, .cell = at.cell } };
-                    try rt.run(if (b.mods.shift) .{ .extend = to } else .{ .move = to });
+            .button => |b| if (b.button == .left) {
+                if (!b.pressed) {
+                    pointer.release();
+                } else if (!ui.modal()) {
+                    _ = try refresh(&rt, &snap, font, w, h); // the rows as they are now, after the keys in this batch
+                    if (hit(&snap, font, w, h, b.pos.x, b.pos.y)) |at| {
+                        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+                        try rt.run(pointer.press(now_ms, at.line, at.cell, b.mods.shift));
+                    }
                 }
             },
             .preedit, .focus => {},
         };
+
+        // a drag: gris sends no motion events, but the frame says where the pointer is; ask for frames while the button is down
+        if (pointer.down and !ui.modal()) {
+            window.requestFrameAfter(0.03);
+            if (frame.pointer) |p| {
+                _ = try refresh(&rt, &snap, font, w, h);
+                if (hit(&snap, font, w, h, p.x, @min(p.y, h - 1))) |at| {
+                    if (pointer.drag(at.line, at.cell)) |c| try rt.run(c);
+                }
+            }
+        }
 
         try rt.poll();
         // something the runtime did on its own that is worth showing: a message, or colours that arrived

@@ -646,6 +646,24 @@ test "a click places the cursor and the wheel scrolls" {
     try expectRow(&s, 0, "4     std.debug.print");
 }
 
+test "dragging selects, a double click selects the word, a triple click the line" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    // text starts at column 6; line 3 is "pub fn main() void {"
+    try s.send("\x1b[<0;6;3M\x1b[<32;9;3M\x1b[<0;9;3m"); // press, drag three cells, release
+    try s.send("\x03");
+    try s.waitForText("copied 3 characters");
+    try s.send(key.click(15, 3)); // inside "main"
+    try s.send(key.click(15, 3));
+    try s.send("\x03");
+    try s.waitForText("copied 4 characters");
+    try s.send(key.click(10, 3)); // another cell: the count starts over
+    try s.send(key.click(10, 3));
+    try s.send(key.click(10, 3));
+    try s.send("\x03");
+    try s.waitForText("copied 21 characters"); // the line and its newline
+}
+
 test "it follows a resize: the status bar moves to the new last row" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

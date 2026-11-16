@@ -1,0 +1,504 @@
+# Fugon user guide
+
+Fugon 0.0.1a, an alpha for Linux.
+
+## 1. What fugon is
+
+Fugon is a code editor with two front ends: `fugon`, which runs in a terminal, and `fugon-desktop`, which runs in a window. Both drive the same editor core, so a file, a selection, a search or a language-server answer behaves the same in either. It is non-modal: typing always inserts text. Everything that is not typing is behind one leader key, `Alt+K`, whose chords are plain letters; a which-key list shows what can follow. Multiple carets are a first-class part of editing, and the text tools that many editors leave to plugins — case changes, sorting, sequences, trimming, recorded command sequences — are built in. It also has a language server (completion, hover, go to definition, diagnostics) and a debugger. Git awareness shows what changed since the last commit and the current branch (section 10). This is an alpha, for Linux only.
+
+## 2. Install and run
+
+### Installing
+
+See the release notes.
+
+### Running
+
+```
+fugon file.zig
+fugon-desktop file.zig
+fugon
+fugon-desktop
+```
+
+Each program takes any number of files and opens them as buffers; the first file replaces the empty startup buffer. With no file, the editor opens a sample buffer named `sample.zig` containing a short Zig program.
+
+The root directory is the directory you started the editor in. Relative paths in prompts and pickers are resolved against it, and a file inside it is shown by its path relative to it.
+
+A later build adds `fugon --version`, which prints the version and exits, and `fugon --help`, which prints the usage and exits. Neither is in this build: every argument is treated as a file to open.
+
+## 3. The basics
+
+### Typing and saving
+
+Type to insert at every caret. `Tab` inserts four spaces, or indents the lines a multi-line selection touches; `Enter` breaks the line at every caret. Files are UTF-8 text; a file that is not valid UTF-8, a directory, or a file over 256 MiB is refused with a message and does not open.
+
+`Ctrl+S` saves the current buffer. A buffer with no file has nowhere to save: use `Alt+K f a` (Save as) to name it. Save as refuses a name that already exists.
+
+A buffer that changes on disk is watched. If it has no unsaved changes it is reloaded by itself and the status bar says so. If it has unsaved changes it is left alone, the status bar shows `[CHANGED ON DISK]`, and `Ctrl+S` refuses until you save over the disk version (`Alt+K f o`) or discard your changes and reload (`Alt+K f v`). `Alt+K f r` reloads only when the buffer has no unsaved changes. A file deleted on disk keeps its text in the buffer; saving writes it again.
+
+### Opening
+
+`Ctrl+O` opens the file picker. `Ctrl+P` opens quick open, which lists the files under the root. `Alt+K f p` asks for a path directly. A path that does not exist opens an empty buffer, and saving it creates the file.
+
+### Quitting
+
+`Ctrl+Q` or `Alt+K q` quits. If any buffer has unsaved changes, the editor asks once more: the status bar says how many buffers are modified, and a second quit discards them. Any other key cancels the ask.
+
+### Buffers
+
+Every open file is a buffer, and you can have several.
+
+| Key | What it does |
+|---|---|
+| `Alt+K b l` | Show the buffer picker |
+| `Alt+K b n` | Next buffer, in the order the buffers were opened |
+| `Alt+K b p` | Previous buffer, in that order |
+| `Alt+K b c` | New, empty buffer named `untitled` |
+| `Alt+K b d` | Close the current buffer; the last one is replaced by an empty buffer |
+
+The buffer picker lists the most recently used buffer first and selects the previous one, so `Alt+K b l` then `Enter` goes back to it. Up and Down move, Enter switches, Esc closes the picker without switching. Opening a file that is already open switches to its buffer. The status bar shows `[2/3]` when there is more than one buffer.
+
+### Undo and redo
+
+`Ctrl+Z` undoes and `Ctrl+Y` redoes, or use `Alt+K u` and `Alt+K y`. One command is one undo step, however many carets it touched.
+
+### Copy, cut and paste
+
+`Ctrl+C`, `Ctrl+X` and `Ctrl+V` copy, cut and paste; `Alt+K e c`, `e x` and `e v` are the same. A copy takes one selection per line when there are several. A paste with as many lines as carets gives each caret its own line (a final newline does not count as another line); any other paste puts the whole text at every caret. A paste is one undo step, and `\r\n` becomes `\n`.
+
+In the terminal, the ordinary clipboard is a register inside the editor: `Ctrl+V` pastes it, and a copy or cut also sends the text to the terminal's own clipboard through OSC 52 where the terminal allows that. The terminal's own paste shortcut (usually `Ctrl+Shift+V`) pastes the system clipboard and arrives as one bracketed paste, not as typing. To use the system clipboard from the editor itself, `Alt+K e s`: then `c` and `x` copy and cut to it (and to the register), and `v` asks the terminal for its clipboard and pastes the answer. Many terminals allow only writing or ask first; if there is no answer, nothing happens.
+
+In the window, the clipboard is the system clipboard; `Alt+K e s` does the same as `Alt+K e`.
+
+### The status bar
+
+The status bar is the last row. Messages replace the position part until the next key; a prompt takes the whole row.
+
+| Part | What it says |
+|---|---|
+| Name | The buffer's name, relative to the root |
+| `*` | The buffer has unsaved changes |
+| `[CHANGED ON DISK]` | The file changed on disk while the buffer had unsaved changes |
+| `[2/3]` | This is buffer 2 of 3 |
+| `Ln 12, Col 5` | Line and character column, both 1-based; the column counts characters, not display cells |
+| `6 lines` | Number of lines in the buffer |
+| `3 carets` | There is more than one caret |
+| `SELECT` | Selection mode is on |
+| `REC` | A recording is being made |
+| `find 2/7` | A search is active; this is the current match |
+| `error: ...`, `warning: ...`, `info: ...` or `hint: ...` | The most serious language-server diagnostic under the caret |
+| `stopped at ...` | The debugger's last message |
+| `LEADER` | A leader chord is in progress |
+
+## 4. The leader and the command palette
+
+The leader is `Alt+K`; `Ctrl+K` works too, where Alt is awkward in a terminal. After the leader, only plain letters are used, one per level. The letter is what that key types on your layout, so the chords work on a Spanish or German keyboard as well as a US one. `Backspace` goes up one level, `Esc` leaves the chord, and a letter that is not in the current list leaves it too without doing anything.
+
+While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K c`), one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing.
+
+The command palette lists every editor action that applies right now, with its description and, when it has one, its chord, and beside them the shell's own actions. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
+
+| Key | What it does |
+|---|---|
+| `F1` | Open the command palette |
+| `Alt+K p` | Open the command palette |
+| `Ctrl+Shift+P` | Open the command palette in the window; in a terminal only when the terminal reports Shift with Ctrl |
+| Type | Narrow the list; it matches letters in order, best match first |
+| `Up`, `Down`, `PageUp`, `PageDown` | Move the selection |
+| `Enter` | Run the selected action |
+| `Backspace` | Remove the last character of the query |
+| `Ctrl+U` | Clear the query |
+| `Esc` | Close the palette |
+
+### The chord tree
+
+This is every chord that follows the leader, in the order the tree lists them. "Shell" means the host does it (a picker, a prompt, the clipboard, quitting); "editor" means it is an action in the editor's catalog.
+
+| Chord | Action | What it does | Kind |
+|---|---|---|---|
+| `Alt+K v` | Selection mode | Toggle selection mode: moves extend the selection until it is turned off. | editor |
+| `Alt+K c u` | Upper case | Change the selected text to upper case. | editor |
+| `Alt+K c l` | Lower case | Change the selected text to lower case. | editor |
+| `Alt+K c t` | Title case | Change the selected text to title case. | editor |
+| `Alt+K s a` | Sort lines ascending | Sort the lines each selection spans, A to Z. | editor |
+| `Alt+K s d` | Sort lines descending | Sort the lines each selection spans, Z to A. | editor |
+| `Alt+K n n` | Number sequence | Write 1, 2, 3, ... at the carets, top to bottom. | editor |
+| `Alt+K n l` | Letter sequence | Write A, B, C, ... at the carets, top to bottom. | editor |
+| `Alt+K t` | Trim trailing spaces | Remove trailing spaces and tabs from every line a selection touches. | editor |
+| `Alt+K r r` | Start recording | Record the commands that follow. | editor |
+| `Alt+K r s` | Stop recording | Stop recording. | editor |
+| `Alt+K r p` | Play recording | Run the recorded commands again. | editor |
+| `Alt+K b l` | List buffers | Show the open buffers in a picker. | shell |
+| `Alt+K b n` | Next buffer | Switch to the next buffer, in the order they were opened. | editor |
+| `Alt+K b p` | Previous buffer | Switch to the previous buffer, in the order they were opened. | editor |
+| `Alt+K b c` | New buffer | Open a new, empty buffer. | editor |
+| `Alt+K b d` | Close buffer | Close the current buffer; the last one is replaced by an empty one. | editor |
+| `Alt+K e c` | Copy | Copy the selection to the editor's clipboard. | shell |
+| `Alt+K e x` | Cut | Cut the selection to the editor's clipboard. | shell |
+| `Alt+K e v` | Paste | Paste the editor's clipboard at the carets. | shell |
+| `Alt+K e d` | Delete selection | Delete what is selected; carets that select nothing are left alone. | editor |
+| `Alt+K e l d` | Duplicate lines | Copy the lines the carets touch below them. | editor |
+| `Alt+K e l k` | Delete lines | Remove the lines the carets touch. | editor |
+| `Alt+K e l u` | Move lines up | Swap the lines the carets touch with the line above. | editor |
+| `Alt+K e l j` | Move lines down | Swap the lines the carets touch with the line below. | editor |
+| `Alt+K e i` | Indent lines | Put a tab's worth of spaces at the start of the lines the carets touch. | editor |
+| `Alt+K e o` | Outdent lines | Take one level of indentation off the lines the carets touch. | editor |
+| `Alt+K e m` | Toggle comment | Comment or uncomment the lines the carets touch. | editor |
+| `Alt+K e s c` | Copy to the system clipboard | Copy the selection to the system clipboard (and the editor's). | shell |
+| `Alt+K e s x` | Cut to the system clipboard | Cut the selection to the system clipboard (and the editor's). | shell |
+| `Alt+K e s v` | Paste from the system clipboard | Paste the system clipboard; the terminal asks for it. | shell |
+| `Alt+K l c` | Complete | Ask the language server for completions at the caret. | editor |
+| `Alt+K l h` | Hover | Show what the language server says about the place under the caret. | editor |
+| `Alt+K l d` | Go to definition | Open where the name under the caret is defined. | editor |
+| `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
+| `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
+| `Alt+K d b` | Toggle breakpoint | Set or remove a breakpoint on the caret's line. | editor |
+| `Alt+K d s` | Start debugging | Run the program of `.fugon/launch.json` under the debugger. | editor |
+| `Alt+K d c` | Continue | Run on to the next breakpoint. | editor |
+| `Alt+K d n` | Step over | Run to the next line of this function. | editor |
+| `Alt+K d i` | Step into | Run to the first line of the call on this line. | editor |
+| `Alt+K d o` | Step out | Run until this function returns. | editor |
+| `Alt+K d x` | Stop debugging | End the program and the debugging. | editor |
+| `Alt+K g f` | Find... | Open the find bar. | shell |
+| `Alt+K g n` | Next match | Select the next match of the search, wrapping around. | editor |
+| `Alt+K g p` | Previous match | Select the previous match of the search, wrapping around. | editor |
+| `Alt+K g r` | Replace... | Ask for the replacement of the current match. | shell |
+| `Alt+K g a` | Replace all... | Ask for the replacement of every match. | shell |
+| `Alt+K g c` | Clear search | Forget the search and stop highlighting its matches. | editor |
+| `Alt+K g l` | Go to line... | Ask for a line and column. | shell |
+| `Alt+K g s` | Search in files... | Ask for text to find in the project's files. | shell |
+| `Alt+K f f` | Open file... | Open the file picker. | shell |
+| `Alt+K f k` | Quick open... | List the project's files. | shell |
+| `Alt+K f p` | Open path... | Ask for a path to open. | shell |
+| `Alt+K f s` | Save | Write the current buffer to its file; refuses if the file changed on disk. | editor |
+| `Alt+K f a` | Save as... | Ask for a file name and save the buffer there. | shell |
+| `Alt+K f o` | Save over changes on disk | Write the current buffer even though the file changed on disk. | editor |
+| `Alt+K f r` | Reload from disk | Read the file again, if the buffer has no unsaved changes. | editor |
+| `Alt+K f v` | Discard changes and reload | Read the file again, throwing away unsaved changes. | editor |
+| `Alt+K f d` | Change root directory... | Ask for a new root directory. | shell |
+| `Alt+K p` | Command palette | List every action that applies now. | shell |
+| `Alt+K u` | Undo | Undo the last change, at every caret it touched. | editor |
+| `Alt+K y` | Redo | Redo the change that was undone. | editor |
+| `Alt+K a` | Select all | Select the whole text. | editor |
+| `Alt+K x` | Collapse to one caret | Keep only the newest caret and clear the selection. | editor |
+| `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
+
+The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
+
+## 5. Keys that are not chords
+
+These are the direct bindings, the keys you press without the leader. `Shift` with an arrow, `Home`, `End`, `PageUp` or `PageDown` extends the selection instead of moving the caret.
+
+### Movement and selection
+
+| Key | What it does |
+|---|---|
+| `Left`, `Right` | One character left or right |
+| `Up`, `Down` | One line up or down, keeping the display cell |
+| `Home`, `End` | Start or end of the line |
+| `PageUp`, `PageDown` | One screen up or down |
+| `Ctrl+Left`, `Ctrl+Right` | Start of the word before, or end of the word after |
+| `Ctrl+Home`, `Ctrl+End` | Very start or very end of the text |
+| `Shift` + a movement | Extends the selection to where the movement would go |
+| `Ctrl+A` | Select all |
+| `Esc` | Back to one caret and no selection; also leaves a chord, dismisses a hover box, or ends a search |
+
+Moving up from the first line goes to the very start of the text; moving down from the last line goes to the very end. Vertical movement keeps the display cell, so a short line in between does not lose the column.
+
+### Deleting
+
+| Key | What it does |
+|---|---|
+| `Backspace` | Delete the character before the caret, or the selection |
+| `Delete` | Delete the character after the caret, or the selection |
+| `Ctrl+Backspace`, `Alt+Backspace` | Delete back to the start of the word before the caret |
+| `Ctrl+Delete`, and `Alt+Delete` in the terminal | Delete forward to the end of the next word |
+
+A word is a run of letters, digits, `_` or non-ASCII characters; the end of a line is its own step.
+
+### Lines and indentation
+
+| Key | What it does |
+|---|---|
+| `Tab` | Insert four spaces, or indent the lines a multi-line selection touches |
+| `Shift+Tab` | Outdent the lines the carets touch |
+| `Alt+Shift+Up`, `Alt+Shift+Down` | Move the lines the carets touch up or down |
+| `Alt+K e l d` | Duplicate the lines the carets touch |
+| `Alt+K e l k` | Delete the lines the carets touch |
+| `Alt+K e i`, `Alt+K e o` | Indent or outdent |
+| `Alt+K e m` | Toggle line comments |
+| `Ctrl+/` | Toggle line comments in the terminal only (see the table below) |
+
+The comment prefix depends on the file name: `//` for `.zig`, `.zon`, `.c`, `.h`, `.cc`, `.cpp`, `.hpp`, `.rs`, `.go`, `.js`, `.ts`, `.java`, `.cs`, `.swift`, `.kt` and `.jsonc`; `#` for `.py`, `.sh`, `.bash`, `.toml`, `.yml`, `.yaml`, `.rb`, `.nix`, `.conf` and `.mk`; `--` for `.lua`, `.sql` and `.hs`. A file of any other kind, or a buffer with no file, has no comment prefix and the command does nothing.
+
+### Go to line
+
+`Ctrl+G`, or `Alt+K g l`, asks for a line. `12` goes to line 12, column 1; `12:5` goes to line 12, column 5. The numbers are 1-based; anything else is refused with `not a line`. A line or column past the end is clamped to the text.
+
+### Find and replace
+
+`Ctrl+F` opens the find bar on the status row. It starts with the selected text when that is one line of at most 200 bytes, otherwise with the previous query. The search follows the typing: matches are highlighted, the current one is selected, and the bar shows where you are (`Find 2/7`).
+
+| Key | What it does |
+|---|---|
+| `Ctrl+F`, `Alt+K g f` | Open the find bar |
+| `Enter` | Select the next match; the bar stays open |
+| `Esc` | Close the bar and keep the matches highlighted |
+| `F3`, `Shift+F3` | Next or previous match, also with the bar closed |
+| `Alt+C` | In the bar: match case on or off |
+| `Alt+W` | In the bar: whole words only on or off |
+| `Ctrl+R` | Ask what to replace the current match with |
+| `Alt+K g a` | Ask what to replace every match with |
+| `Alt+K g c` | Clear the search and its highlights |
+| `Esc` when no bar is open | Dismiss a hover box first, then end the search; a further `Esc` collapses the carets |
+| `Ctrl+U` | Clear the prompt line; `Ctrl+A` and `Ctrl+E` go to its start and end |
+
+Case is smart by default: case is ignored until the query contains an upper-case letter. Replace needs an active search; with none it says `nothing to replace: search first (Ctrl+F)`. A replacement may be empty, which deletes the match. Replace all is one undo step. The query is literal: there are no regular expressions, and case folding is ASCII only.
+
+### Multiple carets
+
+`Alt+Up` adds a caret on the line above the newest one, and `Alt+Down` on the line below; the new caret keeps the display cell. `Esc` goes back to the newest caret alone, and `Alt+K x` does the same.
+
+Typing, `Backspace`, `Delete`, `Enter` and `Tab` act at every caret, and one command is one undo step. The status bar shows how many carets there are. A copy takes one selection per line; a paste with as many lines as carets gives each caret its own line, and any other paste puts the whole text at every caret. Carets that touch merge.
+
+### Selection mode
+
+`Alt+K v` turns selection mode on and off. While it is on, every movement extends the selection; turn it off to move the caret again. `Shift` extends the selection whether the mode is on or not. `Esc` collapses to one caret and turns the mode off. A plain click also leaves one caret.
+
+### Terminal vs window
+
+Most keys are the same. These are the differences.
+
+| What | Terminal (`fugon`) | Window (`fugon-desktop`) |
+|---|---|---|
+| Toggle comment | `Ctrl+/`, or `Alt+K e m` | `Alt+K e m`; the window has no slash key |
+| Delete word backward | `Ctrl+Backspace` only when the terminal reports it, else `Alt+Backspace` | `Ctrl+Backspace` or `Alt+Backspace` |
+| Delete word forward | `Ctrl+Delete` or `Alt+Delete` | `Ctrl+Delete` |
+| Command palette | `F1` or `Alt+K p`; `Ctrl+Shift+P` only when the terminal reports Shift with Ctrl | `F1`, `Alt+K p` or `Ctrl+Shift+P` |
+| Clipboard | An editor register; `Ctrl+C` also writes OSC 52 where allowed; `Alt+K e s` for the system clipboard | The system clipboard; `Alt+K e s` is the same as `Alt+K e` |
+| Paste from another program | The terminal's paste shortcut, arriving as one bracketed paste | `Ctrl+V` |
+| Wheel | Three lines per turn, with a burst of turns added up | Three lines per wheel step |
+
+A terminal can be unable to tell some keys apart. Without a keyboard protocol, `Ctrl+Backspace` usually arrives as a plain `Backspace`, and `Ctrl+Shift` plus a letter arrives as `Ctrl` plus that letter. In those terminals, use `Alt+Backspace` for a word back, and use the chord (`Alt+K ...`) or the command palette for anything that depends on `Ctrl+Shift`. The chord and the palette are the reliable way.
+
+## 6. The mouse
+
+A left click places the caret. `Shift`+click extends the selection from the current anchor to the click and is never treated as a multi-click. A click is placed by display cell: the left half of a wide character lands before it, the right half after it, and the same holds for a tab.
+
+Two clicks in the same place within 400 ms select the word (or the run of blanks or punctuation) under the pointer; a third selects the whole line, its newline included; a fourth starts again at one click. Dragging with the button down extends the selection to the pointer; in the terminal, a drag below the text keeps extending to the last row. Releasing the button ends the drag.
+
+The wheel scrolls the view three lines per turn without moving the carets, and stops at the ends of the text. Typing or running a command brings the primary caret back into view. When the pointer is over the hover box, the wheel scrolls the box instead of the text.
+
+## 7. Text tools
+
+Each text tool works on every selection or caret at once, and each change is one undo step.
+
+| Tool | Chord | What it does |
+|---|---|---|
+| Upper case | `Alt+K c u` | Change the selected text to upper case |
+| Lower case | `Alt+K c l` | Change the selected text to lower case |
+| Title case | `Alt+K c t` | Change the selected text to title case |
+| Sort lines ascending | `Alt+K s a` | Sort the lines each selection spans, A to Z |
+| Sort lines descending | `Alt+K s d` | Sort the lines each selection spans, Z to A |
+| Number sequence | `Alt+K n n` | Write 1, 2, 3, ... at the carets, top to bottom |
+| Letter sequence | `Alt+K n l` | Write A, B, C, ... at the carets, top to bottom |
+| Trim trailing spaces | `Alt+K t` | Remove trailing spaces and tabs from every line a selection touches |
+| Start recording | `Alt+K r r` | Record the commands that follow |
+| Stop recording | `Alt+K r s` | Stop recording |
+| Play recording | `Alt+K r p` | Run the recorded commands again |
+
+Case changes need a selection and use ASCII case mapping only. Sorting works on the lines each selection spans and compares their bytes; a selection inside one line has nothing to sort. A sequence replaces the selections at the carets, in text order. Trimming touches every line a selection covers, and a line touched by two carets is trimmed once.
+
+Recording records the commands that follow, including typing, movement and the text tools; actions the host does itself, such as opening a file, a picker or the palette, are not recorded. Starting a new recording replaces the previous one. Replay runs the recorded commands in order. The status bar shows `REC` while recording.
+
+## 8. Languages
+
+### Syntax colours
+
+The language is chosen by the file name, not by its contents. In both editors the file is coloured by tree-sitter, and the colours follow your typing while the parser catches up.
+
+| File name | Language |
+|---|---|
+| `.zig`, `.zon`, `build.zig.zon` | Zig |
+| `.c`, `.h` | C |
+| `.json`, `.jsonc` | JSON |
+| Anything else | Plain text |
+
+Extensions are compared without regard to case. A file over 2 MiB is not coloured. A buffer with no file is plain.
+
+### The language server
+
+A server is started for a language the first time a file of that language is opened, if the program is on the `PATH` and runs in the project root. It is not started again if it is not installed, and a server that dies is not restarted.
+
+| Language | Server |
+|---|---|
+| Zig | `zls` |
+| C | `clangd` |
+| JSON | none |
+
+A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover or definitions.
+
+In the terminal, diagnostics are underlined: errors and warnings with a curly underline, information and hints with a dotted one. In the window, each is a thin coloured bar under the text. The message for the most serious diagnostic under the caret is shown in the status bar. A diagnostic is placed only while the text is still the text the server was told about.
+
+Completion is asked for with `Ctrl+Space` or `Alt+K l c`, at one caret. (In a terminal, `Ctrl+Space` may arrive as `Ctrl+@`; both work.) The list appears under the word, or above its line when there is no room below. Up and Down move, `Enter` or `Tab` puts the selected completion in, and `Esc` closes the list. Typing narrows an open list by itself. Completion as you type is off at first and is not remembered: `Alt+K l a` toggles it, and the status bar says `completion as you type: on` or `off`. When it is on, a request is made after typing `.` or after typing the second character of a word.
+
+Hover is `Alt+K l h`. The server's answer appears in a box beside the caret, up to 80 cells wide and 12 lines high. `Ctrl+Up` and `Ctrl+Down` scroll it a line, `Ctrl+PageUp` and `Ctrl+PageDown` a boxful, the wheel scrolls it when the pointer is over it, and `Esc` closes it. Moving the caret or changing the text forgets the answer; ask again. With nothing to say, the status bar says `nothing to say here`.
+
+Go to definition is `F12` or `Alt+K l d`. The first definition the server returns is opened, the caret goes to it, and the place you came from is remembered. `Alt+Left` or `Alt+K l b` goes back; with nothing remembered it says `nowhere to go back to`. No definition gives `no definition found`.
+
+The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off), `FUGON_LSP_ZIG` and `FUGON_LSP_C` (a command line, split at spaces, to run another server for that language). The full list is in section 12.
+
+## 9. Debugging
+
+### Breakpoints
+
+`F9` or `Alt+K d b` sets or removes a breakpoint on the caret's line. A breakpoint is a dot in the gutter. Breakpoints belong to their buffer and move with the lines as you edit; while a session is running, the adapter is told the current lines.
+
+### Starting, continuing and stepping
+
+| Key | What it does |
+|---|---|
+| `F5` | Start debugging, or continue when the program is stopped |
+| `Alt+K d s` | Start debugging |
+| `Alt+K d c` | Continue to the next breakpoint |
+| `F10`, `Alt+K d n` | Step over: run to the next line of this function |
+| `F11`, `Alt+K d i` | Step into: run to the first line of the call on this line |
+| `Shift+F11`, `Alt+K d o` | Step out: run until this function returns |
+| `Shift+F5`, `Alt+K d x` | Stop debugging |
+
+Start reads `.fugon/launch.json` under the root, starts the adapter in the root, gives it every open buffer's breakpoints, and runs the program. Continue and the steps need a program that is stopped.
+
+### What is shown
+
+A breakpoint is a red dot in the terminal's gutter, or a small red square in the window's. The line where the program is stopped gets a yellow `▶` in the terminal, and a yellow square plus a tinted row in the window. The caret moves to that line. The status bar carries the debugger's words: `starting debugger`, `stopped at breakpoint in main (a.zig:3)`, `exited with code 0`, or an error. There are no variable or call-stack panels yet.
+
+### `.fugon/launch.json`
+
+The file has the VS Code shape. Only the first configuration is read. `program` is required; `name`, `args` (an array of strings) and `cwd` are optional. `${workspaceFolder}` is replaced in `program`, every argument and `cwd`; `cwd` defaults to the workspace folder, and `name` defaults to `launch`. Other keys, such as `type` and `request`, are accepted and ignored.
+
+For a Zig program built with `zig build`, whose executable is `zig-out/bin/app`, this runs it:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "run",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/zig-out/bin/app",
+      "args": [],
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}
+```
+
+Replace `app` with the executable name from your `build.zig`. A missing file says `no .fugon/launch.json`; a malformed one says `bad .fugon/launch.json`.
+
+### The adapter and its variables
+
+The adapter is `lldb-dap`. `FUGON_DAP` replaces its command line (split at spaces); `FUGON_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
+
+## 10. Git
+
+Fugon reads git so you can see what you have changed without leaving the editor. It needs the `git` program on your `PATH` and a file inside a repository; with neither, nothing is shown and nothing complains.
+
+**Change marks.** The gutter shows how the text in the buffer differs from the last commit (`HEAD`), and follows the text as you type (it is recomputed about 150 milliseconds after you stop typing):
+
+| Mark | Meaning |
+|---|---|
+| green bar `▎` (terminal), green bar at the gutter's edge (window) | a line that was added |
+| blue bar | a line that was changed |
+| red `▔` on the top edge of a line (terminal), a small red bar (window) | lines were removed just above this line |
+
+In the terminal the bar is in the last column of the gutter, between the line numbers and the text; in the window it sits at the gutter's right edge. The three marks differ in shape as well as colour. A file that is not in the last commit (a new file, or one that git ignores) shows no marks. A file of more than 20,000 lines, or whose committed version is over 4 MiB, is not compared. A change that rewrites nearly everything is shown as one block.
+
+**The branch.** The status bar shows the checked-out branch right after the file name: `main.zig (main)`. With a detached head it shows `(@` and the first seven characters of the commit`)`. Outside a repository nothing is shown. A checkout, or a commit made from another tool, is noticed within about half a second and the marks are made again against the new commit.
+
+**Walking the changes.** `Alt+K h n` goes to the next changed stretch of lines and `Alt+K h p` to the previous one; past the last one it wraps to the first. A stretch is a run of lines with the same mark. The palette has them as "Next change" and "Previous change". With no changes they do nothing.
+
+**Turning it off.** `FUGON_NO_VCS` set to any value turns all of this off: no marks, no branch, and `git` is never started.
+
+Not in this version: staging or committing (use your terminal for that), blame, a diff view, and marks for a file that is new.
+
+## 11. Search in files, quick open, the file picker and the root
+
+### Search in files
+
+`Alt+K g s` asks for a text to search the project's files for. Enter lists the matching lines, each as `path:line` with the line's text beside it. Choose one with Up and Down, and Enter opens that file with the caret on the match. Esc closes the list.
+
+The walk covers the files under the root, skipping hidden directories and `zig-out`, `zig-pkg`, `node_modules` and `target`, and does not follow links. Files over 2 MiB and binary files are skipped. Only the files on disk are searched: unsaved buffer text is not. There is at most one hit per line, at most 500 hits are listed (the title then says `Search (first 500)`), and no match gives `no matches for "..."`. This is a search, not a project-wide replace.
+
+### Quick open
+
+`Ctrl+P` or `Alt+K f k` lists every file under the root. Type to narrow it: the letters must appear in order, and a match that starts a word, keeps letters together or is in a shorter path ranks higher. `Up`, `Down`, `PageUp` and `PageDown` move, Enter opens the file, and Esc closes the list. Hidden directories and the same build and dependency directories are skipped; links are not followed; at most 20,000 files are listed. With no files it says `no files under the root`.
+
+### The file picker
+
+`Ctrl+O` or `Alt+K f f` opens the picker on the current file's directory, or on the root when the buffer has no file. With no filter it shows `..` first, then directories (marked with `/`), then files. The filter is a case-insensitive subsequence: typing `rtz` matches `runtime.zig`. Hidden entries appear when the filter starts with `.`.
+
+| Key | What it does |
+|---|---|
+| Type | Narrow the listing |
+| `Up`, `Down`, `PageUp`, `PageDown` | Move the selection |
+| `Enter` | Open the selected file, go into a directory, or go up on `..` |
+| `Enter` with nothing matching | Make a new file with the name you typed, in this directory |
+| `Backspace` | Remove a filter character; on an empty filter, go up a directory |
+| `Esc` | Close the picker |
+
+### The root
+
+`Alt+K f d` asks for a new root directory. The root starts as the directory you launched the editor in. Relative paths in prompts and pickers are resolved against it; a buffer inside it is named by its path relative to it, and a buffer outside it by its absolute path. Changing the root recomputes the open buffers' names; their files do not move.
+
+## 12. Configuration
+
+There is no settings file yet. Tab width is four spaces, and each host has a fixed theme; neither can be changed. The editor's own configuration is the environment variables below.
+
+| Variable | Read by | What it does |
+|---|---|---|
+| `FUGON_NO_LSP` | Both editors | Any value keeps every language server off |
+| `FUGON_LSP_ZIG` | Both editors | A command line, split at spaces, to run instead of `zls` |
+| `FUGON_LSP_C` | Both editors | A command line, split at spaces, to run instead of `clangd` |
+| `FUGON_NO_DAP` | Both editors | Any value turns debugging off |
+| `FUGON_DAP` | Both editors | A command line, split at spaces, to run instead of `lldb-dap` |
+| `FUGON_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
+| `NO_COLOR` | Terminal only | A non-empty value makes the terminal editor send no colours |
+
+The window editor does not read `NO_COLOR`; its colours are fixed.
+
+## 13. Not yet
+
+These are known gaps in 0.0.1a, and nothing in this guide should be read as promising them.
+
+- Editor tabs, splits and a file tree.
+- Project-wide replace. Search in files lists matches and opens them; it does not replace.
+- Soft wrap.
+- A settings file and themes. Tab width and the colours are fixed.
+- Go to symbol, bracket matching, folds, indent hints and text objects.
+- Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
+- Git staging and committing, blame, and a diff view (section 10 describes what is there).
+- `--version` and `--help` (section 2).
+- Regular expressions in search, and non-ASCII case folding.
+- References, rename, code actions and formatting in the language-server client.
+- A language server for JSON.
+- Atomic saves; files are written in place. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
+- A complete display-width table. The current table covers common ranges only.
+- In the terminal: `Ctrl+Backspace` and `Ctrl+Shift` plus a letter need a terminal that reports them (section 5); `Ctrl+/` depends on the terminal sending it; the system clipboard needs a terminal that allows OSC 52; and the leader needs Alt to arrive as Alt.
+
+## 14. Troubleshooting
+
+**The leader does nothing in the terminal.** The terminal may be sending Alt as a separate Escape, so `Alt+K` never arrives as one key. Set the terminal to send Alt as Meta (sometimes called "Option as Meta" or "Alt sends Escape"), or use `Ctrl+K` instead; both are the leader.
+
+**There are no colours in the terminal.** If `NO_COLOR` is set to a non-empty value, the terminal editor sends no colours. Unset it and start again. The window does not read `NO_COLOR`.
+
+**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover or definitions for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install `zls` or `clangd`, or point `FUGON_LSP_ZIG` or `FUGON_LSP_C` at another server, and start the editor again.
+
+**`zls` or `lldb-dap` is not found.** For a language server, see the previous item. For debugging, starting says `debug adapter not found: lldb-dap`; install `lldb-dap`, or set `FUGON_DAP` to its command line.
+
+**A key does not work in Ghostty or kitty.** Both support the kitty keyboard protocol, and the terminal editor turns it on when the terminal reports it. That is what makes `Ctrl+Backspace` and `Ctrl+Shift` plus a letter distinct. In a terminal without it, use `Alt+Backspace`, and use the leader chord or the command palette instead of a `Ctrl+Shift` key. Ghostty can also report mouse positions in pixels; the editor asks for cell reports and places clicks by cell.
+
+**The system clipboard does not answer in the terminal.** `Alt+K e s v` asks the terminal through OSC 52. Many terminals allow only writing to their clipboard and not reading it, or ask first. If there is no answer, nothing happens; the editor's own register (`Ctrl+C`, `Ctrl+V`) still works. The keyboard protocol is also what distinguishes `Ctrl+Shift` plus a letter.
+
+Report problems at the repository.

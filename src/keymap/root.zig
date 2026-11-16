@@ -23,6 +23,8 @@ pub const fuzzy = @import("fuzzy.zig");
 pub const Finder = @import("finder.zig").Finder;
 pub const FinderItem = @import("finder.zig").Item;
 pub const goto = @import("goto.zig");
+/// The lists a host draws at the bottom of the text area, as one shape.
+pub const overlay = @import("overlay.zig");
 /// The left mouse button: clicks, double and triple clicks, drags.
 pub const Mouse = @import("mouse.zig").Mouse;
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
@@ -442,4 +444,5 @@ test {
     _ = @import("goto.zig");
     _ = @import("finder.zig");
     _ = @import("mouse.zig");
+    _ = @import("overlay.zig");
 }

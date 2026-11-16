@@ -41,6 +41,8 @@ const key = struct {
     const alt_down = "\x1b[1;3B";
     const shift_right = "\x1b[1;2C";
     const f5 = "\x1b[15~";
+    const f12 = "\x1b[24~";
+    const alt_left = "\x1b[1;3D";
     const shift_f5 = "\x1b[15;2~";
     const f9 = "\x1b[20~";
     const f10 = "\x1b[21~";
@@ -1173,4 +1175,84 @@ test "Shift+F5 stops debugging, and F5 with no launch file says so" {
     try s.waitForText("no .fugon/launch.json");
     try s.send(key.shift_f5);
     try s.waitForText("not debugging");
+}
+
+test "F12 goes to the definition under the caret, and Alt+Left goes back to where it came from" {
+    var d = try Dir.init(&.{ .{ "a.zig", "x\njump here\n" }, .{ "b.zig", "l0\nl1\n    target\n" } });
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+    try s.send(key.down ++ key.right ++ key.right); // on `jump`
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("target")) { // the server needs a moment to start
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.NoJump;
+        }
+        try s.send(key.f12);
+        _ = try s.pump(300);
+    }
+    try s.waitForText("Ln 3, Col 5"); // line 2, column 4 of b.zig, 1-based
+    try s.waitForText("b.zig");
+
+    try s.send(key.alt_left);
+    try s.waitForText("jump here");
+    try s.waitForText("Ln 2, Col 3"); // exactly where it was
+    try s.send(key.alt_left); // nothing left to go back to
+    try s.waitForText("nowhere to go back to");
+}
+
+test "the chord Alt+K l h shows what the server says under the caret in the status line, and typing clears it" {
+    var d = try Dir.init(&.{.{ "a.zig", "const x = value;\n" }});
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+    try s.send(key.home);
+    for (0..12) |_| try s.send(key.right); // inside `value`
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("hover: fn value (+1 lines)")) {
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.NoHover;
+        }
+        try s.send(key.leader ++ "lh");
+        _ = try s.pump(300);
+    }
+    try s.send("e"); // typing: the text it was about is gone
+    try s.waitForText("Ln 1, Col 14");
+    try std.testing.expect(!try s.screenHas("hover:"));
+}
+
+test "completion as you type: off at first, switched on with Alt+K l a, and then a word of two letters opens the list" {
+    var d = try Dir.init(&.{.{ "a.zig", "\n" }});
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("no definition found")) { // asking where nothing is defined: said when the server is up
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.ServerNotUp;
+        }
+        try s.send(key.f12);
+        _ = try s.pump(300);
+    }
+    try s.send("al"); // off: nobody asks
+    _ = try s.pump(600);
+    try std.testing.expect(!try s.screenHas("alphabet"));
+    try s.send(key.backspace ++ key.backspace);
+
+    try s.send(key.leader ++ "la");
+    try s.waitForText("completion as you type: on");
+    try s.send("al");
+    try s.waitForText("alphabet"); // the list opened by itself
+    try s.send(key.escape);
+    try s.send(key.leader ++ "la");
+    try s.waitForText("completion as you type: off");
 }

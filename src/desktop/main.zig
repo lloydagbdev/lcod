@@ -238,6 +238,10 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try ui.openFind(gpa, rt);
     } else if (mods.ctrl and key == .r) {
         try ui.openReplace(gpa, rt, false);
+    } else if (key == .f12) {
+        try ui.language(gpa, rt, .definition);
+    } else if (mods.alt and key == .left) {
+        try ui.language(gpa, rt, .back);
     } else if (key == .f9) {
         try ui.debug(gpa, rt, .breakpoint);
     } else if (key == .f5) {
@@ -464,6 +468,15 @@ fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: 
     if (snap_row.execution) canvas.rect(mark, .{ .fill = colors.execution_mark });
 }
 
+/// What the language server said about the place under the caret, for the status line: four spaces, `hover: `, the first line of
+/// `snap.hover_text`, and ` (+N lines)` when it has more; "" when there is none or it does not fit `buf`.
+fn hoverStatus(buf: []u8, snap: *const editor.Snapshot) []const u8 {
+    if (snap.hover_text.len == 0) return "";
+    const more = std.mem.count(u8, snap.hover_text, "\n");
+    if (more == 0) return std.fmt.bufPrint(buf, "    hover: {s}", .{snap.hover_text}) catch "";
+    return std.fmt.bufPrint(buf, "    hover: {s} (+{d} lines)", .{ firstLine(snap.hover_text), more }) catch "";
+}
+
 /// The debugger's words for the status line: four spaces and `snap.debug_message` (the first line of it), then nothing else; an empty string
 /// when the message is empty. Written into `buf`.
 fn debugStatus(buf: []u8, snap: *const editor.Snapshot) []const u8 {
@@ -542,9 +555,11 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     const finding = if (snap.search.active) std.fmt.bufPrint(&find_buf, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) catch "" else "";
     var debug_buf: [320]u8 = undefined;
     const debugging = debugStatus(&debug_buf, snap);
+    var hover_buf: [320]u8 = undefined;
+    const hovering = hoverStatus(&hover_buf, snap);
     var diag_buf: [256]u8 = undefined;
     const diagnostic = if (snap.diagnostic_kind) |kind| std.fmt.bufPrint(&diag_buf, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) catch "" else "";
-    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}", .{
+    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}{s}", .{
         which,
         pos.line + 1,
         pos.col + 1,
@@ -555,6 +570,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         finding,
         diagnostic,
         debugging,
+        hovering,
         if (ui.chord.active()) "    LEADER" else "",
     }) catch "";
     const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
@@ -1335,4 +1351,11 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", snap.debug_message);
     var status_buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", debugStatus(&status_buf, &snap));
+    _ = try snap.setHover("fn value\nhover 0:12");
+    var hover_buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("    hover: fn value (+1 lines)", hoverStatus(&hover_buf, &snap));
+    _ = try snap.setHover("fn value");
+    try std.testing.expectEqualStrings("    hover: fn value", hoverStatus(&hover_buf, &snap));
+    _ = try snap.setHover("");
+    try std.testing.expectEqualStrings("", hoverStatus(&hover_buf, &snap));
 }

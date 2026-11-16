@@ -287,6 +287,24 @@ pub const Ui = struct {
         try rt.run(.complete);
     }
 
+    // ---- the language server's navigation ----
+
+    /// What a key for the language server asks for.
+    pub const Language = enum { hover, definition, back };
+
+    /// A key for the language server's navigation. Says so when there is nothing to ask (no ready server for this file, nowhere to go back to).
+    pub fn language(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, what: Language) !void {
+        const cmd: editor.Command = switch (what) {
+            .hover => .hover,
+            .definition => .definition,
+            .back => .definition_back,
+        };
+        if (!rt.available(cmd)) {
+            return ui.say(gpa, "{s}", .{if (what == .back) "nowhere to go back to" else "no language server for this file"});
+        }
+        try rt.run(cmd);
+    }
+
     // ---- debugging ----
 
     /// What a debugging key asks for. `run` is F5: start when there is no session, continue when the program is stopped.
@@ -423,6 +441,7 @@ pub const Ui = struct {
     /// What the runtime reported, as one line for the status bar. Clears the events.
     pub fn reportEvents(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         defer rt.clearEvents();
+        if (rt.takeNote()) |note| try ui.say(gpa, "{s}", .{note}); // a word the runtime has for the user: no definition found, ...
         if (rt.events().len == 0) return;
         const infos = try rt.buffers(gpa);
         defer gpa.free(infos);

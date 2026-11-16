@@ -106,6 +106,10 @@ pub const root: []const Entry = &.{
     } } },
     .{ .key = 'l', .label = "language", .node = .{ .menu = &.{
         .{ .key = 'c', .node = .{ .run = .{ .editor = "completion.request" } } },
+        .{ .key = 'h', .node = .{ .run = .{ .editor = "lsp.hover" } } },
+        .{ .key = 'd', .node = .{ .run = .{ .editor = "lsp.definition" } } },
+        .{ .key = 'b', .node = .{ .run = .{ .editor = "lsp.back" } } },
+        .{ .key = 'a', .node = .{ .run = .{ .editor = "lsp.auto_complete" } } },
     } } },
     .{ .key = 'd', .label = "debug", .node = .{ .menu = &.{
         .{ .key = 'b', .node = .{ .run = .{ .editor = "debug.breakpoint" } } },

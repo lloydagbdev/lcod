@@ -128,6 +128,15 @@ fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
     _ = win.child(.{ .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
+/// What the language server said about the place under the caret, for the status line: four spaces, `hover: `, the first line of
+/// `snap.hover_text`, and ` (+N lines)` when it has more; "" when there is none. Allocated from `frame`.
+fn hoverStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
+    if (snap.hover_text.len == 0) return "";
+    const more = std.mem.count(u8, snap.hover_text, "\n");
+    if (more == 0) return std.fmt.allocPrint(frame, "    hover: {s}", .{snap.hover_text});
+    return std.fmt.allocPrint(frame, "    hover: {s} (+{d} lines)", .{ firstLine(snap.hover_text), more });
+}
+
 /// The debugger's words for the status line: four spaces and `snap.debug_message` (its first line), or "" when it is empty. Allocated from `frame`.
 fn debugStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
     if (snap.debug_message.len == 0) return "";
@@ -263,7 +272,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
     });
     const diagnostic = if (snap.diagnostic_kind) |kind| try std.fmt.allocPrint(frame, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) else "";
     const finding = if (snap.search.active) try std.fmt.allocPrint(frame, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) else "";
-    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}", .{
+    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}", .{
         which,
         cur_line + 1,
         pos.col + 1,
@@ -274,6 +283,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         finding,
         diagnostic,
         try debugStatus(frame, snap),
+        try hoverStatus(frame, snap),
     });
     const shown = if (ui.message.items.len > 0)
         try std.fmt.allocPrint(frame, "{s}{s}", .{ which, ui.message.items })
@@ -493,6 +503,10 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try ui.openFind(gpa, rt);
     } else if (key.matches('r', .{ .ctrl = true })) {
         try ui.openReplace(gpa, rt, false);
+    } else if (key.matches(vaxis.Key.f12, .{})) {
+        try ui.language(gpa, rt, .definition);
+    } else if (key.matches(vaxis.Key.left, .{ .alt = true })) {
+        try ui.language(gpa, rt, .back);
     } else if (key.matches(vaxis.Key.f9, .{})) {
         try ui.debug(gpa, rt, .breakpoint);
     } else if (key.matches(vaxis.Key.f5, .{})) {

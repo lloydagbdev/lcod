@@ -63,6 +63,8 @@ pub const Shell = enum {
     quick_open,
     /// A prompt for a line (and column) to go to.
     goto_line,
+    /// A prompt for a text to search the project's files for; Enter lists the matching lines.
+    project_search,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -152,6 +154,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'a', .label = "replace all...", .node = .{ .run = .{ .shell = .replace_all } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "search.clear" } } },
         .{ .key = 'l', .label = "go to line...", .node = .{ .run = .{ .shell = .goto_line } } },
+        .{ .key = 's', .label = "search in files...", .node = .{ .run = .{ .shell = .project_search } } },
     } } },
     .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
         .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },
@@ -193,6 +196,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .palette => "Command palette",
         .quick_open => "Quick open...",
         .goto_line => "Go to line...",
+        .project_search => "Search in files...",
     };
 }
 

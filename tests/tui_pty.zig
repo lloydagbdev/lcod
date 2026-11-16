@@ -1004,6 +1004,27 @@ test "the search menu under the leader finds, steps and clears" {
     try std.testing.expect(!try s.screenHas("find 1/1"));
 }
 
+test "Alt+K g s searches in files, lists the matching lines, and Enter opens the file at its line" {
+    var d = try Dir.init(&.{ .{ "a.txt", "one\nfind me\nthree\n" }, .{ "b.txt", "x\nfind me too\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{});
+    defer s.deinit();
+
+    try s.send(key.leader ++ "gs");
+    try s.waitForText("Search in files:");
+    try s.send("find me");
+    try s.waitForText("Search in files: find me");
+    try s.send(key_enter);
+    try s.waitForText("a.txt:2"); // one-based line, as the label shows it
+    try s.waitForText("b.txt:2");
+    try expectRow(&s, 21, "a.txt:2");
+    try expectRow(&s, 22, "b.txt:2");
+
+    try s.send(key_enter); // the first hit: a.txt, line 2
+    try s.waitForText("Ln 2, Col 1");
+    try expectRow(&s, 1, "2 find me");
+}
+
 /// Whether the terminal was told to use foreground colour `idx` (0 to 7) in some form: `ESC[3Nm`, or the 256-colour forms.
 fn setsForeground(out: []const u8, comptime idx: u8) bool {
     const n = std.fmt.comptimePrint("{d}", .{idx});

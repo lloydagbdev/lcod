@@ -35,6 +35,7 @@ const syntax = @import("syntax");
 const runtime_syntax = @import("runtime_syntax.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
+const runtime_search = @import("runtime_search.zig");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
 pub const Event = union(enum) {
@@ -746,6 +747,10 @@ pub const Runtime = struct {
     const debugAvailable = runtime_dap.debugAvailable;
     const runDebug = runtime_dap.runDebug;
     const serviceDap = runtime_dap.serviceDap;
+
+    /// Search in files (see `runtime_search.zig`); free the result with `freeHits`.
+    pub const searchProject = runtime_search.searchProject;
+    pub const freeHits = runtime_search.freeHits;
 };
 
 fn mapOpenError(err: anyerror) Runtime.IoError {

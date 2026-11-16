@@ -15,9 +15,10 @@ pub const Ui = struct {
     /// The fuzzy list: the command palette or quick open, and what its rows stand for.
     finder: keymap.Finder = .{},
     finder_kind: FinderKind = .palette,
-    /// The palette's rows' bindings, and quick open's paths (relative to the root), indexed by the rows' `value`.
+    /// The palette's rows' bindings, quick open's paths (relative to the root), and search in files' hits, indexed by the rows' `value`.
     finder_bindings: std.ArrayList(keymap.Binding) = .empty,
     finder_paths: [][]u8 = &.{},
+    finder_hits: []editor.SearchHit = &.{},
     prompt: keymap.Prompt = .{},
     /// The host's clipboard, filled in at startup; empty, copies go nowhere and pastes find nothing.
     clipboard: keymap.Clipboard = .{},
@@ -56,7 +57,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open };
+    pub const FinderKind = enum { palette, quick_open, project_hits };
 
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
         ui.hideFinder(gpa);
@@ -158,6 +159,12 @@ pub const Ui = struct {
                         try ui.say(gpa, "not a line: {s}", .{pr.text()});
                         pr.hide(gpa);
                     }
+                },
+                .project_search => {
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    if (text.len > 0) try ui.runProjectSearch(gpa, rt, text);
                 },
                 .open_path, .save_as, .set_root => {
                     const kind = pr.kind;
@@ -395,6 +402,7 @@ pub const Ui = struct {
                 .palette => try ui.openPalette(gpa, rt),
                 .quick_open => try ui.openQuickOpen(gpa, rt),
                 .goto_line => try ui.prompt.show(gpa, .goto_line, ""),
+                .project_search => try ui.prompt.show(gpa, .project_search, ""),
             },
         }
     }
@@ -462,6 +470,30 @@ pub const Ui = struct {
         try ui.finder.show(gpa, "Open", items.items);
     }
 
+    /// Searches the project's files and shows the matching lines in the fuzzy list. No match: a message and no list.
+    fn runProjectSearch(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, query: []const u8) !void {
+        const hits = try rt.searchProject(gpa, .{ .query = query });
+        errdefer editor.Runtime.freeHits(gpa, hits);
+
+        if (hits.items.len == 0) return ui.say(gpa, "no matches for \"{s}\"", .{query});
+
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        var items: std.ArrayList(keymap.FinderItem) = .empty;
+        defer items.deinit(gpa);
+        for (hits.items, 0..) |hit, i| {
+            const label = try std.fmt.allocPrint(arena, "{s}:{d}", .{ hit.path, hit.line + 1 });
+            try items.append(gpa, .{ .label = label, .detail = hit.text, .value = i });
+        }
+
+        ui.hideFinder(gpa); // the list that was open, and what it stood for
+        ui.finder_kind = .project_hits;
+        try ui.finder.show(gpa, if (hits.truncated) "Search (first 500)" else "Search", items.items);
+        ui.finder_hits = hits.items;
+    }
+
     /// Closes the fuzzy list and frees what it stood for.
     pub fn hideFinder(ui: *Ui, gpa: std.mem.Allocator) void {
         ui.finder.hide(gpa);
@@ -469,6 +501,12 @@ pub const Ui = struct {
         for (ui.finder_paths) |p| gpa.free(p);
         if (ui.finder_paths.len > 0) gpa.free(ui.finder_paths);
         ui.finder_paths = &.{};
+        for (ui.finder_hits) |h| {
+            gpa.free(h.path);
+            gpa.free(h.text);
+        }
+        if (ui.finder_hits.len > 0) gpa.free(ui.finder_hits);
+        ui.finder_hits = &.{};
     }
 
     /// A key in the fuzzy list: type to narrow, Backspace to widen, Up, Down, PageUp and PageDown to move, Enter to choose (the palette runs the
@@ -497,6 +535,16 @@ pub const Ui = struct {
                         defer gpa.free(path);
                         ui.hideFinder(gpa);
                         _ = try rt.open(path);
+                    },
+                    .project_hits => {
+                        const hit = ui.finder_hits[item.value];
+                        const path = try gpa.dupe(u8, hit.path);
+                        defer gpa.free(path);
+                        const line = hit.line;
+                        const col = hit.col;
+                        ui.hideFinder(gpa);
+                        _ = try rt.open(path);
+                        try rt.run(.{ .move = .{ .to_line_col = .{ .line = line, .col = col } } });
                     },
                 }
             },
@@ -930,4 +978,61 @@ test "go to line moves the caret, 1-based, and refuses what is not a line" {
     try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "not a line") != null);
     _ = try rt.snapshot(&snap, 4, 0);
     try std.testing.expectEqual(@as(usize, 2), snap.position.line); // stayed
+}
+
+test "search in files lists the matching lines, and the chosen one opens its file at its line" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "sub");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "one\nfind me\nthree" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sub/b.txt", .data = "x\ny\n  and find me too" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    // the chord: leader, g, s
+    var c: keymap.Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('g'));
+    try std.testing.expectEqual(keymap.Shell.project_search, c.press('s').run.shell);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    try std.testing.expect(ui.prompt.open);
+    try std.testing.expectEqual(keymap.Prompt.Kind.project_search, ui.prompt.kind);
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "find me" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.prompt.open);
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
+    try std.testing.expectEqualStrings("a.txt:2", ui.finder.at(0).?.label); // 1-based line
+    try std.testing.expectEqualStrings("find me", ui.finder.at(0).?.detail);
+    try std.testing.expectEqualStrings("sub/b.txt:3", ui.finder.at(1).?.label);
+    try std.testing.expectEqualStrings("and find me too", ui.finder.at(1).?.detail);
+
+    // the list can be narrowed like any other, and Enter opens the file with the caret on the match
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "sub" });
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "sub/b.txt"));
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 2), snap.position.line);
+    try std.testing.expectEqual(@as(usize, 6), snap.position.col); // at "find me too": after "  and "
+
+    // no match: a message, no list; an empty query does nothing
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "zzzzzz" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "no match") != null);
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(!ui.prompt.open);
 }

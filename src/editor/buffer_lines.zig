@@ -254,11 +254,14 @@ pub fn LinesOf(comptime Self: type) type {
             }
             if (edits.items.len == 0) return;
             const sels = try a.alloc(core.Selection, n);
+            const text_len = b.len(); // moving lines does not change the length
             for (ed.sels.items, 0..) |s, i| {
                 const k = blockOf(blocks.items, b.lineOf(s.start()));
                 const sh = shifts[k];
-                const anchor = @as(usize, @intCast(@as(isize, @intCast(s.anchor)) + sh));
-                const head = @as(usize, @intCast(@as(isize, @intCast(s.head)) + sh));
+                // A selection that ends at the start of the line below the block shifts with the block, but when that line is the last one and has no
+                // newline the block's own newline is gone after the move, and the shifted end would be past the text: it ends at the end of the text.
+                const anchor = @min(@as(usize, @intCast(@as(isize, @intCast(s.anchor)) + sh)), text_len);
+                const head = @min(@as(usize, @intCast(@as(isize, @intCast(s.head)) + sh)), text_len);
                 sels[i] = .{ .anchor = anchor, .head = head };
             }
             try ed.transact(edits.items, .keep);

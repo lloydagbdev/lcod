@@ -96,113 +96,43 @@ const Fails = struct {
 };
 
 // ---- known failing seeds -----------------------------------------------------------------------------------------
-// A seed in one of these lists is a bug the fuzz found and that is not fixed yet: the suite skips it so it stays green. The lists are
-// ignored when `replay_seed` is set, so a bug can always be replayed (set `replay_seed` to the seed). Remove a seed when its bug is fixed.
+// A seed in one of these lists is a case the fuzz found that is not understood or not fixed yet: the suite skips it so it stays green. The lists
+// are ignored when `replay_seed` is set, so a case can always be replayed (set `replay_seed` to the seed). Remove a seed when it is resolved.
 //
-// Known bugs:
-// - A line operation leaves a selection that does not fit the text (seed 49: `move_lines_down` after `duplicate_lines`, `sort_lines` and
-//   `delete_lines` leaves a selection 148..89 in a text of 147 bytes). The invariant check fails; with a wrong selection the next command
-//   can panic. Seeds 49, 94, 99 and 187 break the invariants this way (only 49 was examined; the others are listed with it).
-// - Undo all, then redo all, does not give back the text the sequence ended with (seeds 20, 36, 68, 128, 141, 155, 216, and 49, 94, 99,
-//   187 through the bug above). Seed 20 fails with `redo` and `undo` among a sequence of line operations; the cause is not found.
-// - Recording a sequence, undoing it all and replaying it can give a different text (seed 20, `replay` phase); not examined.
+// Fixed since the fuzz found them:
+// - `move_lines_down` left a selection past the end of the text when the selection ended at the start of the last line and that line had no
+//   newline (the shifted end went one byte past the text): the ends are now kept inside the text (`buffer_lines.zig`, regression test in
+//   `lines_test.zig`). Seeds 49, 94, 99, 187.
+// - "Undo all, then redo all, does not give back the text" was a mistake in the test: a sequence can contain `undo`, so the history may end short
+//   of its tip, and redo-all gives the tip. The test now goes to the tip first.
+//
+// Known issues:
+// - Macro replay (`skipMacro`): after the whole sequence is undone and the caret, selection mode, view scroll, search and completion are put back,
+//   replaying the recording still gives a different text for these seeds (32, 123, 211, 230, 232 of 240). The commands near the end of each
+//   include `scroll`, page moves, `search_next`, `insert_sequence` and `indent`. Whether some other state is not restored by the test or the
+//   editor differs between a recording and its replay is not known.
 
 fn skipInvariants(seed: u64) bool {
     return switch (seed) {
-        49 => true, // BUG: see the known bugs above
-        94 => true, // BUG: see the known bugs above
-        99 => true, // BUG: see the known bugs above
-        187 => true, // BUG: see the known bugs above
         else => false,
     };
 }
 
 fn skipUndo(seed: u64) bool {
     return switch (seed) {
-        128 => true, // BUG: see the known bugs above
-        141 => true, // BUG: see the known bugs above
-        155 => true, // BUG: see the known bugs above
-        216 => true, // BUG: see the known bugs above
-        20 => true, // BUG: see the known bugs above
-        36 => true, // BUG: see the known bugs above
-        49 => true, // BUG: see the known bugs above
-        68 => true, // BUG: see the known bugs above
-        94 => true, // BUG: see the known bugs above
-        99 => true, // BUG: see the known bugs above
-        187 => true, // BUG: see the known bugs above
         else => false,
     };
 }
 
 fn skipAgree(seed: u64) bool {
     return switch (seed) {
-        49 => true, // BUG: see the known bugs above
-        94 => true, // BUG: see the known bugs above
-        99 => true, // BUG: see the known bugs above
-        187 => true, // BUG: see the known bugs above
         else => false,
     };
 }
 
 fn skipMacro(seed: u64) bool {
     return switch (seed) {
-        203 => true, // BUG: see the known bugs above
-        205 => true, // BUG: see the known bugs above
-        210 => true, // BUG: see the known bugs above
-        211 => true, // BUG: see the known bugs above
-        213 => true, // BUG: see the known bugs above
-        218 => true, // BUG: see the known bugs above
-        225 => true, // BUG: see the known bugs above
-        230 => true, // BUG: see the known bugs above
-        231 => true, // BUG: see the known bugs above
-        232 => true, // BUG: see the known bugs above
-        234 => true, // BUG: see the known bugs above
-        11 => true, // BUG: see the known bugs above
-        13 => true, // BUG: see the known bugs above
-        20 => true, // BUG: see the known bugs above
-        21 => true, // BUG: see the known bugs above
-        24 => true, // BUG: see the known bugs above
-        26 => true, // BUG: see the known bugs above
-        32 => true, // BUG: see the known bugs above
-        35 => true, // BUG: see the known bugs above
-        40 => true, // BUG: see the known bugs above
-        45 => true, // BUG: see the known bugs above
-        47 => true, // BUG: see the known bugs above
-        48 => true, // BUG: see the known bugs above
-        49 => true, // BUG: see the known bugs above
-        54 => true, // BUG: see the known bugs above
-        64 => true, // BUG: see the known bugs above
-        70 => true, // BUG: see the known bugs above
-        73 => true, // BUG: see the known bugs above
-        78 => true, // BUG: see the known bugs above
-        81 => true, // BUG: see the known bugs above
-        89 => true, // BUG: see the known bugs above
-        94 => true, // BUG: see the known bugs above
-        100 => true, // BUG: see the known bugs above
-        106 => true, // BUG: see the known bugs above
-        109 => true, // BUG: see the known bugs above
-        112 => true, // BUG: see the known bugs above
-        123 => true, // BUG: see the known bugs above
-        126 => true, // BUG: see the known bugs above
-        129 => true, // BUG: see the known bugs above
-        135 => true, // BUG: see the known bugs above
-        142 => true, // BUG: see the known bugs above
-        144 => true, // BUG: see the known bugs above
-        150 => true, // BUG: see the known bugs above
-        153 => true, // BUG: see the known bugs above
-        154 => true, // BUG: see the known bugs above
-        155 => true, // BUG: see the known bugs above
-        166 => true, // BUG: see the known bugs above
-        167 => true, // BUG: see the known bugs above
-        171 => true, // BUG: see the known bugs above
-        172 => true, // BUG: see the known bugs above
-        176 => true, // BUG: see the known bugs above
-        177 => true, // BUG: see the known bugs above
-        178 => true, // BUG: see the known bugs above
-        179 => true, // BUG: see the known bugs above
-        181 => true, // BUG: see the known bugs above
-        183 => true, // BUG: see the known bugs above
-        187 => true, // BUG: see the known bugs above
+        32, 123, 211, 230, 232 => true, // see the known issues above
         else => false,
     };
 }
@@ -374,16 +304,6 @@ fn invariantsSeed(seed: u64) !void {
         const label = if (bi == 0) "Text" else "GapText";
         for (seq.cmds, 0..) |cmd, i| {
             var ctx = Ctx{ .seed = seed, .storage = label, .phase = "invariants", .step = i, .cmd = cmd, .cmds = seq.cmds };
-            if (replay_seed != null and i >= 18 and i <= 22) {
-                var cmd_buf: [96]u8 = undefined;
-                const dbg = try textCopy(&ed, testing.allocator);
-                defer testing.allocator.free(dbg);
-                std.debug.print("DBG step {d} before {s}: text len {d} = ", .{ i, cmdString(cmd, &cmd_buf), dbg.len });
-                for (dbg) |by| std.debug.print("{x:0>2}", .{by});
-                std.debug.print("\n  sels:", .{});
-                for (ed.selections()) |s| std.debug.print(" {d}..{d}", .{ s.anchor, s.head });
-                std.debug.print(" primary {d}\n", .{ed.primary});
-            }
             try ed.run(cmd);
             try checkInvariants(&ed, ctx);
             ctx.phase = "snapshot";
@@ -410,25 +330,6 @@ fn undoSeed(seed: u64) !void {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const seq = try makeSequence(seed, arena.allocator(), true);
-    if (replay_seed != null) {
-        std.debug.print("DBG undo seed={d} start text len={d}\nDBG cmds ({d}):\n", .{ seed, seq.text.len, seq.cmds.len });
-        for (seq.cmds, 0..) |c, i| {
-            var b: [96]u8 = undefined;
-            std.debug.print("  {d}: {s}", .{ i, cmdString(c, &b) });
-            switch (c) {
-                .insert => |t| {
-                    std.debug.print(" = ", .{});
-                    for (t) |by| std.debug.print("{x:0>2}", .{by});
-                },
-                .paste => |t| {
-                    std.debug.print(" = ", .{});
-                    for (t) |by| std.debug.print("{x:0>2}", .{by});
-                },
-                else => {},
-            }
-            std.debug.print("\n", .{});
-        }
-    }
     inline for (.{ Flat, Gap }, 0..) |B, bi| {
         var ed = try make(B, seq.text);
         defer ed.deinit();
@@ -436,18 +337,11 @@ fn undoSeed(seed: u64) !void {
         for (seq.cmds, 0..) |cmd, i| {
             const ctx = Ctx{ .seed = seed, .storage = label, .phase = "sequence", .step = i, .cmd = cmd, .cmds = seq.cmds };
             try ed.run(cmd);
-            if (replay_seed != null and bi == 0) {
-                var cmd_buf: [96]u8 = undefined;
-                const dbg = try textCopy(&ed, testing.allocator);
-                defer testing.allocator.free(dbg);
-                std.debug.print("DBG after {d} ({s}): len {d} tail ", .{ i, cmdString(cmd, &cmd_buf), dbg.len });
-                for (dbg[@max(0, dbg.len -| 8)..]) |by| std.debug.print("{x:0>2}", .{by});
-                std.debug.print(" sels:", .{});
-                for (ed.selections()) |s| std.debug.print(" {d}..{d}", .{ s.anchor, s.head });
-                std.debug.print("\n", .{});
-            }
             try checkInvariants(&ed, ctx);
         }
+        // A sequence may contain `undo` commands, so the history can end short of its tip. Redo-all after undo-all gives the text at the tip of the
+        // history, which is what the check compares with: go to the tip first.
+        while (ed.available(.redo)) try ed.run(.redo);
         const after = try textCopy(&ed, arena.allocator());
 
         // `available(.undo)` is how the buffer reports an empty history; `run(.undo)` past the end is a no-op.
@@ -468,14 +362,6 @@ fn undoSeed(seed: u64) !void {
             try checkInvariants(&ed, ctx);
         }
         const rctx = Ctx{ .seed = seed, .storage = label, .phase = "redo-all", .step = n_redo, .cmds = seq.cmds };
-        if (replay_seed != null) {
-            const got = try textCopy(&ed, arena.allocator());
-            std.debug.print("DBG undo: after seq len={d}: ", .{after.len});
-            for (after) |by| std.debug.print("{x:0>2}", .{by});
-            std.debug.print("\nDBG undo: after redo len={d}: ", .{got.len});
-            for (got) |by| std.debug.print("{x:0>2}", .{by});
-            std.debug.print("\n", .{});
-        }
         if (!try sameText(&ed, after)) {
             return problem(rctx, "redo did not restore the text after the sequence", .{});
         }
@@ -547,9 +433,6 @@ fn macroSeed(seed: u64) !void {
             try checkInvariants(&first, ctx);
         }
         const expected = try textCopy(&first, arena.allocator());
-        if (replay_seed != null) {
-            std.debug.print("DBG first text len={d}: {s}\n", .{ expected.len, expected });
-        }
 
         // Record the same commands over the starting text, then undo them all.
         var ed = try make(B, seq.text);
@@ -564,19 +447,20 @@ fn macroSeed(seed: u64) !void {
         var n: usize = 0;
         while (ed.available(.undo)) : (n += 1) try ed.run(.undo);
         const bctx = Ctx{ .seed = seed, .storage = label, .phase = "before-replay", .step = n, .cmds = seq.cmds };
-        const before_replay = try textCopy(&ed, arena.allocator());
-        if (replay_seed != null) {
-            std.debug.print("DBG before replay text len={d}: {s}\n", .{ before_replay.len, before_replay });
-        }
         if (!try sameText(&ed, seq.text)) {
             return problem(bctx, "undoing the recording did not restore the starting text", .{});
         }
+        // Undo gives back the text, not the caret or the selection mode (moves are not history): put them back to how the recording started, one
+        // caret at the start and not selecting, so the replay runs from the same state the recording did.
+        ed.selecting = false;
+        try ed.run(.collapse);
+        try ed.run(.{ .move = .doc_start });
+        // The view's scroll and the search are state too (a page move goes by the rows the view shows, `search_next` by the search that is set).
+        try ed.run(.{ .scroll_lines = -1_000_000 });
+        try ed.run(.search_clear);
+        try ed.run(.completion_dismiss);
         try ed.run(.replay);
         const rctx = Ctx{ .seed = seed, .storage = label, .phase = "replay", .step = seq.cmds.len, .cmds = seq.cmds };
-        if (replay_seed != null) {
-            const got = try textCopy(&ed, arena.allocator());
-            std.debug.print("DBG after replay text len={d}: {s}\n", .{ got.len, got });
-        }
         if (!try sameText(&ed, expected)) {
             return problem(rctx, "replay produced a different text", .{});
         }

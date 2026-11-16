@@ -28,6 +28,7 @@ const Workspace = ws_mod.Workspace;
 const Disk = ws_mod.Disk;
 const syntax = @import("syntax");
 const lsp = @import("lsp");
+const completion = @import("completion.zig");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
 pub const Event = union(enum) {
@@ -532,6 +533,17 @@ pub const Runtime = struct {
         return null;
     }
 
+    /// Tells the server the buffer's whole text as it is now, as the document's next version. The caller has found that the text
+    /// differs from what the server heard; this clears the debounce.
+    fn sendText(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Error!void {
+        const text = try ed.text().toOwned(rt.gpa);
+        defer rt.gpa.free(text);
+        d.version += 1;
+        d.sent_seq = ed.changeSeq();
+        d.dirty_since = null;
+        try client.session.didChange(d.uri, d.version, text);
+    }
+
     /// Keeps the language servers in step with the buffers: starts a server for a language the first time a file of it is open,
     /// tells it about each buffer (opened, changed after the text has been quiet a moment, saved, closed), listens to it, and turns
     /// what it says about a document (its diagnostics) into decorations.
@@ -604,12 +616,7 @@ pub const Runtime = struct {
                     break :blk now;
                 };
                 if (now - since >= lsp_quiet_ns) {
-                    const text = try ed.text().toOwned(rt.gpa);
-                    defer rt.gpa.free(text);
-                    d.version += 1;
-                    d.sent_seq = seq;
-                    d.dirty_since = null;
-                    try client.session.didChange(d.uri, d.version, text);
+                    try rt.sendText(d, ed, client);
                 }
             }
             try rt.takeCompletionReply(d, ed, client);
@@ -646,8 +653,37 @@ pub const Runtime = struct {
     /// is the run of word bytes (`completion.isWordByte`) before the caret on its line; its start is the anchor. The position goes
     /// in the encoding the session negotiated (`lsp.proto.utf16Col` for UTF-16). A newer request replaces one in flight.
     fn requestCompletion(rt: *Runtime) Error!void {
-        _ = rt;
-        @panic("TODO");
+        if (!rt.completionReady()) return;
+        const ed = rt.ws.current();
+        if (ed.sels.items.len != 1) return;
+        const doc = rt.docOf(rt.ws.currentId()) orelse return;
+        const client = rt.serverClient(doc.lang) orelse return;
+
+        // the server must have the text the caret and the word are in: the debounce does not stand in the way here
+        const seq = ed.changeSeq();
+        if (seq != doc.sent_seq) try rt.sendText(doc, ed, client);
+
+        const text = ed.text();
+        const caret = ed.sels.items[ed.primary].head;
+        const line = text.lineOf(caret);
+        const line_start = text.lineStart(line);
+        var anchor = caret;
+        while (anchor > line_start and completion.isWordByte(text.byteAt(anchor - 1))) anchor -= 1;
+
+        // the column counts what the session negotiated (UTF-16 is the protocol's default)
+        const col = switch (client.session.encoding) {
+            .utf8 => caret - line_start,
+            .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+        };
+        const id = try client.session.requestCompletion(doc.uri, line, col, null);
+        rt.lsp_completion = .{
+            .doc = doc.id,
+            .id = id,
+            .seq = seq,
+            .anchor = anchor,
+            .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+        };
+        client.update(); // the request goes out now, not at the next poll
     }
 
     /// Called for each document in the server loop: when the answer to the request in flight is in (`client.session.takeCompletion`),
@@ -658,8 +694,41 @@ pub const Runtime = struct {
     fn takeCompletionReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Error!void {
         const pending = rt.lsp_completion orelse return;
         if (pending.doc != d.id) return;
-        _ = .{ ed, client };
-        @panic("TODO");
+        const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+        if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `complete` can ask again
+            rt.lsp_completion = null;
+            return;
+        }
+        var c = client.session.takeCompletion(pending.id) orelse return;
+        defer c.deinit(rt.gpa);
+        rt.lsp_completion = null;
+
+        // an edit before the word means the answer is about text that is no longer there; typing after it is fine (the buffer
+        // narrows the list by itself)
+        const changes = ed.changesSince(pending.seq) orelse return;
+        for (changes) |change| {
+            if (change.start < pending.anchor) return;
+        }
+
+        const offers = try rt.gpa.alloc(core.CompletionOffer, c.items.len);
+        defer rt.gpa.free(offers);
+        const text = ed.text();
+        for (c.items, offers) |it, *o| {
+            o.* = .{
+                .label = it.label,
+                .kind = it.kind,
+                .detail = it.detail,
+                .filter_text = it.filter_text,
+                .new_text = it.new_text,
+            };
+            if (it.has_range) {
+                o.has_range = true;
+                o.start = lspOffset(text, client.session.encoding, it.start_line, it.start_col);
+                o.end = lspOffset(text, client.session.encoding, it.end_line, it.end_col);
+            }
+        }
+        try ed.offerCompletion(pending.anchor, c.is_incomplete, offers);
+        rt.redraw = true;
     }
 
     /// Shows what a server said about a document: each diagnostic as a decoration over its range, carrying the index of its text.

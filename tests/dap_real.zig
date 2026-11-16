@@ -73,8 +73,8 @@ test "lldb-dap: a breakpoint, a stop at its line, a step, a second stop, and the
 
     var rt = try editor.Runtime.init(gpa, testing.io, root, "scratch", "");
     defer rt.deinit();
-    rt.dap_enabled = true; // the default command is `lldb-dap`
-    rt.lsp_enabled = false;
+    rt.dap.enabled = true; // the default command is `lldb-dap`
+    rt.lsp.enabled = false;
     _ = try rt.open(source) orelse return error.CannotOpenTheSource;
 
     // the breakpoint goes on the line of `const sum`

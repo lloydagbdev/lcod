@@ -1399,7 +1399,7 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
         .{ .start = 8, .end = 9, .kind = .breakpoint },
         .{ .start = 8, .end = 9, .kind = .execution },
     });
-    app.rt.dap_message = try gpa.dupe(u8, "stopped at breakpoint in main (a.zig:3)"); // the runtime frees it
+    app.rt.dap.message = try gpa.dupe(u8, "stopped at breakpoint in main (a.zig:3)"); // the runtime frees it
 
     const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
     var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;

@@ -29,9 +29,9 @@ const Fx = struct {
         fx.root = try fx.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
         errdefer testing.allocator.free(fx.root);
         fx.rt = try Runtime.init(testing.allocator, testing.io, fx.root, "scratch", "");
-        fx.rt.lsp_enabled = true;
-        fx.rt.syntax_enabled = false;
-        fx.rt.lsp_commands.set(.zig, fakeCommand());
+        fx.rt.lsp.enabled = true;
+        fx.rt.syn.enabled = false;
+        fx.rt.lsp.commands.set(.zig, fakeCommand());
         fx.snap = core.Snapshot.init(testing.allocator);
     }
 

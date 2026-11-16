@@ -1,0 +1,578 @@
+//! Language servers: their lifecycle and documents, completion, hover, go to definition and back, and the decorations their
+//! diagnostics become. This holds that concern's state (`Runtime.lsp`) and its functions; `runtime.zig` keeps an alias for
+//! each one it still calls, along with the note (`takeNote`/`setNote`), which is the runtime's own.
+const std = @import("std");
+const core = @import("root.zig");
+const Runtime = @import("runtime.zig").Runtime;
+const syntax = @import("syntax");
+const lsp = @import("lsp");
+const completion = @import("completion.zig");
+
+/// A completion request that has gone to the server and not come back: which buffer, the id it got, the change-log number the text had
+/// when it was asked, and where the word being completed starts (a byte offset in the text at that time).
+/// A hover or definition request in flight.
+const PendingNav = struct {
+    doc: core.BufferId,
+    id: i64,
+    /// The buffer's change-log number and caret when it was asked: the answer is dropped when the text has changed.
+    seq: u64,
+    caret: usize,
+    asked: i96,
+};
+
+/// Where a jump to a definition came from.
+const Jump = struct { buffer: core.BufferId, offset: usize };
+
+const PendingCompletion = struct {
+    doc: core.BufferId,
+    id: i64,
+    seq: u64,
+    anchor: usize,
+    /// When it was asked (monotonic nanoseconds), so one that never comes back is given up on.
+    asked: i96,
+};
+
+/// One language server (per language), started when the first file of its language is open. `client` is null when it could not
+/// be started (not installed) or has gone: it is not tried again.
+const LspServer = struct {
+    lang: syntax.Lang,
+    client: ?*lsp.Client,
+};
+
+/// A buffer the language server of its language has been told about.
+const LspDoc = struct {
+    id: core.BufferId,
+    lang: syntax.Lang,
+    uri: []u8,
+    /// The version the server last heard.
+    version: i64 = 0,
+    opened: bool = false,
+    /// The buffer's change-log number at the time of the last send: diagnostics are placed only while the text is still that.
+    sent_seq: u64 = 0,
+    /// When the buffer first differed from what the server heard, for the debounce.
+    dirty_since: ?i96 = null,
+    /// The texts of the diagnostics now shown (the decorations carry the index).
+    messages: [][]u8 = &.{},
+};
+
+/// How long the text must be quiet before it is sent to the server: typing does not cost a full-text message per keystroke.
+const lsp_quiet_ns: i96 = 150 * std.time.ns_per_ms;
+
+fn languageId(lang: syntax.Lang) []const u8 {
+    return switch (lang) {
+        .zig => "zig",
+        .c => "c",
+        .json => "json",
+    };
+}
+
+/// Language servers: off unless the host turns them on (`FUGON_NO_LSP` in a host's environment keeps them off). The command to
+/// start for each language can be replaced (`commands`); a language with none has no server.
+pub const State = struct {
+    enabled: bool = false,
+    commands: std.EnumArray(syntax.Lang, ?[]const []const u8) = .init(.{ .zig = &.{"zls"}, .c = &.{"clangd"}, .json = null }),
+    servers: std.ArrayList(LspServer) = .empty,
+    docs: std.ArrayList(LspDoc) = .empty,
+    /// The completion request in flight, if any (a newer request replaces it).
+    completion: ?PendingCompletion = null,
+    /// Ask for completions while typing (`.auto_complete` switches it; off at first, not kept).
+    auto_complete: bool = false,
+    /// The hover and definition requests in flight (a newer one replaces it).
+    hover: ?PendingNav = null,
+    definition: ?PendingNav = null,
+    /// What the server said about the place under the caret, shown until the text or the caret changes: the text (owned, empty for none) and
+    /// where it was said (buffer, caret, change-log number).
+    hover_text: []u8 = &.{},
+    hover_doc: ?core.BufferId = null,
+    hover_caret: usize = 0,
+    hover_seq: u64 = 0,
+    /// Where the jumps to definitions came from, most recent last (`.definition_back` pops).
+    jumps: std.ArrayList(Jump) = .empty,
+
+    pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
+        gpa.free(self.hover_text);
+        self.jumps.deinit(gpa);
+        for (self.docs.items) |*d| freeDoc(gpa, d);
+        self.docs.deinit(gpa);
+        for (self.servers.items) |sv| if (sv.client) |c| c.deinit();
+        self.servers.deinit(gpa);
+    }
+};
+
+fn serverFor(rt: *Runtime, lang: syntax.Lang) Runtime.Error!?*lsp.Client {
+    for (rt.lsp.servers.items) |sv| {
+        if (sv.lang == lang) return sv.client;
+    }
+    const argv = rt.lsp.commands.get(lang) orelse return null;
+    // started once; one that cannot be (not installed) is remembered as such
+    const client = lsp.Client.start(rt.gpa, rt.io, argv, rt.root, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => null,
+    };
+    try rt.lsp.servers.append(rt.gpa, .{ .lang = lang, .client = client });
+    return client;
+}
+
+fn freeDoc(gpa: std.mem.Allocator, d: *LspDoc) void {
+    for (d.messages) |m| gpa.free(m);
+    gpa.free(d.messages);
+    gpa.free(d.uri);
+}
+
+fn docOf(rt: *Runtime, id: core.BufferId) ?*LspDoc {
+    for (rt.lsp.docs.items) |*d| {
+        if (d.id == id) return d;
+    }
+    return null;
+}
+
+/// The server hears of a save.
+pub fn lspSaved(rt: *Runtime, id: core.BufferId) void {
+    const doc = docOf(rt, id) orelse return;
+    if (!doc.opened) return;
+    const client = serverClient(rt, doc.lang) orelse return;
+    client.session.didSave(doc.uri) catch {};
+}
+
+fn serverClient(rt: *const Runtime, lang: syntax.Lang) ?*lsp.Client {
+    for (rt.lsp.servers.items) |sv| {
+        if (sv.lang == lang) return sv.client;
+    }
+    return null;
+}
+
+/// Tells the server the buffer's whole text as it is now, as the document's next version. The caller has found that the text
+/// differs from what the server heard; this clears the debounce.
+fn sendText(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    const text = try ed.text().toOwned(rt.gpa);
+    defer rt.gpa.free(text);
+    d.version += 1;
+    d.sent_seq = ed.changeSeq();
+    d.dirty_since = null;
+    try client.session.didChange(d.uri, d.version, text);
+}
+
+/// Keeps the language servers in step with the buffers: starts a server for a language the first time a file of it is open,
+/// tells it about each buffer (opened, changed after the text has been quiet a moment, saved, closed), listens to it, and turns
+/// what it says about a document (its diagnostics) into decorations.
+pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
+    if (!rt.lsp.enabled) return;
+    // documents whose buffer is gone, or is no longer a file of that language, are closed
+    var k = rt.lsp.docs.items.len;
+    while (k > 0) {
+        k -= 1;
+        const d = &rt.lsp.docs.items[k];
+        const keep = if (rt.ws.bufferOf(d.id) != null) blk: {
+            const path = rt.ws.pathOf(d.id) orelse break :blk false;
+            break :blk syntax.langForPath(path) == d.lang;
+        } else false;
+        if (keep) continue;
+        if (d.opened) {
+            if (serverClient(rt, d.lang)) |c| c.session.didClose(d.uri) catch {};
+        }
+        if (rt.ws.bufferOf(d.id)) |ed| ed.setDecorations(.diagnostics, &.{}) catch {};
+        freeDoc(rt.gpa, d);
+        _ = rt.lsp.docs.orderedRemove(k);
+    }
+    // a buffer with a language that has a server gets a document
+    var i: usize = 0;
+    while (i < rt.ws.count()) : (i += 1) {
+        const id = rt.ws.idAt(i);
+        const path = rt.ws.pathAtIndex(i) orelse continue;
+        const lang = syntax.langForPath(path) orelse continue;
+        if (rt.lsp.commands.get(lang) == null) continue;
+        if (docOf(rt, id) != null) continue;
+        const uri = lsp.proto.pathToUri(rt.gpa, path) catch return error.OutOfMemory;
+        errdefer rt.gpa.free(uri);
+        try rt.lsp.docs.append(rt.gpa, .{ .id = id, .lang = lang, .uri = uri });
+    }
+    // each server is started when a document needs it, listened to, and its documents brought up to date
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    for (rt.lsp.docs.items) |*d| {
+        const client = (try serverFor(rt, d.lang)) orelse continue;
+        if (client.dead()) {
+            // the server went away: it is not started again, and what it said is no longer true
+            client.deinit();
+            for (rt.lsp.servers.items) |*sv| {
+                if (sv.lang == d.lang) sv.client = null;
+            }
+            for (rt.lsp.docs.items) |*o| {
+                if (o.lang == d.lang) {
+                    o.opened = false;
+                    if (rt.ws.bufferOf(o.id)) |ed| ed.setDecorations(.diagnostics, &.{}) catch {};
+                }
+            }
+            continue;
+        }
+    }
+    for (rt.lsp.servers.items) |sv| if (sv.client) |c| c.update();
+    for (rt.lsp.docs.items) |*d| {
+        const client = serverClient(rt, d.lang) orelse continue;
+        if (!client.ready()) continue;
+        const ed = rt.ws.bufferOf(d.id) orelse continue;
+        const seq = ed.changeSeq();
+        if (!d.opened) {
+            const text = try ed.text().toOwned(rt.gpa);
+            defer rt.gpa.free(text);
+            d.version = 1;
+            d.sent_seq = seq;
+            d.opened = true;
+            try client.session.didOpen(d.uri, languageId(d.lang), d.version, text);
+        } else if (seq != d.sent_seq) {
+            const since = d.dirty_since orelse blk: {
+                d.dirty_since = now;
+                break :blk now;
+            };
+            if (now - since >= lsp_quiet_ns) {
+                try sendText(rt, d, ed, client);
+            }
+        }
+        try takeCompletionReply(rt, d, ed, client);
+        try takeNavigationReplies(rt, d, ed, client);
+        if (client.session.takePublished(d.uri)) |taken| {
+            var p = taken;
+            defer p.deinit(rt.gpa);
+            // what the server says is about the text it heard; it is placed only if that is still the text
+            const fresh = (p.version == null or p.version.? == d.version) and ed.changeSeq() == d.sent_seq;
+            if (fresh) try placeDiagnostics(rt, d, ed, client.session.encoding, p);
+        }
+    }
+    // what was queued goes out now, not at the next call
+    for (rt.lsp.servers.items) |sv| if (sv.client) |c| c.update();
+}
+
+/// Whether `.complete` would do something: language servers are on, the current buffer has a document the server has been told
+/// about, and the server has finished starting.
+pub fn completionReady(rt: *const Runtime) bool {
+    if (!rt.lsp.enabled) return false;
+    const id = rt.ws.currentId();
+    const doc = for (rt.lsp.docs.items) |*d| {
+        if (d.id == id) break d;
+    } else return false;
+    if (!doc.opened) return false;
+    const client = serverClient(rt, doc.lang) orelse return false;
+    return client.ready();
+}
+
+/// `.complete`: asks the server for completions at the primary caret of the current buffer. Nothing when `completionReady` is
+/// false or the buffer has more than one caret. The server must have the text as it is now: when the buffer has changed since
+/// the server was last told (the debounce has not run out), it is told at once, before the request. The word being completed
+/// is the run of word bytes (`completion.isWordByte`) before the caret on its line; its start is the anchor. The position goes
+/// in the encoding the session negotiated (`lsp.proto.utf16Col` for UTF-16). A newer request replaces one in flight.
+/// `trigger` is the character that was just typed when that is what asks (`.`), else null.
+pub fn requestCompletion(rt: *Runtime, trigger: ?u8) Runtime.Error!void {
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    // the server must have the text the caret and the word are in: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const line = text.lineOf(caret);
+    const line_start = text.lineStart(line);
+    var anchor = caret;
+    while (anchor > line_start and completion.isWordByte(text.byteAt(anchor - 1))) anchor -= 1;
+
+    // the column counts what the session negotiated (UTF-16 is the protocol's default)
+    const col = switch (client.session.encoding) {
+        .utf8 => caret - line_start,
+        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+    };
+    const id = try client.session.requestCompletion(doc.uri, line, col, trigger);
+    rt.lsp.completion = .{
+        .doc = doc.id,
+        .id = id,
+        .seq = seq,
+        .anchor = anchor,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// Called for each document in the server loop: when the answer to the request in flight is in (`client.session.takeCompletion`),
+/// turns it into offers and gives it to the buffer (`ed.offerCompletion`). The answer is dropped, and nothing opened, when it is for
+/// another document, when the text has been edited before the anchor since it was asked (`ed.changesSince(pending.seq)`: null, or
+/// a change that starts before the anchor), or when the request is more than 5 seconds old. Positions of an item's `textEdit` range
+/// are converted with `lspOffset`, in the session's encoding. The offers are borrowed, so they live until `offerCompletion` returns.
+fn takeCompletionReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    const pending = rt.lsp.completion orelse return;
+    if (pending.doc != d.id) return;
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `complete` can ask again
+        rt.lsp.completion = null;
+        return;
+    }
+    var c = client.session.takeCompletion(pending.id) orelse return;
+    defer c.deinit(rt.gpa);
+    rt.lsp.completion = null;
+
+    // an edit before the word means the answer is about text that is no longer there; typing after it is fine (the buffer
+    // narrows the list by itself)
+    const changes = ed.changesSince(pending.seq) orelse return;
+    for (changes) |change| {
+        if (change.start < pending.anchor) return;
+    }
+
+    const offers = try rt.gpa.alloc(core.CompletionOffer, c.items.len);
+    defer rt.gpa.free(offers);
+    const text = ed.text();
+    for (c.items, offers) |it, *o| {
+        o.* = .{
+            .label = it.label,
+            .kind = it.kind,
+            .detail = it.detail,
+            .filter_text = it.filter_text,
+            .new_text = it.new_text,
+        };
+        if (it.has_range) {
+            o.has_range = true;
+            o.start = lspOffset(text, client.session.encoding, it.start_line, it.start_col);
+            o.end = lspOffset(text, client.session.encoding, it.end_line, it.end_col);
+        }
+    }
+    try ed.offerCompletion(pending.anchor, c.is_incomplete, offers);
+    rt.redraw = true;
+}
+
+/// Shows what a server said about a document: each diagnostic as a decoration over its range, carrying the index of its text.
+fn placeDiagnostics(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, encoding: lsp.Encoding, p: lsp.Published) Runtime.Error!void {
+    const decos = try rt.gpa.alloc(core.Decoration, p.diagnostics.len);
+    defer rt.gpa.free(decos);
+    const messages = try rt.gpa.alloc([]u8, p.diagnostics.len);
+    var made: usize = 0;
+    errdefer {
+        for (messages[0..made]) |m| rt.gpa.free(m);
+        rt.gpa.free(messages);
+    }
+    const text = ed.text();
+    for (p.diagnostics, decos, messages, 0..) |dg, *deco, *msg, n| {
+        msg.* = try rt.gpa.dupe(u8, dg.message);
+        made += 1;
+        var start = lspOffset(text, encoding, dg.start_line, dg.start_col);
+        var end = lspOffset(text, encoding, dg.end_line, dg.end_col);
+        if (end <= start) { // a point: one character, so there is something to mark
+            end = text.next(start);
+            if (end == start and start > 0) start = text.prev(start);
+        }
+        deco.* = .{
+            .start = start,
+            .end = end,
+            .kind = switch (dg.severity) {
+                1 => .diagnostic_error,
+                2 => .diagnostic_warning,
+                3 => .diagnostic_info,
+                else => .diagnostic_hint,
+            },
+            .id = @intCast(n),
+        };
+    }
+    try ed.setDecorations(.diagnostics, decos);
+    for (d.messages) |m| rt.gpa.free(m);
+    rt.gpa.free(d.messages);
+    d.messages = messages;
+    rt.redraw = true;
+}
+
+/// Where a position the server gave (a line and a column in the encoding it uses) is, as a byte offset into the text.
+fn lspOffset(text: anytype, encoding: lsp.Encoding, line: usize, col: usize) usize {
+    if (line >= text.lineCount()) return text.len();
+    const start = text.lineStart(line);
+    const l = text.line(line);
+    const within = switch (encoding) {
+        .utf8 => @min(col, l.len),
+        .utf16 => lsp.proto.byteOff(l, col),
+    };
+    return start + within;
+}
+
+/// The hover text to show now: `lsp.hover_text` while the current buffer is the one it was said for, its caret and its text are as they were
+/// (`changeSeq` and the primary caret unchanged), and "" otherwise.
+pub fn hoverShown(rt: *const Runtime) []const u8 {
+    const id = rt.lsp.hover_doc orelse return "";
+    if (id != rt.ws.currentId()) return "";
+    const ed = rt.ws.current();
+    if (ed.sels.items[ed.primary].head != rt.lsp.hover_caret) return "";
+    if (ed.changeSeq() != rt.lsp.hover_seq) return "";
+    return rt.lsp.hover_text;
+}
+
+/// `.hover`: asks the server what it says about the primary caret of the current buffer (like `requestCompletion`: nothing when
+/// `completionReady` is false or there is more than one caret; the server is told the text as it is now first; the position goes in the
+/// session's encoding). Records the request in `lsp.hover` with the buffer's `changeSeq` and caret.
+pub fn requestHover(rt: *Runtime) Runtime.Error!void {
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const line = text.lineOf(caret);
+    const line_start = text.lineStart(line);
+    const col = switch (client.session.encoding) {
+        .utf8 => caret - line_start,
+        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+    };
+    const id = try client.session.requestHover(doc.uri, line, col);
+    rt.lsp.hover = .{
+        .doc = doc.id,
+        .id = id,
+        .seq = seq,
+        .caret = caret,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// `.definition`: the same with `Session.requestDefinition`, recorded in `lsp.definition`.
+pub fn requestDefinition(rt: *Runtime) Runtime.Error!void {
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const line = text.lineOf(caret);
+    const line_start = text.lineStart(line);
+    const col = switch (client.session.encoding) {
+        .utf8 => caret - line_start,
+        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+    };
+    const id = try client.session.requestDefinition(doc.uri, line, col);
+    rt.lsp.definition = .{
+        .doc = doc.id,
+        .id = id,
+        .seq = seq,
+        .caret = caret,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// Called for each document in the server loop, after `takeCompletionReply`. When the answer to the hover request in flight is in
+/// (`client.session.takeHover`) and the request is for this document: unless the text or the caret changed since it was asked, or it is
+/// more than 5 seconds old, the text (`Hover.text`) becomes `lsp.hover_text` (with the document, caret and `changeSeq` it was asked at) and
+/// `redraw` is set; an empty text sets the note "nothing to say here". The same for the definition request: the first `Place` is opened
+/// (`uriToPath`, then `openFile`; the column is converted from the session's encoding with `lspOffset`), the caret goes there (the view
+/// follows), and where it came from (current buffer, caret offset) is pushed on `lsp.jumps` first; no places sets the note "no definition found";
+/// a file that cannot be opened sets "cannot open <path>". Without either request in flight it does nothing.
+fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    if (rt.lsp.hover == null and rt.lsp.definition == null) return;
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+
+    if (rt.lsp.hover) |pending| {
+        if (pending.doc == d.id) {
+            if (now - pending.asked > 5 * std.time.ns_per_s) {
+                // never answered: give up, so `hover` can ask again
+                rt.lsp.hover = null;
+            } else if (client.session.takeHover(pending.id)) |taken| {
+                var h = taken;
+                defer h.deinit(rt.gpa);
+                rt.lsp.hover = null;
+                const caret = ed.sels.items[ed.primary].head;
+                // an answer about text or a caret that are no longer there is dropped, and nothing said
+                if (ed.changeSeq() == pending.seq and caret == pending.caret) {
+                    if (h.text.len == 0) {
+                        try rt.setNote("nothing to say here", .{});
+                    } else {
+                        const copy = try rt.gpa.dupe(u8, h.text);
+                        rt.gpa.free(rt.lsp.hover_text);
+                        rt.lsp.hover_text = copy;
+                        rt.lsp.hover_doc = d.id;
+                        rt.lsp.hover_caret = pending.caret;
+                        rt.lsp.hover_seq = pending.seq;
+                        rt.redraw = true;
+                    }
+                }
+            }
+        }
+    }
+
+    const pending = rt.lsp.definition orelse return;
+    if (pending.doc != d.id) return; // left for that document's turn
+    if (now - pending.asked > 5 * std.time.ns_per_s) {
+        rt.lsp.definition = null;
+        return;
+    }
+    var def = client.session.takeDefinition(pending.id) orelse return;
+    defer def.deinit(rt.gpa);
+    rt.lsp.definition = null;
+
+    const caret = ed.sels.items[ed.primary].head;
+    if (ed.changeSeq() != pending.seq or caret != pending.caret) return; // dropped, and nothing said
+    if (def.places.len == 0) return rt.setNote("no definition found", .{});
+    const place = def.places[0];
+    const path = (try lsp.proto.uriToPath(rt.gpa, place.uri)) orelse
+        return rt.setNote("cannot open {s}", .{place.uri});
+    defer rt.gpa.free(path);
+    const id = (try rt.openFile(path)) orelse return rt.setNote("cannot open {s}", .{path});
+    const target = rt.ws.bufferOf(id) orelse return;
+    const offset = lspOffset(target.text(), client.session.encoding, place.line, place.col);
+    try rt.lsp.jumps.append(rt.gpa, .{ .buffer = pending.doc, .offset = pending.caret });
+    try rt.ws.run(.{ .move = .{ .to = offset } });
+    rt.redraw = true;
+}
+
+/// `.definition_back`: pops `lsp.jumps` until one whose buffer is still open, switches to it and puts the caret at the offset (clamped to the
+/// text). Nothing when there is none.
+pub fn jumpBack(rt: *Runtime) Runtime.Error!void {
+    while (rt.lsp.jumps.pop()) |j| {
+        _ = rt.ws.bufferOf(j.buffer) orelse continue; // closed since: nothing to go back to there
+        try rt.ws.run(.{ .buffer = .{ .switch_to = j.buffer } });
+        const ed = rt.ws.bufferOf(j.buffer) orelse continue;
+        try rt.ws.run(.{ .move = .{ .to = @min(j.offset, ed.text().len()) } });
+        rt.redraw = true;
+        return;
+    }
+}
+
+/// `.auto_complete`: flips `lsp.auto_complete` and sets the note "completion as you type: on" or "... off".
+pub fn toggleAutoComplete(rt: *Runtime) Runtime.Error!void {
+    rt.lsp.auto_complete = !rt.lsp.auto_complete;
+    if (rt.lsp.auto_complete) {
+        try rt.setNote("completion as you type: on", .{});
+    } else {
+        try rt.setNote("completion as you type: off", .{});
+    }
+}
+
+/// After a command, with `lsp.auto_complete` on: when the command was `.insert` of text whose last byte is `.` or a word byte
+/// (`completion.isWordByte`) and the buffer has one caret, asks for completions (as `requestCompletion`, silently when `completionReady` is
+/// false) when the byte is `.` (the trigger character, `triggerKind` 2), or when it ends a word of at least two bytes and the buffer's
+/// completion list is not open already (an open list narrows by itself). Does nothing when `lsp.auto_complete` is off.
+pub fn autoCompleteAfter(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
+    if (!rt.lsp.auto_complete) return;
+    const typed = switch (cmd) {
+        .insert => |t| t,
+        else => return,
+    };
+    if (typed.len == 0) return;
+    const last = typed[typed.len - 1];
+    if (last == '.') return requestCompletion(rt, '.'); // the trigger character, even after other text
+    // a word byte only counts when it was typed: one byte, not a paste
+    if (typed.len != 1 or !completion.isWordByte(last)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const line_start = text.lineStart(text.lineOf(caret));
+    var start = caret;
+    while (start > line_start and completion.isWordByte(text.byteAt(start - 1))) start -= 1;
+    if (caret - start < 2) return;
+    if (ed.completionOpen()) return; // it narrows by itself
+    try requestCompletion(rt, null);
+}

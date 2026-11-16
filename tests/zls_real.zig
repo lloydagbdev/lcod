@@ -13,7 +13,7 @@ test "zls publishes an error for a syntax error, and the editor shows it" {
 
     var rt = try editor.Runtime.init(gpa, std.testing.io, root, "scratch", "");
     defer rt.deinit();
-    rt.lsp_enabled = true; // the default command for Zig is `zls`
+    rt.lsp.enabled = true; // the default command for Zig is `zls`
     _ = try rt.open("a.zig");
 
     var snap = editor.Snapshot.init(gpa);
@@ -21,7 +21,7 @@ test "zls publishes an error for a syntax error, and the editor shows it" {
     var tries: usize = 0;
     while (tries < 1500) : (tries += 1) { // up to 15 seconds
         try rt.poll();
-        if (tries == 20 and rt.lsp_servers.items.len > 0 and rt.lsp_servers.items[0].client == null) return error.SkipZigTest; // not installed
+        if (tries == 20 and rt.lsp.servers.items.len > 0 and rt.lsp.servers.items[0].client == null) return error.SkipZigTest; // not installed
         _ = try rt.snapshot(&snap, 3, 0);
         for (snap.rows()[0].decorations) |d| {
             if (d.kind == .diagnostic_error) {

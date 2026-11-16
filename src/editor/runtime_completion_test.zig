@@ -31,8 +31,8 @@ const Fx = struct {
         fx.root = try fx.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
         errdefer testing.allocator.free(fx.root);
         fx.rt = try Runtime.init(testing.allocator, testing.io, fx.root, "scratch", "");
-        fx.rt.lsp_enabled = lsp_on;
-        fx.rt.lsp_commands.set(.zig, fakeCommand(extra));
+        fx.rt.lsp.enabled = lsp_on;
+        fx.rt.lsp.commands.set(.zig, fakeCommand(extra));
     }
 
     fn deinit(fx: *Fx) void {
@@ -163,7 +163,7 @@ test "typing while the answer is on its way narrows it; an edit before the word 
     try fx2.rt.run(.{ .replace_all = "b" });
     try fx2.listen();
     try testing.expect(!fx2.listOpen());
-    try testing.expect(fx2.rt.lsp_completion == null); // answered, and dropped
+    try testing.expect(fx2.rt.lsp.completion == null); // answered, and dropped
 }
 
 test "columns in UTF-16 are converted both ways, for the position asked and the range answered" {
@@ -187,7 +187,7 @@ test "without a server there is nothing to ask: complete is not available and do
     try fx.rt.run(.complete);
     try fx.listen();
     try testing.expect(!fx.listOpen());
-    try testing.expect(fx.rt.lsp_completion == null);
+    try testing.expect(fx.rt.lsp.completion == null);
 }
 
 test "a second request replaces the first, and the list that opens is the newest" {
@@ -204,5 +204,5 @@ test "a second request replaces the first, and the list that opens is the newest
     defer snap.deinit();
     _ = try fx.rt.snapshot(&snap, 3, 0);
     try expectRows(&snap, &.{ "alpha", "alphabet" });
-    try testing.expect(fx.rt.lsp_completion == null);
+    try testing.expect(fx.rt.lsp.completion == null);
 }

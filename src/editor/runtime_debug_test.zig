@@ -37,10 +37,10 @@ const Fx = struct {
         errdefer testing.allocator.free(fx.root);
         fx.rt = try Runtime.init(testing.allocator, testing.io, fx.root, "scratch", "");
         errdefer fx.rt.deinit();
-        fx.rt.lsp_enabled = false;
-        fx.rt.syntax_enabled = false;
-        fx.rt.dap_enabled = true;
-        fx.rt.dap_command = fakeCommand(extra);
+        fx.rt.lsp.enabled = false;
+        fx.rt.syn.enabled = false;
+        fx.rt.dap.enabled = true;
+        fx.rt.dap.command = fakeCommand(extra);
         fx.snap = core.Snapshot.init(testing.allocator);
         if (launch) {
             try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
@@ -144,18 +144,18 @@ test "starting says why when it cannot: debugging off, no launch file, a bad one
     try fx.open("a.zig");
     try fx.breakpoint(3);
 
-    fx.rt.dap_enabled = false;
+    fx.rt.dap.enabled = false;
     try testing.expect(!fx.rt.available(.debug_start));
     try fx.rt.run(.debug_start);
     try testing.expectEqual(core.DebugState.off, try fx.state());
     try fx.expectMessage("off");
 
-    fx.rt.dap_enabled = true;
+    fx.rt.dap.enabled = true;
     try testing.expect(fx.rt.available(.debug_start));
     try fx.rt.run(.debug_start); // no .fugon/launch.json
     try testing.expectEqual(core.DebugState.off, try fx.state());
     try fx.expectMessage("launch.json");
-    try testing.expect(fx.rt.dap_client == null);
+    try testing.expect(fx.rt.dap.client == null);
 
     try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
     try fx.put(".fugon/launch.json", "{ not json");
@@ -164,11 +164,11 @@ test "starting says why when it cannot: debugging off, no launch file, a bad one
     try fx.expectMessage("launch.json");
 
     try fx.put(".fugon/launch.json", launch_json);
-    fx.rt.dap_command = &.{"/nonexistent/fugon-test-adapter"};
+    fx.rt.dap.command = &.{"/nonexistent/fugon-test-adapter"};
     try fx.rt.run(.debug_start);
     try testing.expectEqual(core.DebugState.off, try fx.state());
     try fx.expectMessage("adapter");
-    try testing.expect(fx.rt.dap_client == null);
+    try testing.expect(fx.rt.dap.client == null);
 }
 
 test "debugging from a breakpoint to the end of the program: stops, marks, steps, continues, exit" {
@@ -216,7 +216,7 @@ test "debugging from a breakpoint to the end of the program: stops, marks, steps
     try fx.waitFor(.off);
     try fx.expectMessage("exited with code 0");
     try testing.expectEqual(@as(?usize, null), fx.rt.ws.current().executionLine());
-    try testing.expect(fx.rt.dap_client == null);
+    try testing.expect(fx.rt.dap.client == null);
     try testing.expect(fx.rt.available(.debug_start)); // and it can be started again
     try testing.expect(!fx.rt.available(.debug_continue));
 }
@@ -268,7 +268,7 @@ test "stopping ends the session, clears the mark, and says so" {
     try testing.expectEqual(core.DebugState.off, try fx.state());
     try fx.expectMessage("stopped debugging");
     try testing.expectEqual(@as(?usize, null), fx.rt.ws.current().executionLine());
-    try testing.expect(fx.rt.dap_client == null);
+    try testing.expect(fx.rt.dap.client == null);
     try testing.expect(!fx.rt.available(.debug_stop));
     // the breakpoint is still in the buffer
     const lines = try fx.rt.ws.current().breakpointLines(testing.allocator);
@@ -285,7 +285,7 @@ test "a launch the adapter refuses ends the session with the adapter's words" {
     try fx.rt.run(.debug_start);
     try fx.waitFor(.off);
     try fx.expectMessage("cannot launch the program");
-    try testing.expect(fx.rt.dap_client == null);
+    try testing.expect(fx.rt.dap.client == null);
 }
 
 test "running with no session says it is not stopped; a running program takes no step" {

@@ -1346,9 +1346,11 @@ test "F1 opens the command palette with what applies and each action's chord; En
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
     defer s.deinit();
     try s.send(key.f1);
-    try s.waitForText("Run");
+    try s.waitForText("Run"); // the header: the list is longer than the screen, so it is narrowed by typing
+    try s.send("select all");
     try s.waitForText("Select all");
     try s.waitForText("Alt+K a"); // the chord, in the detail
+    try s.send("\x15"); // Ctrl+U clears what was typed
     try s.send("go to line");
     try s.send("\r");
     try s.waitForText("Go to line"); // the prompt the action opens

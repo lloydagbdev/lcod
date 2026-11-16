@@ -96,8 +96,20 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "lsp", .module = lsp }},
         }),
     });
+    // a debug adapter for the tests: runs a script of stops over the breakpoints it is given
+    const fake_dap = b.addExecutable(.{
+        .name = "fake-dap",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/fake_dap.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "rpc", .module = rpc }},
+        }),
+    });
     const editor_test_options = b.addOptions();
     editor_test_options.addOptionPath("fake_lsp", fake_lsp.getEmittedBin());
+    editor_test_options.addOptionPath("fake_dap", fake_dap.getEmittedBin());
 
     const editor = b.createModule(.{
         .root_source_file = b.path("src/editor/root.zig"),
@@ -105,6 +117,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "syntax", .module = syntax },
             .{ .name = "lsp", .module = lsp },
+            .{ .name = "dap", .module = dap },
         },
     });
 
@@ -168,6 +181,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "syntax", .module = syntax },
             .{ .name = "lsp", .module = lsp },
+            .{ .name = "dap", .module = dap },
             .{ .name = "test_options", .module = editor_test_options.createModule() },
         },
     });

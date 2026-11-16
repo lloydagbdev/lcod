@@ -28,6 +28,7 @@ const Workspace = ws_mod.Workspace;
 const Disk = ws_mod.Disk;
 const syntax = @import("syntax");
 const lsp = @import("lsp");
+const dap = @import("dap");
 const completion = @import("completion.zig");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
@@ -178,6 +179,17 @@ pub const Runtime = struct {
     lsp_docs: std.ArrayList(LspDoc) = .empty,
     /// The completion request in flight, if any (a newer request replaces it).
     lsp_completion: ?PendingCompletion = null,
+    /// Debugging: off unless the host turns it on (`FUGON_NO_DAP` keeps it off; `FUGON_DAP` replaces the adapter's command). `dap_client` is
+    /// the adapter while a debug session lasts, null otherwise. `dap_message` is the debugger's last words for the status line (owned),
+    /// kept after the session ends so the host can say how it ended. `dap_stops` is the session's stop counter last acted on, and
+    /// `dap_exec` the buffer that holds the execution mark. `dap_synced` lists the buffers whose breakpoints the adapter has been given.
+    dap_enabled: bool = false,
+    dap_command: []const []const u8 = &.{"lldb-dap"},
+    dap_client: ?*dap.Client = null,
+    dap_message: []u8 = &.{},
+    dap_stops: u64 = 0,
+    dap_exec: ?core.BufferId = null,
+    dap_synced: std.ArrayList(core.BufferId) = .empty,
     /// What a service changed (colours arrived), so a host with nothing else to draw still redraws (see `takeRedraw`).
     redraw: bool = false,
     /// How often `poll` looks at the disk.
@@ -197,6 +209,9 @@ pub const Runtime = struct {
     }
 
     pub fn deinit(rt: *Runtime) void {
+        if (rt.dap_client) |c| c.deinit();
+        rt.gpa.free(rt.dap_message);
+        rt.dap_synced.deinit(rt.gpa);
         for (rt.lsp_docs.items) |*d| rt.freeDoc(d);
         rt.lsp_docs.deinit(rt.gpa);
         for (rt.lsp_servers.items) |sv| if (sv.client) |c| c.deinit();
@@ -213,6 +228,13 @@ pub const Runtime = struct {
     /// with its environment; `arena` keeps the commands for as long as the runtime lives.
     pub fn configureServers(rt: *Runtime, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
         rt.lsp_enabled = env.get("FUGON_NO_LSP") == null;
+        rt.dap_enabled = env.get("FUGON_NO_DAP") == null;
+        if (env.get("FUGON_DAP")) |line| {
+            var argv: std.ArrayList([]const u8) = .empty;
+            var words = std.mem.tokenizeScalar(u8, line, ' ');
+            while (words.next()) |w| try argv.append(arena, w);
+            if (argv.items.len > 0) rt.dap_command = argv.items;
+        }
         const vars = [_]struct { name: []const u8, lang: syntax.Lang }{ .{ .name = "FUGON_LSP_ZIG", .lang = .zig }, .{ .name = "FUGON_LSP_C", .lang = .c } };
         for (vars) |v| {
             const line = env.get(v.name) orelse continue;
@@ -240,7 +262,8 @@ pub const Runtime = struct {
             .count = rt.ws.count(),
         });
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
-        return rows_changed or meta_changed or diag_changed;
+        const debug_changed = try snap.setDebug(rt.debugStatus());
+        return rows_changed or meta_changed or diag_changed or debug_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.
@@ -326,6 +349,7 @@ pub const Runtime = struct {
                 .set_root => |p| try rt.setRoot(p),
             },
             .complete => try rt.requestCompletion(),
+            .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
             else => try rt.ws.run(cmd),
         }
     }
@@ -347,6 +371,7 @@ pub const Runtime = struct {
                 };
             },
             .complete => return rt.completionReady(),
+            .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
             else => return rt.ws.available(cmd),
         }
     }
@@ -890,11 +915,71 @@ pub const Runtime = struct {
         rt.redraw = true;
     }
 
+    // ---- debugging ----
+
+    /// What the debugger is doing, for the snapshot: `off` without a session, `starting` until the program runs, `running`, `stopped`; and
+    /// its last words (`dap_message`), which stay after a session ended.
+    fn debugStatus(rt: *const Runtime) @import("snapshot.zig").Debug {
+        const state: core.DebugState = if (rt.dap_client) |c| switch (c.session.state) {
+            .idle, .ended => .off,
+            .starting => .starting,
+            .running => .running,
+            .stopped => .stopped,
+        } else .off;
+        return .{ .state = state, .message = rt.dap_message };
+    }
+
+    /// Whether a debug command would do something now: a breakpoint can be toggled in any buffer; start needs debugging enabled and no
+    /// session; continue and the steps need a session stopped; stop needs a session.
+    fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
+        _ = .{ rt, cmd };
+        @panic("TODO");
+    }
+
+    /// The debug commands.
+    /// - `debug_breakpoint`: toggles a breakpoint on the current buffer's caret line (`Buffer.toggleBreakpoint`); with a session, the
+    ///   adapter is told the file's breakpoints now (`syncBreakpoints`).
+    /// - `debug_start`: needs `dap_enabled` and no session. Reads `.fugon/launch.json` under the root (`dap.launch.parse`); a missing or bad
+    ///   file, an adapter that is not installed, or debugging off, leaves a message and no session. Otherwise starts the adapter
+    ///   (`dap_command`, in the root), gives it every open buffer's breakpoints, and begins the session with the launch.
+    /// - `debug_continue`, `debug_next`, `debug_step_in`, `debug_step_out`: when the session is stopped, the breakpoints of every buffer
+    ///   are synchronised first (lines move with edits), then the session's `resumeRun`, `stepOver`, `stepIn`, `stepOut`; otherwise
+    ///   the message is "not stopped".
+    /// - `debug_stop`: ends the session (`Session.terminate`), frees the client, clears the execution mark, says "stopped debugging".
+    /// Every message goes to `dap_message` (`setDebugMessage`), and `redraw` is set when state or message changes.
+    fn runDebug(rt: *Runtime, cmd: core.Command) Error!void {
+        _ = .{ rt, cmd };
+        @panic("TODO");
+    }
+
+    /// Tells the adapter the breakpoints of one buffer (lines are 1-based) when it has a path, or an empty list for a buffer that had some
+    /// and has none now. Does nothing without a session. Absolute paths: that is what the adapter gets.
+    fn syncBreakpoints(rt: *Runtime, id: core.BufferId) Error!void {
+        _ = .{ rt, id };
+        @panic("TODO");
+    }
+
+    /// One round with the adapter, from `poll`: `Client.update`; a new stop (the session's `stops` counter) opens the stop's file (when it
+    /// has one that exists), moves its caret to the line (the view follows) and puts the execution mark there, removing it from where it
+    /// was; the session running again removes the mark; the session ending (`ended`, or the adapter gone) removes it, says how
+    /// (`exited with code N`, the failure message, or `debug adapter exited`), frees the client and returns to `off`. Without a session it
+    /// does nothing.
+    fn serviceDap(rt: *Runtime) Error!void {
+        if (rt.dap_client == null) return; // nothing to do without a session
+        @panic("TODO");
+    }
+
+    fn setDebugMessage(rt: *Runtime, comptime fmt: []const u8, args: anytype) Error!void {
+        _ = .{ rt, fmt, args };
+        @panic("TODO");
+    }
+
     // ---- watching ----
 
     /// Looks at the open files, at most every `poll_interval_ms`. Cheap to call every frame.
     pub fn poll(rt: *Runtime) Error!void {
         if (rt.syntax_busy) try rt.serviceSyntax(); // a parse in slices goes on at every call, not once per interval
+        try rt.serviceDap(); // the adapter, if there is one
         try rt.serviceLsp(); // servers are listened to at every call: one poll of a pipe when there is nothing
         const now = std.Io.Timestamp.now(rt.io, .awake);
         if (rt.last_poll) |last| {

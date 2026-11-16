@@ -1,0 +1,158 @@
+//! A debug adapter for the tests, small and predictable. It speaks the order `lldb-dap` does (see `src/dap/session.zig`): `initialize`,
+//! then `launch` (answered only after `configurationDone`), `initialized`, breakpoints, `configurationDone`.
+//!
+//! It "runs" a program that has one line per source line: after `configurationDone` it stops at the first breakpoint it was given (the
+//! lowest line of the file it heard of first) with `stopped` (`breakpoint`); `continue` runs to the next breakpoint of that file, or when
+//! there is none ends the program (`exited` with code 0, then `terminated`). `next`, `stepIn` and `stepOut` stop at the following line
+//! with reason `step` (the frame is `main`, `callee` after a step in); each is answered, then `continued`, then `stopped`. `stackTrace`
+//! answers one frame at the current place; `disconnect` is answered and ends the adapter. With no breakpoints at all the program
+//! ends at once. With `--fail-launch` the `launch` answer is a failure ("cannot launch the program"). Anything else is answered with an
+//! empty success. Requests from the adapter, such as `runInTerminal`, are never sent.
+const std = @import("std");
+const rpc = @import("rpc");
+
+fn send(gpa: std.mem.Allocator, out: *std.Io.Writer, body: []const u8) !void {
+    const framed = try rpc.frame.frame(gpa, body);
+    defer gpa.free(framed);
+    try out.writeAll(framed);
+    try out.flush();
+}
+
+fn emit(gpa: std.mem.Allocator, out: *std.Io.Writer, value: anytype) !void {
+    const body = try std.json.Stringify.valueAlloc(gpa, value, .{});
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+const Source = struct { path: []u8, lines: std.ArrayList(u32) = .empty };
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    var fail_launch = false;
+    for (args[1..]) |a| {
+        if (std.mem.eql(u8, a, "--fail-launch")) fail_launch = true;
+    }
+
+    var framer = rpc.frame.Framer.init(gpa);
+    defer framer.deinit();
+    var stdout_buf: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(io, &stdout_buf);
+    const out = &stdout.interface;
+    var in_buf: [4096]u8 = undefined;
+    const stdin = std.Io.File.stdin();
+
+    var seq: i64 = 1000;
+    var launch_seq: ?i64 = null;
+    var sources: std.ArrayList(Source) = .empty; // in the order they were first set
+    var at_path: []const u8 = "";
+    var at_line: u32 = 0;
+    var at_name: []const u8 = "main";
+    var running = false;
+
+    while (true) {
+        const got = stdin.readStreaming(io, &.{&in_buf}) catch return;
+        if (got == 0) return;
+        try framer.push(in_buf[0..got]);
+        while (try framer.next()) |body| {
+            var parsed = std.json.parseFromSlice(std.json.Value, gpa, body, .{}) catch continue;
+            defer parsed.deinit();
+            const msg = parsed.value;
+            const command = rpc.json.getString(msg, "command") orelse continue;
+            const request_seq = rpc.json.getInt(msg, "seq") orelse 0;
+            const arguments = rpc.json.get(msg, "arguments") orelse std.json.Value{ .null = {} };
+
+            if (std.mem.eql(u8, command, "initialize")) {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .supportsConfigurationDoneRequest = true } });
+            } else if (std.mem.eql(u8, command, "launch")) {
+                launch_seq = request_seq; // answered after configurationDone, as lldb-dap does
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "event", .event = "initialized" });
+            } else if (std.mem.eql(u8, command, "setBreakpoints")) {
+                const source = rpc.json.get(arguments, "source") orelse continue;
+                const path = rpc.json.getString(source, "path") orelse continue;
+                var entry: *Source = for (sources.items) |*s| {
+                    if (std.mem.eql(u8, s.path, path)) break s;
+                } else blk: {
+                    try sources.append(gpa, .{ .path = try gpa.dupe(u8, path) });
+                    break :blk &sources.items[sources.items.len - 1];
+                };
+                entry.lines.clearRetainingCapacity();
+                if (rpc.json.get(arguments, "breakpoints")) |list| {
+                    if (list == .array) for (list.array.items) |bp| {
+                        const line = rpc.json.getInt(bp, "line") orelse continue;
+                        try entry.lines.append(gpa, @intCast(line));
+                    };
+                }
+                std.mem.sort(u32, entry.lines.items, {}, std.sort.asc(u32));
+                const verified = try gpa.alloc(struct { verified: bool, line: u32 }, entry.lines.items.len);
+                defer gpa.free(verified);
+                for (verified, entry.lines.items) |*v, l| v.* = .{ .verified = true, .line = l };
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .breakpoints = verified } });
+            } else if (std.mem.eql(u8, command, "configurationDone")) {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command });
+                if (launch_seq) |ls| {
+                    if (fail_launch) {
+                        try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = ls, .success = false, .command = "launch", .message = "cannot launch the program" });
+                        continue;
+                    }
+                    try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = ls, .success = true, .command = "launch" });
+                    launch_seq = null;
+                }
+                running = true;
+                try stopAtNext(gpa, out, &seq, sources.items, &at_path, &at_line, &running, true);
+            } else if (std.mem.eql(u8, command, "stackTrace")) {
+                if (running or at_path.len == 0) {
+                    try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .stackFrames = &[_]u8{}, .totalFrames = 0 } });
+                } else {
+                    try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .stackFrames = &[_]struct { id: i64, name: []const u8, line: u32, column: u32, source: struct { path: []const u8 } }{
+                        .{ .id = 1, .name = at_name, .line = at_line, .column = 1, .source = .{ .path = at_path } },
+                    }, .totalFrames = 1 } });
+                }
+            } else if (std.mem.eql(u8, command, "continue")) {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .allThreadsContinued = true } });
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "event", .event = "continued", .body = .{ .threadId = 1, .allThreadsContinued = true } });
+                running = true;
+                try stopAtNext(gpa, out, &seq, sources.items, &at_path, &at_line, &running, false);
+            } else if (std.mem.eql(u8, command, "next") or std.mem.eql(u8, command, "stepIn") or std.mem.eql(u8, command, "stepOut")) {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command });
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "event", .event = "continued", .body = .{ .threadId = 1, .allThreadsContinued = true } });
+                at_line += 1;
+                at_name = if (std.mem.eql(u8, command, "stepIn")) "callee" else "main";
+                running = false;
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "event", .event = "stopped", .body = .{ .reason = "step", .threadId = 1, .allThreadsStopped = true } });
+            } else if (std.mem.eql(u8, command, "disconnect")) {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command });
+                return;
+            } else {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command });
+            }
+        }
+    }
+}
+
+fn nextSeq(seq: *i64) i64 {
+    seq.* += 1;
+    return seq.*;
+}
+
+/// Stops at the next breakpoint after the current line (the first one when `first`), or ends the program when there is none.
+fn stopAtNext(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: *i64, sources: []Source, at_path: *[]const u8, at_line: *u32, running: *bool, first: bool) !void {
+    if (sources.len > 0) {
+        const s = sources[0]; // the file heard of first
+        for (s.lines.items) |l| {
+            if (first or (std.mem.eql(u8, at_path.*, s.path) and l > at_line.*)) {
+                at_path.* = s.path;
+                at_line.* = l;
+                running.* = false;
+                try emit(gpa, out, .{ .seq = nextSeq(seq), .type = "event", .event = "stopped", .body = .{ .reason = "breakpoint", .threadId = 1, .allThreadsStopped = true, .hitBreakpointIds = &[_]u8{} } });
+                return;
+            }
+        }
+    }
+    running.* = false;
+    at_path.* = "";
+    try emit(gpa, out, .{ .seq = nextSeq(seq), .type = "event", .event = "output", .body = .{ .category = "stdout", .output = "program finished\n" } });
+    try emit(gpa, out, .{ .seq = nextSeq(seq), .type = "event", .event = "exited", .body = .{ .exitCode = 0 } });
+    try emit(gpa, out, .{ .seq = nextSeq(seq), .type = "event", .event = "terminated", .body = .{} });
+}

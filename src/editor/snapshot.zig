@@ -113,6 +113,13 @@ pub const CompletionRow = struct {
     kind: u8,
 };
 
+/// Where debugging is, for a status line (no panels): `off` when there is no debug session, and after one ended (the message then says how).
+pub const DebugState = enum { off, starting, running, stopped };
+
+/// What the debugger says: the state and a line of words ("stopped at a breakpoint in main (a.zig:12)", "exited with code 0", "no
+/// .fugon/launch.json"). Empty when there is nothing to say.
+pub const Debug = struct { state: DebugState = .off, message: []const u8 = "" };
+
 /// What a language server said about the place under the caret: how serious, and in words.
 pub const Diagnostic = struct { kind: core.DecorationKind, message: []const u8 };
 
@@ -167,6 +174,11 @@ pub const Snapshot = struct {
     diagnostic_kind: ?core.DecorationKind = null,
     diagnostic_message: []const u8 = "",
 
+    /// The debugger's state and its last words (owned here); see `setDebug`.
+    debug_state: DebugState = .off,
+    debug_message: []const u8 = "",
+    debug_pool: std.ArrayList(u8) = .empty,
+
     // from `setMeta`
     name: []const u8 = "",
     path: ?[]const u8 = null,
@@ -204,6 +216,7 @@ pub const Snapshot = struct {
         s.decos_pool.deinit(s.gpa);
         s.meta_pool.deinit(s.gpa);
         s.diag_pool.deinit(s.gpa);
+        s.debug_pool.deinit(s.gpa);
         s.completion_pool.deinit(s.gpa);
         s.completion_row_list.deinit(s.gpa);
         s.drafts.deinit(s.gpa);
@@ -355,6 +368,19 @@ pub const Snapshot = struct {
         s.completion_total = w.total;
         s.completion_line = w.line;
         s.completion_cell = w.cell;
+    }
+
+    /// Sets what the debugger says. True if it changed.
+    pub fn setDebug(s: *Snapshot, d: Debug) !bool {
+        if (d.state == s.debug_state and std.mem.eql(u8, d.message, s.debug_message)) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, d.message);
+        s.debug_pool.deinit(s.gpa);
+        s.debug_pool = fresh;
+        s.debug_message = s.debug_pool.items;
+        s.debug_state = d.state;
+        return true;
     }
 
     /// Sets the diagnostic under the caret (null for none). True if it changed.

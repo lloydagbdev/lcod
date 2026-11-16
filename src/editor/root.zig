@@ -34,6 +34,7 @@ pub const actions = @import("actions.zig");
 pub const Snapshot = @import("snapshot.zig").Snapshot;
 pub const Row = @import("snapshot.zig").Row;
 pub const CompletionRow = @import("snapshot.zig").CompletionRow;
+pub const DebugState = @import("snapshot.zig").DebugState;
 pub const Segment = @import("snapshot.zig").Segment;
 /// Splits a snapshot row into stretches that are drawn one way (selected, syntax class, mark).
 pub const segments = @import("snapshot.zig").segments;
@@ -2055,6 +2056,7 @@ test {
     _ = @import("completion_buffer_test.zig");
     _ = @import("debug_buffer_test.zig");
     _ = @import("runtime_completion_test.zig");
+    _ = @import("runtime_debug_test.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
 }

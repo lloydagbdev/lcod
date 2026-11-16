@@ -1810,6 +1810,7 @@ test {
     _ = @import("workspace.zig");
     _ = @import("runtime.zig");
     _ = @import("conformance.zig");
+    _ = @import("completion.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
 }

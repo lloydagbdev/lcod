@@ -79,6 +79,9 @@ fn createSyntax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // `-Ddesktop=false` leaves the desktop editor (and its window-system development libraries) out of the install, for a
+    // machine without a GUI stack; `zig build run-desktop` and `zig build check` still compile it.
+    const with_desktop = b.option(bool, "desktop", "Build and install the desktop editor (default true)") orelse true;
     const version = displayVersion(b, manifest.version);
 
     // What both editors import as `build_options`: the version they print (`--version`) and install in `VERSION`.
@@ -182,7 +185,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    b.installArtifact(desktop);
+    if (with_desktop) b.installArtifact(desktop);
     const run_desktop = b.addRunArtifact(desktop);
     run_desktop.addPassthruArgs();
     b.step("run-desktop", "Run the desktop editor").dependOn(&run_desktop.step);
@@ -208,7 +211,7 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run the terminal editor").dependOn(&run_tui.step);
 
     // `zig build install` (or just `zig build`): the programs, a desktop entry, the documents and the version.
-    b.installFile("packaging/linux/fugon-desktop.desktop", "share/applications/fugon-desktop.desktop");
+    if (with_desktop) b.installFile("packaging/linux/fugon-desktop.desktop", "share/applications/fugon-desktop.desktop");
     installDoc(b, "README.md");
     installDoc(b, "LICENSE");
     installDoc(b, "THIRD_PARTY_NOTICES.md");

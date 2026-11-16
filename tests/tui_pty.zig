@@ -41,6 +41,18 @@ const key = struct {
     const alt_down = "\x1b[1;3B";
     const shift_right = "\x1b[1;2C";
     const f5 = "\x1b[15~";
+    const f1 = "\x1bOP";
+    const ctrl_p = "\x10";
+    const ctrl_g = "\x07";
+    const ctrl_left = "\x1b[1;5D";
+    const ctrl_right = "\x1b[1;5C";
+    const ctrl_home = "\x1b[1;5H";
+    const ctrl_end = "\x1b[1;5F";
+    const ctrl_h = "\x08";
+    const shift_tab = "\x1b[Z";
+    const alt_shift_down = "\x1b[1;4B";
+    const alt_shift_up = "\x1b[1;4A";
+    const ctrl_slash = "\x1f";
     const f12 = "\x1b[24~";
     const alt_left = "\x1b[1;3D";
     const shift_f5 = "\x1b[15;2~";
@@ -1255,4 +1267,98 @@ test "completion as you type: off at first, switched on with Alt+K l a, and then
     try s.send(key.escape);
     try s.send(key.leader ++ "la");
     try s.waitForText("completion as you type: off");
+}
+
+test "Ctrl+Left and Ctrl+Right go by words, Ctrl+Home and Ctrl+End to the ends, Ctrl+H deletes a word back" {
+    var d = try Dir.init(&.{.{ "a.txt", "foo bar_baz  (x)\nnext\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.send(key.ctrl_right);
+    try s.waitForText("Ln 1, Col 4");
+    try s.send(key.ctrl_right);
+    try s.waitForText("Ln 1, Col 12");
+    try s.send(key.ctrl_left);
+    try s.waitForText("Ln 1, Col 5");
+    try s.send(key.ctrl_end);
+    try s.waitForText("Ln 3, Col 1");
+    try s.send(key.ctrl_home);
+    try s.waitForText("Ln 1, Col 1");
+    try s.send(key.ctrl_right);
+    try s.send(key.ctrl_h); // the terminal's Ctrl+Backspace
+    try s.waitForText(" bar_baz  (x)");
+    try std.testing.expect(!try s.screenHas("foo bar_baz"));
+}
+
+test "Alt+Shift+Down and Up move the line, Shift+Tab takes the indentation off, Ctrl+/ toggles the comment" {
+    var d = try Dir.init(&.{ .{ "a.zig", "a\nb\nc\n" }, .{ "i.txt", "        x\n" } });
+    defer d.deinit();
+    {
+        var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+        defer s.deinit();
+        try s.send(key.alt_shift_down);
+        try s.waitForText("Ln 2, Col 1");
+        try expectRow(&s, 0, "b");
+        try expectRow(&s, 1, "a");
+        try s.send(key.alt_shift_up);
+        try expectRow(&s, 0, "a");
+        try s.send(key.ctrl_slash);
+        try s.waitForText("// a");
+        try s.send(key.ctrl_slash);
+        try std.testing.expect(!try s.screenHas("// a"));
+    }
+    {
+        var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"i.txt"});
+        defer s.deinit();
+        try s.send(key.shift_tab);
+        try s.waitForText("    x");
+        try std.testing.expect(!try s.screenHas("        x"));
+    }
+}
+
+test "Ctrl+P lists the project's files, typing narrows them, Enter opens one" {
+    var d = try Dir.init(&.{ .{ "build.zig", "b\n" }, .{ "docs/a.md", "a\n" }, .{ "src/main.zig", "main\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{});
+    defer s.deinit();
+    try s.send(key.ctrl_p);
+    try s.waitForText("Open");
+    try s.waitForText("src/main.zig");
+    try s.waitForText("build.zig");
+    try s.send("msn");
+    try std.testing.expect(!try s.screenHas("build.zig"));
+    try s.send("\r");
+    try s.waitForText("main.zig");
+    try s.waitForText("main"); // its text
+    try std.testing.expect(!try s.screenHas("Open  "));
+}
+
+test "F1 opens the command palette with what applies and each action's chord; Enter runs the chosen one" {
+    var d = try Dir.init(&.{.{ "a.txt", "hello\nworld\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.send(key.f1);
+    try s.waitForText("Run");
+    try s.waitForText("Select all");
+    try s.waitForText("Alt+K a"); // the chord, in the detail
+    try s.send("go to line");
+    try s.send("\r");
+    try s.waitForText("Go to line"); // the prompt the action opens
+    try s.send("2:3\r");
+    try s.waitForText("Ln 2, Col 3");
+}
+
+test "Ctrl+G asks for a line and goes there, and refuses what is not one" {
+    var d = try Dir.init(&.{.{ "a.txt", "abc\ndefgh\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.send(key.ctrl_g);
+    try s.waitForText("Go to line");
+    try s.send("2:4\r");
+    try s.waitForText("Ln 2, Col 4");
+    try s.send(key.ctrl_g);
+    try s.send("zz\r");
+    try s.waitForText("not a line");
 }

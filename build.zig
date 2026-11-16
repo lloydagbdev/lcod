@@ -69,6 +69,14 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    // a debug-adapter client: the launch configuration and the protocol (no editor types)
+    const dap = b.addModule("dap", .{
+        .root_source_file = b.path("src/dap/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "rpc", .module = rpc }},
+    });
     // a language-server client: the wire format and the protocol (no editor types)
     const lsp = b.addModule("lsp", .{
         .root_source_file = b.path("src/lsp/root.zig"),
@@ -167,6 +175,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dap })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);

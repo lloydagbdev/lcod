@@ -3,6 +3,8 @@
 //! blocking (`Transport`), and whether a program can be started at all (`program`). The two protocols are `lsp` and `dap`. Ported from
 //! the author's fcod.
 pub const frame = @import("frame.zig");
+/// Small helpers over `std.json.Value` for reading protocol messages.
+pub const json = @import("json.zig");
 pub const program = @import("program.zig");
 pub const Transport = @import("transport.zig").Transport;
 

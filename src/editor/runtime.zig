@@ -1459,8 +1459,69 @@ pub const Runtime = struct {
     /// with a dot and the usual build and dependency folders (`zig-out`, `zig-pkg`, `node_modules`, `target`) are not entered; links are not
     /// followed; at most `project_files_max` are listed. A directory that cannot be read is skipped. Free the list with `freeFiles`.
     pub fn projectFiles(rt: *Runtime, gpa: std.mem.Allocator) Error![][]u8 {
-        _ = .{ rt, gpa };
-        return &.{}; // TODO
+        var files: std.ArrayList([]u8) = .empty;
+        errdefer {
+            for (files.items) |f| gpa.free(f);
+            files.deinit(gpa);
+        }
+        // The directories still to walk, as paths relative to the root ("" is the root itself).
+        var stack: std.ArrayList([]u8) = .empty;
+        defer {
+            for (stack.items) |d| gpa.free(d);
+            stack.deinit(gpa);
+        }
+        try stack.append(gpa, try gpa.dupe(u8, ""));
+        while (files.items.len < project_files_max) {
+            const rel = stack.pop() orelse break;
+            defer gpa.free(rel);
+            const abs = if (rel.len == 0) try gpa.dupe(u8, rt.root) else try std.fs.path.join(gpa, &.{ rt.root, rel });
+            defer gpa.free(abs);
+            // A directory that cannot be read is skipped: this is not something the user did.
+            var dir = std.Io.Dir.cwd().openDir(rt.io, abs, .{ .iterate = true }) catch continue;
+            defer dir.close(rt.io);
+            var it = dir.iterate();
+            while (files.items.len < project_files_max) {
+                // One unreadable entry ends the listing of this directory; the rest still walk.
+                const entry = (it.next(rt.io) catch break) orelse break;
+                switch (entry.kind) {
+                    .file => {
+                        const path = if (rel.len == 0)
+                            try gpa.dupe(u8, entry.name)
+                        else
+                            try std.fmt.allocPrint(gpa, "{s}/{s}", .{ rel, entry.name });
+                        errdefer gpa.free(path);
+                        try files.append(gpa, path);
+                    },
+                    .directory => {
+                        if (skipProjectDir(entry.name)) continue;
+                        const path = if (rel.len == 0)
+                            try gpa.dupe(u8, entry.name)
+                        else
+                            try std.fmt.allocPrint(gpa, "{s}/{s}", .{ rel, entry.name });
+                        errdefer gpa.free(path);
+                        try stack.append(gpa, path);
+                    },
+                    // Links are not followed, and neither are sockets, pipes and the like.
+                    else => {},
+                }
+            }
+        }
+        std.mem.sort([]u8, files.items, {}, lessThanPath);
+        return try files.toOwnedSlice(gpa);
+    }
+
+    /// Whether a directory of this name under the root is left out of the project's files: hidden ones and the usual
+    /// build and dependency folders.
+    fn skipProjectDir(name: []const u8) bool {
+        if (name.len == 0 or name[0] == '.') return true;
+        for ([_][]const u8{ "zig-out", "zig-pkg", "node_modules", "target" }) |skip| {
+            if (std.mem.eql(u8, name, skip)) return true;
+        }
+        return false;
+    }
+
+    fn lessThanPath(_: void, a: []u8, b: []u8) bool {
+        return std.mem.lessThan(u8, a, b);
     }
 
     pub fn freeFiles(gpa: std.mem.Allocator, files: [][]u8) void {

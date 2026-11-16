@@ -195,6 +195,8 @@ pub const Session = struct {
                     .publishDiagnostics = .{ .versionSupport = true },
                     // Plain text, not `$1` placeholders: we have no snippet engine to expand them.
                     .completion = .{ .completionItem = .{ .snippetSupport = false } },
+                    // Both are shown as they come; Markdown fences are dropped when the text is shown.
+                    .hover = .{ .contentFormat = .{ "plaintext", "markdown" } },
                 },
             },
         }));
@@ -272,26 +274,44 @@ pub const Session = struct {
     /// Queues a `textDocument/hover` request for `line` and `col` (0-based, in the session's encoding) and returns its id. The `initialize`
     /// request already says plain text and Markdown are understood (`hover.contentFormat`).
     pub fn requestHover(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
-        _ = .{ s, uri, line, col };
-        @panic("TODO");
+        const id = s.next_id;
+        s.next_id += 1;
+        try s.pending_hovers.append(s.gpa, id);
+        errdefer _ = s.pending_hovers.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/hover", .{
+            .textDocument = .{ .uri = uri },
+            .position = .{ .line = line, .character = col },
+        }));
+        return id;
     }
 
     /// The answer to hover request `id`, removed from the session; the caller deinits it. Null while it has not come.
     pub fn takeHover(s: *Session, id: i64) ?Hover {
-        _ = .{ s, id };
-        @panic("TODO");
+        for (s.hovers.items, 0..) |h, i| {
+            if (h.id == id) return s.hovers.orderedRemove(i);
+        }
+        return null;
     }
 
     /// Queues a `textDocument/definition` request (same arguments) and returns its id.
     pub fn requestDefinition(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
-        _ = .{ s, uri, line, col };
-        @panic("TODO");
+        const id = s.next_id;
+        s.next_id += 1;
+        try s.pending_definitions.append(s.gpa, id);
+        errdefer _ = s.pending_definitions.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/definition", .{
+            .textDocument = .{ .uri = uri },
+            .position = .{ .line = line, .character = col },
+        }));
+        return id;
     }
 
     /// The answer to definition request `id`, removed from the session; the caller deinits it. Null while it has not come.
     pub fn takeDefinition(s: *Session, id: i64) ?Definition {
-        _ = .{ s, id };
-        @panic("TODO");
+        for (s.definitions.items, 0..) |d, i| {
+            if (d.id == id) return s.definitions.orderedRemove(i);
+        }
+        return null;
     }
 
     // ---- what the server says ----
@@ -320,6 +340,20 @@ pub const Session = struct {
                 errdefer c.deinit(s.gpa);
                 _ = s.pending_completions.orderedRemove(i);
                 try s.completions.append(s.gpa, c);
+                return;
+            }
+            if (std.mem.indexOfScalar(i64, s.pending_hovers.items, reply_id.integer)) |i| {
+                var h = try s.parseHover(reply_id.integer, msg);
+                errdefer h.deinit(s.gpa);
+                _ = s.pending_hovers.orderedRemove(i);
+                try s.hovers.append(s.gpa, h);
+                return;
+            }
+            if (std.mem.indexOfScalar(i64, s.pending_definitions.items, reply_id.integer)) |i| {
+                var d = try s.parseDefinition(reply_id.integer, msg);
+                errdefer d.deinit(s.gpa);
+                _ = s.pending_definitions.orderedRemove(i);
+                try s.definitions.append(s.gpa, d);
                 return;
             }
         }
@@ -437,6 +471,97 @@ pub const Session = struct {
         for (entries.items, 0..) |e, i| out[i] = e.item;
         entries.deinit(s.gpa);
         return .{ .id = id, .is_incomplete = is_incomplete, .items = out };
+    }
+
+    /// The reply `msg` as a `Hover` whose id is `id`, everything owned. A `null` result, a missing one, an `error`, or contents of
+    /// any shape but a string, an object or an array is an answer with an empty text.
+    fn parseHover(s: *Session, id: i64, msg: proto.Value) !Hover {
+        var raw: std.ArrayList(u8) = .empty;
+        errdefer raw.deinit(s.gpa);
+
+        if (proto.get(msg, "error") == null) {
+            if (proto.get(msg, "result")) |result| {
+                if (proto.get(result, "contents")) |contents| {
+                    if (contents == .array) {
+                        for (contents.array.items, 0..) |part, i| {
+                            if (i != 0) try raw.append(s.gpa, '\n');
+                            try raw.appendSlice(s.gpa, hoverText(part));
+                        }
+                    } else try raw.appendSlice(s.gpa, hoverText(contents));
+                }
+            }
+        }
+
+        const text = try stripFences(s.gpa, raw.items);
+        raw.deinit(s.gpa);
+        return .{ .id = id, .text = text };
+    }
+
+    /// The text of one `MarkupContent` (`kind`, `value`) or `MarkedString` (a plain string, or `language` and `value`); empty for
+    /// anything else.
+    fn hoverText(v: proto.Value) []const u8 {
+        if (v == .string) return v.string;
+        if (v == .object) return proto.getString(v, "value") orelse "";
+        return "";
+    }
+
+    /// `text` with the Markdown code-fence lines dropped (the lines between are kept) and no trailing newline; owned.
+    fn stripFences(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        var first = true;
+        while (lines.next()) |line| {
+            if (std.mem.startsWith(u8, line, "```")) continue;
+            if (!first) try out.append(gpa, '\n');
+            try out.appendSlice(gpa, line);
+            first = false;
+        }
+        while (out.items.len > 0 and out.items[out.items.len - 1] == '\n') out.shrinkRetainingCapacity(out.items.len - 1);
+        return out.toOwnedSlice(gpa);
+    }
+
+    /// The reply `msg` as a `Definition` whose id is `id`, everything owned. A `null` result, a missing one, an `error`, or an
+    /// empty list is an answer with no places.
+    fn parseDefinition(s: *Session, id: i64, msg: proto.Value) !Definition {
+        var places: std.ArrayList(Place) = .empty;
+        errdefer {
+            for (places.items) |p| s.gpa.free(p.uri);
+            places.deinit(s.gpa);
+        }
+
+        if (proto.get(msg, "error") == null) {
+            if (proto.get(msg, "result")) |result| {
+                if (result == .array) {
+                    for (result.array.items) |item| try s.appendPlace(&places, item);
+                } else if (result == .object) try s.appendPlace(&places, result);
+            }
+        }
+        return .{ .id = id, .places = try places.toOwnedSlice(s.gpa) };
+    }
+
+    /// Adds the place `item` names to `places`: a `Location` (`uri`, `range`), or a `LocationLink` (`targetUri`, and the start of
+    /// its `targetSelectionRange`, else its `targetRange`). Anything else, or one naming no place, is skipped.
+    fn appendPlace(s: *Session, places: *std.ArrayList(Place), item: proto.Value) !void {
+        var uri: ?[]const u8 = null;
+        var range: ?proto.Value = null;
+        if (proto.getString(item, "targetUri")) |u| {
+            uri = u;
+            range = proto.get(item, "targetSelectionRange") orelse proto.get(item, "targetRange");
+        } else if (proto.getString(item, "uri")) |u| {
+            uri = u;
+            range = proto.get(item, "range");
+        }
+        const target = uri orelse return;
+        const r = range orelse return;
+        const start = proto.get(r, "start") orelse return;
+        const owned_uri = try s.gpa.dupe(u8, target);
+        errdefer s.gpa.free(owned_uri);
+        try places.append(s.gpa, .{
+            .uri = owned_uri,
+            .line = @intCast(@max(0, proto.getInt(start, "line") orelse 0)),
+            .col = @intCast(@max(0, proto.getInt(start, "character") orelse 0)),
+        });
     }
 
     fn publish(s: *Session, params: proto.Value) !void {

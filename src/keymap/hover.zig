@@ -11,14 +11,111 @@ const editor = @import("editor");
 /// character half in); an empty line stays an empty line (a paragraph break); `\r` is ignored; a trailing empty line is dropped. Empty text, or
 /// `max_cells` 0, gives no lines. The lines are slices of `text` or of memory from `frame`.
 pub fn wrap(frame: std.mem.Allocator, text: []const u8, max_cells: usize) ![]const []const u8 {
-    _ = .{ frame, text, max_cells };
-    @panic("TODO");
+    if (text.len == 0 or max_cells == 0) return &.{};
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |logical| {
+        // the empty paragraph a trailing newline leaves behind is dropped; the others are paragraph breaks
+        if (logical.len == 0 and it.peek() == null) break;
+        const line = if (std.mem.indexOfScalar(u8, logical, '\r') == null)
+            logical
+        else
+            try withoutCarriageReturns(frame, logical);
+        try wrapLine(frame, &lines, line, max_cells);
+    }
+    return try lines.toOwnedSlice(frame);
+}
+
+/// `line` without its `\r`s, in memory from `frame`.
+fn withoutCarriageReturns(frame: std.mem.Allocator, line: []const u8) ![]const u8 {
+    const out = try frame.alloc(u8, line.len);
+    var n: usize = 0;
+    for (line) |c| {
+        if (c == '\r') continue;
+        out[n] = c;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+const Cell = struct { len: usize, width: usize };
+
+/// The character at `line[i]`: its bytes and its display cells. An invalid byte is a character of its own, one cell; a tab is
+/// `editor.tab_width` cells.
+fn cellAt(line: []const u8, i: usize) Cell {
+    if (line[i] == '\t') return .{ .len = 1, .width = editor.tab_width };
+    const n = std.unicode.utf8ByteSequenceLength(line[i]) catch return .{ .len = 1, .width = 1 };
+    if (i + n > line.len) return .{ .len = 1, .width = 1 };
+    const cp = std.unicode.utf8Decode(line[i..][0..n]) catch return .{ .len = 1, .width = 1 };
+    return .{ .len = n, .width = editor.cellWidth(cp) };
+}
+
+/// Appends the lines `line` wraps into, at most `max_cells` cells each.
+fn wrapLine(frame: std.mem.Allocator, out: *std.ArrayList([]const u8), line: []const u8, max_cells: usize) !void {
+    if (line.len == 0) {
+        try out.append(frame, line);
+        return;
+    }
+    var start: usize = 0;
+    var cells: usize = 0;
+    var i: usize = 0;
+    while (i < line.len) {
+        if (line[i] == ' ') {
+            // a line breaks before a word that would not fit after this space; the space is dropped
+            var j = i + 1;
+            var word: usize = 0;
+            while (j < line.len and line[j] != ' ') {
+                const c = cellAt(line, j);
+                word += c.width;
+                j += c.len;
+            }
+            if (i > start and cells + 1 + word > max_cells) {
+                try out.append(frame, line[start..i]);
+                start = i + 1;
+                cells = 0;
+                i += 1;
+                continue;
+            }
+            cells += 1;
+            i += 1;
+            continue;
+        }
+        const c = cellAt(line, i);
+        if (i > start and cells + c.width > max_cells) {
+            // a word longer than the width is cut here, never inside a character
+            try out.append(frame, line[start..i]);
+            start = i;
+            cells = 0;
+            continue;
+        }
+        if (i == start and c.width > max_cells) {
+            // a character wider than the whole line still gets a line of its own
+            const end = i + c.len;
+            try out.append(frame, line[i..end]);
+            start = end;
+            i = end;
+            continue;
+        }
+        cells += c.width;
+        i += c.len;
+    }
+    if (start < line.len) try out.append(frame, line[start..line.len]);
 }
 
 /// The display cells of the widest of `lines`.
 pub fn widest(lines: []const []const u8) usize {
-    _ = lines;
-    @panic("TODO");
+    var widest_cells: usize = 0;
+    for (lines) |line| {
+        var cells: usize = 0;
+        var i: usize = 0;
+        while (i < line.len) {
+            const c = cellAt(line, i);
+            cells += c.width;
+            i += c.len;
+        }
+        widest_cells = @max(widest_cells, cells);
+    }
+    return widest_cells;
 }
 
 /// Where a box goes, in the units of the caller (cells and rows of the text area, origin top left).
@@ -36,14 +133,22 @@ pub const Spot = struct {
 /// more room, with `h` cut to that room. `w` is cut to `area_w`; `x` is `caret_x`, moved left as far as needed to keep the box inside (never below 0).
 /// A box that has no room at all (`h` would be 0) is placed below with `h` 0.
 pub fn place(box_w: usize, box_h: usize, caret_x: usize, caret_y: usize, area_w: usize, area_h: usize) Spot {
-    _ = .{ box_w, box_h, caret_x, caret_y, area_w, area_h };
-    @panic("TODO");
+    const w = @min(box_w, area_w);
+    var x = caret_x;
+    if (x +| w > area_w) x = area_w - w;
+    const below_room = if (caret_y < area_h) area_h - (caret_y + 1) else 0;
+    const above_room = @min(caret_y, area_h);
+    if (box_h <= below_room) return .{ .x = x, .y = caret_y + 1, .w = w, .h = box_h, .above = false };
+    if (box_h <= above_room) return .{ .x = x, .y = caret_y - box_h, .w = w, .h = box_h, .above = true };
+    // it fits neither way: the side with more room, its height cut to that room
+    if (below_room >= above_room) return .{ .x = x, .y = caret_y + 1, .w = w, .h = below_room, .above = false };
+    return .{ .x = x, .y = caret_y - above_room, .w = w, .h = above_room, .above = true };
 }
 
 /// `scroll` limited to the last position that still fills the box: `total` lines shown `visible` at a time.
 pub fn clampScroll(total: usize, visible: usize, scroll: usize) usize {
-    _ = .{ total, visible, scroll };
-    @panic("TODO");
+    if (visible == 0 or total <= visible) return 0;
+    return @min(scroll, total - visible);
 }
 
 /// The box as a host draws it.

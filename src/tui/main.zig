@@ -148,15 +148,6 @@ fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
     _ = win.child(.{ .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
-/// What the language server said about the place under the caret, for the status line: four spaces, `hover: `, the first line of
-/// `snap.hover_text`, and ` (+N lines)` when it has more; "" when there is none. Allocated from `frame`.
-fn hoverStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
-    if (snap.hover_text.len == 0) return "";
-    const more = std.mem.count(u8, snap.hover_text, "\n");
-    if (more == 0) return std.fmt.allocPrint(frame, "    hover: {s}", .{snap.hover_text});
-    return std.fmt.allocPrint(frame, "    hover: {s} (+{d} lines)", .{ firstLine(snap.hover_text), more });
-}
-
 /// The debugger's words for the status line: four spaces and `snap.debug_message` (its first line), or "" when it is empty. Allocated from `frame`.
 fn debugStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
     if (snap.debug_message.len == 0) return "";
@@ -230,10 +221,13 @@ fn segmentStyle(seg: editor.Segment) vaxis.Style {
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator) !void {
     const chord = &ui.chord;
     win.clear();
-    if (win.width < 8 or win.height < 3) return;
+    if (win.width < 8 or win.height < 3) {
+        ui.hover_visible = false;
+        return;
+    }
 
     const text_h: u16 = win.height - 1; // the last row is the status bar
     try refresh(rt, snap, win.height);
@@ -279,6 +273,25 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
 
     if (snap.completion_open and !ui.modal() and !chord.active()) try drawCompletion(win, snap, gutter, text_h, frame);
 
+    // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
+    var hovered = false;
+    if (!ui.modal() and !chord.active() and !snap.completion_open) {
+        var caret: ?struct { x: usize, y: usize } = null;
+        for (snap.rows(), 0..) |snap_row, row_i| {
+            if (snap_row.primary) |at| {
+                caret = .{ .x = gutter + snap_row.cell(at), .y = row_i };
+                break;
+            }
+        }
+        if (caret) |c| {
+            if (try ui.hoverView(frame, snap.hover_text, c.x, c.y, win.width, text_h)) |view| {
+                drawHover(win, view);
+                hovered = true;
+            }
+        }
+    }
+    if (!hovered) ui.hover_visible = false;
+
     const status = win.child(.{ .y_off = text_h, .height = 1 });
     const reverse: vaxis.Style = .{ .reverse = true };
     status.fill(.{ .style = reverse });
@@ -291,7 +304,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
     });
     const diagnostic = if (snap.diagnostic_kind) |kind| try std.fmt.allocPrint(frame, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) else "";
     const finding = if (snap.search.active) try std.fmt.allocPrint(frame, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) else "";
-    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}", .{
+    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}", .{
         which,
         cur_line + 1,
         pos.col + 1,
@@ -302,7 +315,6 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *con
         finding,
         diagnostic,
         try debugStatus(frame, snap),
-        try hoverStatus(frame, snap),
     });
     const shown = if (ui.message.items.len > 0)
         try std.fmt.allocPrint(frame, "{s}{s}", .{ which, ui.message.items })
@@ -392,6 +404,41 @@ fn drawCompletion(win: vaxis.Window, snap: *const editor.Snapshot, gutter: u16, 
     }
 }
 
+/// The hover box at `view.spot` (cells and rows of the text area): a cell of padding on each side, the lines drawn in reverse video
+/// (a background of its own, as the completion box has), and a `▲` or `▼` at the right edge of the first or last row when there is
+/// more text above or below.
+fn drawHover(win: vaxis.Window, view: keymap.hover.View) void {
+    const spot = view.spot;
+    if (spot.w == 0 or spot.h == 0) return;
+    const box = win.child(.{
+        .x_off = @intCast(spot.x),
+        .y_off = @intCast(spot.y),
+        .width = @intCast(spot.w),
+        .height = @intCast(spot.h),
+    });
+    const reverse: vaxis.Style = .{ .reverse = true };
+    box.clear();
+    box.fill(.{ .style = reverse });
+    for (view.lines, 0..) |line, i| {
+        const row = box.child(.{ .x_off = 1, .y_off = @intCast(i), .width = box.width -| 2, .height = 1 });
+        _ = row.print(&.{.{ .text = line, .style = reverse }}, .{ .wrap = .none });
+    }
+    if (view.total > view.lines.len) {
+        if (view.first > 0) {
+            _ = box.child(.{ .x_off = box.width -| 1, .width = 1, .height = 1 }).print(
+                &.{.{ .text = "▲", .style = reverse }},
+                .{ .wrap = .none },
+            );
+        }
+        if (view.first + view.lines.len < view.total) {
+            _ = box.child(.{ .x_off = box.width -| 1, .y_off = box.height -| 1, .width = 1, .height = 1 }).print(
+                &.{.{ .text = "▼", .style = reverse }},
+                .{ .wrap = .none },
+            );
+        }
+    }
+}
+
 /// The list at the bottom of the text area (`ui.overlay`): the which-key list, the buffer picker, the file picker or the fuzzy
 /// list. A header row in reverse video; then the rows, from `ov.first`, the selected one in reverse video, a `.dim` row dim and
 /// an `.emphasis` row bold, each row's detail two spaces after the text, dim (reverse and dim on the selected row); with no rows,
@@ -449,6 +496,22 @@ fn typedText(key: vaxis.Key) ?[]const u8 {
     return text;
 }
 
+/// The keys the hover box takes while it is visible: Ctrl+Down and Ctrl+Up scroll it a line, Ctrl+PageDown and Ctrl+PageUp a boxful.
+/// True when the key was the box's.
+fn hoverKey(ui: *keymap.Ui, key: vaxis.Key) bool {
+    const ctrl: vaxis.Key.Modifiers = .{ .ctrl = true };
+    if (key.matches(vaxis.Key.down, ctrl)) {
+        ui.hoverScroll(1);
+    } else if (key.matches(vaxis.Key.up, ctrl)) {
+        ui.hoverScroll(-1);
+    } else if (key.matches(vaxis.Key.page_down, ctrl)) {
+        ui.hoverScroll(keymap.Ui.hover_max_height);
+    } else if (key.matches(vaxis.Key.page_up, ctrl)) {
+        ui.hoverScroll(-@as(isize, keymap.Ui.hover_max_height));
+    } else return false;
+    return true;
+}
+
 /// One key press, by who has the keys: the prompt, the file picker, the buffer picker, a chord in progress, or the editor.
 /// The pickers, the prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates libvaxis's keys.
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: vaxis.Key) !void {
@@ -471,6 +534,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         }
     } else if (ui.completing(rt) and try ui.completionKey(gpa, rt, nav(key) orelse .{ .text = "" })) {
         // the completion list took the key
+    } else if (ui.hover_visible and hoverKey(ui, key)) {
+        // the hover box took the key
     } else if (isLeader(key)) {
         ui.chord.begin();
     } else if (key.matches('@', .{ .ctrl = true }) or key.matches(' ', .{ .ctrl = true })) {
@@ -630,29 +695,37 @@ pub fn main(init: std.process.Init) !void {
                 _ = ui.beginKey(false);
                 try ui.pasted(gpa, &rt, p.items);
             },
-            .mouse => |mouse| if (!ui.modal()) switch (mouse.button) {
-                .wheel_up => try rt.run(.{ .scroll_lines = -3 }),
-                .wheel_down => try rt.run(.{ .scroll_lines = 3 }),
-                .left => if (mouse.row >= 0 and mouse.col >= 0) {
-                    const win = vx.window();
+            .mouse => |mouse| if (!ui.modal()) {
+                const over_hover = if (ui.hover_visible and mouse.col >= 0 and mouse.row >= 0) blk: {
+                    const col: usize = @intCast(mouse.col);
                     const row: usize = @intCast(mouse.row);
-                    if (mouse.type == .release) {
-                        pointer.release();
-                    } else if (mouse.type != .motion) {
-                        try refresh(&rt, &snap, win.height); // the rows as they are now, after the keys in this batch
-                        // a drag below the text keeps extending to the last row, like a click there
-                        if (snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {
-                            const gutter = gutterWidth(snap.total_lines);
-                            const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
-                            const x: u16 = @intCast(mouse.col);
-                            const cell: usize = if (x >= gutter) x - gutter else 0;
-                            const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
-                            const cmd = if (mouse.type == .press) pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else pointer.drag(clicked.line, cell);
-                            if (cmd) |c| try rt.run(c);
+                    const spot = ui.hover_spot;
+                    break :blk col >= spot.x and col < spot.x + spot.w and row >= spot.y and row < spot.y + spot.h;
+                } else false;
+                switch (mouse.button) {
+                    .wheel_up => if (over_hover) ui.hoverScroll(-3) else try rt.run(.{ .scroll_lines = -3 }),
+                    .wheel_down => if (over_hover) ui.hoverScroll(3) else try rt.run(.{ .scroll_lines = 3 }),
+                    .left => if (mouse.row >= 0 and mouse.col >= 0) {
+                        const win = vx.window();
+                        const row: usize = @intCast(mouse.row);
+                        if (mouse.type == .release) {
+                            pointer.release();
+                        } else if (mouse.type != .motion) {
+                            try refresh(&rt, &snap, win.height); // the rows as they are now, after the keys in this batch
+                            // a drag below the text keeps extending to the last row, like a click there
+                            if (snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {
+                                const gutter = gutterWidth(snap.total_lines);
+                                const clicked = snap.rows()[@min(row, snap.rows().len - 1)];
+                                const x: u16 = @intCast(mouse.col);
+                                const cell: usize = if (x >= gutter) x - gutter else 0;
+                                const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+                                const cmd = if (mouse.type == .press) pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else pointer.drag(clicked.line, cell);
+                                if (cmd) |c| try rt.run(c);
+                            }
                         }
-                    }
-                },
-                else => {},
+                    },
+                    else => {},
+                }
             },
             .winsize => |size| try vx.resize(gpa, tty.writer(), size),
             .tick => {

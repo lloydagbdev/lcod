@@ -97,20 +97,61 @@ pub const Ui = struct {
     /// `hover_max_height`, placed with `hover.place` and then scrolled by `hover_scroll` (clamped, and stored back). A text different from the last one
     /// shown again from the top and no longer dismissed; no text forgets the last one. Sets `hover_visible` and `hover_spot`. Allocated from `frame`.
     pub fn hoverView(ui: *Ui, frame: std.mem.Allocator, text: []const u8, caret_x: usize, caret_y: usize, area_w: usize, area_h: usize) !?keymap.hover.View {
-        _ = .{ ui, frame, text, caret_x, caret_y, area_w, area_h };
-        @panic("TODO");
+        if (text.len == 0) {
+            // nothing to show: the text that was there is forgotten, so it is shown again if it comes back
+            ui.hover_scroll = 0;
+            ui.hover_hidden = false;
+            ui.hover_seen = 0;
+            ui.hover_visible = false;
+            return null;
+        }
+        const seen = std.hash.Wyhash.hash(0, text);
+        if (seen != ui.hover_seen) {
+            // a different text: shown again from the top, even after the user dismissed the last one
+            if (ui.hover_seen != 0) {
+                ui.hover_scroll = 0;
+                ui.hover_hidden = false;
+            }
+            ui.hover_seen = seen;
+        }
+        if (ui.hover_hidden) {
+            ui.hover_visible = false;
+            return null;
+        }
+
+        const max_w = @min(hover_max_width, area_w);
+        const lines = try keymap.hover.wrap(frame, text, max_w -| 2);
+        if (lines.len == 0) {
+            ui.hover_visible = false;
+            return null;
+        }
+        const box_w = keymap.hover.widest(lines) + 2;
+        const box_h = @min(lines.len, hover_max_height);
+        const spot = keymap.hover.place(box_w, box_h, caret_x, caret_y, area_w, area_h);
+        if (spot.h == 0) {
+            ui.hover_visible = false;
+            return null;
+        }
+        const first = keymap.hover.clampScroll(lines.len, spot.h, ui.hover_scroll);
+        ui.hover_scroll = first;
+        ui.hover_visible = true;
+        ui.hover_spot = spot;
+        return .{ .lines = lines[first..][0..spot.h], .spot = spot, .total = lines.len, .first = first };
     }
 
     /// Scrolls the hover box by `delta` lines (negative: up). Not below the top; the bottom is clamped at the next layout.
     pub fn hoverScroll(ui: *Ui, delta: isize) void {
-        _ = .{ ui, delta };
-        @panic("TODO");
+        if (delta < 0) {
+            ui.hover_scroll -|= @intCast(-delta);
+        } else {
+            ui.hover_scroll +|= @intCast(delta);
+        }
     }
 
     /// Hides the hover box until there is a different text.
     pub fn hoverDismiss(ui: *Ui) void {
-        _ = ui;
-        @panic("TODO");
+        ui.hover_hidden = true;
+        ui.hover_visible = false;
     }
 
     /// Whether a picker or the prompt has the keys.
@@ -274,10 +315,14 @@ pub const Ui = struct {
         }
     }
 
-    /// Esc outside a prompt: it ends a search first (and the host leaves the carets alone); false if there is none.
+    /// Esc outside a prompt: it dismisses a visible hover box first, then ends a search (and the host leaves the carets
+    /// alone); false if neither applies.
     pub fn escape(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
-        _ = ui;
         _ = gpa;
+        if (ui.hover_visible) {
+            ui.hoverDismiss();
+            return true;
+        }
         if (!rt.searchStatus().active) return false;
         try rt.run(.search_clear);
         return true;
@@ -876,6 +921,27 @@ test "the find bar searches as it is typed, Enter steps through the matches, and
     try std.testing.expectEqualStrings("c", ui.last_query.items);
 
     try std.testing.expect(try ui.escape(gpa, &rt)); // Esc outside a prompt clears the search first
+    try std.testing.expect(!rt.searchStatus().active);
+    try std.testing.expect(!try ui.escape(gpa, &rt)); // and then it is the editor's
+}
+
+test "Esc dismisses a visible hover box before it ends the search" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    try rt.run(.{ .insert = "cat dog" });
+    try rt.run(.{ .search = .{ .query = "cat", .case = .smart, .whole_word = false } });
+
+    try std.testing.expect((try ui.hoverView(arena_state.allocator(), "hover text", 0, 0, 40, 10)) != null);
+    try std.testing.expect(ui.hover_visible);
+    try std.testing.expect(try ui.escape(gpa, &rt)); // the box goes first
+    try std.testing.expect(!ui.hover_visible);
+    try std.testing.expect(rt.searchStatus().active); // the search is still there
+    try std.testing.expect(try ui.escape(gpa, &rt)); // the next Esc ends it
     try std.testing.expect(!rt.searchStatus().active);
     try std.testing.expect(!try ui.escape(gpa, &rt)); // and then it is the editor's
 }

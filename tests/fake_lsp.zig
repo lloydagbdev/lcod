@@ -204,7 +204,14 @@ fn navigationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
         return send(gpa, out, body);
     }
     if (hover) {
-        const value = try std.fmt.allocPrint(gpa, "```zig\nfn {s}\n```\nhover {d}:{d}", .{ word, line, col });
+        // a second, long answer for one word, so a test can read past the first line and scroll the box
+        const value = if (std.mem.eql(u8, word, "verbose"))
+            try std.fmt.allocPrint(gpa, "```zig\nfn {s}() void\n```\n" ++
+                "hover line 01\nhover line 02\nhover line 03\nhover line 04\nhover line 05\n" ++
+                "hover line 06\nhover line 07\nhover line 08\nhover line 09\nhover line 10\n" ++
+                "hover line 11\nhover line 12\nhover line 13\nhover line 14", .{word})
+        else
+            try std.fmt.allocPrint(gpa, "```zig\nfn {s}\n```\nhover {d}:{d}", .{ word, line, col });
         defer gpa.free(value);
         const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = .{ .contents = .{ .kind = "markdown", .value = value } } }, .{});
         defer gpa.free(body);

@@ -11,6 +11,8 @@ pub const Encoding = @import("session.zig").Encoding;
 pub const State = @import("session.zig").State;
 pub const Diagnostic = @import("session.zig").Diagnostic;
 pub const Published = @import("session.zig").Published;
+pub const Completion = @import("session.zig").Completion;
+pub const CompletionItem = @import("session.zig").CompletionItem;
 
 test {
     _ = @import("frame.zig");
@@ -18,4 +20,5 @@ test {
     _ = @import("proto.zig");
     _ = @import("transport.zig");
     _ = @import("session.zig");
+    _ = @import("session_completion_test.zig");
 }

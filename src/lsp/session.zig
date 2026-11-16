@@ -46,6 +46,48 @@ pub const Published = struct {
     }
 };
 
+/// One completion a server offered, with everything owned.
+pub const CompletionItem = struct {
+    /// What the list shows.
+    label: []u8,
+    /// The protocol's `CompletionItemKind` number (1 text, 2 method, 3 function, 6 variable, 7 class, 14 keyword, ...); 0 when the
+    /// server gave none.
+    kind: u8,
+    /// A short description (a signature, a type); empty when the server gave none.
+    detail: []u8,
+    /// What typing narrows the list by: the item's `filterText`, else its label.
+    filter_text: []u8,
+    /// The text that goes in: `textEdit.newText`, else `insertText`, else the label.
+    new_text: []u8,
+    /// Where it goes, when the server said (a `textEdit`; for an `InsertReplaceEdit` the `insert` range). The positions are in the
+    /// session's encoding. When false the range is the word before the caret and the four numbers below mean nothing.
+    has_range: bool,
+    start_line: usize,
+    start_col: usize,
+    end_line: usize,
+    end_col: usize,
+};
+
+/// The answer to one completion request.
+pub const Completion = struct {
+    /// The id the request got (`Session.requestCompletion` returned it).
+    id: i64,
+    /// The server says the list is partial: typing more should ask again.
+    is_incomplete: bool,
+    /// In the order the user should see them: by `sortText` (the label when there is none), ties in the order sent.
+    items: []CompletionItem,
+
+    pub fn deinit(c: *Completion, gpa: std.mem.Allocator) void {
+        for (c.items) |it| {
+            gpa.free(it.label);
+            gpa.free(it.detail);
+            gpa.free(it.filter_text);
+            gpa.free(it.new_text);
+        }
+        gpa.free(c.items);
+    }
+};
+
 pub const Session = struct {
     gpa: std.mem.Allocator,
     state: State = .starting,
@@ -57,6 +99,10 @@ pub const Session = struct {
     outbox_at: usize = 0,
     /// The latest publication per document, until taken.
     published: std.ArrayList(Published) = .empty,
+    /// The ids of completion requests that have not been answered yet.
+    pending_completions: std.ArrayList(i64) = .empty,
+    /// Completion answers that have not been taken yet.
+    completions: std.ArrayList(Completion) = .empty,
 
     pub fn init(gpa: std.mem.Allocator) Session {
         return .{ .gpa = gpa };
@@ -67,6 +113,9 @@ pub const Session = struct {
         s.outbox.deinit(s.gpa);
         for (s.published.items) |*p| p.deinit(s.gpa);
         s.published.deinit(s.gpa);
+        s.pending_completions.deinit(s.gpa);
+        for (s.completions.items) |*c| c.deinit(s.gpa);
+        s.completions.deinit(s.gpa);
     }
 
     fn queue(s: *Session, body: []u8) !void {
@@ -140,6 +189,22 @@ pub const Session = struct {
         try s.queue(try proto.message(s.gpa, null, "textDocument/didClose", .{ .textDocument = .{ .uri = uri } }));
     }
 
+    // ---- completion ----
+
+    /// Queues a `textDocument/completion` request for the caret at `line` and `col` (0-based, in the session's encoding) and returns
+    /// its id. `trigger` is the character that was just typed when that is what asks (`.`), else null for an explicit request.
+    pub fn requestCompletion(s: *Session, uri: []const u8, line: usize, col: usize, trigger: ?u8) !i64 {
+        _ = .{ s, uri, line, col, trigger };
+        @panic("TODO");
+    }
+
+    /// The answer to request `id`, removed from the session; the caller deinits it. Null while it has not come. A reply that is
+    /// `null`, or an error, is an answer with no items.
+    pub fn takeCompletion(s: *Session, id: i64) ?Completion {
+        _ = .{ s, id };
+        @panic("TODO");
+    }
+
     // ---- what the server says ----
 
     /// One message from the server (a body, without its framing).
@@ -160,6 +225,7 @@ pub const Session = struct {
             return; // logs, progress, messages: not shown yet
         }
         const reply_id = id orelse return;
+        // TODO(completion): an answer whose id is in `pending_completions` is parsed into a `Completion` and put in `completions`
         if (reply_id != .integer or reply_id.integer != s.init_id) return; // an answer to something else
         if (proto.get(msg, "error") != null) {
             s.state = .dead;

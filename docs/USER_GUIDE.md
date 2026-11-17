@@ -61,7 +61,7 @@ The buffer picker lists the most recently used buffer first and selects the prev
 
 ### Undo and redo
 
-`Ctrl+Z` undoes and `Ctrl+Y` redoes, or use `Alt+K u` and `Alt+K y`. One command is one undo step, however many carets it touched.
+`Ctrl+Z` undoes and `Ctrl+Y` redoes, or use `Alt+K e u` and `Alt+K e r`. One command is one undo step, however many carets it touched.
 
 ### Copy, cut and paste
 
@@ -95,7 +95,7 @@ The status bar is the last row, a quiet band in both editors: the file name brig
 
 The leader is `Alt+K`; `Ctrl+K` works too, where Alt is awkward in a terminal. After the leader, only plain letters are used, one per level. The letter is what that key types on your layout, so the chords work on a Spanish or German keyboard as well as a US one. `Backspace` goes up one level, `Esc` leaves the chord, and a letter that is not in the current list leaves it too without doing anything.
 
-While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K c`), one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing.
+While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K t`), one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing.
 
 The command palette lists every editor action that applies right now, with its description and, when it has one, its chord, and beside them the shell's own actions. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
 
@@ -115,20 +115,19 @@ The command palette lists every editor action that applies right now, with its d
 
 This is every chord that follows the leader, in the order the tree lists them. "Shell" means the host does it (a picker, a prompt, the clipboard, quitting); "editor" means it is an action in the editor's catalog.
 
+The tree is organized by what a command acts on. `files` is opening, saving and reloading files and changing the root; `buffers` is the buffer picker and moving between or closing buffers; `edit` is everyday work on the text and the clipboard, with undo, redo, select all, collapse and the lines operations; `text` is the built-in text tools that work on a selection: case, sort lines, sequences, trimming, indent, outdent and comment; `search` is find, replace, next, previous, clear and search in files; `go to line` is a single chord on its own; `language` is the language server, `debug` the debugger and `changes (git)` the walk over changed lines; `recording` is the macro recorder; and `v`, `p` and `q` stay at the top for selection mode, the command palette and quitting.
+
 | Chord | Action | What it does | Kind |
 |---|---|---|---|
-| `Alt+K v` | Selection mode | Toggle selection mode: moves extend the selection until it is turned off. | editor |
-| `Alt+K c u` | Upper case | Change the selected text to upper case. | editor |
-| `Alt+K c l` | Lower case | Change the selected text to lower case. | editor |
-| `Alt+K c t` | Title case | Change the selected text to title case. | editor |
-| `Alt+K s a` | Sort lines ascending | Sort the lines each selection spans, A to Z. | editor |
-| `Alt+K s d` | Sort lines descending | Sort the lines each selection spans, Z to A. | editor |
-| `Alt+K n n` | Number sequence | Write 1, 2, 3, ... at the carets, top to bottom. | editor |
-| `Alt+K n l` | Letter sequence | Write A, B, C, ... at the carets, top to bottom. | editor |
-| `Alt+K t` | Trim trailing spaces | Remove trailing spaces and tabs from every line a selection touches. | editor |
-| `Alt+K r r` | Start recording | Record the commands that follow. | editor |
-| `Alt+K r s` | Stop recording | Stop recording. | editor |
-| `Alt+K r p` | Play recording | Run the recorded commands again. | editor |
+| `Alt+K f f` | Open file... | Open the file picker. | shell |
+| `Alt+K f k` | Quick open... | List the project's files. | shell |
+| `Alt+K f p` | Open path... | Ask for a path to open. | shell |
+| `Alt+K f s` | Save | Write the current buffer to its file; refuses if the file changed on disk. | editor |
+| `Alt+K f a` | Save as... | Ask for a file name and save the buffer there. | shell |
+| `Alt+K f o` | Save over changes on disk | Write the current buffer even though the file changed on disk. | editor |
+| `Alt+K f r` | Reload from disk | Read the file again, if the buffer has no unsaved changes. | editor |
+| `Alt+K f v` | Discard changes and reload | Read the file again, throwing away unsaved changes. | editor |
+| `Alt+K f d` | Change root directory... | Ask for a new root directory. | shell |
 | `Alt+K b l` | List buffers | Show the open buffers in a picker. | shell |
 | `Alt+K b n` | Next buffer | Switch to the next buffer, in the order they were opened. | editor |
 | `Alt+K b p` | Previous buffer | Switch to the previous buffer, in the order they were opened. | editor |
@@ -138,16 +137,36 @@ This is every chord that follows the leader, in the order the tree lists them. "
 | `Alt+K e x` | Cut | Cut the selection to the editor's clipboard. | shell |
 | `Alt+K e v` | Paste | Paste the editor's clipboard at the carets. | shell |
 | `Alt+K e d` | Delete selection | Delete what is selected; carets that select nothing are left alone. | editor |
+| `Alt+K e u` | Undo | Undo the last change, at every caret it touched. | editor |
+| `Alt+K e r` | Redo | Redo the change that was undone. | editor |
+| `Alt+K e a` | Select all | Select the whole text. | editor |
+| `Alt+K e k` | Collapse to one caret | Keep only the newest caret and clear the selection. | editor |
 | `Alt+K e l d` | Duplicate lines | Copy the lines the carets touch below them. | editor |
 | `Alt+K e l k` | Delete lines | Remove the lines the carets touch. | editor |
 | `Alt+K e l u` | Move lines up | Swap the lines the carets touch with the line above. | editor |
 | `Alt+K e l j` | Move lines down | Swap the lines the carets touch with the line below. | editor |
-| `Alt+K e i` | Indent lines | Put a tab's worth of spaces at the start of the lines the carets touch. | editor |
-| `Alt+K e o` | Outdent lines | Take one level of indentation off the lines the carets touch. | editor |
-| `Alt+K e m` | Toggle comment | Comment or uncomment the lines the carets touch. | editor |
 | `Alt+K e s c` | Copy to the system clipboard | Copy the selection to the system clipboard (and the editor's). | shell |
 | `Alt+K e s x` | Cut to the system clipboard | Cut the selection to the system clipboard (and the editor's). | shell |
 | `Alt+K e s v` | Paste from the system clipboard | Paste the system clipboard; the terminal asks for it. | shell |
+| `Alt+K t c u` | Upper case | Change the selected text to upper case. | editor |
+| `Alt+K t c l` | Lower case | Change the selected text to lower case. | editor |
+| `Alt+K t c t` | Title case | Change the selected text to title case. | editor |
+| `Alt+K t s a` | Sort lines ascending | Sort the lines each selection spans, A to Z. | editor |
+| `Alt+K t s d` | Sort lines descending | Sort the lines each selection spans, Z to A. | editor |
+| `Alt+K t n n` | Number sequence | Write 1, 2, 3, ... at the carets, top to bottom. | editor |
+| `Alt+K t n l` | Letter sequence | Write A, B, C, ... at the carets, top to bottom. | editor |
+| `Alt+K t t` | Trim trailing spaces | Remove trailing spaces and tabs from every line a selection touches. | editor |
+| `Alt+K t i` | Indent lines | Put a tab's worth of spaces at the start of the lines the carets touch. | editor |
+| `Alt+K t o` | Outdent lines | Take one level of indentation off the lines the carets touch. | editor |
+| `Alt+K t m` | Toggle comment | Comment or uncomment the lines the carets touch. | editor |
+| `Alt+K s f` | Find... | Open the find bar. | shell |
+| `Alt+K s n` | Next match | Select the next match of the search, wrapping around. | editor |
+| `Alt+K s p` | Previous match | Select the previous match of the search, wrapping around. | editor |
+| `Alt+K s r` | Replace... | Ask for the replacement of the current match. | shell |
+| `Alt+K s a` | Replace all... | Ask for the replacement of every match. | shell |
+| `Alt+K s c` | Clear search | Forget the search and stop highlighting its matches. | editor |
+| `Alt+K s s` | Search in files... | Ask for text to find in the project's files. | shell |
+| `Alt+K g` | Go to line... | Ask for a line and column. | shell |
 | `Alt+K l c` | Complete | Ask the language server for completions at the caret. | editor |
 | `Alt+K l h` | Hover | Show what the language server says about the place under the caret. | editor |
 | `Alt+K l d` | Go to definition | Open where the name under the caret is defined. | editor |
@@ -160,31 +179,33 @@ This is every chord that follows the leader, in the order the tree lists them. "
 | `Alt+K d i` | Step into | Run to the first line of the call on this line. | editor |
 | `Alt+K d o` | Step out | Run until this function returns. | editor |
 | `Alt+K d x` | Stop debugging | End the program and the debugging. | editor |
-| `Alt+K g f` | Find... | Open the find bar. | shell |
-| `Alt+K g n` | Next match | Select the next match of the search, wrapping around. | editor |
-| `Alt+K g p` | Previous match | Select the previous match of the search, wrapping around. | editor |
-| `Alt+K g r` | Replace... | Ask for the replacement of the current match. | shell |
-| `Alt+K g a` | Replace all... | Ask for the replacement of every match. | shell |
-| `Alt+K g c` | Clear search | Forget the search and stop highlighting its matches. | editor |
-| `Alt+K g l` | Go to line... | Ask for a line and column. | shell |
-| `Alt+K g s` | Search in files... | Ask for text to find in the project's files. | shell |
-| `Alt+K f f` | Open file... | Open the file picker. | shell |
-| `Alt+K f k` | Quick open... | List the project's files. | shell |
-| `Alt+K f p` | Open path... | Ask for a path to open. | shell |
-| `Alt+K f s` | Save | Write the current buffer to its file; refuses if the file changed on disk. | editor |
-| `Alt+K f a` | Save as... | Ask for a file name and save the buffer there. | shell |
-| `Alt+K f o` | Save over changes on disk | Write the current buffer even though the file changed on disk. | editor |
-| `Alt+K f r` | Reload from disk | Read the file again, if the buffer has no unsaved changes. | editor |
-| `Alt+K f v` | Discard changes and reload | Read the file again, throwing away unsaved changes. | editor |
-| `Alt+K f d` | Change root directory... | Ask for a new root directory. | shell |
+| `Alt+K h n` | Next change | Go to the next changed stretch of lines against the last commit. | editor |
+| `Alt+K h p` | Previous change | Go to the previous changed stretch of lines against the last commit. | editor |
+| `Alt+K r r` | Start recording | Record the commands that follow. | editor |
+| `Alt+K r s` | Stop recording | Stop recording. | editor |
+| `Alt+K r p` | Play recording | Run the recorded commands again. | editor |
+| `Alt+K v` | Selection mode | Toggle selection mode: moves extend the selection until it is turned off. | editor |
 | `Alt+K p` | Command palette | List every action that applies now. | shell |
-| `Alt+K u` | Undo | Undo the last change, at every caret it touched. | editor |
-| `Alt+K y` | Redo | Redo the change that was undone. | editor |
-| `Alt+K a` | Select all | Select the whole text. | editor |
-| `Alt+K x` | Collapse to one caret | Keep only the newest caret and clear the selection. | editor |
 | `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
 
 The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
+
+### Changed chords since 0.0.1a
+
+Several chords moved to make the tree easier to remember: the text tools now live together under `text`, and search under `search`. Chords that do not appear here did not change.
+
+| Old | New | What moved |
+|---|---|---|
+| `Alt+K c u`, `Alt+K c l`, `Alt+K c t` | `Alt+K t c u`, `Alt+K t c l`, `Alt+K t c t` | Case changes, under `text` |
+| `Alt+K s a`, `Alt+K s d` | `Alt+K t s a`, `Alt+K t s d` | Sort lines, under `text` |
+| `Alt+K n n`, `Alt+K n l` | `Alt+K t n n`, `Alt+K t n l` | Sequences, under `text` |
+| `Alt+K t` | `Alt+K t t` | Trim trailing spaces |
+| `Alt+K e i`, `Alt+K e o`, `Alt+K e m` | `Alt+K t i`, `Alt+K t o`, `Alt+K t m` | Indent, outdent and comment, under `text` |
+| `Alt+K g f`, `g n`, `g p`, `g r`, `g a`, `g c`, `g s` | `Alt+K s f`, `s n`, `s p`, `s r`, `s a`, `s c`, `s s` | The search menu moved from `g` to `s` |
+| `Alt+K g l` | `Alt+K g` | Go to line is one chord now |
+| `Alt+K u`, `Alt+K y`, `Alt+K a`, `Alt+K x` | `Alt+K e u`, `Alt+K e r`, `Alt+K e a`, `Alt+K e k` | Undo, redo, select all and collapse, under `edit` |
+
+Note that `Alt+K s a` used to sort lines ascending and now means replace all; sorting is `Alt+K t s a`.
 
 ## 5. Keys that are not chords
 
@@ -226,15 +247,15 @@ A word is a run of letters, digits, `_` or non-ASCII characters; the end of a li
 | `Alt+Shift+Up`, `Alt+Shift+Down` | Move the lines the carets touch up or down |
 | `Alt+K e l d` | Duplicate the lines the carets touch |
 | `Alt+K e l k` | Delete the lines the carets touch |
-| `Alt+K e i`, `Alt+K e o` | Indent or outdent |
-| `Alt+K e m` | Toggle line comments |
+| `Alt+K t i`, `Alt+K t o` | Indent or outdent |
+| `Alt+K t m` | Toggle line comments |
 | `Ctrl+/` | Toggle line comments in the terminal only (see the table below) |
 
 The comment prefix depends on the file name: `//` for `.zig`, `.zon`, `.c`, `.h`, `.cc`, `.cpp`, `.hpp`, `.rs`, `.go`, `.js`, `.ts`, `.java`, `.cs`, `.swift`, `.kt` and `.jsonc`; `#` for `.py`, `.sh`, `.bash`, `.toml`, `.yml`, `.yaml`, `.rb`, `.nix`, `.conf` and `.mk`; `--` for `.lua`, `.sql` and `.hs`. A file of any other kind, or a buffer with no file, has no comment prefix and the command does nothing.
 
 ### Go to line
 
-`Ctrl+G`, or `Alt+K g l`, asks for a line. `12` goes to line 12, column 1; `12:5` goes to line 12, column 5. The numbers are 1-based; anything else is refused with `not a line`. A line or column past the end is clamped to the text.
+`Ctrl+G`, or `Alt+K g`, asks for a line. `12` goes to line 12, column 1; `12:5` goes to line 12, column 5. The numbers are 1-based; anything else is refused with `not a line`. A line or column past the end is clamped to the text.
 
 ### Find and replace
 
@@ -242,15 +263,15 @@ The comment prefix depends on the file name: `//` for `.zig`, `.zon`, `.c`, `.h`
 
 | Key | What it does |
 |---|---|
-| `Ctrl+F`, `Alt+K g f` | Open the find bar |
+| `Ctrl+F`, `Alt+K s f` | Open the find bar |
 | `Enter` | Select the next match; the bar stays open |
 | `Esc` | Close the bar and keep the matches highlighted |
 | `F3`, `Shift+F3` | Next or previous match, also with the bar closed |
 | `Alt+C` | In the bar: match case on or off |
 | `Alt+W` | In the bar: whole words only on or off |
 | `Ctrl+R` | Ask what to replace the current match with |
-| `Alt+K g a` | Ask what to replace every match with |
-| `Alt+K g c` | Clear the search and its highlights |
+| `Alt+K s a` | Ask what to replace every match with |
+| `Alt+K s c` | Clear the search and its highlights |
 | `Esc` when no bar is open | Dismiss a hover box first, then end the search; a further `Esc` collapses the carets |
 | `Ctrl+U` | Clear the prompt line; `Ctrl+A` and `Ctrl+E` go to its start and end |
 
@@ -258,7 +279,7 @@ Case is smart by default: case is ignored until the query contains an upper-case
 
 ### Multiple carets
 
-`Alt+Up` adds a caret on the line above the newest one, and `Alt+Down` on the line below; the new caret keeps the display cell. `Esc` goes back to the newest caret alone, and `Alt+K x` does the same.
+`Alt+Up` adds a caret on the line above the newest one, and `Alt+Down` on the line below; the new caret keeps the display cell. `Esc` goes back to the newest caret alone, and `Alt+K e k` does the same.
 
 Typing, `Backspace`, `Delete`, `Enter` and `Tab` act at every caret, and one command is one undo step. The status bar shows how many carets there are. A copy takes one selection per line; a paste with as many lines as carets gives each caret its own line, and any other paste puts the whole text at every caret. Carets that touch merge.
 
@@ -272,7 +293,7 @@ Most keys are the same. These are the differences.
 
 | What | Terminal (`fugon`) | Window (`fugon-desktop`) |
 |---|---|---|
-| Toggle comment | `Ctrl+/`, or `Alt+K e m` | `Alt+K e m`; the window has no slash key |
+| Toggle comment | `Ctrl+/`, or `Alt+K t m` | `Alt+K t m`; the window has no slash key |
 | Delete word backward | `Ctrl+Backspace` only when the terminal reports it, else `Alt+Backspace` | `Ctrl+Backspace` or `Alt+Backspace` |
 | Delete word forward | `Ctrl+Delete` or `Alt+Delete` | `Ctrl+Delete` |
 | Command palette | `F1` or `Alt+K p`; `Ctrl+Shift+P` only when the terminal reports Shift with Ctrl | `F1`, `Alt+K p` or `Ctrl+Shift+P` |
@@ -296,14 +317,17 @@ Each text tool works on every selection or caret at once, and each change is one
 
 | Tool | Chord | What it does |
 |---|---|---|
-| Upper case | `Alt+K c u` | Change the selected text to upper case |
-| Lower case | `Alt+K c l` | Change the selected text to lower case |
-| Title case | `Alt+K c t` | Change the selected text to title case |
-| Sort lines ascending | `Alt+K s a` | Sort the lines each selection spans, A to Z |
-| Sort lines descending | `Alt+K s d` | Sort the lines each selection spans, Z to A |
-| Number sequence | `Alt+K n n` | Write 1, 2, 3, ... at the carets, top to bottom |
-| Letter sequence | `Alt+K n l` | Write A, B, C, ... at the carets, top to bottom |
-| Trim trailing spaces | `Alt+K t` | Remove trailing spaces and tabs from every line a selection touches |
+| Upper case | `Alt+K t c u` | Change the selected text to upper case |
+| Lower case | `Alt+K t c l` | Change the selected text to lower case |
+| Title case | `Alt+K t c t` | Change the selected text to title case |
+| Sort lines ascending | `Alt+K t s a` | Sort the lines each selection spans, A to Z |
+| Sort lines descending | `Alt+K t s d` | Sort the lines each selection spans, Z to A |
+| Number sequence | `Alt+K t n n` | Write 1, 2, 3, ... at the carets, top to bottom |
+| Letter sequence | `Alt+K t n l` | Write A, B, C, ... at the carets, top to bottom |
+| Trim trailing spaces | `Alt+K t t` | Remove trailing spaces and tabs from every line a selection touches |
+| Indent lines | `Alt+K t i` | Put a tab's worth of spaces at the start of the lines the carets touch |
+| Outdent lines | `Alt+K t o` | Take one level of indentation off the lines the carets touch |
+| Toggle comment | `Alt+K t m` | Comment or uncomment the lines the carets touch |
 | Start recording | `Alt+K r r` | Record the commands that follow |
 | Stop recording | `Alt+K r s` | Stop recording |
 | Play recording | `Alt+K r p` | Run the recorded commands again |
@@ -427,7 +451,7 @@ Not in this version: staging or committing (use your terminal for that), blame, 
 
 ### Search in files
 
-`Alt+K g s` asks for a text to search the project's files for. Enter lists the matching lines, each as `path:line` with the line's text beside it. Choose one with Up and Down, and Enter opens that file with the caret on the match. Esc closes the list.
+`Alt+K s s` asks for a text to search the project's files for. Enter lists the matching lines, each as `path:line` with the line's text beside it. Choose one with Up and Down, and Enter opens that file with the caret on the match. Esc closes the list.
 
 The walk covers the files under the root, skipping hidden directories and `zig-out`, `zig-pkg`, `node_modules` and `target`, and does not follow links. Files over 2 MiB and binary files are skipped. Only the files on disk are searched: unsaved buffer text is not. There is at most one hit per line, at most 500 hits are listed (the title then says `Search (first 500)`), and no match gives `no matches for "..."`. This is a search, not a project-wide replace.
 

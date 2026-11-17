@@ -610,7 +610,7 @@ test "selection mode extends, and a text tool acts on the selection" {
     try s.waitForText("SELECT");
     for (0..5) |_| try s.write(key.right);
     _ = try s.pump(150);
-    try s.send(key.leader ++ "cu");
+    try s.send(key.leader ++ "tcu");
     try expectRow(&s, 0, "1 CONST std");
     try s.send(key.leader ++ "tcl");
     try expectRow(&s, 0, "1 const std");
@@ -632,7 +632,7 @@ test "a sequence goes into each caret, and a recording runs again" {
     try expectRow(&s, 1, "2 2");
     try expectRow(&s, 2, "3 3pub fn main");
     try s.send(key.ctrl_z);
-    try s.send(key.leader ++ "nl"); // letters this time
+    try s.send(key.leader ++ "tnl"); // letters this time
     try expectRow(&s, 0, "1 Aconst std");
     try expectRow(&s, 2, "3 Cpub fn main");
     try s.send(key.ctrl_z);
@@ -1585,7 +1585,7 @@ test "F1 opens the command palette with what applies and each action's chord; En
     try s.waitForText("Run"); // the header: the list is longer than the screen, so it is narrowed by typing
     try s.send("select all");
     try s.waitForText("Select all");
-    try s.waitForText("Alt+K a"); // the chord, in the detail
+    try s.waitForText("Alt+K e a"); // the chord, in the detail
     try s.send("\x15"); // Ctrl+U clears what was typed
     try s.send("go to line");
     try s.send("\r");

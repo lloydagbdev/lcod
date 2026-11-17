@@ -89,25 +89,16 @@ pub const Entry = struct {
 
 /// What follows the leader.
 pub const root: []const Entry = &.{
-    .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
-    .{ .key = 'c', .label = "case", .node = .{ .menu = &.{
-        .{ .key = 'u', .node = .{ .run = .{ .editor = "text.upper" } } },
-        .{ .key = 'l', .node = .{ .run = .{ .editor = "text.lower" } } },
-        .{ .key = 't', .node = .{ .run = .{ .editor = "text.title" } } },
-    } } },
-    .{ .key = 's', .label = "sort lines", .node = .{ .menu = &.{
-        .{ .key = 'a', .node = .{ .run = .{ .editor = "text.sort_asc" } } },
-        .{ .key = 'd', .node = .{ .run = .{ .editor = "text.sort_desc" } } },
-    } } },
-    .{ .key = 'n', .label = "sequence", .node = .{ .menu = &.{
-        .{ .key = 'n', .node = .{ .run = .{ .editor = "text.sequence_numbers" } } },
-        .{ .key = 'l', .node = .{ .run = .{ .editor = "text.sequence_letters" } } },
-    } } },
-    .{ .key = 't', .node = .{ .run = .{ .editor = "text.trim_trailing" } } },
-    .{ .key = 'r', .label = "recording", .node = .{ .menu = &.{
-        .{ .key = 'r', .node = .{ .run = .{ .editor = "macro.record" } } },
-        .{ .key = 's', .node = .{ .run = .{ .editor = "macro.stop" } } },
-        .{ .key = 'p', .node = .{ .run = .{ .editor = "macro.replay" } } },
+    .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
+        .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },
+        .{ .key = 'k', .label = "quick open...", .node = .{ .run = .{ .shell = .quick_open } } },
+        .{ .key = 'p', .label = "open path...", .node = .{ .run = .{ .shell = .file_open_path } } },
+        .{ .key = 's', .node = .{ .run = .{ .editor = "file.save" } } },
+        .{ .key = 'a', .label = "save as...", .node = .{ .run = .{ .shell = .file_save_as } } },
+        .{ .key = 'o', .node = .{ .run = .{ .editor = "file.save_overwrite" } } },
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "file.reload" } } },
+        .{ .key = 'v', .node = .{ .run = .{ .editor = "file.revert" } } },
+        .{ .key = 'd', .label = "change root directory...", .node = .{ .run = .{ .shell = .file_set_root } } },
     } } },
     .{ .key = 'b', .label = "buffers", .node = .{ .menu = &.{
         .{ .key = 'l', .label = "list buffers", .node = .{ .run = .{ .shell = .buffer_list } } },
@@ -121,21 +112,51 @@ pub const root: []const Entry = &.{
         .{ .key = 'x', .label = "cut", .node = .{ .run = .{ .shell = .cut } } },
         .{ .key = 'v', .label = "paste", .node = .{ .run = .{ .shell = .paste } } },
         .{ .key = 'd', .node = .{ .run = .{ .editor = "edit.delete_selection" } } },
+        .{ .key = 'u', .node = .{ .run = .{ .editor = "history.undo" } } },
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "history.redo" } } },
+        .{ .key = 'a', .node = .{ .run = .{ .editor = "select.all" } } },
+        .{ .key = 'k', .node = .{ .run = .{ .editor = "cursor.collapse" } } },
         .{ .key = 'l', .label = "lines", .node = .{ .menu = &.{
             .{ .key = 'd', .node = .{ .run = .{ .editor = "edit.duplicate_lines" } } },
             .{ .key = 'k', .node = .{ .run = .{ .editor = "edit.delete_lines" } } },
             .{ .key = 'u', .node = .{ .run = .{ .editor = "edit.move_lines_up" } } },
             .{ .key = 'j', .node = .{ .run = .{ .editor = "edit.move_lines_down" } } },
         } } },
-        .{ .key = 'i', .node = .{ .run = .{ .editor = "edit.indent" } } },
-        .{ .key = 'o', .node = .{ .run = .{ .editor = "edit.outdent" } } },
-        .{ .key = 'm', .node = .{ .run = .{ .editor = "edit.toggle_comment" } } },
         .{ .key = 's', .label = "system clipboard", .node = .{ .menu = &.{
             .{ .key = 'c', .label = "copy to the system clipboard", .node = .{ .run = .{ .shell = .copy_system } } },
             .{ .key = 'x', .label = "cut to the system clipboard", .node = .{ .run = .{ .shell = .cut_system } } },
             .{ .key = 'v', .label = "paste from the system clipboard", .node = .{ .run = .{ .shell = .paste_system } } },
         } } },
     } } },
+    .{ .key = 't', .label = "text", .node = .{ .menu = &.{
+        .{ .key = 'c', .label = "case", .node = .{ .menu = &.{
+            .{ .key = 'u', .node = .{ .run = .{ .editor = "text.upper" } } },
+            .{ .key = 'l', .node = .{ .run = .{ .editor = "text.lower" } } },
+            .{ .key = 't', .node = .{ .run = .{ .editor = "text.title" } } },
+        } } },
+        .{ .key = 's', .label = "sort lines", .node = .{ .menu = &.{
+            .{ .key = 'a', .node = .{ .run = .{ .editor = "text.sort_asc" } } },
+            .{ .key = 'd', .node = .{ .run = .{ .editor = "text.sort_desc" } } },
+        } } },
+        .{ .key = 'n', .label = "sequence", .node = .{ .menu = &.{
+            .{ .key = 'n', .node = .{ .run = .{ .editor = "text.sequence_numbers" } } },
+            .{ .key = 'l', .node = .{ .run = .{ .editor = "text.sequence_letters" } } },
+        } } },
+        .{ .key = 't', .node = .{ .run = .{ .editor = "text.trim_trailing" } } },
+        .{ .key = 'i', .node = .{ .run = .{ .editor = "edit.indent" } } },
+        .{ .key = 'o', .node = .{ .run = .{ .editor = "edit.outdent" } } },
+        .{ .key = 'm', .node = .{ .run = .{ .editor = "edit.toggle_comment" } } },
+    } } },
+    .{ .key = 's', .label = "search", .node = .{ .menu = &.{
+        .{ .key = 'f', .label = "find...", .node = .{ .run = .{ .shell = .find } } },
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "search.next" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "search.previous" } } },
+        .{ .key = 'r', .label = "replace...", .node = .{ .run = .{ .shell = .replace } } },
+        .{ .key = 'a', .label = "replace all...", .node = .{ .run = .{ .shell = .replace_all } } },
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "search.clear" } } },
+        .{ .key = 's', .label = "search in files...", .node = .{ .run = .{ .shell = .project_search } } },
+    } } },
+    .{ .key = 'g', .label = "go to line...", .node = .{ .run = .{ .shell = .goto_line } } },
     .{ .key = 'l', .label = "language", .node = .{ .menu = &.{
         .{ .key = 'c', .node = .{ .run = .{ .editor = "completion.request" } } },
         .{ .key = 'h', .node = .{ .run = .{ .editor = "lsp.hover" } } },
@@ -156,32 +177,13 @@ pub const root: []const Entry = &.{
         .{ .key = 'n', .node = .{ .run = .{ .editor = "vcs.next_change" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "vcs.previous_change" } } },
     } } },
-    .{ .key = 'g', .label = "search", .node = .{ .menu = &.{
-        .{ .key = 'f', .label = "find...", .node = .{ .run = .{ .shell = .find } } },
-        .{ .key = 'n', .node = .{ .run = .{ .editor = "search.next" } } },
-        .{ .key = 'p', .node = .{ .run = .{ .editor = "search.previous" } } },
-        .{ .key = 'r', .label = "replace...", .node = .{ .run = .{ .shell = .replace } } },
-        .{ .key = 'a', .label = "replace all...", .node = .{ .run = .{ .shell = .replace_all } } },
-        .{ .key = 'c', .node = .{ .run = .{ .editor = "search.clear" } } },
-        .{ .key = 'l', .label = "go to line...", .node = .{ .run = .{ .shell = .goto_line } } },
-        .{ .key = 's', .label = "search in files...", .node = .{ .run = .{ .shell = .project_search } } },
+    .{ .key = 'r', .label = "recording", .node = .{ .menu = &.{
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "macro.record" } } },
+        .{ .key = 's', .node = .{ .run = .{ .editor = "macro.stop" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "macro.replay" } } },
     } } },
-    .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
-        .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },
-        .{ .key = 'k', .label = "quick open...", .node = .{ .run = .{ .shell = .quick_open } } },
-        .{ .key = 'p', .label = "open path...", .node = .{ .run = .{ .shell = .file_open_path } } },
-        .{ .key = 's', .node = .{ .run = .{ .editor = "file.save" } } },
-        .{ .key = 'a', .label = "save as...", .node = .{ .run = .{ .shell = .file_save_as } } },
-        .{ .key = 'o', .node = .{ .run = .{ .editor = "file.save_overwrite" } } },
-        .{ .key = 'r', .node = .{ .run = .{ .editor = "file.reload" } } },
-        .{ .key = 'v', .node = .{ .run = .{ .editor = "file.revert" } } },
-        .{ .key = 'd', .label = "change root directory...", .node = .{ .run = .{ .shell = .file_set_root } } },
-    } } },
+    .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
     .{ .key = 'p', .label = "command palette", .node = .{ .run = .{ .shell = .palette } } },
-    .{ .key = 'u', .node = .{ .run = .{ .editor = "history.undo" } } },
-    .{ .key = 'y', .node = .{ .run = .{ .editor = "history.redo" } } },
-    .{ .key = 'a', .node = .{ .run = .{ .editor = "select.all" } } },
-    .{ .key = 'x', .node = .{ .run = .{ .editor = "cursor.collapse" } } },
     .{ .key = 'q', .label = "quit", .node = .{ .run = .{ .shell = .quit } } },
 };
 

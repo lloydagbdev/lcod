@@ -276,9 +276,86 @@ test "a selected segment is one plain reverse block, whatever it is highlighted 
     try std.testing.expect(kw.fg != .default);
 }
 
+/// The chrome's colours: greys of the 256-colour cube, so they look the same on any terminal theme. (The text and the marks use the 16
+/// palette colours, which follow the theme.) The status bar is a quiet band rather than reverse video, which is the brightest thing on a dark
+/// screen; the caret's line is a shade lighter than the screen; line numbers are dim except the caret's.
+const status_bg: u8 = 236;
+const current_line_bg: u8 = 235;
+const number_fg: u8 = 240;
+const number_current_fg: u8 = 252;
+
+/// A line number in the gutter: dim grey, or on the caret's line brighter, bold, on the caret line's background.
+fn lineNumberStyle(current: bool) vaxis.Style {
+    if (!current) return .{ .fg = .{ .index = number_fg } };
+    return .{ .fg = .{ .index = number_current_fg }, .bold = true, .bg = .{ .index = current_line_bg } };
+}
+
+/// The caret's line is a shade lighter: a segment with no background of its own gets it. A selected segment (reverse video) is left
+/// alone, so the selection stays one plain block, and so is a match or a caret cell that has its own background.
+fn onCurrentLine(style: vaxis.Style) vaxis.Style {
+    var out = style;
+    if (!out.reverse and out.bg == .default) out.bg = .{ .index = current_line_bg };
+    return out;
+}
+
+/// The status bar's base: a grey band; with `mono` (NO_COLOR: the terminal is sent no colours, so a band would vanish) reverse video.
+fn statusBase(mono: bool) vaxis.Style {
+    if (mono) return .{ .reverse = true };
+    return .{ .bg = .{ .index = status_bg } };
+}
+
+/// The small labels on the status bar that say a state is on.
+const Badge = enum { select, rec, leader, carets };
+
+fn badgeStyle(badge: Badge, mono: bool) vaxis.Style {
+    if (mono) return .{ .reverse = true, .bold = true };
+    const bg: u8 = switch (badge) {
+        .select, .carets => 25, // blue
+        .rec => 124, // red
+        .leader => 94, // amber
+    };
+    return .{ .fg = .{ .index = 255 }, .bg = .{ .index = bg }, .bold = true };
+}
+
+test "the chrome: dim numbers, a lighter caret line, a grey status band, coloured badges" {
+    const other = lineNumberStyle(false);
+    const here = lineNumberStyle(true);
+    try std.testing.expect(!other.dim and !other.bold and other.fg != .default);
+    try std.testing.expect(here.bold and !vaxis.Cell.Color.eql(here.fg, other.fg));
+    try std.testing.expect(here.bg != .default); // the caret line's number sits on the caret line's background
+
+    const plain = onCurrentLine(.{ .fg = .{ .index = 5 } });
+    try std.testing.expect(plain.bg != .default and plain.fg != .default);
+    const selected = onCurrentLine(.{ .reverse = true });
+    try std.testing.expect(selected.reverse and selected.bg == .default); // a selection stays one plain block
+    const matched = onCurrentLine(.{ .bg = .{ .index = 3 } });
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 3 }, matched.bg); // its own background wins
+
+    try std.testing.expect(!statusBase(false).reverse and statusBase(false).bg != .default);
+    try std.testing.expect(statusBase(true).reverse); // NO_COLOR: the bar must still show
+    for ([_]Badge{ .select, .rec, .leader, .carets }) |b| {
+        try std.testing.expect(badgeStyle(b, false).bg != .default and !badgeStyle(b, false).reverse);
+        try std.testing.expect(badgeStyle(b, true).reverse);
+    }
+}
+
+/// `style` laid over the status bar's base: its attributes and colours win, the base's background stays unless the style has its own.
+fn withBase(base: vaxis.Style, style: vaxis.Style) vaxis.Style {
+    var out = style;
+    if (out.bg == .default) out.bg = base.bg;
+    out.reverse = base.reverse;
+    return out;
+}
+
+/// Four spaces on the bar's base, then `label` as a badge.
+fn appendBadge(frame: std.mem.Allocator, bar: *std.ArrayList(vaxis.Segment), base: vaxis.Style, kind: Badge, label: []const u8, mono: bool) !void {
+    try bar.append(frame, .{ .text = "    ", .style = base });
+    try bar.append(frame, .{ .text = label, .style = badgeStyle(kind, mono) });
+}
+
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator) !void {
+fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, mono: bool) !void {
     const chord = &ui.chord;
     win.clear();
     if (win.width < 8 or win.height < 3) {
@@ -297,13 +374,16 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
         const n = snap_row.line;
         const label = try std.fmt.allocPrint(frame, "{d}", .{n + 1});
         const numbers = win.child(.{ .y_off = row, .width = gutter - 1, .height = 1 });
+        const here = n == cur_line;
+        if (here) numbers.fill(.{ .style = onCurrentLine(.{}) }); // the caret's line is a shade lighter, numbers included
         _ = numbers.print(
-            &.{.{ .text = label, .style = .{ .dim = n != cur_line, .bold = n == cur_line } }},
+            &.{.{ .text = label, .style = lineNumberStyle(here) }},
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
         drawLineMarks(win, row, snap_row);
         drawChangeMark(win, row, gutter, snap_row.change);
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
+        if (here) line.fill(.{ .style = onCurrentLine(.{}) });
         const content = snap_row.text;
         // the line in pieces, where the selection, a syntax class or a mark starts or ends (`editor.segments`)
         var cuts: std.ArrayList(editor.Segment) = .empty;
@@ -313,9 +393,10 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
             // tabs are spaces on the screen: the editor's cells and the terminal's agree only if they are drawn as such
             var shown: std.ArrayList(u8) = .empty;
             try editor.expandTabs(content[seg.start..seg.end], snap_row.cell(seg.start), editor.tab_width, frame, &shown);
-            try pieces.append(frame, .{ .text = shown.items, .style = segmentStyle(seg) });
+            const style = segmentStyle(seg);
+            try pieces.append(frame, .{ .text = shown.items, .style = if (here) onCurrentLine(style) else style });
         }
-        if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content });
+        if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content, .style = if (here) onCurrentLine(.{}) else .{} });
         _ = line.print(pieces.items, .{ .wrap = .none });
         // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses)
         for (snap_row.carets) |caret| {
@@ -352,34 +433,49 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
 
     const status = win.child(.{ .y_off = text_h, .height = 1 });
     const reverse: vaxis.Style = .{ .reverse = true };
-    status.fill(.{ .style = reverse });
-    const carets = if (snap.selection_count > 1) try std.fmt.allocPrint(frame, "    {d} carets", .{snap.selection_count}) else "";
-    const branch = if (snap.branch.len > 0) try std.fmt.allocPrint(frame, " ({s})", .{snap.branch}) else "";
-    const which = try std.fmt.allocPrint(frame, " {s}{s}{s}{s}{s}  ", .{
-        snap.name,
-        branch,
-        if (snap.dirty) "*" else "",
-        if (snap.conflict) " [CHANGED ON DISK]" else "",
-        if (snap.buffer_count > 1) try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) else "",
-    });
-    const diagnostic = if (snap.diagnostic_kind) |kind| try std.fmt.allocPrint(frame, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) else "";
-    const finding = if (snap.search.active) try std.fmt.allocPrint(frame, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) else "";
-    const info = try std.fmt.allocPrint(frame, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}", .{
-        which,
-        cur_line + 1,
-        pos.col + 1,
-        snap.total_lines,
-        carets,
-        if (snap.selecting) "    SELECT" else "",
-        if (snap.recording) "    REC" else "",
-        finding,
-        diagnostic,
-        try debugStatus(frame, snap),
-    });
-    const shown = if (ui.message.items.len > 0)
-        try std.fmt.allocPrint(frame, "{s}{s}", .{ which, ui.message.items })
-    else if (chord.active()) try std.fmt.allocPrint(frame, "{s}    LEADER", .{info}) else info;
-    _ = status.print(&.{.{ .text = shown, .style = reverse }}, .{ .wrap = .none });
+    const base = statusBase(mono);
+    status.fill(.{ .style = base });
+    // The same text as ever, in pieces that are styled: the file in bold, its branch and place dim, a state that is on as a badge.
+    var bar: std.ArrayList(vaxis.Segment) = .empty;
+    const name_style = withBase(base, .{ .bold = true });
+    const dim_style = withBase(base, .{ .fg = .{ .index = 245 } });
+    try bar.append(frame, .{ .text = " ", .style = base });
+    try bar.append(frame, .{ .text = snap.name, .style = name_style });
+    if (snap.branch.len > 0) try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, " ({s})", .{snap.branch}), .style = dim_style });
+    if (snap.dirty) try bar.append(frame, .{ .text = "*", .style = withBase(base, .{ .fg = .{ .index = 3 }, .bold = true }) });
+    if (snap.conflict) try bar.append(frame, .{ .text = " [CHANGED ON DISK]", .style = withBase(base, .{ .fg = .{ .index = 1 }, .bold = true }) });
+    if (snap.buffer_count > 1) {
+        try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }), .style = dim_style });
+    }
+    try bar.append(frame, .{ .text = "  ", .style = base });
+    if (ui.message.items.len > 0) {
+        try bar.append(frame, .{ .text = ui.message.items, .style = base });
+    } else {
+        try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, "Ln {d}, Col {d}    {d} lines", .{ cur_line + 1, pos.col + 1, snap.total_lines }), .style = dim_style });
+        if (snap.selection_count > 1) try appendBadge(frame, &bar, base, .carets, try std.fmt.allocPrint(frame, "{d} carets", .{snap.selection_count}), mono);
+        if (snap.selecting) try appendBadge(frame, &bar, base, .select, "SELECT", mono);
+        if (snap.recording) try appendBadge(frame, &bar, base, .rec, "REC", mono);
+        if (snap.search.active) {
+            try bar.append(frame, .{ .text = "    ", .style = base });
+            try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, "find {d}/{d}", .{ snap.search.index, snap.search.count }), .style = withBase(base, .{ .fg = .{ .index = 3 } }) });
+        }
+        if (snap.diagnostic_kind) |kind| {
+            const color: u8 = switch (kind) {
+                .diagnostic_error => 1,
+                .diagnostic_warning => 3,
+                else => 4,
+            };
+            try bar.append(frame, .{ .text = "    ", .style = base });
+            try bar.append(frame, .{
+                .text = try std.fmt.allocPrint(frame, "{s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }),
+                .style = withBase(base, .{ .fg = .{ .index = color } }),
+            });
+        }
+        const debug_text = try debugStatus(frame, snap);
+        if (debug_text.len > 0) try bar.append(frame, .{ .text = debug_text, .style = base });
+        if (chord.active()) try appendBadge(frame, &bar, base, .leader, "LEADER", mono);
+    }
+    _ = status.print(bar.items, .{ .wrap = .none });
 
     if (ui.prompt.open) {
         // the prompt takes the status row; the caret is the terminal's cursor
@@ -966,7 +1062,7 @@ pub fn main(init: std.process.Init) !void {
             if (vx.screen.width != 0) {
                 const began = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
                 _ = frame_arena.reset(.retain_capacity);
-                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator());
+                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), vx.caps.no_color);
                 try vx.render(tty.writer());
                 draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));
             }

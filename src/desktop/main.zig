@@ -1051,6 +1051,40 @@ test "Esc leaves the chord without collapsing the carets, and the leader's quit 
     try std.testing.expect(!app.ui.running);
 }
 
+test "arrows walk the which-key list and Enter goes in or runs, without moving the caret or typing" {
+    var app: App = undefined;
+    try app.init("t", "hello");
+    defer app.deinit();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+
+    try app.key(.k, 'k', .{ .alt = true });
+    try app.key(.down, 0, .{});
+    try std.testing.expectEqual(@as(usize, 1), app.ui.chord.selection());
+    try app.key(.up, 0, .{});
+    try app.key(.up, 0, .{}); // Up on the first row: the last
+    try std.testing.expectEqual(keymap.root.len - 1, app.ui.chord.selection());
+    try app.key(.home, 0, .{});
+    try app.key(.right, 0, .{}); // into the first menu
+    try std.testing.expectEqualStrings("f", app.ui.chord.path());
+    try app.key(.left, 0, .{}); // and back up
+    try std.testing.expect(app.ui.chord.active());
+    try std.testing.expectEqualStrings("", app.ui.chord.path());
+    try app.key(.escape, 0, .{});
+    try std.testing.expect(!app.ui.chord.active());
+    _ = try app.rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 0), snap.position.col); // the arrows were the chord's, not the caret's
+    try app.expectText("hello");
+
+    // Enter: text, case, upper case, on a selection
+    try app.rt.run(.select_all);
+    try app.key(.k, 'k', .{ .alt = true });
+    for (0..3) |_| try app.key(.down, 0, .{}); // files, buffers, edit, text
+    for (0..3) |_| try app.key(.enter, 0, .{}); // into text, into case, upper case
+    try app.expectText("HELLO");
+    try std.testing.expect(!app.ui.chord.active());
+}
+
 test "the which-key list is drawn over the text while the leader is open (headless)" {
     const gpa = std.testing.allocator;
     var h = try headless(gpa, 320, 420);

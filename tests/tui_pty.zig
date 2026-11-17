@@ -676,6 +676,33 @@ test "the leader lists what can follow, a letter narrows it, and Esc leaves with
     try expectRow(&s, status_row, "Ln 1, Col 1");
 }
 
+test "arrows and Enter walk the leader's menus, and run an action as its letter would" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.ctrl_a ++ key.leader); // select all, then the leader
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.send(key.down ++ key.down ++ key.down ++ "\r"); // files, buffers, edit, text: Enter goes in
+    try s.waitForText("Alt+K t");
+    try s.send("\r"); // the first row of text is case
+    try s.waitForText("Upper case");
+    try s.send("\r"); // its first row: upper case, on the selected text
+    try expectRow(&s, 0, "1 CONST STD");
+    try std.testing.expect(!try s.screenHas("LEADER"));
+}
+
+test "Right goes into a menu and Left comes back to the one above" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader ++ key.right); // the first row is the files menu
+    try s.waitForText("find file");
+    try s.send(key.left); // back at the top: a letter there is the top menu's
+    try s.send("b");
+    try s.waitForText("list buffers");
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("LEADER"));
+    try expectRow(&s, 0, "1 const std = @import");
+}
+
 test "an action that does not apply is not run, and an unknown letter leaves the chord" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

@@ -456,6 +456,19 @@ pub const Ui = struct {
         }
     }
 
+    /// A key that is not a letter, while a chord is in progress. Esc leaves the chord; Backspace and Left go up one level (out of the chord
+    /// from the first menu); Up and Down move the selected row (wrapping), Home and End select the first and the last; Right goes into the
+    /// selected menu (and does nothing on an action); Enter goes into a menu or runs the selected action exactly as pressing its letter would
+    /// (an action that does not apply right now is not run, and the chord ends). Returns whether the key was the chord's; for any other key
+    /// (text, Page Up, ...) it returns false and changes nothing, and the host leaves the chord.
+    pub fn chordNav(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, n: Nav) !bool {
+        _ = ui;
+        _ = gpa;
+        _ = rt;
+        _ = n;
+        @panic("TODO");
+    }
+
     /// Runs what a chord asked for: an editor action if it applies right now (the file ones are the runtime's), or a
     /// shell action.
     pub fn runBinding(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, binding: keymap.Binding) !void {
@@ -994,6 +1007,93 @@ test "the search chords are in the leader's search menu" {
     c.begin();
     _ = c.press('s');
     try std.testing.expectEqualStrings("search.next", c.press('n').run.editor);
+}
+
+fn selectRow(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, key: u8) !void {
+    for (0..keymap.root.len + 8) |_| { // more rows than any menu has
+        if (ui.chord.entries()[ui.chord.selection()].key == key) return;
+        _ = try ui.chordNav(gpa, rt, .down);
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "chord keys: Up and Down select, Right goes in, Left and Backspace go up, Esc leaves, other keys are not the chord's" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    ui.chord.begin();
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .down));
+    try std.testing.expectEqual(@as(usize, 1), ui.chord.selection());
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .up));
+    try std.testing.expectEqual(@as(usize, 0), ui.chord.selection());
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .end));
+    try std.testing.expectEqual(keymap.root.len - 1, ui.chord.selection());
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .home));
+    try std.testing.expectEqual(@as(usize, 0), ui.chord.selection());
+
+    try selectRow(&ui, gpa, &rt, 't');
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .right)); // into the text menu
+    try std.testing.expectEqualStrings("t", ui.chord.path());
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .left)); // and up again: on the row it came from
+    try std.testing.expectEqualStrings("", ui.chord.path());
+    try std.testing.expect(ui.chord.active());
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .right));
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .backspace));
+    try std.testing.expectEqualStrings("", ui.chord.path());
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .left)); // from the first menu: out of the chord
+    try std.testing.expect(!ui.chord.active());
+
+    ui.chord.begin();
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .escape));
+    try std.testing.expect(!ui.chord.active());
+
+    ui.chord.begin();
+    try std.testing.expect(!(try ui.chordNav(gpa, &rt, .{ .text = "x" })));
+    try std.testing.expect(!(try ui.chordNav(gpa, &rt, .page_up)));
+    try std.testing.expect(!(try ui.chordNav(gpa, &rt, .tab)));
+    try std.testing.expect(ui.chord.active()); // nothing changed: the host decides
+    try std.testing.expectEqual(@as(usize, 0), ui.chord.selection());
+}
+
+test "Enter runs the selected action as its letter would: only where it applies" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    // text, case, upper case, with nothing selected: it does not apply, nothing happens and the chord ends
+    ui.chord.begin();
+    for ("tcu") |key| {
+        try selectRow(&ui, gpa, &rt, key);
+        try std.testing.expect(try ui.chordNav(gpa, &rt, .enter));
+    }
+    try std.testing.expect(!ui.chord.active());
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqualStrings("hello", snap.rows()[0].text);
+
+    // with the text selected it does
+    try rt.run(.select_all);
+    ui.chord.begin();
+    for ("tcu") |key| {
+        try selectRow(&ui, gpa, &rt, key);
+        try std.testing.expect(try ui.chordNav(gpa, &rt, .enter));
+    }
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqualStrings("HELLO", snap.rows()[0].text);
+
+    // a top-level action: selection mode
+    try rt.run(.collapse);
+    ui.chord.begin();
+    try selectRow(&ui, gpa, &rt, 'v');
+    try std.testing.expect(try ui.chordNav(gpa, &rt, .enter));
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expect(snap.selecting);
 }
 
 test "the palette lists what applies, narrows by typing, and runs the chosen action" {

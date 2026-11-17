@@ -296,6 +296,9 @@ pub const Chord = struct {
     /// The keys pressed after the leader, for the header of the which-key list.
     pressed: [max_depth]u8 = undefined,
     depth: usize = 0,
+    /// The selected row of the menu at each depth: an index into that menu's entries. A menu is entered with its first row selected; going
+    /// back to a menu finds the row that was selected when it was left (the one that was entered).
+    selected: [max_depth]usize = @splat(0),
 
     pub const Result = union(enum) {
         /// Into a submenu: the list changed.
@@ -332,6 +335,35 @@ pub const Chord = struct {
     /// One level up, or out of the chord from the first menu.
     pub fn back(c: *Chord) void {
         if (c.depth > 0) c.depth -= 1;
+    }
+
+    /// The selected row of the current menu: an index into `entries()`.
+    pub fn selection(c: *const Chord) usize {
+        _ = c;
+        @panic("TODO");
+    }
+
+    /// Moves the selection by `delta` rows, wrapping round the ends of the menu (Up on the first row selects the last).
+    pub fn move(c: *Chord, delta: isize) void {
+        _ = c;
+        _ = delta;
+        @panic("TODO");
+    }
+
+    /// Selects the first row (`last` false) or the last (`last` true).
+    pub fn selectEdge(c: *Chord, last: bool) void {
+        _ = c;
+        _ = last;
+        @panic("TODO");
+    }
+
+    /// What Enter (`menus_only` false) or Right (`menus_only` true) does to the selected row. A menu is entered (`.pending`, its first row
+    /// selected, the row left behind remembered). An action runs, as when its letter is pressed (the chord ends, `.run`), unless
+    /// `menus_only`: Right on an action does nothing (`.pending`, the chord goes on). At `max_depth` a menu is not entered (`.pending`).
+    pub fn activate(c: *Chord, menus_only: bool) Result {
+        _ = c;
+        _ = menus_only;
+        @panic("TODO");
     }
 
     /// A letter was pressed.
@@ -449,6 +481,66 @@ test "the chord of a binding is written out, and an action with none has none" {
     try std.testing.expect(chordHint(&buf, .{ .editor = "no.such.action" }) == null);
     var tiny: [3]u8 = undefined;
     try std.testing.expect(chordHint(&tiny, .{ .shell = .quit }) == null); // does not fit
+}
+
+fn indexOfKey(menu: []const Entry, key: u8) usize {
+    for (menu, 0..) |e, i| if (e.key == key) return i;
+    unreachable;
+}
+
+test "the selection starts on the first row, moves with Up and Down, and wraps round the ends" {
+    var c: Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(@as(usize, 0), c.selection());
+    c.move(1);
+    try std.testing.expectEqual(@as(usize, 1), c.selection());
+    c.move(-1);
+    c.move(-1); // Up on the first row: the last
+    try std.testing.expectEqual(root.len - 1, c.selection());
+    c.move(1); // Down on the last row: the first
+    try std.testing.expectEqual(@as(usize, 0), c.selection());
+    c.selectEdge(true);
+    try std.testing.expectEqual(root.len - 1, c.selection());
+    c.selectEdge(false);
+    try std.testing.expectEqual(@as(usize, 0), c.selection());
+    c.move(@as(isize, @intCast(root.len)) + 2); // more than a lap
+    try std.testing.expectEqual(@as(usize, 2), c.selection());
+}
+
+test "Enter enters the selected menu or runs the selected action, and Right only enters menus" {
+    var c: Chord = .{};
+    c.begin();
+    c.move(@intCast(indexOfKey(root, 't')));
+    try std.testing.expectEqual(Chord.Result.pending, c.activate(true)); // Right: into text
+    try std.testing.expectEqualStrings("t", c.path());
+    try std.testing.expectEqual(@as(usize, 0), c.selection()); // its first row
+    c.move(@intCast(indexOfKey(c.entries(), 't'))); // trim trailing spaces
+    try std.testing.expectEqual(Chord.Result.pending, c.activate(true)); // Right on an action: nothing
+    try std.testing.expect(c.active());
+    try std.testing.expectEqualStrings("t", c.path());
+    try std.testing.expectEqualStrings("text.trim_trailing", c.activate(false).run.editor); // Enter: runs it
+    try std.testing.expect(!c.active());
+
+    c.begin();
+    c.move(@intCast(indexOfKey(root, 'q')));
+    try std.testing.expectEqual(Shell.quit, c.activate(false).run.shell); // a shell action too
+}
+
+test "going back lands on the row that was entered, however it was entered" {
+    var c: Chord = .{};
+    c.begin();
+    _ = c.press('t'); // by its letter
+    c.back();
+    try std.testing.expect(c.active());
+    try std.testing.expectEqual(indexOfKey(root, 't'), c.selection());
+
+    c.move(-@as(isize, @intCast(c.selection()))); // to the first row, then in with Enter
+    c.move(@intCast(indexOfKey(root, 'e')));
+    try std.testing.expectEqual(Chord.Result.pending, c.activate(false));
+    c.move(2);
+    _ = c.activate(false); // the third row of edit is an action: the chord ends
+    c.begin();
+    try std.testing.expectEqual(@as(usize, 0), c.selection()); // a new chord starts on the first row
 }
 
 /// Every chord, by what it runs: an editor action's id, or `shell:` and the shell action's name. This is the user's muscle memory: a change

@@ -48,7 +48,8 @@ pub const Overlay = struct {
 };
 
 /// The which-key list for the chord in progress: the header is ` Alt+K` and the keys so far, each after a space; a row is `  {key}  {label}`
-/// and ` >` after it for a menu; a row whose action does not apply now (`rt.available`) is `.dim`. No selection.
+/// and ` >` after it for a menu; a row whose action does not apply now (`rt.available`) is `.dim`. The selection is `chord.selection()`; the header
+/// ends `   Up/Down, Enter, Esc`, as the buffer picker's does.
 pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *const keymap.Chord) !Overlay {
     var header: std.ArrayList(u8) = .empty;
     try header.appendSlice(frame, " Alt+K");
@@ -158,8 +159,8 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
     var chord: keymap.Chord = .{};
     chord.begin();
     const top = try whichKey(arena.allocator(), &rt, &chord);
-    try std.testing.expectEqualStrings(" Alt+K", top.header);
-    try std.testing.expect(top.selected == null);
+    try std.testing.expectEqualStrings(" Alt+K   Up/Down, Enter, Esc", top.header);
+    try std.testing.expectEqual(@as(?usize, 0), top.selected); // the first row, until an arrow moves it
     var found_menu = false;
     for (top.rows) |r| {
         if (std.mem.eql(u8, r.text, "  t  text >")) found_menu = true;
@@ -169,13 +170,13 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
 
     _ = chord.press('t');
     const text = try whichKey(arena.allocator(), &rt, &chord);
-    try std.testing.expectEqualStrings(" Alt+K t", text.header);
+    try std.testing.expectEqualStrings(" Alt+K t   Up/Down, Enter, Esc", text.header);
     try std.testing.expectEqual(@as(usize, 7), text.rows.len);
     try std.testing.expectEqualStrings("  c  case >", text.rows[0].text);
 
     _ = chord.press('c');
     const sub = try whichKey(arena.allocator(), &rt, &chord);
-    try std.testing.expectEqualStrings(" Alt+K t c", sub.header);
+    try std.testing.expectEqualStrings(" Alt+K t c   Up/Down, Enter, Esc", sub.header);
     try std.testing.expectEqual(@as(usize, 3), sub.rows.len);
     try std.testing.expect(std.mem.startsWith(u8, sub.rows[0].text, "  u  "));
     for (sub.rows) |r| try std.testing.expectEqual(Style.dim, r.style); // changing case needs a selection, and there is none

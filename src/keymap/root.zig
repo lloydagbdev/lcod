@@ -212,6 +212,12 @@ pub fn shellLabel(s: Shell) []const u8 {
     };
 }
 
+/// One sentence for what a shell action does, for the which-key list and the palette (the editor's actions have theirs in the catalog).
+pub fn shellDescription(s: Shell) []const u8 {
+    _ = s;
+    @panic("TODO");
+}
+
 /// The chord that runs `binding`, as the user presses it: `Alt+K` and the letters, such as `Alt+K e l d`, written into `buf`; null when no chord runs
 /// it (or it does not fit `buf`). The first chord found walking the tree in order.
 pub fn chordHint(buf: []u8, binding: Binding) ?[]const u8 {
@@ -469,6 +475,14 @@ test "the file chords are where the leader's files menu says" {
 test "every shell action has a name" {
     inline for (@typeInfo(Shell).@"enum".field_names) |name| {
         try std.testing.expect(shellLabel(@field(Shell, name)).len > 0);
+    }
+}
+
+test "every shell action has a description, and it is not its label" {
+    inline for (@typeInfo(Shell).@"enum".field_names) |name| {
+        const s = @field(Shell, name);
+        try std.testing.expect(shellDescription(s).len > 10);
+        try std.testing.expect(!std.mem.eql(u8, shellDescription(s), shellLabel(s)));
     }
 }
 

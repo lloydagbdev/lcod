@@ -182,6 +182,56 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
     for (sub.rows) |r| try std.testing.expectEqual(Style.dim, r.style); // changing case needs a selection, and there is none
 }
 
+test "which-key: the columns line up, an action shows its description, a menu what is in it" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var chord: keymap.Chord = .{};
+    chord.begin();
+    const top = try whichKey(arena.allocator(), &rt, &chord);
+
+    // one width for the text of every row of a menu, so the detail column starts in one place (the hosts put it two cells after the text)
+    for (top.rows) |r| try std.testing.expectEqual(top.rows[0].text.len, r.text.len);
+    // the marker and the label come first, the padding after: a row still starts `  k  label` (and ` >` for a menu)
+    var seen_text = false;
+    var seen_goto = false;
+    var seen_select = false;
+    var seen_quit = false;
+    for (top.rows, 0..) |r, i| {
+        const key = keymap.root[i].key;
+        if (key == 't') {
+            seen_text = true;
+            try std.testing.expect(std.mem.startsWith(u8, r.text, "  t  text >"));
+            try std.testing.expect(std.mem.startsWith(u8, r.detail, "case, sort lines, sequence")); // what is in it, by label
+        }
+        if (key == 'g') {
+            seen_goto = true;
+            try std.testing.expectEqualStrings(keymap.shellDescription(.goto_line), r.detail); // a shell action's
+        }
+        if (key == 'v') {
+            seen_select = true;
+            try std.testing.expectEqualStrings(editor.actions.byId("select.toggle_mode").?.description, r.detail); // an editor action's
+        }
+        if (key == 'q') {
+            seen_quit = true;
+            try std.testing.expectEqualStrings(keymap.shellDescription(.quit), r.detail);
+        }
+    }
+    try std.testing.expect(seen_text and seen_goto and seen_select and seen_quit);
+
+    // inside a menu too: the case menu's rows have descriptions and line up
+    _ = chord.press('t');
+    _ = chord.press('c');
+    const sub = try whichKey(arena.allocator(), &rt, &chord);
+    for (sub.rows) |r| {
+        try std.testing.expectEqual(sub.rows[0].text.len, r.text.len);
+        try std.testing.expect(r.detail.len > 0);
+    }
+    try std.testing.expectEqualStrings(editor.actions.byId("text.upper").?.description, sub.rows[0].detail);
+}
+
 test "buffer picker: name, modified mark, lines, current" {
     const gpa = std.testing.allocator;
     var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello\nworld");

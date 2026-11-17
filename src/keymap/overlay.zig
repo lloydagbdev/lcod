@@ -164,7 +164,7 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
     try std.testing.expectEqual(@as(?usize, 0), top.selected); // the first row, until an arrow moves it
     var found_menu = false;
     for (top.rows) |r| {
-        if (std.mem.eql(u8, r.text, "  t  text >")) found_menu = true;
+        if (std.mem.startsWith(u8, r.text, "  t  text >")) found_menu = true; // padded after the marker
     }
     try std.testing.expect(found_menu);
     try std.testing.expectEqual(@as(usize, keymap.root.len), top.rows.len);
@@ -173,7 +173,7 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
     const text = try whichKey(arena.allocator(), &rt, &chord);
     try std.testing.expectEqualStrings(" Alt+K t   Up/Down, Enter, Esc", text.header);
     try std.testing.expectEqual(@as(usize, 7), text.rows.len);
-    try std.testing.expectEqualStrings("  c  case >", text.rows[0].text);
+    try std.testing.expect(std.mem.startsWith(u8, text.rows[0].text, "  c  case >"));
 
     _ = chord.press('c');
     const sub = try whichKey(arena.allocator(), &rt, &chord);

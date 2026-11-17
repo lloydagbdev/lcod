@@ -149,26 +149,32 @@ fn command(key: vaxis.Key) ?editor.Command {
 /// The marks in the gutter of screen row `row`, in its first column (the line number is right-aligned and never reaches it): `●` in red
 /// (palette index 1) for a breakpoint (`snap_row.breakpoint`), `▶` in yellow (index 3, bold) for the line the debugger is stopped at
 /// (`snap_row.execution`), which wins when a line has both. Nothing for other rows.
-fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
-    const mark: vaxis.Segment = if (snap_row.execution)
+fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row, here: bool) void {
+    var mark: vaxis.Segment = if (snap_row.execution)
         .{ .text = "▶", .style = .{ .fg = .{ .index = 3 }, .bold = true } }
     else if (snap_row.breakpoint)
         .{ .text = "●", .style = .{ .fg = .{ .index = 1 } } }
-    else
-        return; // no mark on this row
+    else if (strongestDiagnostic(snap_row.decorations)) |kind| switch (kind) {
+        // a diagnostic on the line, when the debugger has no mark there: the same colours as its underline
+        .diagnostic_error => .{ .text = "!", .style = .{ .fg = .{ .index = 1 }, .bold = true } },
+        .diagnostic_warning => .{ .text = "!", .style = .{ .fg = .{ .index = 3 }, .bold = true } },
+        else => .{ .text = "·", .style = .{ .fg = .{ .index = 4 } } },
+    } else return; // no mark on this row
+    if (here) mark.style = onCurrentLine(mark.style);
     _ = win.child(.{ .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
 /// The change bar in the gutter's last column (the line numbers never reach it): a green `▎` (palette index 2) for an added line, blue
 /// (index 4) for a modified one, a red `▔` (index 1) at the top of the row where lines were removed (`editor.ChangeMark`), and nothing for
 /// a line that is as committed.
-fn drawChangeMark(win: vaxis.Window, row: i17, gutter: u16, change: editor.ChangeMark) void {
-    const mark: vaxis.Segment = switch (change) {
+fn drawChangeMark(win: vaxis.Window, row: i17, gutter: u16, change: editor.ChangeMark, here: bool) void {
+    var mark: vaxis.Segment = switch (change) {
         .none => return,
         .added => .{ .text = "▎", .style = .{ .fg = .{ .index = 2 } } },
         .modified => .{ .text = "▎", .style = .{ .fg = .{ .index = 4 } } },
         .removed => .{ .text = "▔", .style = .{ .fg = .{ .index = 1 } } },
     };
+    if (here) mark.style = onCurrentLine(mark.style);
     _ = win.child(.{ .x_off = gutter - 1, .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
@@ -202,9 +208,9 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
     _ = try rt.snapshot(snap, win_height -| 1, 0);
 }
 
-/// How a segment of a row looks: the host's theme. Selection is plain reverse video, whatever is under it; syntax classes, diagnostics and search
+/// How a segment of a row looks: the host's theme. A selection is its own background (reverse video with `mono`), whatever is under it; syntax classes, diagnostics and search
 /// matches are the editor's data, colored here.
-fn segmentStyle(seg: editor.Segment) vaxis.Style {
+fn segmentStyle(seg: editor.Segment, mono: bool) vaxis.Style {
     var style: vaxis.Style = .{};
     if (seg.syntax) |class| switch (class) {
         .plain, .variable, .punctuation => {},
@@ -221,9 +227,9 @@ fn segmentStyle(seg: editor.Segment) vaxis.Style {
     };
     if (seg.mark) |kind| switch (kind) {
         .syntax, .breakpoint, .execution => {},
-        .match => style.bg = .{ .index = 238 },
+        .match => style.bg = .{ .index = match_bg },
         .match_current => {
-            style.bg = .{ .index = 3 };
+            style.bg = .{ .index = match_current_bg };
             style.fg = .{ .index = 0 };
         },
         .diagnostic_error => {
@@ -240,40 +246,66 @@ fn segmentStyle(seg: editor.Segment) vaxis.Style {
         },
     };
     if (seg.selected) {
-        // Reverse video swaps the colours, so a syntax colour or a match background kept here would paint the selected text in
-        // different blocks. A selection is one plain reverse block; only the diagnostic underline stays.
-        style.fg = .default;
-        style.bg = .default;
+        // A colour or a match background kept under the selection would paint it in different blocks (and, in reverse video, swap them).
+        // Only the diagnostic underline stays.
         style.italic = false;
-        style.reverse = true;
+        style.bg = .default;
+        if (mono) {
+            style.fg = .default;
+            style.reverse = true;
+        } else {
+            style.bg = .{ .index = selection_bg };
+            style.fg = selectedFg(style.fg);
+        }
     }
     return style;
 }
 
-test "a selected segment is one plain reverse block, whatever it is highlighted as" {
-    // Reverse video swaps foreground and background: a syntax colour or a match background left on a selected segment would turn
-    // into a coloured block, so the selection looks different on every token.
-    const plain = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = null, .mark = null });
-    try std.testing.expect(plain.reverse);
+test "a selected segment is on one fixed background, in readable colours" {
+    // A syntax colour or a match background that survived under the selection would make every token a different block: the selection
+    // owns the background. The text keeps its syntax colour, in the bright variant so it reads on the selection.
+    const plain = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = null, .mark = null }, false);
+    try std.testing.expect(!plain.reverse and plain.bg != .default and plain.fg != .default);
     const classes = [_]editor.SyntaxClass{ .keyword, .string, .number, .comment, .function, .type, .operator };
     for (classes) |class| {
-        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = null });
-        try std.testing.expect(s.reverse);
-        try std.testing.expectEqual(plain.fg, s.fg);
-        try std.testing.expectEqual(plain.bg, s.bg);
-        try std.testing.expect(!s.italic);
+        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = null }, false);
+        try std.testing.expect(!s.reverse and !s.italic);
+        try std.testing.expect(vaxis.Cell.Color.eql(plain.bg, s.bg));
+        try std.testing.expect(s.fg != .default);
     }
+    const kw = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = null }, false);
+    try std.testing.expect(!vaxis.Cell.Color.eql(kw.fg, plain.fg)); // a keyword is still told from plain text
     const marks = [_]editor.DecorationKind{ .match, .match_current };
     for (marks) |mark| {
-        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = mark });
-        try std.testing.expect(s.reverse);
-        try std.testing.expectEqual(plain.fg, s.fg);
-        try std.testing.expectEqual(plain.bg, s.bg);
+        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = mark }, false);
+        try std.testing.expect(vaxis.Cell.Color.eql(plain.bg, s.bg)); // the selection wins over a match
     }
-    // an unselected segment keeps its colour
-    const kw = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null });
-    try std.testing.expect(!kw.reverse);
-    try std.testing.expect(kw.fg != .default);
+    // NO_COLOR: no colours are sent, so the selection is reverse video, whatever is under it
+    for (classes) |class| {
+        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = .match }, true);
+        try std.testing.expect(s.reverse and s.fg == .default and s.bg == .default and !s.italic);
+    }
+    // an unselected segment keeps its colour; a match is a soft background and the current one a stronger one
+    const unselected = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null }, false);
+    try std.testing.expect(!unselected.reverse and unselected.fg != .default and unselected.bg == .default);
+    const soft = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match }, false);
+    const strong = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match_current }, false);
+    try std.testing.expect(soft.bg != .default and strong.bg != .default and !vaxis.Cell.Color.eql(soft.bg, strong.bg));
+}
+
+test "a gutter mark for a line with a diagnostic: the strongest one" {
+    const none: []const editor.Decoration = &.{};
+    try std.testing.expectEqual(@as(?editor.DecorationKind, null), strongestDiagnostic(none));
+    const syntax_only: []const editor.Decoration = &.{.{ .start = 0, .end = 1, .kind = .syntax }};
+    try std.testing.expectEqual(@as(?editor.DecorationKind, null), strongestDiagnostic(syntax_only));
+    const mixed: []const editor.Decoration = &.{
+        .{ .start = 0, .end = 1, .kind = .diagnostic_hint },
+        .{ .start = 2, .end = 3, .kind = .diagnostic_error },
+        .{ .start = 4, .end = 5, .kind = .diagnostic_warning },
+    };
+    try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_error), strongestDiagnostic(mixed));
+    const weak: []const editor.Decoration = &.{ .{ .start = 0, .end = 1, .kind = .diagnostic_hint }, .{ .start = 2, .end = 3, .kind = .diagnostic_warning } };
+    try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_warning), strongestDiagnostic(weak));
 }
 
 /// The chrome's colours: greys of the 256-colour cube, so they look the same on any terminal theme. (The text and the marks use the 16
@@ -283,6 +315,44 @@ const status_bg: u8 = 236;
 const current_line_bg: u8 = 235;
 const number_fg: u8 = 240;
 const number_current_fg: u8 = 252;
+
+/// The selection's background and the search matches': a deep blue; a muted olive, and an amber for the match the caret is on.
+const selection_bg: u8 = 24;
+const match_bg: u8 = 58;
+const match_current_bg: u8 = 178;
+
+/// The colour of selected text: the syntax colour's bright variant (the palette's 1 to 6 are dark on a dark selection), comments lifted from
+/// dim grey, plain text white (the terminal's own default may be dark, on a background that is fixed).
+fn selectedFg(fg: vaxis.Cell.Color) vaxis.Cell.Color {
+    switch (fg) {
+        .index => |i| {
+            if (i >= 1 and i <= 6) return .{ .index = i + 8 };
+            if (i == 8) return .{ .index = 250 };
+            return fg;
+        },
+        else => return .{ .index = 255 },
+    }
+}
+
+/// The strongest diagnostic on a line: errors before warnings before info and hints. The gutter shows a mark for it.
+fn strongestDiagnostic(decorations: []const editor.Decoration) ?editor.DecorationKind {
+    var best: ?editor.DecorationKind = null;
+    var best_rank: u8 = 0;
+    for (decorations) |d| {
+        const rank: u8 = switch (d.kind) {
+            .diagnostic_error => 4,
+            .diagnostic_warning => 3,
+            .diagnostic_info => 2,
+            .diagnostic_hint => 1,
+            else => 0,
+        };
+        if (rank > best_rank) {
+            best_rank = rank;
+            best = d.kind;
+        }
+    }
+    return best;
+}
 
 /// A line number in the gutter: dim grey, or on the caret's line brighter, bold, on the caret line's background.
 fn lineNumberStyle(current: bool) vaxis.Style {
@@ -380,8 +450,8 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
             &.{.{ .text = label, .style = lineNumberStyle(here) }},
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
-        drawLineMarks(win, row, snap_row);
-        drawChangeMark(win, row, gutter, snap_row.change);
+        drawLineMarks(win, row, snap_row, here);
+        drawChangeMark(win, row, gutter, snap_row.change, here);
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
         if (here) line.fill(.{ .style = onCurrentLine(.{}) });
         const content = snap_row.text;
@@ -393,7 +463,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
             // tabs are spaces on the screen: the editor's cells and the terminal's agree only if they are drawn as such
             var shown: std.ArrayList(u8) = .empty;
             try editor.expandTabs(content[seg.start..seg.end], snap_row.cell(seg.start), editor.tab_width, frame, &shown);
-            const style = segmentStyle(seg);
+            const style = segmentStyle(seg, mono);
             try pieces.append(frame, .{ .text = shown.items, .style = if (here) onCurrentLine(style) else style });
         }
         if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content, .style = if (here) onCurrentLine(.{}) else .{} });

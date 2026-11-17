@@ -202,7 +202,7 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
     _ = try rt.snapshot(snap, win_height -| 1, 0);
 }
 
-/// How a segment of a row looks: the host's theme. Selection is reverse video; syntax classes, diagnostics and search
+/// How a segment of a row looks: the host's theme. Selection is plain reverse video, whatever is under it; syntax classes, diagnostics and search
 /// matches are the editor's data, colored here.
 fn segmentStyle(seg: editor.Segment) vaxis.Style {
     var style: vaxis.Style = .{};
@@ -239,8 +239,41 @@ fn segmentStyle(seg: editor.Segment) vaxis.Style {
             style.ul = .{ .index = 4 };
         },
     };
-    if (seg.selected) style.reverse = true;
+    if (seg.selected) {
+        // Reverse video swaps the colours, so a syntax colour or a match background kept here would paint the selected text in
+        // different blocks. A selection is one plain reverse block; only the diagnostic underline stays.
+        style.fg = .default;
+        style.bg = .default;
+        style.italic = false;
+        style.reverse = true;
+    }
     return style;
+}
+
+test "a selected segment is one plain reverse block, whatever it is highlighted as" {
+    // Reverse video swaps foreground and background: a syntax colour or a match background left on a selected segment would turn
+    // into a coloured block, so the selection looks different on every token.
+    const plain = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = null, .mark = null });
+    try std.testing.expect(plain.reverse);
+    const classes = [_]editor.SyntaxClass{ .keyword, .string, .number, .comment, .function, .type, .operator };
+    for (classes) |class| {
+        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = null });
+        try std.testing.expect(s.reverse);
+        try std.testing.expectEqual(plain.fg, s.fg);
+        try std.testing.expectEqual(plain.bg, s.bg);
+        try std.testing.expect(!s.italic);
+    }
+    const marks = [_]editor.DecorationKind{ .match, .match_current };
+    for (marks) |mark| {
+        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = mark });
+        try std.testing.expect(s.reverse);
+        try std.testing.expectEqual(plain.fg, s.fg);
+        try std.testing.expectEqual(plain.bg, s.bg);
+    }
+    // an unselected segment keeps its colour
+    const kw = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null });
+    try std.testing.expect(!kw.reverse);
+    try std.testing.expect(kw.fg != .default);
 }
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame

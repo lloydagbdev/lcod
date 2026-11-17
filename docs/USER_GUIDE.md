@@ -174,6 +174,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K l d` | Go to definition | Open where the name under the caret is defined. | editor |
 | `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
 | `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
+| `Alt+K l s` | Syntax colours... | Pick how much the terminal editor colours and which hues, from a list that says what each colours. | shell |
 | `Alt+K d b` | Toggle breakpoint | Set or remove a breakpoint on the caret's line. | editor |
 | `Alt+K d s` | Start debugging | Run the program of `.fugon/launch.json` under the debugger. | editor |
 | `Alt+K d c` | Continue | Run on to the next breakpoint. | editor |
@@ -368,7 +369,7 @@ In the terminal editor the colours are the terminal's own palette (red, green, y
 | 5 | red | green | yellow | blue | magenta | cyan |
 | 6 | green | yellow | red | magenta | blue | cyan |
 
-Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, the command palette has **Syntax colours: next density** and **Syntax colours: next variant**, and the status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
+Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, `Alt+K l s` opens a list of every style (`quiet:1` to `quiet:6`, `rich:1` to `rich:6`, `none`), each with what it colours and the current one marked; Enter picks it. The command palette also has **Syntax colours: next density** and **Syntax colours: next variant**. The status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
 
 Extensions are compared without regard to case. A file over 2 MiB is not coloured. A buffer with no file is plain.
 

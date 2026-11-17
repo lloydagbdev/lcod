@@ -35,7 +35,7 @@ Make sure `~/.local/bin` is on your `PATH`. `scripts/package-linux.sh` builds th
 
 `fugon file.zig` or `fugon-desktop file.zig`. Typing is typing; everything else is behind the leader, `Alt+K` (or `Ctrl+K`), followed by plain letters, with a list showing what can follow. `F1` opens the command palette (every action, with its keys), `Ctrl+P` quick open, `Ctrl+G` go to line, `Ctrl+F` find, `Ctrl+S` save, `Ctrl+Q` quit. Both programs take `--version` and `--help`.
 
-The **[user guide](docs/USER_GUIDE.md)** has everything: all the keys and chords, the mouse, search and replace, multiple carets, the language servers, debugging, git, the environment variables, what is not there yet, and troubleshooting. The [release notes](docs/RELEASE_0.0.1a.md) say what 0.0.1a contains and what is known to be missing.
+The **[user guide](docs/USER_GUIDE.md)** has everything: all the keys and chords, the mouse, search and replace, multiple carets, the language servers, debugging, git, the environment variables, what is not there yet, and troubleshooting. What is specific to the terminal editor (what it asks of the terminal, how its look follows the terminal's theme, which terminals have been tried) is in [docs/TUI.md](docs/TUI.md). The [release notes](docs/RELEASE_0.0.1a.md) say what 0.0.1a contains and what is known to be missing.
 
 ## For development
 

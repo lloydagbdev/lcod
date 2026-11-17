@@ -316,6 +316,28 @@ test "tinted: a selection is the tint behind the text, which keeps its own colou
     try std.testing.expectEqual(vaxis.Cell.Color{ .index = 2 }, strong.fg); // the text colour is not forced to black any more
 }
 
+test "syntax colours are few: keyword, string, number and a dim comment; the rest keeps the terminal's text colour" {
+    // Seven hues made the text busy. Like vim's own, only what is worth finding at a glance is coloured; a function, a type,
+    // an operator or a bracket is not. The same in every look that has colours.
+    for ([_]chrome.Look{ tinted, plain_look }) |look| {
+        const want = [_]struct { editor.SyntaxClass, ?u8 }{
+            .{ .keyword, 5 },     .{ .string, 2 },   .{ .number, 3 },      .{ .comment, 8 },
+            .{ .function, null }, .{ .type, null },  .{ .operator, null }, .{ .punctuation, null },
+            .{ .variable, null }, .{ .plain, null },
+        };
+        for (want) |w| {
+            const s = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = w[0], .mark = null }, look);
+            if (w[1]) |index| {
+                try std.testing.expect(vaxis.Cell.Color.eql(s.fg, .{ .index = index }));
+            } else {
+                try std.testing.expect(s.fg == .default);
+            }
+            try std.testing.expect(s.italic == (w[0] == .comment));
+            try std.testing.expect(!s.bold and !s.reverse and s.bg == .default);
+        }
+    }
+}
+
 test "plain (the terminal's colours are not known): a selection is reverse video, matches are the palette's yellow, nothing is tinted" {
     for ([_]?editor.SyntaxClass{ null, .keyword, .comment }) |class| {
         const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = .match }, plain_look);

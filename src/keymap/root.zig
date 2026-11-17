@@ -79,6 +79,9 @@ pub const Shell = enum {
     goto_line,
     /// A prompt for a text to search the project's files for; Enter lists the matching lines.
     project_search,
+    /// Syntax colours of the terminal editor: the next density (quiet, rich, none) and the next variant (the hues). The window editor has none.
+    syntax_next_density,
+    syntax_next_variant,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -217,6 +220,8 @@ pub fn shellLabel(s: Shell) []const u8 {
         .quick_open => "Quick open...",
         .goto_line => "Go to line...",
         .project_search => "Search in files...",
+        .syntax_next_density => "Syntax colours: next density",
+        .syntax_next_variant => "Syntax colours: next variant",
     };
 }
 
@@ -242,6 +247,8 @@ pub fn shellDescription(s: Shell) []const u8 {
         .quick_open => "List the project's files.",
         .goto_line => "Ask for a line and column.",
         .project_search => "Ask for text to find in the project's files.",
+        .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
+        .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
     };
 }
 

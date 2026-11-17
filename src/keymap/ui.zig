@@ -41,6 +41,9 @@ pub const Ui = struct {
     /// Quit was asked while there was unsaved work: asking again quits.
     quit_armed: bool = false,
     running: bool = true,
+    /// The syntax colours the terminal editor draws with, and whether the host has any (the window does not: its colours are its own).
+    syntax_style: keymap.SyntaxStyle = .{},
+    syntax_supported: bool = false,
 
     /// The keys a picker or a prompt understands, whichever host they came from.
     pub const Nav = union(enum) {
@@ -514,8 +517,20 @@ pub const Ui = struct {
                 .quick_open => try ui.openQuickOpen(gpa, rt),
                 .goto_line => try ui.prompt.show(gpa, .goto_line, ""),
                 .project_search => try ui.prompt.show(gpa, .project_search, ""),
+                .syntax_next_density => try ui.cycleSyntax(gpa, .density),
+                .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
             },
         }
+    }
+
+    /// The syntax style's next density or variant, and the message that says what it is now (`syntax colours: rich:2`). With `none` a next
+    /// variant changes nothing and the message says `syntax colours: none has no variants`. A host without syntax styles
+    /// (`syntax_supported` false) changes nothing and says `syntax colours are a terminal editor setting`.
+    pub fn cycleSyntax(ui: *Ui, gpa: std.mem.Allocator, which: enum { density, variant }) !void {
+        _ = ui;
+        _ = gpa;
+        _ = which;
+        @panic("TODO");
     }
 
     // ---- the fuzzy list: palette and quick open ----
@@ -1207,6 +1222,63 @@ test "the palette lists what applies, narrows by typing, and runs the chosen act
     try ui.openPalette(gpa, &rt);
     _ = try ui.modalKey(gpa, &rt, .escape);
     try std.testing.expect(!ui.finder.open);
+}
+
+test "the syntax actions cycle the style and say what it is now, in a host that has syntax styles" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{ .syntax_supported = true };
+    defer ui.deinit(gpa);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_next_density });
+    try std.testing.expectEqual(keymap.SyntaxStyle{ .density = .rich, .variant = 1 }, ui.syntax_style);
+    try std.testing.expectEqualStrings("syntax colours: rich:1", ui.message.items);
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_next_variant });
+    try std.testing.expectEqual(keymap.SyntaxStyle{ .density = .rich, .variant = 2 }, ui.syntax_style);
+    try std.testing.expectEqualStrings("syntax colours: rich:2", ui.message.items);
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_next_density });
+    try std.testing.expectEqualStrings("syntax colours: none", ui.message.items);
+    // with none there is no variant to go to
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_next_variant });
+    try std.testing.expectEqual(keymap.SyntaxDensity.none, ui.syntax_style.density);
+    try std.testing.expectEqualStrings("syntax colours: none has no variants", ui.message.items);
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_next_density });
+    try std.testing.expectEqualStrings("syntax colours: quiet:2", ui.message.items); // the variant was kept
+}
+
+test "a host without syntax styles changes nothing and says where they are" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{}; // syntax_supported is false: the window's colours are its own
+    defer ui.deinit(gpa);
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_next_density });
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_next_variant });
+    try std.testing.expectEqual(keymap.SyntaxStyle{}, ui.syntax_style);
+    try std.testing.expectEqualStrings("syntax colours are a terminal editor setting", ui.message.items);
+}
+
+test "the palette lists the syntax actions only in a host that has syntax styles" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.openPalette(gpa, &rt);
+    try ui.finder.typeText(gpa, "syntax colours");
+    try std.testing.expectEqual(@as(usize, 0), ui.finder.count());
+
+    ui.syntax_supported = true;
+    try ui.openPalette(gpa, &rt);
+    try ui.finder.typeText(gpa, "syntax colours");
+    try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "next variant" });
+    try std.testing.expectEqualStrings("Syntax colours: next variant", ui.finder.chosen().?.label);
+    _ = try ui.modalKey(gpa, &rt, .enter); // chosen from the palette, it runs like any other
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expectEqual(@as(u8, 2), ui.syntax_style.variant);
 }
 
 test "a paste goes into the fuzzy list's query: its first line, without a trailing carriage return" {

@@ -1160,6 +1160,34 @@ test "the chrome is plain until the terminal says its colours, then it is tinted
     try std.testing.expect(hasTruecolorBackground(s.out.items[mark..])); // the status bar is a tint now
 }
 
+test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none sends no hue for the code" {
+    // the sample has `const` (a keyword, magenta in variant 1) and a string (green)
+    var def = try Session.start(std.testing.allocator, 24, 80);
+    defer def.deinit();
+    try std.testing.expect(std.mem.indexOf(u8, def.out.items, "\x1b[35m") != null);
+    try std.testing.expect(std.mem.indexOf(u8, def.out.items, "\x1b[32m") != null);
+
+    var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, null, &.{}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "quiet:2" });
+    defer blue.deinit(); // variant 2: the keyword is blue
+    try std.testing.expect(std.mem.indexOf(u8, blue.out.items, "\x1b[34m") != null);
+
+    var none = try Session.startWithEnv(std.testing.allocator, 24, 80, null, &.{}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "none" });
+    defer none.deinit();
+    for ([_][]const u8{ "\x1b[35m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[36m" }) |hue| {
+        try std.testing.expect(std.mem.indexOf(u8, none.out.items, hue) == null);
+    }
+}
+
+test "the command palette cycles the syntax style and the status bar says what it is" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send("\x1bOP"); // F1
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.send("syntax colours: next density");
+    try s.send("\r");
+    try s.waitForText("syntax colours: rich:1");
+}
+
 /// Whether the terminal was sent a 24-bit background colour (`ESC[48;2;r;g;bm` or `ESC[48:2::r:g:bm`).
 fn hasTruecolorBackground(out: []const u8) bool {
     return std.mem.indexOf(u8, out, "48;2;") != null or std.mem.indexOf(u8, out, "48:2:") != null;

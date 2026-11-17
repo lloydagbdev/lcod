@@ -7,6 +7,7 @@
 //! the status bar, the numbers) and an accent for the ones that mean something (blue for a selection, yellow for matches). The text on a
 //! tint keeps its own colour, so a tint must lose little of the text's contrast.
 const std = @import("std");
+const keymap = @import("keymap");
 
 pub const Rgb = struct { r: u8, g: u8, b: u8 };
 
@@ -40,6 +41,8 @@ pub const Tints = struct {
 pub const Look = struct {
     tints: ?Tints = null,
     mono: bool = false,
+    /// Which palette colours the syntax classes get (`keymap.SyntaxStyle`); the editor's setting, not the terminal's.
+    syntax: keymap.SyntaxStyle = .{},
 };
 
 /// `a` moved `percent` percent (0 to 100) of the way to `b`, per channel, rounded to the nearest.

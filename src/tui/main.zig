@@ -336,6 +336,27 @@ test "syntax colours are few: keyword, string, number and a dim comment; the res
     }
 }
 
+test "the syntax style picks the palette colours: variant 2 of rich, and none" {
+    const rich2: chrome.Look = .{ .syntax = .{ .density = .rich, .variant = 2 } };
+    const want = [_]struct { editor.SyntaxClass, ?u8 }{ .{ .keyword, 4 }, .{ .string, 2 }, .{ .number, 5 }, .{ .function, 3 }, .{ .type, 6 }, .{ .operator, 1 }, .{ .comment, 8 } };
+    for ([_]chrome.Look{ rich2, .{ .tints = test_tints, .syntax = rich2.syntax } }) |look| {
+        for (want) |w| {
+            const s = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = w[0], .mark = null }, look);
+            try std.testing.expect(vaxis.Cell.Color.eql(s.fg, .{ .index = w[1].? }));
+        }
+    }
+    // none: only the comment is coloured
+    const none: chrome.Look = .{ .syntax = .{ .density = .none } };
+    const kw = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null }, none);
+    try std.testing.expect(kw.fg == .default);
+    const comment = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .comment, .mark = null }, none);
+    try std.testing.expect(vaxis.Cell.Color.eql(comment.fg, .{ .index = 8 }) and comment.italic);
+    // quiet leaves a function alone, even in variant 3
+    const quiet3: chrome.Look = .{ .syntax = .{ .density = .quiet, .variant = 3 } };
+    const f = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .function, .mark = null }, quiet3);
+    try std.testing.expect(f.fg == .default);
+}
+
 test "plain (the terminal's colours are not known): a selection is reverse video, matches are the palette's yellow, nothing is tinted" {
     for ([_]?editor.SyntaxClass{ null, .keyword, .comment }) |class| {
         const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = .match }, plain_look);

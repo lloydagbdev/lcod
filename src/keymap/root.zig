@@ -214,8 +214,27 @@ pub fn shellLabel(s: Shell) []const u8 {
 
 /// One sentence for what a shell action does, for the which-key list and the palette (the editor's actions have theirs in the catalog).
 pub fn shellDescription(s: Shell) []const u8 {
-    _ = s;
-    @panic("TODO");
+    return switch (s) {
+        .quit => "Quit; asks again if any buffer has unsaved changes.",
+        .buffer_list => "Show the open buffers in a picker.",
+        .file_open => "Open the file picker.",
+        .file_open_path => "Ask for a path to open.",
+        .file_save_as => "Ask for a file name and save the buffer there.",
+        .file_set_root => "Ask for a new root directory.",
+        .copy => "Copy the selection to the editor's clipboard.",
+        .cut => "Cut the selection to the editor's clipboard.",
+        .paste => "Paste the editor's clipboard at the carets.",
+        .copy_system => "Copy the selection to the system clipboard (and the editor's).",
+        .cut_system => "Cut the selection to the system clipboard (and the editor's).",
+        .paste_system => "Paste the system clipboard; the terminal asks for it.",
+        .find => "Open the find bar.",
+        .replace => "Ask for the replacement of the current match.",
+        .replace_all => "Ask for the replacement of every match.",
+        .palette => "List every action that applies now.",
+        .quick_open => "List the project's files.",
+        .goto_line => "Ask for a line and column.",
+        .project_search => "Ask for text to find in the project's files.",
+    };
 }
 
 /// The chord that runs `binding`, as the user presses it: `Alt+K` and the letters, such as `Alt+K e l d`, written into `buf`; null when no chord runs

@@ -50,6 +50,11 @@ pub const Overlay = struct {
 /// The which-key list for the chord in progress: the header is ` Alt+K` and the keys so far, each after a space; a row is `  {key}  {label}`
 /// and ` >` after it for a menu; a row whose action does not apply now (`rt.available`) is `.dim`. The selection is `chord.selection()`; the header
 /// ends `   Up/Down, Enter, Esc`, as the buffer picker's does.
+///
+/// A row's `detail` says what pressing it does: an editor action's catalog description, a shell action's
+/// `keymap.shellDescription`, and for a menu the labels of its entries, in order, joined with `, ` (what is in it). The
+/// text of every row of a menu is padded to the width of the longest, so the detail column starts in one place; the
+/// marker and the label stay at the start of the row.
 pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *const keymap.Chord) !Overlay {
     var header: std.ArrayList(u8) = .empty;
     try header.appendSlice(frame, " Alt+K");
@@ -60,13 +65,46 @@ pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *con
     try header.appendSlice(frame, "   Up/Down, Enter, Esc");
     const entries = chord.entries();
     const rows = try frame.alloc(Row, entries.len);
+    var width: usize = 0;
+    for (entries) |e| width = @max(width, rowTextLen(e));
     for (entries, rows) |e, *row| {
         row.* = .{
-            .text = try std.fmt.allocPrint(frame, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), if (e.node == .menu) " >" else "" }),
+            .text = try rowText(frame, e, width),
+            .detail = switch (e.node) {
+                .menu => |sub| try menuDetail(frame, sub),
+                .run => |b| switch (b) {
+                    .editor => |id| if (editor.actions.byId(id)) |a| a.description else "",
+                    .shell => |s| keymap.shellDescription(s),
+                },
+            },
             .style = if (keymap.actionOf(e)) |a| (if (rt.available(a.command)) .normal else .dim) else .normal,
         };
     }
     return .{ .header = header.items, .rows = rows, .selected = chord.selection() };
+}
+
+/// The text of a which-key row without its padding: `  {key}  {label}` and ` >` for a menu.
+fn rowTextLen(e: keymap.Entry) usize {
+    const marker: usize = if (e.node == .menu) 2 else 0;
+    return 2 + 1 + 2 + keymap.labelOf(e).len + marker;
+}
+
+/// The text of a which-key row, padded with spaces to `width` so the detail column lines up.
+fn rowText(frame: std.mem.Allocator, e: keymap.Entry, width: usize) ![]const u8 {
+    const text = try frame.alloc(u8, width);
+    const shown = try std.fmt.bufPrint(text, "  {c}  {s}{s}", .{ e.key, keymap.labelOf(e), if (e.node == .menu) " >" else "" });
+    @memset(text[shown.len..], ' ');
+    return text;
+}
+
+/// What a menu holds: the labels of its entries, in order, joined with `, `.
+fn menuDetail(frame: std.mem.Allocator, menu: []const keymap.Entry) ![]const u8 {
+    var detail: std.ArrayList(u8) = .empty;
+    for (menu, 0..) |e, i| {
+        if (i > 0) try detail.appendSlice(frame, ", ");
+        try detail.appendSlice(frame, keymap.labelOf(e));
+    }
+    return detail.items;
 }
 
 /// The buffer picker: the header ` Buffers   Up/Down, Enter, Esc`; a row is ` {name}`, ` *` after it when modified, then `  {n} lines`, then

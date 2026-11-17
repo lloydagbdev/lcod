@@ -1,6 +1,6 @@
 # Fugon
 
-A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same behaviour in a terminal and in a window. It has tree-sitter colours, language-server support (diagnostics, completion, hover, go to definition), a debugger, and git awareness (change marks and the branch).
+A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same behaviour in a terminal and in a window. It has tree-sitter colours, a terminal chrome (status bar, selection, matches, line numbers) that follows the terminal's own colours and theme, language-server support (diagnostics, completion, hover, go to definition), a debugger, and git awareness (change marks and the branch).
 
 **Status:** version 0.0.1a, an alpha for **Linux (x86_64) only**, written for its author's daily use. **Not open source: all rights reserved** (see `LICENSE`; the bundled third-party components keep their own licenses, in `THIRD_PARTY_NOTICES.md`).
 

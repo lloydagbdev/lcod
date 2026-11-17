@@ -73,7 +73,9 @@ In the window, the clipboard is the system clipboard; `Alt+K e s` does the same 
 
 ### The status bar
 
-The status bar is the last row, a quiet band in both editors: the file name bright, the branch and the position dim, and a state that is on (`SELECT`, `REC`, `LEADER`, the number of carets) as a small coloured label. The modified `*` and the search count are yellow, a conflict red, and a diagnostic is coloured by how serious it is. Messages replace the position part until the next key; a prompt takes the whole row. (With `NO_COLOR` the terminal's bar is reverse video.)
+The status bar is the last row, a quiet band in both editors: the file name bright, the branch and the position dim, and a state that is on (`SELECT`, `REC`, `LEADER`, the number of carets) as a small coloured label. The modified `*` and the search count are yellow, a conflict red, and a diagnostic is coloured by how serious it is. Messages replace the position part until the next key; a prompt takes the whole row.
+
+The terminal editor takes its chrome colours — the caret's line, the status bar, the selection, search matches, the line numbers and those small labels — from the terminal's own background and foreground when the terminal says them (most do), so the look follows the terminal's theme, and keeps following it if the theme changes while the editor runs. When the terminal does not answer, or with `NO_COLOR`, the chrome is plain, like vi: reverse video, the palette's own colours and no tint. The window's colours are its own and do not follow the terminal.
 
 | Part | What it says |
 |---|---|

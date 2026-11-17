@@ -47,6 +47,10 @@ const Event = union(enum) {
     paste_end,
     /// The terminal's answer to a request for its clipboard (OSC 52); the text is ours to free.
     paste: []const u8,
+    /// The terminal's answer to a colour query (OSC 10 and 11): its own foreground or background.
+    color_report: vaxis.Color.Report,
+    /// The terminal's light or dark theme changed, or this is its answer to the subscription.
+    color_scheme: vaxis.Color.Scheme,
     tick,
 };
 
@@ -192,10 +196,12 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
     _ = try rt.snapshot(snap, win_height -| 1, 0);
 }
 
-/// How a segment of a row looks: the host's theme. A selection is its own background (reverse video with `mono`), whatever is under it; syntax classes, diagnostics and search
-/// matches are the editor's data, colored here.
+/// How a segment of a row looks: the host's theme. A selection is its own background (a tint, or reverse video when the terminal does not say
+/// its colours, and always with `mono`), whatever is under it; syntax classes, diagnostics and search matches are the editor's data, colored here.
 fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
     const mono = look.mono;
+    // `mono` wins over the tints: NO_COLOR means the terminal is sent no colours, so the plain look is used instead.
+    const tints: ?chrome.Tints = if (mono) null else look.tints;
     var style: vaxis.Style = .{};
     if (seg.syntax) |class| switch (class) {
         .plain, .variable, .punctuation => {},
@@ -212,10 +218,28 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
     };
     if (seg.mark) |kind| switch (kind) {
         .syntax, .breakpoint, .execution => {},
-        .match => style.bg = .{ .index = match_bg },
+        .match => {
+            if (mono) {
+                style.bg = .{ .index = match_bg }; // `mono` keeps the colours the editor had before the terminal could be asked
+            } else if (tints) |t| {
+                style.bg = rgbOf(t.match);
+            } else {
+                // The palette's yellow background and black text, as vi does.
+                style.bg = .{ .index = 3 };
+                style.fg = .{ .index = 0 };
+            }
+        },
         .match_current => {
-            style.bg = .{ .index = match_current_bg };
-            style.fg = .{ .index = 0 };
+            if (mono) {
+                style.bg = .{ .index = match_current_bg };
+                style.fg = .{ .index = 0 };
+            } else if (tints) |t| {
+                style.bg = rgbOf(t.match_current);
+            } else {
+                style.bg = .{ .index = 11 }; // the palette's bright yellow
+                style.fg = .{ .index = 0 };
+                style.bold = true;
+            }
         },
         .diagnostic_error => {
             style.ul_style = .curly;
@@ -238,9 +262,14 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
         if (mono) {
             style.fg = .default;
             style.reverse = true;
+        } else if (tints) |t| {
+            // The tint is behind the text, which keeps its own colour: a tint is chosen to leave it readable.
+            style.bg = rgbOf(t.selection);
         } else {
-            style.bg = .{ .index = selection_bg };
-            style.fg = selectedFg(style.fg);
+            // The terminal's colours are not known: reverse video, like vi.
+            style.fg = .default;
+            style.bg = .default;
+            style.reverse = true;
         }
     }
     return style;
@@ -293,7 +322,7 @@ test "plain (the terminal's colours are not known): a selection is reverse video
         try std.testing.expect(s.reverse and s.fg == .default and s.bg == .default and !s.italic);
     }
     const unselected = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null }, plain_look);
-    try std.testing.expect(!unselected.reverse and unselected.bg == .default and unselected.fg == vaxis.Cell.Color{ .index = 5 });
+    try std.testing.expect(!unselected.reverse and unselected.bg == .default and vaxis.Cell.Color.eql(unselected.fg, .{ .index = 5 }));
     const soft = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match }, plain_look);
     try std.testing.expectEqual(vaxis.Cell.Color{ .index = 3 }, soft.bg);
     try std.testing.expectEqual(vaxis.Cell.Color{ .index = 0 }, soft.fg);
@@ -305,80 +334,82 @@ test "plain (the terminal's colours are not known): a selection is reverse video
     try std.testing.expect(m.reverse and m.fg == .default and m.bg == .default);
 }
 
-/// The chrome's colours: greys of the 256-colour cube, so they look the same on any terminal theme. (The text and the marks use the 16
-/// palette colours, which follow the theme.) The status bar is a quiet band rather than reverse video, which is the brightest thing on a dark
-/// screen; the caret's line is a shade lighter than the screen; line numbers are dim except the caret's.
-const status_bg: u8 = 236;
-const current_line_bg: u8 = 235;
-const number_fg: u8 = 240;
-const number_current_fg: u8 = 252;
-
-/// The selection's background and the search matches': a deep blue; a muted olive, and an amber for the match the caret is on.
-const selection_bg: u8 = 24;
+/// The search matches' colours under `mono` (NO_COLOR): the muted olive and amber the editor used before it could ask the terminal. Plain mode
+/// uses the palette's yellow (3 and 11); tinted mode uses the tints of the terminal's own background (`chrome.Tints`), so the editor follows the
+/// theme. Plain mode's bar and selection are reverse video, as vi does.
 const match_bg: u8 = 58;
 const match_current_bg: u8 = 178;
 
-/// The colour of selected text: the syntax colour's bright variant (the palette's 1 to 6 are dark on a dark selection), comments lifted from
-/// dim grey, plain text white (the terminal's own default may be dark, on a background that is fixed).
-fn selectedFg(fg: vaxis.Cell.Color) vaxis.Cell.Color {
-    switch (fg) {
-        .index => |i| {
-            if (i >= 1 and i <= 6) return .{ .index = i + 8 };
-            if (i == 8) return .{ .index = 250 };
-            return fg;
-        },
-        else => return .{ .index = 255 },
-    }
-}
-
-/// A line number in the gutter: dim grey, or on the caret's line brighter and bold. The stripe of the caret's line starts at the text, as in the window.
+/// A line number in the gutter, a tint of the terminal's background when it says its colours (`look.tints`): dimmer than the text, or brighter
+/// and bold on the caret's line. Plain mode uses the palette's grey; `mono` ignores the tints and does the same. The stripe of the caret's line
+/// starts at the text, as in the window.
 fn lineNumberStyle(current: bool, look: chrome.Look) vaxis.Style {
-    _ = look;
-    if (!current) return .{ .fg = .{ .index = number_fg } };
-    return .{ .fg = .{ .index = number_current_fg }, .bold = true };
+    if (!look.mono) {
+        if (look.tints) |t| {
+            if (!current) return .{ .fg = rgbOf(t.number) };
+            return .{ .fg = rgbOf(t.number_current), .bold = true };
+        }
+    }
+    if (!current) return .{ .fg = .{ .index = 8 } };
+    return .{ .fg = .default, .bold = true };
 }
 
-/// The caret's line is a shade lighter: a segment with no background of its own gets it. A selected segment (reverse video) is left
-/// alone, so the selection stays one plain block, and so is a match or a caret cell that has its own background.
+/// The caret's line is a shade off the background: a segment with no background of its own gets the tint. A selected segment (reverse video)
+/// is left alone, so the selection stays one plain block, and so is a match or a caret cell that has its own background. Plain mode and `mono`
+/// tint nothing (the terminal's colours are not known, or may not be sent).
 fn onCurrentLine(style: vaxis.Style, look: chrome.Look) vaxis.Style {
-    _ = look;
+    if (look.mono) return style;
+    const tints = look.tints orelse return style;
     var out = style;
-    if (!out.reverse and out.bg == .default) out.bg = .{ .index = current_line_bg };
+    if (!out.reverse and out.bg == .default) out.bg = rgbOf(tints.current_line);
     return out;
 }
 
-/// The status bar's base: a grey band; with `mono` (NO_COLOR: the terminal is sent no colours, so a band would vanish) reverse video.
+/// The status bar's base: a tint of the terminal's background when it says its colours; otherwise (plain, and always with `mono`: NO_COLOR
+/// sends no colours, so a band would vanish) reverse video, like vi.
 fn statusBase(look: chrome.Look) vaxis.Style {
-    const mono = look.mono;
-    if (mono) return .{ .reverse = true };
-    return .{ .bg = .{ .index = status_bg } };
+    if (!look.mono) {
+        if (look.tints) |t| return .{ .bg = rgbOf(t.status) };
+    }
+    return .{ .reverse = true };
 }
 
-/// A tone of the status bar as a terminal style, over the bar's base (the grey band, or reverse video with `mono`). The badges are small
-/// coloured labels; with `mono` they are bold reverse video.
+/// A tone of the status bar as a terminal style, over the bar's base (the tinted band, or reverse video). The badges are small labels: solid
+/// colours with their own text when the terminal's colours are known, and bold reverse video otherwise (plain and `mono`). `.dim` is the dim
+/// attribute when there is no tint, and the tint's dim colour otherwise; the other tones are palette colours, which follow the theme.
 fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look) vaxis.Style {
-    const mono = look.mono;
-    const Badge = struct {
-        fn of(bg: u8, is_mono: bool) vaxis.Style {
-            if (is_mono) return .{ .reverse = true, .bold = true };
-            return .{ .fg = .{ .index = 255 }, .bg = .{ .index = bg }, .bold = true };
+    // `mono` wins over the tints: no colour is sent.
+    const tints: ?chrome.Tints = if (look.mono) null else look.tints;
+    if (tints) |t| {
+        switch (tone) {
+            .badge_select, .badge_carets => return badgeStyle(t.badge_select),
+            .badge_rec => return badgeStyle(t.badge_rec),
+            .badge_leader => return badgeStyle(t.badge_leader),
+            else => {},
         }
-    };
+    } else switch (tone) {
+        // No colours: the badges are bold reverse video, like the bar they sit on.
+        .badge_select, .badge_carets, .badge_rec, .badge_leader => return .{ .reverse = true, .bold = true },
+        else => {},
+    }
     var out: vaxis.Style = switch (tone) {
         .plain, .message => .{},
         .name => .{ .bold = true },
-        .dim => .{ .fg = .{ .index = 245 } },
+        .dim => if (tints) |t| .{ .fg = rgbOf(t.dim) } else .{ .dim = true },
         .notice => .{ .fg = .{ .index = 3 }, .bold = true },
         .bad => .{ .fg = .{ .index = 1 }, .bold = true },
         .warn => .{ .fg = .{ .index = 3 } },
         .info => .{ .fg = .{ .index = 4 } },
-        .badge_select, .badge_carets => return Badge.of(25, mono), // blue
-        .badge_rec => return Badge.of(124, mono), // red
-        .badge_leader => return Badge.of(94, mono), // amber
+        .badge_select, .badge_carets, .badge_rec, .badge_leader => unreachable, // returned above
     };
     if (out.bg == .default) out.bg = base.bg;
     out.reverse = base.reverse;
     return out;
+}
+
+/// A badge's solid colour and the text on it, when the terminal's colours are known.
+fn badgeStyle(badge: chrome.Badge) vaxis.Style {
+    return .{ .fg = rgbOf(badge.fg), .bg = rgbOf(badge.bg), .bold = true };
 }
 
 test "tinted chrome: numbers, the caret's line and the status bar are tints of the terminal's own background" {
@@ -951,6 +982,28 @@ const State = struct {
     pointer: *keymap.Mouse,
     pasting: *?std.ArrayList(u8),
     wheel: Wheel = .{},
+    /// What the terminal said its own foreground and background are, in either order and possibly never. Until both are known the chrome is
+    /// plain; a late or re-sent report is used as it arrives, so the editor never waits for it.
+    fg: ?chrome.Rgb = null,
+    bg: ?chrome.Rgb = null,
+
+    /// How to draw the chrome: tinted from the terminal's own colours once it has said both, plain before that, and `mono` (NO_COLOR) always
+    /// wins over the tints.
+    fn look(st: *const State) chrome.Look {
+        const mono = st.vx.caps.no_color;
+        if (!mono) if (st.bg) |bg| if (st.fg) |fg| return .{ .tints = chrome.derive(bg, fg) };
+        return .{ .mono = mono };
+    }
+
+    /// Remembers a colour the terminal reported. Only its own foreground and background matter; a report for anything else is ignored.
+    fn remember(st: *State, report: vaxis.Color.Report) void {
+        const rgb: chrome.Rgb = .{ .r = report.value[0], .g = report.value[1], .b = report.value[2] };
+        switch (report.kind) {
+            .fg => st.fg = rgb,
+            .bg => st.bg = rgb,
+            .cursor, .index => {},
+        }
+    }
 
     /// Whether a wheel report is over the hover box (cells and rows of the text area).
     fn overHover(st: *State, mouse: vaxis.Mouse) bool {
@@ -1040,6 +1093,13 @@ const State = struct {
                 }
             },
             .winsize => |size| try st.vx.resize(st.gpa, st.tty.writer(), size),
+            .color_report => |report| st.remember(report),
+            .color_scheme => {
+                // The terminal switched between a light and a dark theme: ask again for both colours, so the chrome follows it. A terminal
+                // that does not answer leaves the chrome as it was.
+                st.vx.queryColor(st.tty.writer(), .fg) catch {};
+                st.vx.queryColor(st.tty.writer(), .bg) catch {};
+            },
             .tick => {
                 try st.rt.poll();
                 if (st.rt.events().len == 0 and !st.rt.takeRedraw()) return false; // nothing changed: nothing to draw
@@ -1126,6 +1186,11 @@ pub fn main(init: std.process.Init) !void {
 
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
+    // Ask the terminal for its own foreground and background (OSC 10 and 11): the chrome is tinted from them when it answers, and stays plain
+    // until then. A theme switch while the editor runs is followed too, when the terminal reports one. Nothing here waits for an answer.
+    if (vx.caps.color_scheme_updates) vx.subscribeToColorSchemeUpdates(tty.writer()) catch {};
+    try vx.queryColor(tty.writer(), .fg);
+    try vx.queryColor(tty.writer(), .bg);
     // the editor's mouse is cells, never pixels: a terminal that can report pixels (Ghostty does) must not be asked to
     vx.caps.sgr_pixels = false;
     try vx.setMouseMode(tty.writer(), true);
@@ -1217,7 +1282,7 @@ pub fn main(init: std.process.Init) !void {
             if (vx.screen.width != 0) {
                 const began = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
                 _ = frame_arena.reset(.retain_capacity);
-                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), .{ .mono = vx.caps.no_color });
+                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), state.look());
                 try vx.render(tty.writer());
                 draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));
             }

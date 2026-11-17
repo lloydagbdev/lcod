@@ -34,14 +34,14 @@ pub const Overlay = struct {
     selected: ?usize = null,
     /// Shown dimmed in place of the rows when there are none.
     empty: []const u8 = "",
-    /// The list is at least this many rows tall (blank rows below the real ones, or below the note), so it does not jump about as
-    /// typing narrows it. 0 for a list that is as tall as its rows.
-    min_rows: usize = 0,
+    /// The list is exactly this many rows tall (blank rows below the real ones or the note; the rows scroll when there are more), so it
+    /// does not jump about as typing narrows it. 0 for a list that is as tall as its rows.
+    fixed_rows: usize = 0,
 
     /// How many lines the list takes (the header and the rows, or the note) in a text area that fits `fit` lines. 0 when `fit` is 0:
     /// there is no room even for the header.
     pub fn height(ov: Overlay, fit: usize) usize {
-        return @min(@max(@max(ov.rows.len, ov.min_rows), 1) + 1, fit);
+        return @min((if (ov.fixed_rows > 0) ov.fixed_rows else @max(ov.rows.len, 1)) + 1, fit);
     }
 
     /// The first row shown when `visible` rows are: the window scrolls just far enough to show the selected row. A selection past the
@@ -134,16 +134,68 @@ pub fn picker(frame: std.mem.Allocator, p: *const keymap.Picker) !Overlay {
 }
 
 /// The fuzzy list. The header is ` {title}  {query}   {shown}/{all}   Up/Down, Enter, Esc` (how many of all the items match). A row is
-/// ` {label}`; the selection is `f.selected`; with no match `empty` is ` nothing matches`. The list is `finder_rows` tall (`min_rows`).
+/// ` {label}`; with no match `empty` is ` nothing matches`. The list is `finder_rows` tall (`fixed_rows`), so its height does not change as
+/// the query narrows it; all the matching rows are handed out and the host scrolls to the selected one.
 ///
 /// When any item has keys the list has a keys column: every row's text is padded with spaces to the width of the longest label of *all*
 /// the items (not just the shown ones, so the columns do not move as the query narrows the list), and a row's `detail` is its keys padded
 /// to the width of the longest keys, then two spaces, then the item's detail (nothing after the keys when it has none; no trailing
 /// spaces). When no item has keys (quick open) nothing is padded and the detail is the item's.
 pub fn finder(frame: std.mem.Allocator, f: *const keymap.Finder) !Overlay {
-    _ = frame;
-    _ = f;
-    @panic("TODO");
+    var width: usize = 0; // the longest label of all the items
+    var keys_width: usize = 0; // the longest keys of all the items
+    var keys_column = false;
+    for (f.items.items) |item| {
+        width = @max(width, item.label.len);
+        keys_width = @max(keys_width, item.keys.len);
+        if (item.keys.len > 0) keys_column = true;
+    }
+
+    const rows = try frame.alloc(Row, f.count());
+    for (rows, 0..) |*row, i| {
+        const item = f.at(i) orelse unreachable; // cannot happen: `count` is `shown`'s length
+        row.* = .{
+            .text = try finderText(frame, item.label, width, keys_column),
+            .detail = try finderDetail(frame, item, keys_width, keys_column),
+        };
+    }
+    return .{
+        .header = try std.fmt.allocPrint(frame, " {s}  {s}   {d}/{d}   Up/Down, Enter, Esc", .{
+            f.title,
+            f.query.items,
+            f.count(),
+            f.items.items.len,
+        }),
+        .rows = rows,
+        .selected = f.selected,
+        .empty = " nothing matches",
+        .fixed_rows = finder_rows,
+    };
+}
+
+/// A fuzzy list row's text: ` {label}`, padded with spaces to `width` when the list has a keys column (so the detail column starts in one
+/// place); nothing is padded otherwise (quick open).
+fn finderText(frame: std.mem.Allocator, label: []const u8, width: usize, keys_column: bool) ![]const u8 {
+    if (!keys_column) return std.fmt.allocPrint(frame, " {s}", .{label});
+    const text = try frame.alloc(u8, 1 + width);
+    text[0] = ' ';
+    @memcpy(text[1..][0..label.len], label);
+    @memset(text[1 + label.len ..], ' ');
+    return text;
+}
+
+/// A fuzzy list row's detail: with a keys column, the keys padded to `keys_width`, two spaces, then the item's detail; the keys alone when
+/// the item has no detail (nothing after the keys, no trailing spaces). Without a keys column, the item's detail as it is.
+fn finderDetail(frame: std.mem.Allocator, item: keymap.FinderItem, keys_width: usize, keys_column: bool) ![]const u8 {
+    if (!keys_column) return item.detail;
+    if (item.detail.len == 0) return item.keys;
+    const detail = try frame.alloc(u8, keys_width + 2 + item.detail.len);
+    @memset(detail[0..keys_width], ' ');
+    @memcpy(detail[0..item.keys.len], item.keys);
+    detail[keys_width] = ' ';
+    detail[keys_width + 1] = ' ';
+    @memcpy(detail[keys_width + 2 ..], item.detail);
+    return detail;
 }
 
 /// The file picker: the header ` Open  {dir}/  {filter}` where `{dir}` is `.` for the root and else `rt.nameFor(fp.dir)`; a row is ` {name}`
@@ -351,7 +403,7 @@ test "fuzzy list: the title, the query and the count in the header, the label an
     try std.testing.expectEqualStrings(" Quit      ", all.rows[2].text);
     try std.testing.expectEqualStrings("                   Leave.", all.rows[2].detail);
     try std.testing.expectEqual(@as(?usize, 0), all.selected);
-    try std.testing.expectEqual(@as(usize, keymap.overlay.finder_rows), all.min_rows);
+    try std.testing.expectEqual(@as(usize, keymap.overlay.finder_rows), all.fixed_rows);
 
     try f.typeText(gpa, "und");
     const one = try finder(arena.allocator(), &f);
@@ -382,13 +434,13 @@ test "fuzzy list without keys (quick open): nothing is padded and the detail is 
 
 test "a fuzzy list keeps its height as the query narrows it" {
     const rows = [_]Row{ .{ .text = " a" }, .{ .text = " b" } };
-    const ov: Overlay = .{ .header = " H", .rows = &rows, .min_rows = 5 };
+    const ov: Overlay = .{ .header = " H", .rows = &rows, .fixed_rows = 5 };
     try std.testing.expectEqual(@as(usize, 6), ov.height(30)); // the header and five rows, two of them real
     try std.testing.expectEqual(@as(usize, 4), ov.height(4)); // never more than fits
     const many = [_]Row{ .{ .text = " a" }, .{ .text = " b" }, .{ .text = " c" } };
-    const big: Overlay = .{ .header = " H", .rows = &many, .min_rows = 2 };
-    try std.testing.expectEqual(@as(usize, 4), big.height(30)); // more rows than the minimum: as tall as the rows
-    const none: Overlay = .{ .header = " H", .rows = &.{}, .empty = " no", .min_rows = 5 };
+    const big: Overlay = .{ .header = " H", .rows = &many, .fixed_rows = 2 };
+    try std.testing.expectEqual(@as(usize, 3), big.height(30)); // more rows than that: the list scrolls, it does not grow
+    const none: Overlay = .{ .header = " H", .rows = &.{}, .empty = " no", .fixed_rows = 5 };
     try std.testing.expectEqual(@as(usize, 6), none.height(30)); // the note is in a list of the same height
 }
 

@@ -520,9 +520,10 @@ pub const Ui = struct {
 
     // ---- the fuzzy list: palette and quick open ----
 
-    /// Opens the command palette: the actions that apply now (the editor's catalog, then the shell's), each with its description and its
-    /// direct key (`ui.shortcuts`) and chord. An editor action's detail is `{description}  ({keys}, {chord})`, with only the one there
-    /// is (and just the description when there is neither); a shell action's is `{keys}, {chord}`, with whichever there is.
+    /// Opens the command palette: the actions that apply now (the editor's catalog, then the shell's), each with its description in the
+    /// item's `detail` and its keys in a column of their own: the direct key (`ui.shortcuts`) and the chord as `{keys}, {chord}`, with
+    /// whichever there is (empty when there is neither). An editor action's description is the catalog's, a shell action's
+    /// `keymap.shellDescription`.
     pub fn openPalette(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         ui.hideFinder(gpa);
         errdefer ui.hideFinder(gpa);
@@ -539,19 +540,15 @@ pub const Ui = struct {
             const binding = keymap.Binding{ .editor = action.id };
             var hint_buf: [64]u8 = undefined;
             const hint = keymap.chordHint(&hint_buf, binding);
-            const keys = keymap.shortcuts.lookup(ui.shortcuts, binding);
-            const detail = if (keys) |k|
-                (if (hint) |h|
-                    try std.fmt.allocPrint(arena, "{s}  ({s}, {s})", .{ action.description, k, h })
-                else
-                    try std.fmt.allocPrint(arena, "{s}  ({s})", .{ action.description, k }))
-            else if (hint) |h|
-                try std.fmt.allocPrint(arena, "{s}  ({s})", .{ action.description, h })
-            else
-                action.description;
+            const direct = keymap.shortcuts.lookup(ui.shortcuts, binding);
             const value = ui.finder_bindings.items.len;
             try ui.finder_bindings.append(gpa, binding);
-            try items.append(gpa, .{ .label = action.label, .detail = detail, .value = value });
+            try items.append(gpa, .{
+                .label = action.label,
+                .detail = action.description,
+                .keys = try paletteKeys(arena, direct, hint),
+                .value = value,
+            });
         }
 
         inline for (std.meta.tags(keymap.Shell)) |s| {
@@ -559,16 +556,15 @@ pub const Ui = struct {
                 const binding = keymap.Binding{ .shell = s };
                 var hint_buf: [64]u8 = undefined;
                 const hint = keymap.chordHint(&hint_buf, binding);
-                const keys = keymap.shortcuts.lookup(ui.shortcuts, binding);
-                const detail = if (keys) |k|
-                    (if (hint) |h| try std.fmt.allocPrint(arena, "{s}, {s}", .{ k, h }) else try arena.dupe(u8, k))
-                else if (hint) |h|
-                    try arena.dupe(u8, h)
-                else
-                    "";
+                const direct = keymap.shortcuts.lookup(ui.shortcuts, binding);
                 const value = ui.finder_bindings.items.len;
                 try ui.finder_bindings.append(gpa, binding);
-                try items.append(gpa, .{ .label = keymap.shellLabel(s), .detail = detail, .value = value });
+                try items.append(gpa, .{
+                    .label = keymap.shellLabel(s),
+                    .detail = keymap.shellDescription(s),
+                    .keys = try paletteKeys(arena, direct, hint),
+                    .value = value,
+                });
             }
         }
 
@@ -779,6 +775,13 @@ pub const Ui = struct {
 fn nameOf(infos: []const editor.BufferInfo, id: editor.BufferId) []const u8 {
     for (infos) |info| if (info.id == id) return info.name;
     return "a buffer";
+}
+
+/// A palette entry's keys column: `{direct}, {chord}`, with whichever there is; empty when there is neither. Copied into `arena`: a chord
+/// hint points at the buffer it was formatted in.
+fn paletteKeys(arena: std.mem.Allocator, direct: ?[]const u8, chord: ?[]const u8) ![]const u8 {
+    if (direct) |d| return if (chord) |h| std.fmt.allocPrint(arena, "{s}, {s}", .{ d, h }) else arena.dupe(u8, d);
+    return if (chord) |h| arena.dupe(u8, h) else "";
 }
 
 pub fn reasonText(reason: editor.Event.Reason) []const u8 {

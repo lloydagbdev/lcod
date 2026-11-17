@@ -97,7 +97,7 @@ The leader is `Alt+K`; `Ctrl+K` works too, where Alt is awkward in a terminal. A
 
 While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K t`) and the keys that move in the list, one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing. Each row also says what pressing it does, and a row that opens another level lists what is in it, in order; the details start in one column. A row whose action has a direct key (section 5) shows that key before its description, for example `Ctrl+Z  Undo`.
 
-The command palette lists every editor action that applies right now, with its description and, when it has one, its chord, and beside them the shell's own actions. An entry shows the action's direct key before its chord: `Select all  (Ctrl+A, Alt+K e a)`, or `Go to line...  (Alt+K g)` when there is only a chord; a shell action's entry shows the key and the chord alone, such as `Ctrl+O, Alt+K f f`. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
+The command palette lists every editor action that applies right now and, beside them, the shell's own actions. An entry shows its keys in a column first, then its description: the direct key and the chord, such as `Ctrl+S, Alt+K f s`, or only the one it has (`Alt+K g` for Go to line); an action with neither shows just the description. The header says how many entries match out of all of them, for example `Run  und   1/3`, and how to use the list. The list is always the same height, twelve rows, whether everything matches or nothing does; it scrolls to keep the selected entry in view. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
 
 | Key | What it does |
 |---|---|
@@ -209,7 +209,7 @@ Note that `Alt+K s a` used to sort lines ascending and now means replace all; so
 
 ## 5. Keys that are not chords
 
-These are the direct bindings, the keys you press without the leader. `Shift` with an arrow, `Home`, `End`, `PageUp` or `PageDown` extends the selection instead of moving the caret. The which-key list and the command palette show them beside the action they run, so a key can be found there when it is not remembered.
+These are the direct bindings, the keys you press without the leader. `Shift` with an arrow, `Home`, `End`, `PageUp` or `PageDown` extends the selection instead of moving the caret. The which-key list shows them beside the action they run, and the command palette in a column before the action's description, so a key can be found there when it is not remembered.
 
 ### Movement and selection
 

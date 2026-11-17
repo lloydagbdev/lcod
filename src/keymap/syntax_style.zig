@@ -18,27 +18,52 @@ pub const Style = struct {
     /// matter. Anything else (null, empty, an unknown word, a variant that is not a number from 1 to `variants`, any bytes at all) is the default,
     /// `quiet:1`. `none` takes no variant: `none:2` is the default too.
     pub fn parse(text: ?[]const u8) Style {
-        _ = text;
-        @panic("TODO");
+        const all = text orelse return .{};
+        const colon = std.mem.indexOfScalar(u8, all, ':');
+        const word = if (colon) |i| all[0..i] else all;
+        const density: Density = if (std.ascii.eqlIgnoreCase(word, "quiet"))
+            .quiet
+        else if (std.ascii.eqlIgnoreCase(word, "rich"))
+            .rich
+        else if (std.ascii.eqlIgnoreCase(word, "none"))
+            .none
+        else
+            return .{};
+
+        // No variant named: the density alone, which is always a valid style.
+        const digits = if (colon) |i| all[i + 1 ..] else return .{ .density = density, .variant = 1 };
+        // `none` takes no variant, and a colon must be followed by one.
+        if (density == .none or digits.len == 0) return .{};
+        for (digits) |c| if (!std.ascii.isDigit(c)) return .{};
+        const n = std.fmt.parseInt(u8, digits, 10) catch return .{};
+        if (n < 1 or n > variants) return .{};
+        return .{ .density = density, .variant = n };
     }
 
     /// The next density, quiet, rich, none, then quiet again; the variant is kept.
     pub fn nextDensity(s: Style) Style {
-        _ = s;
-        @panic("TODO");
+        const density: Density = switch (s.density) {
+            .quiet => .rich,
+            .rich => .none,
+            .none => .quiet,
+        };
+        return .{ .density = density, .variant = s.variant };
     }
 
     /// The next variant, 1 up to `variants` and then 1 again; unchanged with `none`, which has no variant.
     pub fn nextVariant(s: Style) Style {
-        _ = s;
-        @panic("TODO");
+        if (s.density == .none) return s;
+        const variant: u8 = if (s.variant >= variants) 1 else s.variant + 1;
+        return .{ .density = s.density, .variant = variant };
     }
 
     /// The text form `parse` reads: `quiet:1`, `rich:3`, `none`. Written into `buf` (16 bytes always fit).
     pub fn format(s: Style, buf: []u8) []const u8 {
-        _ = s;
-        _ = buf;
-        @panic("TODO");
+        const written = switch (s.density) {
+            .none => std.fmt.bufPrint(buf, "none", .{}),
+            .quiet, .rich => std.fmt.bufPrint(buf, "{s}:{d}", .{ @tagName(s.density), s.variant }),
+        };
+        return written catch buf[0..0];
     }
 };
 

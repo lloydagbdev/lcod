@@ -57,6 +57,7 @@ pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *con
         try header.append(frame, ' ');
         try header.append(frame, k);
     }
+    try header.appendSlice(frame, "   Up/Down, Enter, Esc");
     const entries = chord.entries();
     const rows = try frame.alloc(Row, entries.len);
     for (entries, rows) |e, *row| {
@@ -65,7 +66,7 @@ pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *con
             .style = if (keymap.actionOf(e)) |a| (if (rt.available(a.command)) .normal else .dim) else .normal,
         };
     }
-    return .{ .header = header.items, .rows = rows };
+    return .{ .header = header.items, .rows = rows, .selected = chord.selection() };
 }
 
 /// The buffer picker: the header ` Buffers   Up/Down, Enter, Esc`; a row is ` {name}`, ` *` after it when modified, then `  {n} lines`, then
@@ -282,7 +283,7 @@ test "the Ui hands out the list that is open: files, then the fuzzy list, then t
     defer ui.deinit(gpa);
     try std.testing.expect((try ui.overlay(arena.allocator(), &rt)) == null);
     ui.chord.begin();
-    try std.testing.expectEqualStrings(" Alt+K", (try ui.overlay(arena.allocator(), &rt)).?.header);
+    try std.testing.expectEqualStrings(" Alt+K   Up/Down, Enter, Esc", (try ui.overlay(arena.allocator(), &rt)).?.header);
     try ui.openPalette(gpa, &rt);
     try std.testing.expect(std.mem.startsWith(u8, (try ui.overlay(arena.allocator(), &rt)).?.header, " "));
     try std.testing.expect(!std.mem.startsWith(u8, (try ui.overlay(arena.allocator(), &rt)).?.header, " Alt+K"));

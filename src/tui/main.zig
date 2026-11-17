@@ -659,13 +659,11 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
     } else if (ui.modal()) {
         _ = try ui.modalKey(gpa, rt, nav(key) orelse return);
     } else if (ui.chord.active()) {
-        // after the leader: Esc leaves, Backspace goes up a level, a letter walks the tree
-        if (key.matches(vaxis.Key.escape, .{})) {
-            ui.chord.cancel();
-        } else if (key.matches(vaxis.Key.backspace, .{})) {
-            ui.chord.back();
-        } else if (typedLetter(key)) |letter| {
+        // after the leader: a letter walks the tree; the rest is the chord's navigation, or it leaves the chord
+        if (typedLetter(key)) |letter| {
             try ui.chordLetter(gpa, rt, letter);
+        } else if (nav(key)) |n| {
+            if (!try ui.chordNav(gpa, rt, n)) ui.chord.cancel();
         } else {
             ui.chord.cancel();
         }

@@ -318,6 +318,7 @@ pub const Chord = struct {
     pub fn begin(c: *Chord) void {
         c.stack[0] = root;
         c.depth = 1;
+        c.selected[0] = 0;
     }
 
     /// What can be pressed now.
@@ -341,31 +342,51 @@ pub const Chord = struct {
 
     /// The selected row of the current menu: an index into `entries()`.
     pub fn selection(c: *const Chord) usize {
-        _ = c;
-        @panic("TODO");
+        if (c.depth == 0) return 0;
+        return c.selected[c.depth - 1];
     }
 
     /// Moves the selection by `delta` rows, wrapping round the ends of the menu (Up on the first row selects the last).
     pub fn move(c: *Chord, delta: isize) void {
-        _ = c;
-        _ = delta;
-        @panic("TODO");
+        if (c.depth == 0) return;
+        const len = c.entries().len;
+        if (len == 0) return;
+        const rows: isize = @intCast(len);
+        const current: isize = @intCast(c.selected[c.depth - 1]);
+        c.selected[c.depth - 1] = @intCast(@mod(current + delta, rows));
     }
 
     /// Selects the first row (`last` false) or the last (`last` true).
     pub fn selectEdge(c: *Chord, last: bool) void {
-        _ = c;
-        _ = last;
-        @panic("TODO");
+        if (c.depth == 0) return;
+        const len = c.entries().len;
+        if (len == 0) return;
+        c.selected[c.depth - 1] = if (last) len - 1 else 0;
     }
 
     /// What Enter (`menus_only` false) or Right (`menus_only` true) does to the selected row. A menu is entered (`.pending`, its first row
     /// selected, the row left behind remembered). An action runs, as when its letter is pressed (the chord ends, `.run`), unless
     /// `menus_only`: Right on an action does nothing (`.pending`, the chord goes on). At `max_depth` a menu is not entered (`.pending`).
     pub fn activate(c: *Chord, menus_only: bool) Result {
-        _ = c;
-        _ = menus_only;
-        @panic("TODO");
+        if (c.depth == 0) return .cancelled;
+        const row = c.selection();
+        const entry = c.entries()[row];
+        switch (entry.node) {
+            .menu => |sub| {
+                if (c.depth >= max_depth) return .pending;
+                // the row stays selected in this menu, so going back lands on it
+                c.pressed[c.depth - 1] = entry.key;
+                c.stack[c.depth] = sub;
+                c.depth += 1;
+                c.selected[c.depth - 1] = 0;
+                return .pending;
+            },
+            .run => |b| {
+                if (menus_only) return .pending;
+                c.cancel();
+                return .{ .run = b };
+            },
+        }
     }
 
     /// A letter was pressed.
@@ -374,14 +395,16 @@ pub const Chord = struct {
             c.cancel();
             return .cancelled;
         };
-        for (c.entries()) |e| {
+        for (c.entries(), 0..) |e, i| {
             if (e.key != key) continue;
             switch (e.node) {
                 .menu => |sub| {
                     if (c.depth >= max_depth) break;
+                    c.selected[c.depth - 1] = i; // back to this menu lands on the row that was entered
                     c.pressed[c.depth - 1] = key;
                     c.stack[c.depth] = sub;
                     c.depth += 1;
+                    c.selected[c.depth - 1] = 0;
                     return .pending;
                 },
                 .run => |b| {

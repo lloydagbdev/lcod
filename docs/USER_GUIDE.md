@@ -351,6 +351,25 @@ The language is chosen by the file name, not by its contents. In both editors th
 | `.json`, `.jsonc` | JSON |
 | Anything else | Plain text |
 
+In the terminal editor the colours are the terminal's own palette (red, green, yellow, blue, magenta, cyan and the grey of comments), so they follow the terminal's theme. Two choices say how: the **density**, how much is coloured, and the **variant**, a number that says which hue each part gets.
+
+| Density | What is coloured |
+|---|---|
+| `quiet` (the default) | Keywords, strings, numbers and constants, and comments (dim grey, italic) |
+| `rich` | Those, and functions, types and operators |
+| `none` | Only comments |
+
+| Variant | keyword | string | number | function | type | operator |
+|---|---|---|---|---|---|---|
+| 1 (the default) | magenta | green | yellow | blue | cyan | red |
+| 2 | blue | green | magenta | yellow | cyan | red |
+| 3 | yellow | green | magenta | blue | cyan | red |
+| 4 | cyan | yellow | magenta | green | blue | red |
+| 5 | red | green | yellow | blue | magenta | cyan |
+| 6 | green | yellow | red | magenta | blue | cyan |
+
+Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, the command palette has **Syntax colours: next density** and **Syntax colours: next variant**, and the status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
+
 Extensions are compared without regard to case. A file over 2 MiB is not coloured. A buffer with no file is plain.
 
 ### The language server
@@ -490,6 +509,7 @@ There is no settings file yet. Tab width is four spaces, and each host has a fix
 | `FUGON_NO_DAP` | Both editors | Any value turns debugging off |
 | `FUGON_DAP` | Both editors | A command line, split at spaces, to run instead of `lldb-dap` |
 | `FUGON_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
+| `FUGON_SYNTAX` | Terminal only | The syntax colours: `quiet`, `rich` or `none`, optionally with a variant, `rich:2` (section 8) |
 | `NO_COLOR` | Terminal only | A non-empty value makes the terminal editor send no colours |
 
 The window editor does not read `NO_COLOR`; its colours are fixed.

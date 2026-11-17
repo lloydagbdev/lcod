@@ -34,6 +34,9 @@ and leader labels.
    palette, so they follow the theme either way.
 5. `NO_COLOR` (any non-empty value) always wins: no colours are sent, and reverse video marks the selection and the status bar.
 
+Syntax colours use the palette too, in a density (`quiet`, `rich`, `none`) and one of six numbered variants of hues, set with `FUGON_SYNTAX` or the
+command palette; see the user guide, section 8. The default is quiet: keywords, strings, numbers and dim comments only, like vim.
+
 The tints are held to contrast limits by tests against six themes (dark, black, white, solarized light and dark, gruvbox light). A theme
 where a tint is too faint or too strong is a bug: report the terminal and the theme, and its colours go into those tests.
 

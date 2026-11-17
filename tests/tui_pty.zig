@@ -1224,8 +1224,9 @@ test "Alt+K s s searches in files, lists the matching lines, and Enter opens the
     try s.send(key_enter);
     try s.waitForText("a.txt:2"); // one-based line, as the label shows it
     try s.waitForText("b.txt:2");
-    try expectRow(&s, 21, "a.txt:2");
-    try expectRow(&s, 22, "b.txt:2");
+    // the list is a fixed twelve rows tall (header at row 11, hits from row 12), not as tall as its hits
+    try expectRow(&s, 11, "a.txt:2");
+    try expectRow(&s, 12, "b.txt:2");
 
     try s.send(key_enter); // the first hit: a.txt, line 2
     try s.waitForText("Ln 2, Col 1");

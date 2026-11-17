@@ -44,9 +44,28 @@ fn startsWord(text: []const u8, i: usize) bool {
 /// more than `max_tight_query` bytes is never tight (so it can be checked without allocating). Used by `rank` to keep scattered matches out
 /// of the way of good ones.
 pub fn tight(query: []const u8, text: []const u8) bool {
-    _ = query;
-    _ = text;
-    @panic("TODO");
+    if (query.len == 0) return true;
+    if (query.len > max_tight_query) return false;
+
+    const none = std.math.maxInt(usize);
+    // Per query letter, scanning the text once left to right: `earliest[qi]` is the first text position where `query[0..qi]` can end
+    // validly, and `previous[qi]` says whether the text position just before the current one was such an end. A letter at `i` continues a
+    // placement when the letter before it sat at `i - 1` (next to it) or at any earlier position if `i` starts a word; the earliest
+    // earlier position is enough to answer that, so the state stays O(query) and nothing is allocated.
+    var earliest: [max_tight_query]usize = @splat(none);
+    var previous: [max_tight_query]bool = @splat(false);
+    for (text, 0..) |c, i| {
+        // Descending, so `previous[qi - 1]` and `earliest[qi - 1]` are still the values from the position before `i`.
+        var qi: usize = @min(i, query.len - 1);
+        while (true) : (qi -= 1) {
+            const valid = std.ascii.toLower(c) == std.ascii.toLower(query[qi]) and
+                (qi == 0 or previous[qi - 1] or (earliest[qi - 1] < i and startsWord(text, i)));
+            if (valid and earliest[qi] == none) earliest[qi] = i;
+            previous[qi] = valid;
+            if (qi == 0) break;
+        }
+    }
+    return earliest[query.len - 1] != none;
 }
 
 /// The longest query `tight` looks at.
@@ -56,7 +75,7 @@ pub const max_tight_query = 64;
 /// in order. When some of the matches are `tight` only those are given (the scattered ones are noise next to them); when none is, all the
 /// matches are (so an abbreviation such as `ud` for `Undo` still finds it). The caller frees the slice.
 pub fn rank(gpa: std.mem.Allocator, query: []const u8, texts: []const []const u8) ![]usize {
-    const Scored = struct { index: usize, score: i32 };
+    const Scored = struct { index: usize, score: i32, tight: bool };
     const bestFirst = struct {
         fn lessThan(_: void, a: Scored, b: Scored) bool {
             return a.score > b.score;
@@ -65,13 +84,28 @@ pub fn rank(gpa: std.mem.Allocator, query: []const u8, texts: []const []const u8
 
     var scored: std.ArrayList(Scored) = .empty;
     defer scored.deinit(gpa);
+    var any_tight = false;
     for (texts, 0..) |text, i| {
-        if (score(query, text)) |s| try scored.append(gpa, .{ .index = i, .score = s });
+        if (score(query, text)) |s| {
+            const is_tight = tight(query, text);
+            any_tight = any_tight or is_tight;
+            try scored.append(gpa, .{ .index = i, .score = s, .tight = is_tight });
+        }
     }
     std.sort.block(Scored, scored.items, {}, bestFirst); // stable: equal scores keep their order
 
-    const out = try gpa.alloc(usize, scored.items.len);
-    for (scored.items, 0..) |s, i| out[i] = s.index;
+    var count: usize = 0;
+    for (scored.items) |s| {
+        if (!any_tight or s.tight) count += 1;
+    }
+    const out = try gpa.alloc(usize, count);
+    errdefer gpa.free(out);
+    var next: usize = 0;
+    for (scored.items) |s| {
+        if (any_tight and !s.tight) continue;
+        out[next] = s.index;
+        next += 1;
+    }
     return out;
 }
 
@@ -144,4 +178,30 @@ test "rank gives only the tight matches when there are some, and all the matches
     try order("sa", &names, &.{ 1, 3 }); // `Save` (together) before `Select all`
     try order("ud", &names, &.{4}); // no tight match: the loose one stays
     try order("un", &names, &.{4});
+}
+
+test "tight: the best placement can need a later first letter than the first one" {
+    try testing.expect(tight("ab", "aab")); // the first `a` would leave no valid `b`
+    try testing.expect(!tight("ab", "axxb"));
+    try testing.expect(tight("ab", "ax b")); // the `b` starts a word
+}
+
+test "tight: arbitrary bytes, a huge text and the size limit do not panic" {
+    try testing.expect(tight("\xff", "\xff"));
+    try testing.expect(tight("a", "\xffa"));
+    try testing.expect(!tight("\xff\xfe", "x"));
+    try testing.expect(!tight("a", ""));
+    try testing.expect(tight("", ""));
+    const big = try testing.allocator.alloc(u8, 1 << 16);
+    defer testing.allocator.free(big);
+    @memset(big, 0x80);
+    try testing.expect(!tight("a", big));
+    try testing.expect(tight("", big));
+}
+
+test "rank keeps the match of a query longer than tight looks at" {
+    var text: [max_tight_query + 1]u8 = @splat('a');
+    const got = try rank(testing.allocator, &text, &.{text[0..]});
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(usize, &.{0}, got);
 }

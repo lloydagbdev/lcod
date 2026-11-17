@@ -1,6 +1,7 @@
 //! The state of a fuzzy list the user narrows by typing: the command palette and the quick-open list are both one. It is the host's: the core
-//! knows nothing of it. It is given the items, keeps the typed query, which items match (best first, `fuzzy.rank` on the labels) and which row is
-//! selected, and says which item was chosen; the host draws it and does what the choice means. Shared so the two hosts behave the same.
+//! knows nothing of it. It is given the items, keeps the typed query, which items match (labels first — tightly matched ones best first, then
+//! those whose keys contain the query — and loosely matched labels only when nothing better is left) and which row is selected, and says which
+//! item was chosen; the host draws it and does what the choice means. Shared so the two hosts behave the same.
 const std = @import("std");
 const fuzzy = @import("fuzzy.zig");
 
@@ -10,7 +11,7 @@ pub const Item = struct {
     /// Shown dimmed after the label (a description); not matched by the label's fuzzy match.
     detail: []const u8 = "",
     /// The keys that run it, for a column of its own (`Ctrl+S, Alt+K f s`); empty for none. Matched as a plain, case-insensitive
-    /// substring when the label does not match well (so typing `ctrl+s` finds Save).
+    /// substring when the label does not match tightly (so typing `ctrl+s` finds Save), and only for a query of two or more bytes.
     keys: []const u8 = "",
     /// Whatever the opener needs to act on the choice (an index into its own table).
     value: usize = 0,
@@ -115,20 +116,54 @@ pub const Finder = struct {
         return f.at(f.selected);
     }
 
-    /// Works out which items match the query (best first) and selects the first row.
+    /// Works out which items match the query and selects the first row. In order: the items whose label matches tightly, best first
+    /// (`fuzzy.rank`'s order); then the items not already shown whose `keys` contain the query, ignoring case, when the query is two bytes
+    /// or more, in the order of the items; and only when neither gave anything, the loose label matches (`fuzzy.rank`'s order again).
     fn refilter(f: *Finder, gpa: std.mem.Allocator) !void {
+        const query = f.query.items;
         const labels = try gpa.alloc([]const u8, f.items.items.len);
         defer gpa.free(labels);
         for (f.items.items, 0..) |item, i| labels[i] = item.label;
 
-        const order = try fuzzy.rank(gpa, f.query.items, labels);
-        defer gpa.free(order);
-        try f.shown.ensureTotalCapacity(gpa, order.len);
+        const ranked = try fuzzy.rank(gpa, query, labels);
+        defer gpa.free(ranked);
+
         f.shown.clearRetainingCapacity();
-        f.shown.appendSliceAssumeCapacity(order);
+        try f.shown.ensureTotalCapacity(gpa, f.items.items.len);
+
+        // `rank` gives only the tight matches when there is one, and all of them when there is none, so the first says which it gave.
+        const tightLabels = ranked.len > 0 and fuzzy.tight(query, labels[ranked[0]]);
+        if (tightLabels) {
+            for (ranked) |index| f.shown.appendAssumeCapacity(index);
+        }
+
+        if (query.len >= 2) {
+            for (f.items.items, 0..) |item, i| {
+                if (!containsIgnoreCase(item.keys, query)) continue;
+                if (tightLabels and std.mem.indexOfScalar(usize, ranked, i) != null) continue;
+                f.shown.appendAssumeCapacity(i);
+            }
+        }
+
+        // Nothing tight and no keys: the loose label matches are all that is left.
+        if (f.shown.items.len == 0) {
+            for (ranked) |index| f.shown.appendAssumeCapacity(index);
+        }
+
         f.selected = 0;
     }
 };
+
+/// Whether `needle` is a run of bytes of `haystack`, ignoring ASCII case; the empty needle is in every haystack.
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
 
 const testing = std.testing;
 
@@ -270,4 +305,31 @@ test "a loose label match is left out when a keys match exists, and kept when no
     try f.clearQuery(testing.allocator);
     try f.typeText(testing.allocator, "ctrl");
     try testing.expectEqual(@as(usize, 1), f.count()); // `Cut` has the keys; its label `ctrl` does not match
+}
+
+test "the keys matches come after the tight label matches, once each" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    // `ct` is tight in `Select` (c and t together), and `Ctrl+A` has it too: it must not be shown twice.
+    try f.show(testing.allocator, "Run", &.{
+        .{ .label = "Select", .keys = "Ctrl+A", .value = 0 },
+        .{ .label = "Paste", .keys = "Ctrl+X", .value = 1 },
+        .{ .label = "Zoom", .value = 2 },
+    });
+    try f.typeText(testing.allocator, "ct");
+    try testing.expectEqual(@as(usize, 2), f.count());
+    try testing.expectEqual(@as(usize, 0), f.at(0).?.value);
+    try testing.expectEqual(@as(usize, 1), f.at(1).?.value);
+}
+
+test "keys are not searched for a one byte query, and arbitrary bytes do not panic" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    try f.show(testing.allocator, "Run", &.{
+        .{ .label = "\xff", .keys = "\xfe", .value = 0 },
+    });
+    try f.typeText(testing.allocator, "\xfe");
+    try testing.expectEqual(@as(usize, 0), f.count()); // a label miss, and keys are only for two bytes or more
+    try f.clearQuery(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), f.count());
 }

@@ -36,6 +36,9 @@ pub const Shortcut = shortcuts.Shortcut;
 pub const status = @import("status.zig");
 /// Which syntax colours the terminal editor uses: how much is coloured and which hues, as a number.
 pub const SyntaxStyle = @import("syntax_style.zig").Style;
+pub const SyntaxDensity = @import("syntax_style.zig").Density;
+/// How many syntax variants there are.
+pub const variants_count = @import("syntax_style.zig").variants;
 /// The command line both editors share: files to open, `--version`, `--help`, an unknown option.
 pub const cli = @import("cli.zig");
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.

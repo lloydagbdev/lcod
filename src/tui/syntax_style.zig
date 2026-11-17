@@ -1,0 +1,108 @@
+//! Which palette colour a syntax class has under a style (`keymap.SyntaxStyle`): the terminal editor's table. Indices 1 to 6 are the palette's
+//! red, green, yellow, blue, magenta and cyan, so every hue follows the terminal's theme; 8 is the palette's grey, for comments.
+const std = @import("std");
+const editor = @import("editor");
+const keymap = @import("keymap");
+
+/// The palette index for `class` under `style`, or null when the class keeps the terminal's text colour.
+///
+/// - A comment is always 8 (the dim grey; the caller makes it italic).
+/// - `plain`, `variable` and `punctuation` are never coloured.
+/// - `.none` colours nothing else.
+/// - `.quiet` colours only keyword, string and number, from the variant's row of `table`.
+/// - `.rich` also colours function, type and operator.
+/// - A variant outside 1 to `keymap.SyntaxStyle`'s range is treated as 1 (no panic).
+pub fn paletteIndex(style: keymap.SyntaxStyle, class: editor.SyntaxClass) ?u8 {
+    _ = style;
+    _ = class;
+    @panic("TODO");
+}
+
+/// One row per variant (variant 1 is row 0): the palette index of keyword, string, number, function, type, operator.
+pub const table = [keymap.variants_count][6]u8{
+    .{ 5, 2, 3, 4, 6, 1 },
+    .{ 4, 2, 5, 3, 6, 1 },
+    .{ 3, 2, 5, 4, 6, 1 },
+    .{ 6, 3, 5, 2, 4, 1 },
+    .{ 1, 2, 3, 4, 5, 6 },
+    .{ 2, 3, 1, 5, 4, 6 },
+};
+
+const Class = editor.SyntaxClass;
+
+test "variant 1 is the colouring the terminal editor had before the styles" {
+    const s: keymap.SyntaxStyle = .{ .density = .rich, .variant = 1 };
+    try std.testing.expectEqual(@as(?u8, 5), paletteIndex(s, .keyword));
+    try std.testing.expectEqual(@as(?u8, 2), paletteIndex(s, .string));
+    try std.testing.expectEqual(@as(?u8, 3), paletteIndex(s, .number));
+    try std.testing.expectEqual(@as(?u8, 4), paletteIndex(s, .function));
+    try std.testing.expectEqual(@as(?u8, 6), paletteIndex(s, .type));
+    try std.testing.expectEqual(@as(?u8, 1), paletteIndex(s, .operator));
+}
+
+test "the six variants are the table in the user guide" {
+    const want = [_][6]u8{
+        .{ 5, 2, 3, 4, 6, 1 }, .{ 4, 2, 5, 3, 6, 1 }, .{ 3, 2, 5, 4, 6, 1 },
+        .{ 6, 3, 5, 2, 4, 1 }, .{ 1, 2, 3, 4, 5, 6 }, .{ 2, 3, 1, 5, 4, 6 },
+    };
+    try std.testing.expectEqual(@as(usize, keymap.variants_count), want.len);
+    for (want, 1..) |row, v| {
+        const s: keymap.SyntaxStyle = .{ .density = .rich, .variant = @intCast(v) };
+        const classes = [_]Class{ .keyword, .string, .number, .function, .type, .operator };
+        for (classes, row) |class, index| try std.testing.expectEqual(@as(?u8, index), paletteIndex(s, class));
+    }
+}
+
+test "a comment is the dim grey under every style; plain, variable and punctuation are never coloured" {
+    for ([_]keymap.SyntaxDensity{ .quiet, .rich, .none }) |d| {
+        for (1..keymap.variants_count + 1) |v| {
+            const s: keymap.SyntaxStyle = .{ .density = d, .variant = @intCast(v) };
+            try std.testing.expectEqual(@as(?u8, 8), paletteIndex(s, .comment));
+            for ([_]Class{ .plain, .variable, .punctuation }) |c| try std.testing.expectEqual(@as(?u8, null), paletteIndex(s, c));
+        }
+    }
+}
+
+test "none colours only the comment" {
+    for (1..keymap.variants_count + 1) |v| {
+        const s: keymap.SyntaxStyle = .{ .density = .none, .variant = @intCast(v) };
+        for ([_]Class{ .keyword, .string, .number, .function, .type, .operator }) |c| {
+            try std.testing.expectEqual(@as(?u8, null), paletteIndex(s, c));
+        }
+    }
+}
+
+test "quiet colours keyword, string and number, and leaves function, type and operator alone" {
+    for (1..keymap.variants_count + 1) |v| {
+        const s: keymap.SyntaxStyle = .{ .density = .quiet, .variant = @intCast(v) };
+        for ([_]Class{ .keyword, .string, .number }) |c| try std.testing.expect(paletteIndex(s, c) != null);
+        for ([_]Class{ .function, .type, .operator }) |c| try std.testing.expectEqual(@as(?u8, null), paletteIndex(s, c));
+    }
+    // and quiet gives the same hues as rich for the three it colours
+    for (1..keymap.variants_count + 1) |v| {
+        const q: keymap.SyntaxStyle = .{ .density = .quiet, .variant = @intCast(v) };
+        const r: keymap.SyntaxStyle = .{ .density = .rich, .variant = @intCast(v) };
+        for ([_]Class{ .keyword, .string, .number }) |c| try std.testing.expectEqual(paletteIndex(r, c), paletteIndex(q, c));
+    }
+}
+
+test "in a variant no two coloured classes share a hue, and none is black, white or the comment grey" {
+    for (1..keymap.variants_count + 1) |v| {
+        const s: keymap.SyntaxStyle = .{ .density = .rich, .variant = @intCast(v) };
+        var seen: [16]bool = @splat(false);
+        for ([_]Class{ .keyword, .string, .number, .function, .type, .operator }) |c| {
+            const index = paletteIndex(s, c).?;
+            try std.testing.expect(index >= 1 and index <= 6);
+            try std.testing.expect(!seen[index]);
+            seen[index] = true;
+        }
+    }
+}
+
+test "a variant outside the range is variant 1, and every class has an answer without a panic" {
+    const one: keymap.SyntaxStyle = .{ .density = .rich, .variant = 1 };
+    for ([_]u8{ 0, 7, 100, 255 }) |v| {
+        const s: keymap.SyntaxStyle = .{ .density = .rich, .variant = v };
+        for (std.enums.values(Class)) |c| try std.testing.expectEqual(paletteIndex(one, c), paletteIndex(s, c));
+    }
+}

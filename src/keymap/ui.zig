@@ -545,9 +545,30 @@ pub const Ui = struct {
     /// colours (`Style.describe`), and the one in use has `(current)` as its keys. Enter makes the highlighted style the current one and says
     /// `syntax colours: {style}`. A host without syntax styles changes nothing and says `syntax colours are a terminal editor setting`.
     pub fn openSyntaxPicker(ui: *Ui, gpa: std.mem.Allocator) !void {
-        _ = ui;
-        _ = gpa;
-        @panic("TODO");
+        if (!ui.syntax_supported) return ui.say(gpa, "syntax colours are a terminal editor setting", .{});
+        ui.hideFinder(gpa);
+        errdefer ui.hideFinder(gpa);
+
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        var items: std.ArrayList(keymap.FinderItem) = .empty;
+        defer items.deinit(gpa);
+
+        for (keymap.syntax_choices, 0..) |choice, i| {
+            var label_buf: [16]u8 = undefined;
+            var detail_buf: [128]u8 = undefined;
+            try items.append(gpa, .{
+                .label = try arena.dupe(u8, choice.format(&label_buf)),
+                .detail = try arena.dupe(u8, choice.describe(&detail_buf)),
+                .keys = if (std.meta.eql(choice, ui.syntax_style)) "(current)" else "",
+                .value = i,
+            });
+        }
+
+        ui.finder_kind = .syntax_style;
+        try ui.finder.show(gpa, "Syntax", items.items);
     }
 
     // ---- the fuzzy list: palette and quick open ----
@@ -693,7 +714,13 @@ pub const Ui = struct {
                         ui.hideFinder(gpa);
                         _ = try rt.open(path);
                     },
-                    .syntax_style => @panic("TODO"), // the chosen row of `keymap.syntax_choices` becomes `ui.syntax_style`
+                    .syntax_style => {
+                        const style = keymap.syntax_choices[item.value];
+                        ui.syntax_style = style;
+                        ui.hideFinder(gpa);
+                        var buf: [16]u8 = undefined;
+                        try ui.say(gpa, "syntax colours: {s}", .{style.format(&buf)});
+                    },
                     .project_hits => {
                         const hit = ui.finder_hits[item.value];
                         const path = try gpa.dupe(u8, hit.path);

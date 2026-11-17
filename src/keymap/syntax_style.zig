@@ -86,9 +86,20 @@ pub const Style = struct {
     /// `, function blue, type cyan, operator red` for rich (the hues are the variant's row of `table`), and `comments only` for none. Written into
     /// `buf` (128 bytes always fit).
     pub fn describe(s: Style, buf: []u8) []const u8 {
-        _ = s;
-        _ = buf;
-        @panic("TODO");
+        if (s.density == .none) return std.fmt.bufPrint(buf, "comments only", .{}) catch buf[0..0];
+        // a variant outside the table names the first row: `describe` never fails over a style
+        const variant: u8 = if (s.variant == 0 or s.variant > variants) 1 else s.variant;
+        const row = table[variant - 1];
+        const written = switch (s.density) {
+            .quiet => std.fmt.bufPrint(buf, "keyword {s}, string {s}, number {s}", .{
+                hue_names[row[0]], hue_names[row[1]], hue_names[row[2]],
+            }),
+            .rich => std.fmt.bufPrint(buf, "keyword {s}, string {s}, number {s}, function {s}, type {s}, operator {s}", .{
+                hue_names[row[0]], hue_names[row[1]], hue_names[row[2]], hue_names[row[3]], hue_names[row[4]], hue_names[row[5]],
+            }),
+            .none => unreachable,
+        };
+        return written catch buf[0..0];
     }
 
     /// The text form `parse` reads: `quiet:1`, `rich:3`, `none`. Written into `buf` (16 bytes always fit).

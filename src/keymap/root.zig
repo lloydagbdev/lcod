@@ -34,6 +34,8 @@ pub const shortcuts = @import("shortcuts.zig");
 pub const Shortcut = shortcuts.Shortcut;
 /// What the status bar says, as parts with tones, so both hosts draw the same words.
 pub const status = @import("status.zig");
+/// Which syntax colours the terminal editor uses: how much is coloured and which hues, as a number.
+pub const SyntaxStyle = @import("syntax_style.zig").Style;
 /// The command line both editors share: files to open, `--version`, `--help`, an unknown option.
 pub const cli = @import("cli.zig");
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
@@ -767,6 +769,7 @@ test "every action that was reachable by a chord in 0.0.1a still is" {
 }
 
 test {
+    _ = @import("syntax_style.zig");
     _ = @import("picker.zig");
     _ = @import("file_picker.zig");
     _ = @import("prompt.zig");

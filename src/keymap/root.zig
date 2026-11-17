@@ -36,6 +36,8 @@ pub const Shortcut = shortcuts.Shortcut;
 pub const status = @import("status.zig");
 /// Which syntax colours the terminal editor uses: how much is coloured and which hues, as a number.
 pub const SyntaxStyle = @import("syntax_style.zig").Style;
+pub const syntax_choices = @import("syntax_style.zig").choices;
+pub const syntax_table = @import("syntax_style.zig").table;
 pub const SyntaxDensity = @import("syntax_style.zig").Density;
 /// How many syntax variants there are.
 pub const variants_count = @import("syntax_style.zig").variants;
@@ -82,6 +84,8 @@ pub const Shell = enum {
     /// Syntax colours of the terminal editor: the next density (quiet, rich, none) and the next variant (the hues). The window editor has none.
     syntax_next_density,
     syntax_next_variant,
+    /// A picker over every syntax style, with what each colours; the choice is applied when picked.
+    syntax_pick,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -174,6 +178,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'd', .node = .{ .run = .{ .editor = "lsp.definition" } } },
         .{ .key = 'b', .node = .{ .run = .{ .editor = "lsp.back" } } },
         .{ .key = 'a', .node = .{ .run = .{ .editor = "lsp.auto_complete" } } },
+        .{ .key = 's', .label = "syntax colours...", .node = .{ .run = .{ .shell = .syntax_pick } } },
     } } },
     .{ .key = 'd', .label = "debug", .node = .{ .menu = &.{
         .{ .key = 'b', .node = .{ .run = .{ .editor = "debug.breakpoint" } } },
@@ -222,6 +227,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .project_search => "Search in files...",
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
+        .syntax_pick => "Syntax colours...",
     };
 }
 
@@ -249,6 +255,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .project_search => "Ask for text to find in the project's files.",
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
+        .syntax_pick => "Pick how much the terminal editor colours and which hues, from a list that says what each colours.",
     };
 }
 
@@ -667,6 +674,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "sc", .runs = "search.clear" },
     .{ .chord = "ss", .runs = "shell:project_search" },
     .{ .chord = "g", .runs = "shell:goto_line" },
+    .{ .chord = "ls", .runs = "shell:syntax_pick" },
     .{ .chord = "lc", .runs = "completion.request" },
     .{ .chord = "lh", .runs = "lsp.hover" },
     .{ .chord = "ld", .runs = "lsp.definition" },

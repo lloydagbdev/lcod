@@ -70,7 +70,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style };
 
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
         ui.hideFinder(gpa);
@@ -519,6 +519,7 @@ pub const Ui = struct {
                 .project_search => try ui.prompt.show(gpa, .project_search, ""),
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
+                .syntax_pick => try ui.openSyntaxPicker(gpa),
             },
         }
     }
@@ -538,6 +539,15 @@ pub const Ui = struct {
         }
         var buf: [16]u8 = undefined;
         try ui.say(gpa, "syntax colours: {s}", .{ui.syntax_style.format(&buf)});
+    }
+
+    /// Opens the list of syntax styles (`keymap.syntax_choices`): each row's label is the style as `FUGON_SYNTAX` writes it, its detail what it
+    /// colours (`Style.describe`), and the one in use has `(current)` as its keys. Enter makes the highlighted style the current one and says
+    /// `syntax colours: {style}`. A host without syntax styles changes nothing and says `syntax colours are a terminal editor setting`.
+    pub fn openSyntaxPicker(ui: *Ui, gpa: std.mem.Allocator) !void {
+        _ = ui;
+        _ = gpa;
+        @panic("TODO");
     }
 
     // ---- the fuzzy list: palette and quick open ----
@@ -575,7 +585,7 @@ pub const Ui = struct {
 
         inline for (std.meta.tags(keymap.Shell)) |s| {
             // the syntax colours are the terminal editor's: a host without them does not offer the actions
-            const hidden = (s == .syntax_next_density or s == .syntax_next_variant) and !ui.syntax_supported;
+            const hidden = (s == .syntax_next_density or s == .syntax_next_variant or s == .syntax_pick) and !ui.syntax_supported;
             if (s != .palette and !hidden) {
                 const binding = keymap.Binding{ .shell = s };
                 var hint_buf: [64]u8 = undefined;
@@ -683,6 +693,7 @@ pub const Ui = struct {
                         ui.hideFinder(gpa);
                         _ = try rt.open(path);
                     },
+                    .syntax_style => @panic("TODO"), // the chosen row of `keymap.syntax_choices` becomes `ui.syntax_style`
                     .project_hits => {
                         const hit = ui.finder_hits[item.value];
                         const path = try gpa.dupe(u8, hit.path);
@@ -1282,12 +1293,75 @@ test "the palette lists the syntax actions only in a host that has syntax styles
     ui.syntax_supported = true;
     try ui.openPalette(gpa, &rt);
     try ui.finder.typeText(gpa, "syntax colours");
-    try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
+    try std.testing.expectEqual(@as(usize, 3), ui.finder.count()); // next density, next variant, and the picker
     _ = try ui.modalKey(gpa, &rt, .{ .text = "next variant" });
     try std.testing.expectEqualStrings("Syntax colours: next variant", ui.finder.chosen().?.label);
     _ = try ui.modalKey(gpa, &rt, .enter); // chosen from the palette, it runs like any other
     try std.testing.expect(!ui.finder.open);
     try std.testing.expectEqual(@as(u8, 2), ui.syntax_style.variant);
+}
+
+test "the syntax picker lists every style with what it colours, marks the current one, and applies the one chosen" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{ .syntax_supported = true };
+    defer ui.deinit(gpa);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_pick });
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expect(ui.modal());
+    try std.testing.expectEqual(keymap.syntax_choices.len, ui.finder.count());
+    try std.testing.expectEqualStrings("quiet:1", ui.finder.chosen().?.label);
+    try std.testing.expectEqualStrings("(current)", ui.finder.chosen().?.keys);
+    try std.testing.expectEqualStrings("keyword magenta, string green, number yellow", ui.finder.chosen().?.detail);
+
+    // narrowing by typing: the row for rich:2 says what it is, and is not the current one
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "rich:2" });
+    try std.testing.expectEqualStrings("rich:2", ui.finder.chosen().?.label);
+    try std.testing.expectEqualStrings("", ui.finder.chosen().?.keys);
+    try std.testing.expect(std.mem.indexOf(u8, ui.finder.chosen().?.detail, "keyword blue") != null);
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expectEqual(keymap.SyntaxStyle{ .density = .rich, .variant = 2 }, ui.syntax_style);
+    try std.testing.expectEqualStrings("syntax colours: rich:2", ui.message.items);
+
+    // opened again, the current style is the one marked; Esc leaves it as it is
+    try ui.openSyntaxPicker(gpa);
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "rich:2" });
+    try std.testing.expectEqualStrings("(current)", ui.finder.chosen().?.keys);
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expectEqual(keymap.SyntaxStyle{ .density = .rich, .variant = 2 }, ui.syntax_style);
+
+    // none is a row of its own
+    try ui.openSyntaxPicker(gpa);
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "none" });
+    try std.testing.expectEqualStrings("comments only", ui.finder.chosen().?.detail);
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expectEqualStrings("syntax colours: none", ui.message.items);
+}
+
+test "a host without syntax styles opens no syntax picker and says where they are" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ui.runBinding(gpa, &rt, .{ .shell = .syntax_pick });
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expectEqualStrings("syntax colours are a terminal editor setting", ui.message.items);
+    // and the palette does not offer it
+    try ui.openPalette(gpa, &rt);
+    try ui.finder.typeText(gpa, "syntax colours");
+    try std.testing.expectEqual(@as(usize, 0), ui.finder.count());
+}
+
+test "the syntax picker is Alt+K l s" {
+    var c: keymap.Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('l'));
+    try std.testing.expectEqual(keymap.Shell.syntax_pick, c.press('s').run.shell);
 }
 
 test "a paste goes into the fuzzy list's query: its first line, without a trailing carriage return" {

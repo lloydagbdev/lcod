@@ -32,18 +32,8 @@ pub fn paletteIndex(style: keymap.SyntaxStyle, class: editor.SyntaxClass) ?u8 {
     }
     // A variant outside the range (0, or past the last) is variant 1.
     const variant: u8 = if (style.variant >= 1 and style.variant <= keymap.variants_count) style.variant else 1;
-    return table[variant - 1][column];
+    return keymap.syntax_table[variant - 1][column];
 }
-
-/// One row per variant (variant 1 is row 0): the palette index of keyword, string, number, function, type, operator.
-pub const table = [keymap.variants_count][6]u8{
-    .{ 5, 2, 3, 4, 6, 1 },
-    .{ 4, 2, 5, 3, 6, 1 },
-    .{ 3, 2, 5, 4, 6, 1 },
-    .{ 6, 3, 5, 2, 4, 1 },
-    .{ 1, 2, 3, 4, 5, 6 },
-    .{ 2, 3, 1, 5, 4, 6 },
-};
 
 const Class = editor.SyntaxClass;
 

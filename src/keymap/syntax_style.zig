@@ -9,6 +9,31 @@ pub const variants: u8 = 6;
 /// How much is coloured: `quiet` the keyword, string, number and comment; `rich` those and the function, type and operator; `none` only the comment.
 pub const Density = enum { quiet, rich, none };
 
+/// The palette colour (1 red, 2 green, 3 yellow, 4 blue, 5 magenta, 6 cyan) of keyword, string, number, function, type and operator, one row per variant
+/// (variant 1 is row 0). The terminal editor draws with it (`src/tui/syntax_style.zig`), and the picker names the hues from it.
+pub const table = [variants][6]u8{
+    .{ 5, 2, 3, 4, 6, 1 },
+    .{ 4, 2, 5, 3, 6, 1 },
+    .{ 3, 2, 5, 4, 6, 1 },
+    .{ 6, 3, 5, 2, 4, 1 },
+    .{ 1, 2, 3, 4, 5, 6 },
+    .{ 2, 3, 1, 5, 4, 6 },
+};
+
+/// The names of palette colours 1 to 6, by their index (index 0 is not a hue and has none).
+pub const hue_names = [7][]const u8{ "", "red", "green", "yellow", "blue", "magenta", "cyan" };
+
+/// Every style there is, in the order a picker lists them: quiet 1 to `variants`, rich 1 to `variants`, then none.
+pub const choices: [2 * variants + 1]Style = blk: {
+    var all: [2 * variants + 1]Style = undefined;
+    for (0..variants) |i| {
+        all[i] = .{ .density = .quiet, .variant = @intCast(i + 1) };
+        all[variants + i] = .{ .density = .rich, .variant = @intCast(i + 1) };
+    }
+    all[2 * variants] = .{ .density = .none, .variant = 1 };
+    break :blk all;
+};
+
 pub const Style = struct {
     density: Density = .quiet,
     /// 1 to `variants`. It has no effect with `none`.
@@ -55,6 +80,15 @@ pub const Style = struct {
         if (s.density == .none) return s;
         const variant: u8 = if (s.variant >= variants) 1 else s.variant + 1;
         return .{ .density = s.density, .variant = variant };
+    }
+
+    /// What the style colours, in words, for a picker: `keyword magenta, string green, number yellow` for quiet, the same and
+    /// `, function blue, type cyan, operator red` for rich (the hues are the variant's row of `table`), and `comments only` for none. Written into
+    /// `buf` (128 bytes always fit).
+    pub fn describe(s: Style, buf: []u8) []const u8 {
+        _ = s;
+        _ = buf;
+        @panic("TODO");
     }
 
     /// The text form `parse` reads: `quiet:1`, `rich:3`, `none`. Written into `buf` (16 bytes always fit).
@@ -134,4 +168,41 @@ test "format writes what parse reads, for every style" {
             try std.testing.expectEqual(s, Style.parse(s.format(&buf)));
         }
     }
+}
+
+test "describe names the hues of the variant's row, and what each density leaves out" {
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("keyword magenta, string green, number yellow", (Style{}).describe(&buf));
+    try std.testing.expectEqualStrings(
+        "keyword magenta, string green, number yellow, function blue, type cyan, operator red",
+        (Style{ .density = .rich, .variant = 1 }).describe(&buf),
+    );
+    try std.testing.expectEqualStrings(
+        "keyword blue, string green, number magenta, function yellow, type cyan, operator red",
+        (Style{ .density = .rich, .variant = 2 }).describe(&buf),
+    );
+    try std.testing.expectEqualStrings("comments only", (Style{ .density = .none }).describe(&buf));
+}
+
+test "describe agrees with the table for every choice, and always fits 128 bytes" {
+    var buf: [128]u8 = undefined;
+    for (choices) |c| {
+        const text = c.describe(&buf);
+        if (c.density == .none) continue;
+        const row = table[c.variant - 1];
+        var want: [128]u8 = undefined;
+        const first = std.fmt.bufPrint(&want, "keyword {s}, string {s}, number {s}", .{ hue_names[row[0]], hue_names[row[1]], hue_names[row[2]] }) catch unreachable;
+        try std.testing.expect(std.mem.startsWith(u8, text, first));
+        if (c.density == .rich) try std.testing.expect(std.mem.indexOf(u8, text, hue_names[row[5]]) != null);
+    }
+}
+
+test "the choices are quiet 1 to the last, rich 1 to the last, then none, and each reads back" {
+    try std.testing.expectEqual(@as(usize, 2 * variants + 1), choices.len);
+    try std.testing.expectEqual(Style{ .density = .quiet, .variant = 1 }, choices[0]);
+    try std.testing.expectEqual(Style{ .density = .quiet, .variant = variants }, choices[variants - 1]);
+    try std.testing.expectEqual(Style{ .density = .rich, .variant = 1 }, choices[variants]);
+    try std.testing.expectEqual(Style{ .density = .none, .variant = 1 }, choices[choices.len - 1]);
+    var buf: [16]u8 = undefined;
+    for (choices) |c| try std.testing.expectEqual(c, Style.parse(c.format(&buf)));
 }

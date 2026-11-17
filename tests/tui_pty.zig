@@ -1189,6 +1189,20 @@ test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none send
     }
 }
 
+test "Alt+K l s opens the syntax picker, and choosing a style applies it" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader ++ "ls");
+    try s.waitForText("Syntax");
+    try s.waitForText("(current)");
+    try s.waitForText("keyword magenta, string green, number yellow");
+    try s.send("rich:3");
+    try s.waitForText("keyword yellow, string green, number magenta, function blue");
+    try s.send("\r");
+    try s.waitForText("syntax colours: rich:3");
+    try std.testing.expect(!try s.screenHas("(current)")); // the picker is closed
+}
+
 test "the command palette cycles the syntax style and the status bar says what it is" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

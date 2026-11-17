@@ -204,7 +204,7 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
     const tints: ?chrome.Tints = if (mono) null else look.tints;
     var style: vaxis.Style = .{};
     if (seg.syntax) |class| switch (class) {
-        .plain, .variable, .punctuation => {},
+        .plain, .variable, .punctuation, .function, .type, .operator => {},
         .keyword => style.fg = .{ .index = 5 },
         .string => style.fg = .{ .index = 2 },
         .number => style.fg = .{ .index = 3 },
@@ -212,9 +212,6 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
             style.fg = .{ .index = 8 };
             style.italic = true;
         },
-        .function => style.fg = .{ .index = 4 },
-        .type => style.fg = .{ .index = 6 },
-        .operator => style.fg = .{ .index = 1 },
     };
     if (seg.mark) |kind| switch (kind) {
         .syntax, .breakpoint, .execution => {},

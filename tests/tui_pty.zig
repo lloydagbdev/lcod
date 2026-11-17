@@ -1141,6 +1141,30 @@ test "the system clipboard menu writes the terminal's clipboard and asks it for 
     try expectRow(&s, 0, "1 hello");
 }
 
+test "the chrome is plain until the terminal says its colours, then it is tinted from them" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    // The editor asks the terminal for its foreground and background (OSC 10 and 11) while starting.
+    try std.testing.expect(std.mem.indexOf(u8, s.out.items, "\x1b]10;?") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s.out.items, "\x1b]11;?") != null);
+    // Nothing answered: plain, like vi. The status bar is reverse video and no colour is sent for a surface.
+    try std.testing.expect(std.mem.indexOf(u8, s.out.items, "\x1b[7m") != null);
+    try std.testing.expect(!hasTruecolorBackground(s.out.items));
+
+    const mark = s.out.items.len;
+    try s.send("\x1b]10;rgb:6565/7b7b/8383\x1b\\"); // solarized light's foreground
+    try s.send("\x1b]11;rgb:fdfd/f6f6/e3e3\x1b\\"); // and its cream background
+    try s.send("x"); // anything that makes a frame
+    var waited: usize = 0;
+    while (!hasTruecolorBackground(s.out.items[mark..]) and waited < 30) : (waited += 1) _ = try s.pump(100);
+    try std.testing.expect(hasTruecolorBackground(s.out.items[mark..])); // the status bar is a tint now
+}
+
+/// Whether the terminal was sent a 24-bit background colour (`ESC[48;2;r;g;bm` or `ESC[48:2::r:g:bm`).
+fn hasTruecolorBackground(out: []const u8) bool {
+    return std.mem.indexOf(u8, out, "48;2;") != null or std.mem.indexOf(u8, out, "48:2:") != null;
+}
+
 const key_ctrl_f = "\x06";
 const key_ctrl_r = "\x12";
 const key_f3 = "\x1bOR";

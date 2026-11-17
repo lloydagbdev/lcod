@@ -17,6 +17,11 @@ const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
 const keymap = @import("keymap");
+const chrome = @import("chrome.zig");
+
+test {
+    _ = chrome;
+}
 const build_options = @import("build_options");
 
 /// The environment variables the terminal editor reads, in the order `--help` lists them.
@@ -189,7 +194,8 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
 
 /// How a segment of a row looks: the host's theme. A selection is its own background (reverse video with `mono`), whatever is under it; syntax classes, diagnostics and search
 /// matches are the editor's data, colored here.
-fn segmentStyle(seg: editor.Segment, mono: bool) vaxis.Style {
+fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
+    const mono = look.mono;
     var style: vaxis.Style = .{};
     if (seg.syntax) |class| switch (class) {
         .plain, .variable, .punctuation => {},
@@ -240,36 +246,63 @@ fn segmentStyle(seg: editor.Segment, mono: bool) vaxis.Style {
     return style;
 }
 
-test "a selected segment is on one fixed background, in readable colours" {
-    // A syntax colour or a match background that survived under the selection would make every token a different block: the selection
-    // owns the background. The text keeps its syntax colour, in the bright variant so it reads on the selection.
-    const plain = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = null, .mark = null }, false);
-    try std.testing.expect(!plain.reverse and plain.bg != .default and plain.fg != .default);
-    const classes = [_]editor.SyntaxClass{ .keyword, .string, .number, .comment, .function, .type, .operator };
-    for (classes) |class| {
-        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = null }, false);
-        try std.testing.expect(!s.reverse and !s.italic);
-        try std.testing.expect(vaxis.Cell.Color.eql(plain.bg, s.bg));
-        try std.testing.expect(s.fg != .default);
-    }
-    const kw = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = null }, false);
-    try std.testing.expect(!vaxis.Cell.Color.eql(kw.fg, plain.fg)); // a keyword is still told from plain text
-    const marks = [_]editor.DecorationKind{ .match, .match_current };
-    for (marks) |mark| {
-        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = mark }, false);
-        try std.testing.expect(vaxis.Cell.Color.eql(plain.bg, s.bg)); // the selection wins over a match
-    }
-    // NO_COLOR: no colours are sent, so the selection is reverse video, whatever is under it
-    for (classes) |class| {
-        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = .match }, true);
+/// Tints for the tests: what `chrome.derive` might give for a light, cream terminal. Fixed here so these tests do not depend on `derive`.
+const test_tints: chrome.Tints = .{
+    .current_line = .{ .r = 250, .g = 243, .b = 222 },
+    .status = .{ .r = 235, .g = 228, .b = 208 },
+    .selection = .{ .r = 200, .g = 215, .b = 240 },
+    .match = .{ .r = 240, .g = 230, .b = 170 },
+    .match_current = .{ .r = 235, .g = 200, .b = 90 },
+    .number = .{ .r = 160, .g = 160, .b = 150 },
+    .number_current = .{ .r = 60, .g = 60, .b = 60 },
+    .dim = .{ .r = 120, .g = 120, .b = 110 },
+    .badge_select = .{ .bg = .{ .r = 40, .g = 90, .b = 200 }, .fg = .{ .r = 255, .g = 255, .b = 255 } },
+    .badge_rec = .{ .bg = .{ .r = 190, .g = 40, .b = 40 }, .fg = .{ .r = 255, .g = 255, .b = 255 } },
+    .badge_leader = .{ .bg = .{ .r = 200, .g = 130, .b = 20 }, .fg = .{ .r = 0, .g = 0, .b = 0 } },
+};
+const tinted: chrome.Look = .{ .tints = test_tints };
+const plain_look: chrome.Look = .{};
+const mono_look: chrome.Look = .{ .mono = true };
+
+fn rgbOf(c: chrome.Rgb) vaxis.Cell.Color {
+    return .{ .rgb = .{ c.r, c.g, c.b } };
+}
+
+test "tinted: a selection is the tint behind the text, which keeps its own colour; a match is a tint too" {
+    const plain = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = null, .mark = null }, tinted);
+    try std.testing.expect(!plain.reverse and !plain.italic);
+    try std.testing.expectEqual(rgbOf(test_tints.selection), plain.bg);
+    try std.testing.expectEqual(vaxis.Cell.Color.default, plain.fg); // no lifting to white: the terminal's own text colour
+    const kw = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = .match }, tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.selection), kw.bg); // the selection wins over a match
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 5 }, kw.fg); // and a keyword stays the palette's own colour
+    const comment = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .comment, .mark = null }, tinted);
+    try std.testing.expect(!comment.italic);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 8 }, comment.fg);
+    const soft = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .string, .mark = .match }, tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.match), soft.bg);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 2 }, soft.fg);
+    const strong = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .string, .mark = .match_current }, tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.match_current), strong.bg);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 2 }, strong.fg); // the text colour is not forced to black any more
+}
+
+test "plain (the terminal's colours are not known): a selection is reverse video, matches are the palette's yellow, nothing is tinted" {
+    for ([_]?editor.SyntaxClass{ null, .keyword, .comment }) |class| {
+        const s = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = class, .mark = .match }, plain_look);
         try std.testing.expect(s.reverse and s.fg == .default and s.bg == .default and !s.italic);
     }
-    // an unselected segment keeps its colour; a match is a soft background and the current one a stronger one
-    const unselected = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null }, false);
-    try std.testing.expect(!unselected.reverse and unselected.fg != .default and unselected.bg == .default);
-    const soft = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match }, false);
-    const strong = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match_current }, false);
-    try std.testing.expect(soft.bg != .default and strong.bg != .default and !vaxis.Cell.Color.eql(soft.bg, strong.bg));
+    const unselected = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null }, plain_look);
+    try std.testing.expect(!unselected.reverse and unselected.bg == .default and unselected.fg == vaxis.Cell.Color{ .index = 5 });
+    const soft = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match }, plain_look);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 3 }, soft.bg);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 0 }, soft.fg);
+    const strong = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match_current }, plain_look);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 11 }, strong.bg);
+    try std.testing.expect(strong.bold);
+    // NO_COLOR wins over tints: reverse video, whatever is under it
+    const m = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = .match }, .{ .tints = test_tints, .mono = true });
+    try std.testing.expect(m.reverse and m.fg == .default and m.bg == .default);
 }
 
 /// The chrome's colours: greys of the 256-colour cube, so they look the same on any terminal theme. (The text and the marks use the 16
@@ -299,28 +332,32 @@ fn selectedFg(fg: vaxis.Cell.Color) vaxis.Cell.Color {
 }
 
 /// A line number in the gutter: dim grey, or on the caret's line brighter and bold. The stripe of the caret's line starts at the text, as in the window.
-fn lineNumberStyle(current: bool) vaxis.Style {
+fn lineNumberStyle(current: bool, look: chrome.Look) vaxis.Style {
+    _ = look;
     if (!current) return .{ .fg = .{ .index = number_fg } };
     return .{ .fg = .{ .index = number_current_fg }, .bold = true };
 }
 
 /// The caret's line is a shade lighter: a segment with no background of its own gets it. A selected segment (reverse video) is left
 /// alone, so the selection stays one plain block, and so is a match or a caret cell that has its own background.
-fn onCurrentLine(style: vaxis.Style) vaxis.Style {
+fn onCurrentLine(style: vaxis.Style, look: chrome.Look) vaxis.Style {
+    _ = look;
     var out = style;
     if (!out.reverse and out.bg == .default) out.bg = .{ .index = current_line_bg };
     return out;
 }
 
 /// The status bar's base: a grey band; with `mono` (NO_COLOR: the terminal is sent no colours, so a band would vanish) reverse video.
-fn statusBase(mono: bool) vaxis.Style {
+fn statusBase(look: chrome.Look) vaxis.Style {
+    const mono = look.mono;
     if (mono) return .{ .reverse = true };
     return .{ .bg = .{ .index = status_bg } };
 }
 
 /// A tone of the status bar as a terminal style, over the bar's base (the grey band, or reverse video with `mono`). The badges are small
 /// coloured labels; with `mono` they are bold reverse video.
-fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, mono: bool) vaxis.Style {
+fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look) vaxis.Style {
+    const mono = look.mono;
     const Badge = struct {
         fn of(bg: u8, is_mono: bool) vaxis.Style {
             if (is_mono) return .{ .reverse = true, .bold = true };
@@ -344,29 +381,49 @@ fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, mono: bool) vaxis.Styl
     return out;
 }
 
-test "the chrome: dim numbers, a lighter caret line, a grey status band, coloured badges" {
-    const other = lineNumberStyle(false);
-    const here = lineNumberStyle(true);
-    try std.testing.expect(!other.dim and !other.bold and other.fg != .default);
-    try std.testing.expect(here.bold and !vaxis.Cell.Color.eql(here.fg, other.fg));
-    try std.testing.expect(here.bg == .default); // the stripe starts at the text
+test "tinted chrome: numbers, the caret's line and the status bar are tints of the terminal's own background" {
+    const other = lineNumberStyle(false, tinted);
+    const here = lineNumberStyle(true, tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.number), other.fg);
+    try std.testing.expectEqual(rgbOf(test_tints.number_current), here.fg);
+    try std.testing.expect(here.bold and !other.bold and here.bg == .default); // the stripe starts at the text
 
-    const plain = onCurrentLine(.{ .fg = .{ .index = 5 } });
-    try std.testing.expect(plain.bg != .default and plain.fg != .default);
-    const selected = onCurrentLine(.{ .reverse = true });
-    try std.testing.expect(selected.reverse and selected.bg == .default); // a selection stays one plain block
-    const matched = onCurrentLine(.{ .bg = .{ .index = 3 } });
-    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 3 }, matched.bg); // its own background wins
+    const line = onCurrentLine(.{ .fg = .{ .index = 5 } }, tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.current_line), line.bg);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 5 }, line.fg);
+    try std.testing.expect(onCurrentLine(.{ .reverse = true }, tinted).bg == .default); // a selection stays one plain block
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 3 }, onCurrentLine(.{ .bg = .{ .index = 3 } }, tinted).bg); // its own background wins
 
-    try std.testing.expect(!statusBase(false).reverse and statusBase(false).bg != .default);
-    try std.testing.expect(statusBase(true).reverse); // NO_COLOR: the bar must still show
+    const base = statusBase(tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.status), base.bg);
+    try std.testing.expect(!base.reverse);
+    const select = toneStyle(.badge_select, base, tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.badge_select.bg), select.bg);
+    try std.testing.expectEqual(rgbOf(test_tints.badge_select.fg), select.fg);
+    try std.testing.expect(select.bold and !select.reverse);
+    try std.testing.expectEqual(rgbOf(test_tints.badge_rec.bg), toneStyle(.badge_rec, base, tinted).bg);
+    try std.testing.expectEqual(rgbOf(test_tints.badge_leader.bg), toneStyle(.badge_leader, base, tinted).bg);
+    const dim = toneStyle(.dim, base, tinted);
+    try std.testing.expectEqual(rgbOf(test_tints.dim), dim.fg);
+    try std.testing.expectEqual(rgbOf(test_tints.status), dim.bg); // on the band
+}
+
+test "plain chrome (like vi): reverse video bar, no caret-line tint, palette grey numbers, bold reverse badges" {
+    const other = lineNumberStyle(false, plain_look);
+    const here = lineNumberStyle(true, plain_look);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 8 }, other.fg);
+    try std.testing.expect(here.bold and here.fg == .default);
+
+    try std.testing.expect(onCurrentLine(.{ .fg = .{ .index = 5 } }, plain_look).bg == .default); // nothing is tinted
+    try std.testing.expect(statusBase(plain_look).reverse);
+    try std.testing.expect(statusBase(mono_look).reverse);
     for ([_]keymap.status.Tone{ .badge_select, .badge_rec, .badge_leader, .badge_carets }) |b| {
-        const own = toneStyle(b, statusBase(false), false);
-        try std.testing.expect(own.bg != .default and !own.reverse);
-        try std.testing.expect(toneStyle(b, statusBase(true), true).reverse);
+        const own = toneStyle(b, statusBase(plain_look), plain_look);
+        try std.testing.expect(own.reverse and own.bold);
+        try std.testing.expect(toneStyle(b, statusBase(mono_look), mono_look).reverse);
     }
-    const dim = toneStyle(.dim, statusBase(false), false);
-    try std.testing.expect(dim.bg != .default and dim.fg != .default); // on the band, not on the screen's own background
+    const dim = toneStyle(.dim, statusBase(plain_look), plain_look);
+    try std.testing.expect(dim.dim and dim.reverse and dim.fg == .default);
 }
 
 /// The terminal's direct keys, as the menus show them beside an action (`keymap.Shortcut`). Only keys that `handleKey` below does handle as the
@@ -485,7 +542,7 @@ test "the terminal hands its shortcuts to the Ui" {
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, mono: bool) !void {
+fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
     const chord = &ui.chord;
     win.clear();
     if (win.width < 8 or win.height < 3) {
@@ -506,13 +563,13 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
         const numbers = win.child(.{ .y_off = row, .width = gutter - 1, .height = 1 });
         const here = n == cur_line;
         _ = numbers.print(
-            &.{.{ .text = label, .style = lineNumberStyle(here) }},
+            &.{.{ .text = label, .style = lineNumberStyle(here, look) }},
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
         drawLineMarks(win, row, snap_row);
         drawChangeMark(win, row, gutter, snap_row.change);
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
-        if (here) line.fill(.{ .style = onCurrentLine(.{}) });
+        if (here) line.fill(.{ .style = onCurrentLine(.{}, look) });
         const content = snap_row.text;
         // the line in pieces, where the selection, a syntax class or a mark starts or ends (`editor.segments`)
         var cuts: std.ArrayList(editor.Segment) = .empty;
@@ -522,10 +579,10 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
             // tabs are spaces on the screen: the editor's cells and the terminal's agree only if they are drawn as such
             var shown: std.ArrayList(u8) = .empty;
             try editor.expandTabs(content[seg.start..seg.end], snap_row.cell(seg.start), editor.tab_width, frame, &shown);
-            const style = segmentStyle(seg, mono);
-            try pieces.append(frame, .{ .text = shown.items, .style = if (here) onCurrentLine(style) else style });
+            const style = segmentStyle(seg, look);
+            try pieces.append(frame, .{ .text = shown.items, .style = if (here) onCurrentLine(style, look) else style });
         }
-        if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content, .style = if (here) onCurrentLine(.{}) else .{} });
+        if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content, .style = if (here) onCurrentLine(.{}, look) else .{} });
         _ = line.print(pieces.items, .{ .wrap = .none });
         // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses)
         for (snap_row.carets) |caret| {
@@ -562,12 +619,12 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
 
     const status = win.child(.{ .y_off = text_h, .height = 1 });
     const reverse: vaxis.Style = .{ .reverse = true };
-    const base = statusBase(mono);
+    const base = statusBase(look);
     status.fill(.{ .style = base });
     // The words and their tones are the shared module's (`keymap.status`, the window draws the same); a tone is a style here.
     var bar: std.ArrayList(vaxis.Segment) = .empty;
     for (try keymap.status.build(frame, snap, ui.message.items, chord.active())) |part| {
-        try bar.append(frame, .{ .text = part.text, .style = toneStyle(part.tone, base, mono) });
+        try bar.append(frame, .{ .text = part.text, .style = toneStyle(part.tone, base, look) });
     }
     _ = status.print(bar.items, .{ .wrap = .none });
 
@@ -1160,7 +1217,7 @@ pub fn main(init: std.process.Init) !void {
             if (vx.screen.width != 0) {
                 const began = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
                 _ = frame_arena.reset(.retain_capacity);
-                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), vx.caps.no_color);
+                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), .{ .mono = vx.caps.no_color });
                 try vx.render(tty.writer());
                 draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));
             }

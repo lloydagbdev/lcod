@@ -23,6 +23,9 @@ pub const Row = struct {
     style: Style = .normal,
 };
 
+/// How many rows the fuzzy list (palette, quick open) is tall, however many match: the height does not change as the query narrows it.
+pub const finder_rows = 12;
+
 pub const Overlay = struct {
     /// The title bar, with its leading space.
     header: []const u8,
@@ -31,11 +34,14 @@ pub const Overlay = struct {
     selected: ?usize = null,
     /// Shown dimmed in place of the rows when there are none.
     empty: []const u8 = "",
+    /// The list is at least this many rows tall (blank rows below the real ones, or below the note), so it does not jump about as
+    /// typing narrows it. 0 for a list that is as tall as its rows.
+    min_rows: usize = 0,
 
     /// How many lines the list takes (the header and the rows, or the note) in a text area that fits `fit` lines. 0 when `fit` is 0:
     /// there is no room even for the header.
     pub fn height(ov: Overlay, fit: usize) usize {
-        return @min(@max(ov.rows.len, 1) + 1, fit);
+        return @min(@max(@max(ov.rows.len, ov.min_rows), 1) + 1, fit);
     }
 
     /// The first row shown when `visible` rows are: the window scrolls just far enough to show the selected row. A selection past the
@@ -127,23 +133,17 @@ pub fn picker(frame: std.mem.Allocator, p: *const keymap.Picker) !Overlay {
     return .{ .header = " Buffers   Up/Down, Enter, Esc", .rows = rows, .selected = p.selected };
 }
 
-/// The fuzzy list: the header ` {title}  {query}`; a row is ` {label}` with the item's detail; the selection is `f.selected`. With no match `empty` is
-/// ` nothing matches`.
+/// The fuzzy list. The header is ` {title}  {query}   {shown}/{all}   Up/Down, Enter, Esc` (how many of all the items match). A row is
+/// ` {label}`; the selection is `f.selected`; with no match `empty` is ` nothing matches`. The list is `finder_rows` tall (`min_rows`).
+///
+/// When any item has keys the list has a keys column: every row's text is padded with spaces to the width of the longest label of *all*
+/// the items (not just the shown ones, so the columns do not move as the query narrows the list), and a row's `detail` is its keys padded
+/// to the width of the longest keys, then two spaces, then the item's detail (nothing after the keys when it has none; no trailing
+/// spaces). When no item has keys (quick open) nothing is padded and the detail is the item's.
 pub fn finder(frame: std.mem.Allocator, f: *const keymap.Finder) !Overlay {
-    const rows = try frame.alloc(Row, f.count());
-    for (0..f.count()) |i| {
-        const item = f.at(i) orelse unreachable; // cannot happen: `count` is `shown`'s length
-        rows[i] = .{
-            .text = try std.fmt.allocPrint(frame, " {s}", .{item.label}),
-            .detail = item.detail,
-        };
-    }
-    return .{
-        .header = try std.fmt.allocPrint(frame, " {s}  {s}", .{ f.title, f.query.items }),
-        .rows = rows,
-        .selected = f.selected,
-        .empty = " nothing matches",
-    };
+    _ = frame;
+    _ = f;
+    @panic("TODO");
 }
 
 /// The file picker: the header ` Open  {dir}/  {filter}` where `{dir}` is `.` for the root and else `rt.nameFor(fp.dir)`; a row is ` {name}`
@@ -329,35 +329,87 @@ test "buffer picker: name, modified mark, lines, current" {
     try std.testing.expectEqualStrings(" t *  2 lines  (current)", dirty.rows[0].text);
 }
 
-test "fuzzy list: the title and the query in the header, the label and the detail in a row, a note when nothing matches" {
+test "fuzzy list: the title, the query and the count in the header, the label and the detail in a row, a note when nothing matches" {
     const gpa = std.testing.allocator;
     var arena = arenaFor(gpa);
     defer arena.deinit();
     var f: keymap.Finder = .{};
     defer f.hide(gpa);
     try f.show(gpa, "Commands", &.{
-        .{ .label = "Select all", .detail = "Alt+K a" },
-        .{ .label = "Undo" },
+        .{ .label = "Select all", .keys = "Ctrl+A, Alt+K e a", .detail = "Select the whole text." },
+        .{ .label = "Undo", .keys = "Ctrl+Z", .detail = "Undo." },
+        .{ .label = "Quit", .detail = "Leave." },
     });
     const all = try finder(arena.allocator(), &f);
-    try std.testing.expectEqualStrings(" Commands  ", all.header);
-    try std.testing.expectEqual(@as(usize, 2), all.rows.len);
+    try std.testing.expectEqualStrings(" Commands     3/3   Up/Down, Enter, Esc", all.header);
+    try std.testing.expectEqual(@as(usize, 3), all.rows.len);
+    // the label column and the keys column are as wide as the longest of all the items
     try std.testing.expectEqualStrings(" Select all", all.rows[0].text);
-    try std.testing.expectEqualStrings("Alt+K a", all.rows[0].detail);
-    try std.testing.expectEqualStrings(" Undo", all.rows[1].text);
-    try std.testing.expectEqualStrings("", all.rows[1].detail);
+    try std.testing.expectEqualStrings("Ctrl+A, Alt+K e a  Select the whole text.", all.rows[0].detail);
+    try std.testing.expectEqualStrings(" Undo      ", all.rows[1].text);
+    try std.testing.expectEqualStrings("Ctrl+Z             Undo.", all.rows[1].detail);
+    try std.testing.expectEqualStrings(" Quit      ", all.rows[2].text);
+    try std.testing.expectEqualStrings("                   Leave.", all.rows[2].detail);
     try std.testing.expectEqual(@as(?usize, 0), all.selected);
+    try std.testing.expectEqual(@as(usize, keymap.overlay.finder_rows), all.min_rows);
 
     try f.typeText(gpa, "und");
     const one = try finder(arena.allocator(), &f);
-    try std.testing.expectEqualStrings(" Commands  und", one.header);
+    try std.testing.expectEqualStrings(" Commands  und   1/3   Up/Down, Enter, Esc", one.header);
     try std.testing.expectEqual(@as(usize, 1), one.rows.len);
-    try std.testing.expectEqualStrings(" Undo", one.rows[0].text);
+    try std.testing.expectEqualStrings(" Undo      ", one.rows[0].text); // still padded to the same width
+    try std.testing.expectEqualStrings("Ctrl+Z             Undo.", one.rows[0].detail);
 
     try f.typeText(gpa, "zzz");
     const none = try finder(arena.allocator(), &f);
     try std.testing.expectEqual(@as(usize, 0), none.rows.len);
     try std.testing.expectEqualStrings(" nothing matches", none.empty);
+    try std.testing.expectEqualStrings(" Commands  undzzz   0/3   Up/Down, Enter, Esc", none.header);
+}
+
+test "fuzzy list without keys (quick open): nothing is padded and the detail is the item's" {
+    const gpa = std.testing.allocator;
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var f: keymap.Finder = .{};
+    defer f.hide(gpa);
+    try f.show(gpa, "Open", &.{ .{ .label = "src/main.zig" }, .{ .label = "a.zig", .detail = "x" } });
+    const ov = try finder(arena.allocator(), &f);
+    try std.testing.expectEqualStrings(" src/main.zig", ov.rows[0].text);
+    try std.testing.expectEqualStrings(" a.zig", ov.rows[1].text);
+    try std.testing.expectEqualStrings("x", ov.rows[1].detail);
+}
+
+test "a fuzzy list keeps its height as the query narrows it" {
+    const rows = [_]Row{ .{ .text = " a" }, .{ .text = " b" } };
+    const ov: Overlay = .{ .header = " H", .rows = &rows, .min_rows = 5 };
+    try std.testing.expectEqual(@as(usize, 6), ov.height(30)); // the header and five rows, two of them real
+    try std.testing.expectEqual(@as(usize, 4), ov.height(4)); // never more than fits
+    const many = [_]Row{ .{ .text = " a" }, .{ .text = " b" }, .{ .text = " c" } };
+    const big: Overlay = .{ .header = " H", .rows = &many, .min_rows = 2 };
+    try std.testing.expectEqual(@as(usize, 4), big.height(30)); // more rows than the minimum: as tall as the rows
+    const none: Overlay = .{ .header = " H", .rows = &.{}, .empty = " no", .min_rows = 5 };
+    try std.testing.expectEqual(@as(usize, 6), none.height(30)); // the note is in a list of the same height
+}
+
+test "the palette is as tall with no match as with every action" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
+    try ui.openPalette(gpa, &rt);
+    const full = try ui.overlay(arena.allocator(), &rt);
+    try std.testing.expectEqual(@as(usize, keymap.overlay.finder_rows + 1), full.?.height(50));
+    try ui.finder.typeText(gpa, "zzzzz");
+    const none = try ui.overlay(arena.allocator(), &rt);
+    try std.testing.expectEqual(@as(usize, keymap.overlay.finder_rows + 1), none.?.height(50));
+    try ui.finder.clearQuery(gpa);
+    try ui.finder.typeText(gpa, "select all");
+    const one = try ui.overlay(arena.allocator(), &rt);
+    try std.testing.expectEqual(@as(usize, keymap.overlay.finder_rows + 1), one.?.height(50));
 }
 
 test "file picker: the directory and the filter in the header, a slash after a directory, the notes for no rows" {

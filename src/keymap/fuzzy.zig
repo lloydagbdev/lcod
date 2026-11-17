@@ -37,8 +37,24 @@ fn startsWord(text: []const u8, i: usize) bool {
     return std.ascii.isLower(previous) and std.ascii.isUpper(text[i]);
 }
 
+/// Whether `query` matches `text` *tightly*: the letters are in order (ignoring case) and every letter after the first is next to
+/// the letter before it in the text or starts a word (`startsWord`). `sa` is tight in `Save` and `Select all` (the `a` starts `all`)
+/// but not in `Start of line` or `Insert tab` (the `a` is inside a word, away from the `s`). It looks for the best placement of the
+/// letters, not the first one: `sa` is tight in `Start all`. The first letter may be anywhere. The empty query is tight. A query of
+/// more than `max_tight_query` bytes is never tight (so it can be checked without allocating). Used by `rank` to keep scattered matches out
+/// of the way of good ones.
+pub fn tight(query: []const u8, text: []const u8) bool {
+    _ = query;
+    _ = text;
+    @panic("TODO");
+}
+
+/// The longest query `tight` looks at.
+pub const max_tight_query = 64;
+
 /// The indices into `texts` of those `query` matches, best first; equal scores keep their order in `texts`. The empty query gives all of them
-/// in order. The caller frees the slice.
+/// in order. When some of the matches are `tight` only those are given (the scattered ones are noise next to them); when none is, all the
+/// matches are (so an abbreviation such as `ud` for `Undo` still finds it). The caller frees the slice.
 pub fn rank(gpa: std.mem.Allocator, query: []const u8, texts: []const []const u8) ![]usize {
     const Scored = struct { index: usize, score: i32 };
     const bestFirst = struct {
@@ -102,4 +118,30 @@ test "rank puts the best first, leaves out the misses, and keeps the order of eq
     try order("bld", &names, &.{4});
     const same = [_][]const u8{ "ab", "ab", "ab" };
     try order("ab", &same, &.{ 0, 1, 2 });
+}
+
+test "tight: every letter after the first is next to the one before it or starts a word" {
+    try testing.expect(tight("sa", "Save"));
+    try testing.expect(tight("sa", "Select all")); // the a starts `all`
+    try testing.expect(!tight("sa", "Start of line")); // the a is inside `Start`
+    try testing.expect(!tight("sa", "Insert tab"));
+    try testing.expect(tight("sa", "Start all")); // the best placement, not the first: s of Start, a of all
+    try testing.expect(tight("mz", "main.zig")); // z starts `zig`
+    try testing.expect(tight("ave", "Save")); // the first letter may be anywhere
+    try testing.expect(tight("SA", "save as")); // any case
+    try testing.expect(tight("fb", "fooBar")); // a capital starts a word
+    try testing.expect(!tight("ud", "Undo"));
+    try testing.expect(tight("", "anything"));
+    try testing.expect(!tight("zz", "x")); // not even a match
+    try testing.expect(!tight("a", ""));
+    var long: [max_tight_query + 1]u8 = undefined;
+    @memset(&long, 'a');
+    try testing.expect(!tight(&long, &long));
+}
+
+test "rank gives only the tight matches when there are some, and all the matches when there are none" {
+    const names = [_][]const u8{ "Start of line", "Save", "Insert tab", "Select all", "Undo" };
+    try order("sa", &names, &.{ 1, 3 }); // `Save` (together) before `Select all`
+    try order("ud", &names, &.{4}); // no tight match: the loose one stays
+    try order("un", &names, &.{4});
 }

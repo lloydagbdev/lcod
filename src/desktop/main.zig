@@ -1794,14 +1794,16 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
     try h.gpu.readPixels(&h.window, &pixels);
 
     const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
-    const rows = @min(@as(usize, 4), fit); // the bar and three matches
+    const rows = ov.height(fit); // the bar and the fuzzy list's fixed number of rows (`finder_rows`), as many as fit
+    try std.testing.expectEqual(@min(@as(usize, keymap.overlay.finder_rows + 1), fit), rows);
     const top = lay.text.h - @as(f32, @floatFromInt(rows)) * lay.line_h;
     const x = frame.bounds.w - 3; // the right end of every row: no text reaches it
     try expectPixel(&pixels, x, top + 1, colors.status); // the header bar
     try expectPixel(&pixels, x, top + lay.line_h + 1, colors.popup); // `Select all`
     try expectPixel(&pixels, x, top + 2 * lay.line_h + 1, colors.selection); // `Find...`, selected
     try expectPixel(&pixels, x, top + 3 * lay.line_h + 1, colors.popup); // `Quit`
-    try expectPixel(&pixels, x, top - 3, colors.bg); // nothing above it
+    if (rows >= 5) try expectPixel(&pixels, x, top + 4 * lay.line_h + 1, colors.popup); // a blank row below the matches: the list keeps its height
+    if (top > 3) try expectPixel(&pixels, x, top - 3, colors.bg); // nothing above it
 }
 
 test "a list in a window too short for any row draws nothing and does not panic (headless)" {

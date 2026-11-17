@@ -1610,6 +1610,7 @@ test "F1 opens the command palette with what applies and each action's chord; En
     defer s.deinit();
     try s.send(key.f1);
     try s.waitForText("Run"); // the header: the list is longer than the screen, so it is narrowed by typing
+    try s.waitForText("Up/Down, Enter, Esc"); // and says how to use it
     try s.send("select all");
     try s.waitForText("Select all");
     try s.waitForText("Alt+K e a"); // the chord, in the detail

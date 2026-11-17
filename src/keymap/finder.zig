@@ -7,8 +7,11 @@ const fuzzy = @import("fuzzy.zig");
 pub const Item = struct {
     /// What is matched against and shown first.
     label: []const u8,
-    /// Shown dimmed after the label (a description, a chord); not matched.
+    /// Shown dimmed after the label (a description); not matched by the label's fuzzy match.
     detail: []const u8 = "",
+    /// The keys that run it, for a column of its own (`Ctrl+S, Alt+K f s`); empty for none. Matched as a plain, case-insensitive
+    /// substring when the label does not match well (so typing `ctrl+s` finds Save).
+    keys: []const u8 = "",
     /// Whatever the opener needs to act on the choice (an index into its own table).
     value: usize = 0,
 };
@@ -37,7 +40,9 @@ pub const Finder = struct {
             errdefer gpa.free(label);
             const detail = try gpa.dupe(u8, item.detail);
             errdefer gpa.free(detail);
-            try f.items.append(gpa, .{ .label = label, .detail = detail, .value = item.value });
+            const keys = try gpa.dupe(u8, item.keys);
+            errdefer gpa.free(keys);
+            try f.items.append(gpa, .{ .label = label, .detail = detail, .keys = keys, .value = item.value });
         }
         f.open = true;
         try f.refilter(gpa);
@@ -48,6 +53,7 @@ pub const Finder = struct {
         for (f.items.items) |item| {
             gpa.free(item.label);
             gpa.free(item.detail);
+            gpa.free(item.keys);
         }
         f.items.deinit(gpa);
         f.items = .empty;
@@ -197,4 +203,71 @@ test "moving stops at the ends, and showing again replaces everything" {
     try testing.expect(!f.open);
     try testing.expect(f.chosen() == null);
     try testing.expectEqual(@as(usize, 0), f.count());
+}
+
+const keyed = [_]Item{
+    .{ .label = "Save", .keys = "Ctrl+S, Alt+K f s", .value = 0 },
+    .{ .label = "Select all", .keys = "Ctrl+A, Alt+K e a", .value = 1 },
+    .{ .label = "Start of line", .value = 2 },
+    .{ .label = "Zoom", .keys = "Ctrl+Plus", .value = 3 },
+};
+
+test "show keeps each item's keys" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    try f.show(testing.allocator, "Run", &keyed);
+    try testing.expectEqualStrings("Ctrl+S, Alt+K f s", f.at(0).?.keys);
+    try testing.expectEqualStrings("", f.at(2).?.keys);
+}
+
+test "typing keys finds the action they run, after the labels that match" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    try f.show(testing.allocator, "Run", &keyed);
+    try f.typeText(testing.allocator, "ctrl+s"); // no label has it; Save's keys do
+    try testing.expectEqual(@as(usize, 1), f.count());
+    try testing.expectEqual(@as(usize, 0), f.chosen().?.value);
+    try f.clearQuery(testing.allocator);
+    try f.typeText(testing.allocator, "ALT+K E"); // any case, and a chord is a substring
+    try testing.expectEqual(@as(usize, 1), f.count());
+    try testing.expectEqual(@as(usize, 1), f.chosen().?.value);
+    try f.clearQuery(testing.allocator);
+    try f.typeText(testing.allocator, "ctrl");
+    try testing.expectEqual(@as(usize, 3), f.count()); // three have `ctrl` in their keys, in the order given
+    try testing.expectEqual(@as(usize, 0), f.at(0).?.value);
+    try testing.expectEqual(@as(usize, 1), f.at(1).?.value);
+    try testing.expectEqual(@as(usize, 3), f.at(2).?.value);
+}
+
+test "a label match comes before a keys match, and a one letter query does not look at keys" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    try f.show(testing.allocator, "Run", &keyed);
+    try f.typeText(testing.allocator, "sa"); // Save and Select all by label (tight); Start of line is scattered and left out
+    try testing.expectEqual(@as(usize, 2), f.count());
+    try testing.expectEqual(@as(usize, 0), f.at(0).?.value);
+    try testing.expectEqual(@as(usize, 1), f.at(1).?.value);
+    try f.clearQuery(testing.allocator);
+    try f.typeText(testing.allocator, "z"); // Zoom by label; no other item has a z in its keys either way
+    try testing.expectEqual(@as(usize, 1), f.count());
+    try f.clearQuery(testing.allocator);
+    try f.typeText(testing.allocator, "p"); // `Ctrl+Plus` has a p, but one letter does not search keys: nothing has a p in its label
+    try testing.expectEqual(@as(usize, 0), f.count());
+}
+
+test "a loose label match is left out when a keys match exists, and kept when nothing else matches" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    try f.show(testing.allocator, "Run", &.{
+        .{ .label = "Cut", .keys = "Ctrl+X" }, // c...t: scattered in `Cut`? no: `ct` is not tight (u between)
+        .{ .label = "Paste", .keys = "Alt+K e v" },
+    });
+    try f.typeText(testing.allocator, "ct");
+    try testing.expectEqual(@as(usize, 1), f.count()); // only the loose label match: kept
+    try f.clearQuery(testing.allocator);
+    try f.typeText(testing.allocator, "ctrl+x");
+    try testing.expectEqual(@as(usize, 1), f.count());
+    try f.clearQuery(testing.allocator);
+    try f.typeText(testing.allocator, "ctrl");
+    try testing.expectEqual(@as(usize, 1), f.count()); // `Cut` has the keys; its label `ctrl` does not match
 }

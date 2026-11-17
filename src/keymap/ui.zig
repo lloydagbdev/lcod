@@ -1145,11 +1145,13 @@ test "the palette shows an action's direct key before its chord" {
         const item = ui.finder.at(i).?;
         if (std.mem.eql(u8, item.label, "Select all")) {
             seen_editor = true;
-            try std.testing.expect(std.mem.endsWith(u8, item.detail, "  (Ctrl+A, Alt+K e a)")); // the description first, as ever
+            try std.testing.expectEqualStrings("Ctrl+A, Alt+K e a", item.keys); // the keys have a column of their own
+            try std.testing.expectEqualStrings("Select the whole text.", item.detail); // and the detail is only the description
         }
         if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) {
             seen_shell = true;
-            try std.testing.expectEqualStrings("Ctrl+O, Alt+K f f", item.detail);
+            try std.testing.expectEqualStrings("Ctrl+O, Alt+K f f", item.keys);
+            try std.testing.expectEqualStrings(keymap.shellDescription(.file_open), item.detail); // a shell action has a description too
         }
     }
     try std.testing.expect(seen_editor and seen_shell);
@@ -1160,8 +1162,8 @@ test "the palette shows an action's direct key before its chord" {
     try ui.openPalette(gpa, &rt);
     for (0..ui.finder.count()) |i| {
         const item = ui.finder.at(i).?;
-        if (std.mem.eql(u8, item.label, "Select all")) try std.testing.expect(std.mem.endsWith(u8, item.detail, "  (Alt+K e a)"));
-        if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) try std.testing.expectEqualStrings("Alt+K f f", item.detail);
+        if (std.mem.eql(u8, item.label, "Select all")) try std.testing.expectEqualStrings("Alt+K e a", item.keys);
+        if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) try std.testing.expectEqualStrings("Alt+K f f", item.keys);
     }
 }
 
@@ -1183,7 +1185,7 @@ test "the palette lists what applies, narrows by typing, and runs the chosen act
 
     _ = try ui.modalKey(gpa, &rt, .{ .text = "select all" });
     try std.testing.expectEqualStrings("Select all", ui.finder.chosen().?.label);
-    try std.testing.expect(std.mem.indexOf(u8, ui.finder.chosen().?.detail, "Alt+K e a") != null); // its chord is shown
+    try std.testing.expect(std.mem.indexOf(u8, ui.finder.chosen().?.keys, "Alt+K e a") != null); // its chord is shown
     _ = try ui.modalKey(gpa, &rt, .enter);
     try std.testing.expect(!ui.finder.open); // closed, and it ran
     var snap = editor.Snapshot.init(gpa);

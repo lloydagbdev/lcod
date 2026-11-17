@@ -314,8 +314,7 @@ test "the window hands its shortcuts to the Ui" {
 
 /// What the window gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`).
 fn initUi(ui: *keymap.Ui) void {
-    _ = ui;
-    @panic("TODO");
+    ui.shortcuts = shortcuts;
 }
 
 /// The leader: Alt+K, or Ctrl+K as a fallback.
@@ -829,6 +828,7 @@ pub fn main(init: std.process.Init) !void {
     rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
     var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
+    initUi(&ui);
     defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();

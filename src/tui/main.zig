@@ -591,8 +591,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
 
 /// What the terminal gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`).
 fn initUi(ui: *keymap.Ui) void {
-    _ = ui;
-    @panic("TODO");
+    ui.shortcuts = shortcuts;
 }
 
 /// The leader: Alt+K, or Ctrl+K where Alt is awkward in a terminal.
@@ -1087,6 +1086,7 @@ pub fn main(init: std.process.Init) !void {
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
+    initUi(&ui);
     defer ui.deinit(gpa);
     var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
     var pasting: ?std.ArrayList(u8) = null; // between a bracketed paste's start and end

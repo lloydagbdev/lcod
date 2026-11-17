@@ -52,11 +52,11 @@ pub const Overlay = struct {
 /// ends `   Up/Down, Enter, Esc`, as the buffer picker's does.
 ///
 /// A row's `detail` says what pressing it does: an editor action's catalog description, a shell action's
-/// `keymap.shellDescription`, and for a menu the labels of its entries, in order, joined with `, ` (what is in it). The
+/// `keymap.shellDescription`, and for a menu the labels of its entries, in order, joined with `, ` (what is in it). An action
+/// with a direct key (`lookup` in `shortcuts`) shows it before the description: `{keys}  {description}`. The
 /// text of every row of a menu is padded to the width of the longest, so the detail column starts in one place; the
 /// marker and the label stay at the start of the row.
 pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *const keymap.Chord, shortcuts: []const keymap.Shortcut) !Overlay {
-    _ = shortcuts;
     var header: std.ArrayList(u8) = .empty;
     try header.appendSlice(frame, " Alt+K");
     for (chord.path()) |k| {
@@ -73,9 +73,13 @@ pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *con
             .text = try rowText(frame, e, width),
             .detail = switch (e.node) {
                 .menu => |sub| try menuDetail(frame, sub),
-                .run => |b| switch (b) {
-                    .editor => |id| if (editor.actions.byId(id)) |a| a.description else "",
-                    .shell => |s| keymap.shellDescription(s),
+                .run => |b| blk: {
+                    const description = switch (b) {
+                        .editor => |id| if (editor.actions.byId(id)) |a| a.description else "",
+                        .shell => |s| keymap.shellDescription(s),
+                    };
+                    const keys = keymap.shortcuts.lookup(shortcuts, b) orelse break :blk description;
+                    break :blk try std.fmt.allocPrint(frame, "{s}  {s}", .{ keys, description });
                 },
             },
             .style = if (keymap.actionOf(e)) |a| (if (rt.available(a.command)) .normal else .dim) else .normal,

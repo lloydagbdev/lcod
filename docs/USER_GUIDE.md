@@ -95,9 +95,9 @@ The status bar is the last row, a quiet band in both editors: the file name brig
 
 The leader is `Alt+K`; `Ctrl+K` works too, where Alt is awkward in a terminal. After the leader, plain letters still walk the tree, one per level: they are the fast way. The selection can also be walked with `Up` and `Down` (they wrap round the ends), entered with `Right` or `Enter` (`Enter` runs an action as its letter would; `Right` only opens menus), left with `Left` or `Backspace` (one level, and out of the chord from the first menu), and left entirely with `Esc`. A letter that is not in the current list leaves it too without doing anything. The letter is what that key types on your layout, so the chords work on a Spanish or German keyboard as well as a US one.
 
-While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K t`) and the keys that move in the list, one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing. Each row also says what pressing it does, and a row that opens another level lists what is in it, in order; the details start in one column.
+While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K t`) and the keys that move in the list, one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing. Each row also says what pressing it does, and a row that opens another level lists what is in it, in order; the details start in one column. A row whose action has a direct key (section 5) shows that key before its description, for example `Ctrl+Z  Undo`.
 
-The command palette lists every editor action that applies right now, with its description and, when it has one, its chord, and beside them the shell's own actions. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
+The command palette lists every editor action that applies right now, with its description and, when it has one, its chord, and beside them the shell's own actions. An entry shows the action's direct key before its chord: `Select all  (Ctrl+A, Alt+K e a)`, or `Go to line...  (Alt+K g)` when there is only a chord; a shell action's entry shows the key and the chord alone, such as `Ctrl+O, Alt+K f f`. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
 
 | Key | What it does |
 |---|---|
@@ -209,7 +209,7 @@ Note that `Alt+K s a` used to sort lines ascending and now means replace all; so
 
 ## 5. Keys that are not chords
 
-These are the direct bindings, the keys you press without the leader. `Shift` with an arrow, `Home`, `End`, `PageUp` or `PageDown` extends the selection instead of moving the caret.
+These are the direct bindings, the keys you press without the leader. `Shift` with an arrow, `Home`, `End`, `PageUp` or `PageDown` extends the selection instead of moving the caret. The which-key list and the command palette show them beside the action they run, so a key can be found there when it is not remembered.
 
 ### Movement and selection
 

@@ -13,9 +13,10 @@ pub const Shortcut = struct {
 
 /// The keys written for `binding`: the first entry of `table` for it (`keymap.sameBinding`), or null when it has none.
 pub fn lookup(table: []const Shortcut, binding: keymap.Binding) ?[]const u8 {
-    _ = table;
-    _ = binding;
-    @panic("TODO");
+    for (table) |s| {
+        if (keymap.sameBinding(s.binding, binding)) return s.keys;
+    }
+    return null;
 }
 
 test "lookup finds the keys of an editor action or a shell action, the first when there are two, and none otherwise" {

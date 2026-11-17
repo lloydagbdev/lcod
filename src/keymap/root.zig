@@ -29,6 +29,8 @@ pub const overlay = @import("overlay.zig");
 pub const hover = @import("hover.zig");
 /// The left mouse button: clicks, double and triple clicks, drags.
 pub const Mouse = @import("mouse.zig").Mouse;
+/// What the status bar says, as parts with tones, so both hosts draw the same words.
+pub const status = @import("status.zig");
 /// The command line both editors share: files to open, `--version`, `--help`, an unknown option.
 pub const cli = @import("cli.zig");
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.

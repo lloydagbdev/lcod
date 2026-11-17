@@ -29,6 +29,8 @@ const colors = struct {
     const popup = gris.Color.rgb(20, 22, 28);
     const current_line = gris.Color.rgb(36, 39, 49);
     const text = gris.Color.rgb(200, 205, 215);
+    /// The file's name and the caret line's number: brighter than `text`.
+    const text_bright = gris.Color.rgb(236, 239, 246);
     const dim = gris.Color.rgb(110, 115, 128);
     const caret = gris.Color.rgb(86, 156, 214);
     const caret_extra = gris.Color.rgb(224, 146, 78);
@@ -39,6 +41,11 @@ const colors = struct {
     const diag_error = gris.Color.rgb(229, 83, 83);
     const diag_warning = gris.Color.rgb(224, 190, 78);
     const diag_info = gris.Color.rgb(86, 156, 214);
+    /// The status bar's badges (SELECT, the carets, REC, LEADER): white on a colour.
+    const badge_text = gris.Color.rgb(255, 255, 255);
+    const badge_select = gris.Color.rgb(0, 95, 175);
+    const badge_rec = gris.Color.rgb(175, 40, 40);
+    const badge_leader = gris.Color.rgb(150, 100, 20);
     /// Debugging: the breakpoint's dot, the mark at the line the program is stopped at, and that line's background.
     const breakpoint = gris.Color.rgb(219, 68, 68);
     const execution_mark = gris.Color.rgb(240, 200, 60);
@@ -164,7 +171,8 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
     for (segs.items) |seg| {
         const x0 = cellX(font, r, row.cell(seg.start));
         const x1 = cellX(font, r, row.cell(seg.end));
-        if (seg.mark) |kind| switch (kind) {
+        // a selection is drawn behind and the match would cover it: where both apply the selection wins, as in the terminal
+        if (seg.mark) |kind| if (!seg.selected) switch (kind) {
             .match => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = colors.match }),
             .match_current => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = colors.match_current }),
             else => {},
@@ -455,9 +463,20 @@ fn drawExecutionLine(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: 
 
 /// The marks in the gutter for one row: a breakpoint (`snap_row.breakpoint`) is a filled square of side `r.h / 2`, centered vertically in the
 /// row and horizontally at `cell_width` from the window's left edge, in `colors.breakpoint`; the line the debugger is stopped at
-/// (`snap_row.execution`) gets the same square in `colors.execution_mark`, over the breakpoint's if it has one. Nothing for other rows.
+/// (`snap_row.execution`) gets the same square in `colors.execution_mark`, over the breakpoint's if it has one. A line with a diagnostic and
+/// no debugger mark gets a smaller square (`r.h / 3`) in the diagnostic's colour, in the same place. Nothing for other rows.
 fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: editor.Row) void {
-    if (!snap_row.breakpoint and !snap_row.execution) return;
+    if (!snap_row.breakpoint and !snap_row.execution) {
+        const kind = keymap.status.strongestDiagnostic(snap_row.decorations) orelse return;
+        const side = r.h / 3;
+        const small: gris.Rect = .{ .x = font.metrics().cell_width - side / 2, .y = r.y + r.h / 2 - side / 2, .w = side, .h = side };
+        canvas.rect(small, .{ .fill = switch (kind) {
+            .diagnostic_error => colors.diag_error,
+            .diagnostic_warning => colors.diag_warning,
+            else => colors.diag_info,
+        } });
+        return;
+    }
     const side = r.h / 2;
     const mark: gris.Rect = .{
         .x = font.metrics().cell_width - side / 2,
@@ -514,27 +533,6 @@ fn drawHover(canvas: *gris.Canvas, font: gris.Font, view: keymap.hover.View, lay
     }
 }
 
-/// The debugger's words for the status line: four spaces and `snap.debug_message` (the first line of it), then nothing else; an empty string
-/// when the message is empty. Written into `buf`.
-fn debugStatus(buf: []u8, snap: *const editor.Snapshot) []const u8 {
-    if (snap.debug_message.len == 0) return "";
-    return std.fmt.bufPrint(buf, "    {s}", .{firstLine(snap.debug_message)}) catch "";
-}
-
-/// The start of the status line: a space, the file's name, `(branch)` right after it when there is one, the `*` of a modified buffer, the
-/// conflict flag and which buffer this is. Written into `buf` (and `index_buf` for the buffer number).
-fn statusName(buf: []u8, snap: *const editor.Snapshot, index_buf: []u8) []const u8 {
-    var branch_buf: [128]u8 = undefined;
-    const branch = if (snap.branch.len > 0) std.fmt.bufPrint(&branch_buf, " ({s})", .{snap.branch}) catch "" else "";
-    return std.fmt.bufPrint(buf, " {s}{s}{s}{s}{s}  ", .{
-        snap.name,
-        branch,
-        if (snap.dirty) "*" else "",
-        if (snap.conflict) " [CHANGED ON DISK]" else "",
-        if (snap.buffer_count > 1) std.fmt.bufPrint(index_buf, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }) catch "" else "",
-    }) catch "";
-}
-
 fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
     const m = font.metrics();
     const baseline = r.y + (r.h - (m.ascent + m.descent)) / 2 + m.ascent;
@@ -567,7 +565,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         drawExecutionLine(canvas, lay, r, snap_row, w);
         drawChangeBar(canvas, lay, r, snap_row);
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
-        drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text else colors.dim);
+        drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text_bright else colors.dim);
         drawLineMarks(canvas, font, r, snap_row);
         for (snap_row.ranges) |range| {
             const x0 = cellX(font, r, snap_row.cell(range.start));
@@ -607,31 +605,6 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
 
     // drawn last: it covers a line cut off at the bottom
     canvas.rect(lay.status, .{ .fill = colors.status });
-    var carets_buf: [24]u8 = undefined;
-    const carets = if (snap.selection_count > 1) std.fmt.bufPrint(&carets_buf, "    {d} carets", .{snap.selection_count}) catch "" else "";
-    var which_buf: [96]u8 = undefined;
-    var index_buf: [24]u8 = undefined;
-    const which = statusName(&which_buf, snap, &index_buf);
-    var buf: [512]u8 = undefined;
-    var find_buf: [40]u8 = undefined;
-    const finding = if (snap.search.active) std.fmt.bufPrint(&find_buf, "    find {d}/{d}", .{ snap.search.index, snap.search.count }) catch "" else "";
-    var debug_buf: [320]u8 = undefined;
-    const debugging = debugStatus(&debug_buf, snap);
-    var diag_buf: [256]u8 = undefined;
-    const diagnostic = if (snap.diagnostic_kind) |kind| std.fmt.bufPrint(&diag_buf, "    {s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }) catch "" else "";
-    const info = std.fmt.bufPrint(&buf, "{s}Ln {d}, Col {d}    {d} lines{s}{s}{s}{s}{s}{s}{s}", .{
-        which,
-        pos.line + 1,
-        pos.col + 1,
-        snap.total_lines,
-        carets,
-        if (snap.selecting) "    SELECT" else "",
-        if (snap.recording) "    REC" else "",
-        finding,
-        diagnostic,
-        debugging,
-        if (ui.chord.active()) "    LEADER" else "",
-    }) catch "";
     const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
     if (ui.prompt.open) {
         // the prompt takes the status row; the caret is drawn in it
@@ -643,26 +616,44 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);
         const cx = text_rect.x + font.measure(ui.prompt.text()[0..ui.prompt.caret]);
         canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = row.h - 8 }, .{ .fill = colors.caret });
-    } else if (ui.message.items.len > 0) {
-        var msg_buf: [512]u8 = undefined;
-        const msg = std.fmt.bufPrint(&msg_buf, "{s}{s}", .{ which, ui.message.items }) catch "";
-        drawText(canvas, font, msg, row, false, colors.warn);
     } else {
-        drawText(canvas, font, info, row, false, if (snap.conflict) colors.warn else colors.dim);
+        // the words and their tones are the shared module's (`keymap.status`, the terminal draws the same); a tone is a colour here
+        var x = row.x;
+        // built in the frame's own scratch, as the rest of the drawing is, so nothing is allocated per frame (a bar too long for it is not drawn)
+        var scratch: [4096]u8 align(8) = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&scratch);
+        const parts = keymap.status.build(fixed.allocator(), snap, ui.message.items, chord.active()) catch &[_]keymap.status.Part{};
+        for (parts) |part| {
+            const width = font.measure(part.text);
+            switch (part.tone) {
+                .badge_select, .badge_carets, .badge_rec, .badge_leader => {
+                    const fill = switch (part.tone) {
+                        .badge_rec => colors.badge_rec,
+                        .badge_leader => colors.badge_leader,
+                        else => colors.badge_select,
+                    };
+                    canvas.rect(.{ .x = x - 4, .y = row.y + 3, .w = width + 8, .h = row.h - 6 }, .{ .fill = fill });
+                    drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = width, .h = row.h }, false, colors.badge_text);
+                },
+                else => drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = row.x + row.w - x, .h = row.h }, false, toneColor(part.tone)),
+            }
+            x += width;
+        }
     }
 }
 
-fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
-    return switch (kind) {
-        .diagnostic_error => "error",
-        .diagnostic_warning => "warning",
-        .diagnostic_info => "info",
-        else => "hint",
+/// A tone of the status bar as a colour (the badges are drawn on a fill, by the caller).
+fn toneColor(tone: keymap.status.Tone) gris.Color {
+    return switch (tone) {
+        .plain => colors.text,
+        .name => colors.text_bright,
+        .dim => colors.dim,
+        .notice, .warn => colors.diag_warning,
+        .bad => colors.diag_error,
+        .info => colors.diag_info,
+        .message => colors.warn,
+        .badge_select, .badge_carets, .badge_rec, .badge_leader => colors.badge_text,
     };
-}
-
-fn firstLine(s: []const u8) []const u8 {
-    return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
 /// The line and display cell a click at `(x, y)` lands on: the cell that covers the point (the editor decides which side of a
@@ -964,6 +955,44 @@ test "a search match is drawn behind its text, from the editor's decorations (he
     const cw = font.metrics().cell_width;
     try expectPixel(&pixels, r.x + 3 * cw, r.y + 1, colors.match); // the middle of cells 2 and 3, "cd"
     try expectPixel(&pixels, r.x + 5 * cw + 1, r.y + 1, colors.current_line);
+}
+
+test "a selection is drawn over a search match under it, and a diagnostic marks its line in the gutter (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 120);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var app: App = undefined;
+    try app.init("t", "abcdef\nxyz");
+    defer app.deinit();
+    const id = (try app.rt.buffers(gpa));
+    const buffer = id[0].id;
+    gpa.free(id);
+    try app.rt.run(.{ .move = .right });
+    try app.rt.run(.{ .extend = .right });
+    try app.rt.run(.{ .extend = .right }); // "bc" selected
+    try app.rt.setDecorations(buffer, .search, &.{.{ .start = 1, .end = 3, .kind = .match }}); // the same cells
+    try app.rt.setDecorations(buffer, .diagnostics, &.{.{ .start = 7, .end = 8, .kind = .diagnostic_error }}); // the "x" on line 2
+
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
+    canvas.end();
+    var pixels: [320 * 120 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 2);
+    const cw = font.metrics().cell_width;
+    const first = lay.lineRect(0);
+    const second = lay.lineRect(1);
+    try expectPixel(&pixels, first.x + 2 * cw, first.y + 1, colors.selection); // not the match's colour
+    // the mark is in the breakpoint's column; the line without a diagnostic has none
+    try expectPixel(&pixels, cw, second.y + second.h / 2, colors.diag_error);
+    try expectPixel(&pixels, cw, first.y + first.h / 2, colors.gutter);
 }
 
 test "the leader walks the chord tree, and an action runs only when it applies" {
@@ -1523,8 +1552,10 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     try expectPixel(&pixels, lay.gutter_w + 3 * cw, r2.y + 1, colors.execution_line);
     try expectPixel(&pixels, lay.gutter_w + 3 * cw, r1.y + 1, colors.bg);
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", snap.debug_message);
-    var status_buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", debugStatus(&status_buf, &snap));
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const bar = try keymap.status.build(arena.allocator(), &snap, "", false);
+    try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", bar[bar.len - 1].text);
 }
 
 test "the change marks are bars in the gutter, and the branch follows the name in the status (headless)" {
@@ -1572,10 +1603,10 @@ test "the change marks are bars in the gutter, and the branch follows the name i
 
     try app.meta(&snap);
     _ = try snap.setBranch("main");
-    var status_buf: [96]u8 = undefined;
-    var index_buf: [24]u8 = undefined;
-    const status = statusName(&status_buf, &snap, &index_buf);
-    try std.testing.expect(std.mem.indexOf(u8, status, "(main)") != null);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const bar = try keymap.status.build(arena.allocator(), &snap, "", false);
+    try std.testing.expectEqualStrings(" (main)", bar[2].text); // right after the name
 }
 
 test "the fuzzy list is a bar and rows at the bottom of the text area, the selected row highlighted (headless)" {

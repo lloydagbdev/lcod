@@ -149,58 +149,37 @@ fn command(key: vaxis.Key) ?editor.Command {
 /// The marks in the gutter of screen row `row`, in its first column (the line number is right-aligned and never reaches it): `●` in red
 /// (palette index 1) for a breakpoint (`snap_row.breakpoint`), `▶` in yellow (index 3, bold) for the line the debugger is stopped at
 /// (`snap_row.execution`), which wins when a line has both. Nothing for other rows.
-fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row, here: bool) void {
-    var mark: vaxis.Segment = if (snap_row.execution)
+fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
+    const mark: vaxis.Segment = if (snap_row.execution)
         .{ .text = "▶", .style = .{ .fg = .{ .index = 3 }, .bold = true } }
     else if (snap_row.breakpoint)
         .{ .text = "●", .style = .{ .fg = .{ .index = 1 } } }
-    else if (strongestDiagnostic(snap_row.decorations)) |kind| switch (kind) {
+    else if (keymap.status.strongestDiagnostic(snap_row.decorations)) |kind| switch (kind) {
         // a diagnostic on the line, when the debugger has no mark there: the same colours as its underline
         .diagnostic_error => .{ .text = "!", .style = .{ .fg = .{ .index = 1 }, .bold = true } },
         .diagnostic_warning => .{ .text = "!", .style = .{ .fg = .{ .index = 3 }, .bold = true } },
         else => .{ .text = "·", .style = .{ .fg = .{ .index = 4 } } },
     } else return; // no mark on this row
-    if (here) mark.style = onCurrentLine(mark.style);
     _ = win.child(.{ .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
 /// The change bar in the gutter's last column (the line numbers never reach it): a green `▎` (palette index 2) for an added line, blue
 /// (index 4) for a modified one, a red `▔` (index 1) at the top of the row where lines were removed (`editor.ChangeMark`), and nothing for
 /// a line that is as committed.
-fn drawChangeMark(win: vaxis.Window, row: i17, gutter: u16, change: editor.ChangeMark, here: bool) void {
-    var mark: vaxis.Segment = switch (change) {
+fn drawChangeMark(win: vaxis.Window, row: i17, gutter: u16, change: editor.ChangeMark) void {
+    const mark: vaxis.Segment = switch (change) {
         .none => return,
         .added => .{ .text = "▎", .style = .{ .fg = .{ .index = 2 } } },
         .modified => .{ .text = "▎", .style = .{ .fg = .{ .index = 4 } } },
         .removed => .{ .text = "▔", .style = .{ .fg = .{ .index = 1 } } },
     };
-    if (here) mark.style = onCurrentLine(mark.style);
     _ = win.child(.{ .x_off = gutter - 1, .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
-}
-
-/// The debugger's words for the status line: four spaces and `snap.debug_message` (its first line), or "" when it is empty. Allocated from `frame`.
-fn debugStatus(frame: std.mem.Allocator, snap: *const editor.Snapshot) ![]const u8 {
-    if (snap.debug_message.len == 0) return "";
-    return std.fmt.allocPrint(frame, "    {s}", .{firstLine(snap.debug_message)});
 }
 
 /// Where the text starts: a gutter wide enough for the line numbers.
 fn gutterWidth(total_lines: usize) u16 {
     const digits = @max(3, std.fmt.count("{d}", .{total_lines}));
     return @intCast(digits + 2);
-}
-
-fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
-    return switch (kind) {
-        .diagnostic_error => "error",
-        .diagnostic_warning => "warning",
-        .diagnostic_info => "info",
-        else => "hint",
-    };
-}
-
-fn firstLine(s: []const u8) []const u8 {
-    return s[0 .. std.mem.indexOfScalar(u8, s, '\n') orelse s.len];
 }
 
 /// Brings the snapshot up to date for a terminal of this height: all rows but the status bar.
@@ -293,21 +272,6 @@ test "a selected segment is on one fixed background, in readable colours" {
     try std.testing.expect(soft.bg != .default and strong.bg != .default and !vaxis.Cell.Color.eql(soft.bg, strong.bg));
 }
 
-test "a gutter mark for a line with a diagnostic: the strongest one" {
-    const none: []const editor.Decoration = &.{};
-    try std.testing.expectEqual(@as(?editor.DecorationKind, null), strongestDiagnostic(none));
-    const syntax_only: []const editor.Decoration = &.{.{ .start = 0, .end = 1, .kind = .syntax }};
-    try std.testing.expectEqual(@as(?editor.DecorationKind, null), strongestDiagnostic(syntax_only));
-    const mixed: []const editor.Decoration = &.{
-        .{ .start = 0, .end = 1, .kind = .diagnostic_hint },
-        .{ .start = 2, .end = 3, .kind = .diagnostic_error },
-        .{ .start = 4, .end = 5, .kind = .diagnostic_warning },
-    };
-    try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_error), strongestDiagnostic(mixed));
-    const weak: []const editor.Decoration = &.{ .{ .start = 0, .end = 1, .kind = .diagnostic_hint }, .{ .start = 2, .end = 3, .kind = .diagnostic_warning } };
-    try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_warning), strongestDiagnostic(weak));
-}
-
 /// The chrome's colours: greys of the 256-colour cube, so they look the same on any terminal theme. (The text and the marks use the 16
 /// palette colours, which follow the theme.) The status bar is a quiet band rather than reverse video, which is the brightest thing on a dark
 /// screen; the caret's line is a shade lighter than the screen; line numbers are dim except the caret's.
@@ -334,30 +298,10 @@ fn selectedFg(fg: vaxis.Cell.Color) vaxis.Cell.Color {
     }
 }
 
-/// The strongest diagnostic on a line: errors before warnings before info and hints. The gutter shows a mark for it.
-fn strongestDiagnostic(decorations: []const editor.Decoration) ?editor.DecorationKind {
-    var best: ?editor.DecorationKind = null;
-    var best_rank: u8 = 0;
-    for (decorations) |d| {
-        const rank: u8 = switch (d.kind) {
-            .diagnostic_error => 4,
-            .diagnostic_warning => 3,
-            .diagnostic_info => 2,
-            .diagnostic_hint => 1,
-            else => 0,
-        };
-        if (rank > best_rank) {
-            best_rank = rank;
-            best = d.kind;
-        }
-    }
-    return best;
-}
-
-/// A line number in the gutter: dim grey, or on the caret's line brighter, bold, on the caret line's background.
+/// A line number in the gutter: dim grey, or on the caret's line brighter and bold. The stripe of the caret's line starts at the text, as in the window.
 fn lineNumberStyle(current: bool) vaxis.Style {
     if (!current) return .{ .fg = .{ .index = number_fg } };
-    return .{ .fg = .{ .index = number_current_fg }, .bold = true, .bg = .{ .index = current_line_bg } };
+    return .{ .fg = .{ .index = number_current_fg }, .bold = true };
 }
 
 /// The caret's line is a shade lighter: a segment with no background of its own gets it. A selected segment (reverse video) is left
@@ -374,17 +318,30 @@ fn statusBase(mono: bool) vaxis.Style {
     return .{ .bg = .{ .index = status_bg } };
 }
 
-/// The small labels on the status bar that say a state is on.
-const Badge = enum { select, rec, leader, carets };
-
-fn badgeStyle(badge: Badge, mono: bool) vaxis.Style {
-    if (mono) return .{ .reverse = true, .bold = true };
-    const bg: u8 = switch (badge) {
-        .select, .carets => 25, // blue
-        .rec => 124, // red
-        .leader => 94, // amber
+/// A tone of the status bar as a terminal style, over the bar's base (the grey band, or reverse video with `mono`). The badges are small
+/// coloured labels; with `mono` they are bold reverse video.
+fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, mono: bool) vaxis.Style {
+    const Badge = struct {
+        fn of(bg: u8, is_mono: bool) vaxis.Style {
+            if (is_mono) return .{ .reverse = true, .bold = true };
+            return .{ .fg = .{ .index = 255 }, .bg = .{ .index = bg }, .bold = true };
+        }
     };
-    return .{ .fg = .{ .index = 255 }, .bg = .{ .index = bg }, .bold = true };
+    var out: vaxis.Style = switch (tone) {
+        .plain, .message => .{},
+        .name => .{ .bold = true },
+        .dim => .{ .fg = .{ .index = 245 } },
+        .notice => .{ .fg = .{ .index = 3 }, .bold = true },
+        .bad => .{ .fg = .{ .index = 1 }, .bold = true },
+        .warn => .{ .fg = .{ .index = 3 } },
+        .info => .{ .fg = .{ .index = 4 } },
+        .badge_select, .badge_carets => return Badge.of(25, mono), // blue
+        .badge_rec => return Badge.of(124, mono), // red
+        .badge_leader => return Badge.of(94, mono), // amber
+    };
+    if (out.bg == .default) out.bg = base.bg;
+    out.reverse = base.reverse;
+    return out;
 }
 
 test "the chrome: dim numbers, a lighter caret line, a grey status band, coloured badges" {
@@ -392,7 +349,7 @@ test "the chrome: dim numbers, a lighter caret line, a grey status band, coloure
     const here = lineNumberStyle(true);
     try std.testing.expect(!other.dim and !other.bold and other.fg != .default);
     try std.testing.expect(here.bold and !vaxis.Cell.Color.eql(here.fg, other.fg));
-    try std.testing.expect(here.bg != .default); // the caret line's number sits on the caret line's background
+    try std.testing.expect(here.bg == .default); // the stripe starts at the text
 
     const plain = onCurrentLine(.{ .fg = .{ .index = 5 } });
     try std.testing.expect(plain.bg != .default and plain.fg != .default);
@@ -403,24 +360,13 @@ test "the chrome: dim numbers, a lighter caret line, a grey status band, coloure
 
     try std.testing.expect(!statusBase(false).reverse and statusBase(false).bg != .default);
     try std.testing.expect(statusBase(true).reverse); // NO_COLOR: the bar must still show
-    for ([_]Badge{ .select, .rec, .leader, .carets }) |b| {
-        try std.testing.expect(badgeStyle(b, false).bg != .default and !badgeStyle(b, false).reverse);
-        try std.testing.expect(badgeStyle(b, true).reverse);
+    for ([_]keymap.status.Tone{ .badge_select, .badge_rec, .badge_leader, .badge_carets }) |b| {
+        const own = toneStyle(b, statusBase(false), false);
+        try std.testing.expect(own.bg != .default and !own.reverse);
+        try std.testing.expect(toneStyle(b, statusBase(true), true).reverse);
     }
-}
-
-/// `style` laid over the status bar's base: its attributes and colours win, the base's background stays unless the style has its own.
-fn withBase(base: vaxis.Style, style: vaxis.Style) vaxis.Style {
-    var out = style;
-    if (out.bg == .default) out.bg = base.bg;
-    out.reverse = base.reverse;
-    return out;
-}
-
-/// Four spaces on the bar's base, then `label` as a badge.
-fn appendBadge(frame: std.mem.Allocator, bar: *std.ArrayList(vaxis.Segment), base: vaxis.Style, kind: Badge, label: []const u8, mono: bool) !void {
-    try bar.append(frame, .{ .text = "    ", .style = base });
-    try bar.append(frame, .{ .text = label, .style = badgeStyle(kind, mono) });
+    const dim = toneStyle(.dim, statusBase(false), false);
+    try std.testing.expect(dim.bg != .default and dim.fg != .default); // on the band, not on the screen's own background
 }
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
@@ -445,13 +391,12 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
         const label = try std.fmt.allocPrint(frame, "{d}", .{n + 1});
         const numbers = win.child(.{ .y_off = row, .width = gutter - 1, .height = 1 });
         const here = n == cur_line;
-        if (here) numbers.fill(.{ .style = onCurrentLine(.{}) }); // the caret's line is a shade lighter, numbers included
         _ = numbers.print(
             &.{.{ .text = label, .style = lineNumberStyle(here) }},
             .{ .col_offset = gutter - 1 - @as(u16, @intCast(label.len)), .wrap = .none },
         );
-        drawLineMarks(win, row, snap_row, here);
-        drawChangeMark(win, row, gutter, snap_row.change, here);
+        drawLineMarks(win, row, snap_row);
+        drawChangeMark(win, row, gutter, snap_row.change);
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
         if (here) line.fill(.{ .style = onCurrentLine(.{}) });
         const content = snap_row.text;
@@ -505,45 +450,10 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
     const reverse: vaxis.Style = .{ .reverse = true };
     const base = statusBase(mono);
     status.fill(.{ .style = base });
-    // The same text as ever, in pieces that are styled: the file in bold, its branch and place dim, a state that is on as a badge.
+    // The words and their tones are the shared module's (`keymap.status`, the window draws the same); a tone is a style here.
     var bar: std.ArrayList(vaxis.Segment) = .empty;
-    const name_style = withBase(base, .{ .bold = true });
-    const dim_style = withBase(base, .{ .fg = .{ .index = 245 } });
-    try bar.append(frame, .{ .text = " ", .style = base });
-    try bar.append(frame, .{ .text = snap.name, .style = name_style });
-    if (snap.branch.len > 0) try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, " ({s})", .{snap.branch}), .style = dim_style });
-    if (snap.dirty) try bar.append(frame, .{ .text = "*", .style = withBase(base, .{ .fg = .{ .index = 3 }, .bold = true }) });
-    if (snap.conflict) try bar.append(frame, .{ .text = " [CHANGED ON DISK]", .style = withBase(base, .{ .fg = .{ .index = 1 }, .bold = true }) });
-    if (snap.buffer_count > 1) {
-        try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }), .style = dim_style });
-    }
-    try bar.append(frame, .{ .text = "  ", .style = base });
-    if (ui.message.items.len > 0) {
-        try bar.append(frame, .{ .text = ui.message.items, .style = base });
-    } else {
-        try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, "Ln {d}, Col {d}    {d} lines", .{ cur_line + 1, pos.col + 1, snap.total_lines }), .style = dim_style });
-        if (snap.selection_count > 1) try appendBadge(frame, &bar, base, .carets, try std.fmt.allocPrint(frame, "{d} carets", .{snap.selection_count}), mono);
-        if (snap.selecting) try appendBadge(frame, &bar, base, .select, "SELECT", mono);
-        if (snap.recording) try appendBadge(frame, &bar, base, .rec, "REC", mono);
-        if (snap.search.active) {
-            try bar.append(frame, .{ .text = "    ", .style = base });
-            try bar.append(frame, .{ .text = try std.fmt.allocPrint(frame, "find {d}/{d}", .{ snap.search.index, snap.search.count }), .style = withBase(base, .{ .fg = .{ .index = 3 } }) });
-        }
-        if (snap.diagnostic_kind) |kind| {
-            const color: u8 = switch (kind) {
-                .diagnostic_error => 1,
-                .diagnostic_warning => 3,
-                else => 4,
-            };
-            try bar.append(frame, .{ .text = "    ", .style = base });
-            try bar.append(frame, .{
-                .text = try std.fmt.allocPrint(frame, "{s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }),
-                .style = withBase(base, .{ .fg = .{ .index = color } }),
-            });
-        }
-        const debug_text = try debugStatus(frame, snap);
-        if (debug_text.len > 0) try bar.append(frame, .{ .text = debug_text, .style = base });
-        if (chord.active()) try appendBadge(frame, &bar, base, .leader, "LEADER", mono);
+    for (try keymap.status.build(frame, snap, ui.message.items, chord.active())) |part| {
+        try bar.append(frame, .{ .text = part.text, .style = toneStyle(part.tone, base, mono) });
     }
     _ = status.print(bar.items, .{ .wrap = .none });
 

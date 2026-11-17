@@ -73,7 +73,7 @@ In the window, the clipboard is the system clipboard; `Alt+K e s` does the same 
 
 ### The status bar
 
-The status bar is the last row. Messages replace the position part until the next key; a prompt takes the whole row.
+The status bar is the last row, a quiet band in both editors: the file name bright, the branch and the position dim, and a state that is on (`SELECT`, `REC`, `LEADER`, the number of carets) as a small coloured label. The modified `*` and the search count are yellow, a conflict red, and a diagnostic is coloured by how serious it is. Messages replace the position part until the next key; a prompt takes the whole row. (With `NO_COLOR` the terminal's bar is reverse video.)
 
 | Part | What it says |
 |---|---|
@@ -339,7 +339,7 @@ A server is started for a language the first time a file of that language is ope
 
 A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover or definitions.
 
-In the terminal, diagnostics are underlined: errors and warnings with a curly underline, information and hints with a dotted one. In the window, each is a thin coloured bar under the text. The message for the most serious diagnostic under the caret is shown in the status bar. A diagnostic is placed only while the text is still the text the server was told about.
+In the terminal, diagnostics are underlined: errors and warnings with a curly underline, information and hints with a dotted one. In the window, each is a thin coloured bar under the text. A line with a diagnostic has a mark in the gutter's first column (where a breakpoint's dot is, when there is none): red for an error, yellow for a warning, blue for information and hints; it is a `!` or a dot in the terminal and a small square in the window. The message for the most serious diagnostic under the caret is shown in the status bar. A diagnostic is placed only while the text is still the text the server was told about.
 
 Completion is asked for with `Ctrl+Space` or `Alt+K l c`, at one caret. (In a terminal, `Ctrl+Space` may arrive as `Ctrl+@`; both work.) The list appears under the word, or above its line when there is no room below. Up and Down move, `Enter` or `Tab` puts the selected completion in, and `Esc` closes the list. Typing narrows an open list by itself. Completion as you type is off at first and is not remembered: `Alt+K l a` toggles it, and the status bar says `completion as you type: on` or `off`. When it is on, a request is made after typing `.` or after typing the second character of a word.
 
@@ -479,7 +479,6 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
-- `--version` and `--help` (section 2).
 - Regular expressions in search, and non-ASCII case folding.
 - References, rename, code actions and formatting in the language-server client.
 - A language server for JSON.

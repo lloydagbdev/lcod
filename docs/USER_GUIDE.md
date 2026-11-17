@@ -93,9 +93,9 @@ The status bar is the last row, a quiet band in both editors: the file name brig
 
 ## 4. The leader and the command palette
 
-The leader is `Alt+K`; `Ctrl+K` works too, where Alt is awkward in a terminal. After the leader, only plain letters are used, one per level. The letter is what that key types on your layout, so the chords work on a Spanish or German keyboard as well as a US one. `Backspace` goes up one level, `Esc` leaves the chord, and a letter that is not in the current list leaves it too without doing anything.
+The leader is `Alt+K`; `Ctrl+K` works too, where Alt is awkward in a terminal. After the leader, plain letters still walk the tree, one per level: they are the fast way. The selection can also be walked with `Up` and `Down` (they wrap round the ends), entered with `Right` or `Enter` (`Enter` runs an action as its letter would; `Right` only opens menus), left with `Left` or `Backspace` (one level, and out of the chord from the first menu), and left entirely with `Esc`. A letter that is not in the current list leaves it too without doing anything. The letter is what that key types on your layout, so the chords work on a Spanish or German keyboard as well as a US one.
 
-While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K t`), one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing.
+While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K t`) and the keys that move in the list, one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing.
 
 The command palette lists every editor action that applies right now, with its description and, when it has one, its chord, and beside them the shell's own actions. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
 

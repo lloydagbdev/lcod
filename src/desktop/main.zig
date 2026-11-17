@@ -261,12 +261,11 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         // text reaches a picker or the prompt as `.text` events (`handleText`); these are the keys that are not text
         if (nav(key, mods)) |n| _ = try ui.modalKey(gpa, rt, n);
     } else if (ui.chord.active()) {
-        if (key == .escape) {
-            ui.chord.cancel();
-        } else if (key == .backspace) {
-            ui.chord.back();
-        } else if (letterOf(key, char)) |letter| {
+        // after the leader: a letter walks the tree; the rest is the chord's navigation, or it leaves the chord
+        if (letterOf(key, char)) |letter| {
             try ui.chordLetter(gpa, rt, letter);
+        } else if (nav(key, mods)) |n| {
+            if (!try ui.chordNav(gpa, rt, n)) ui.chord.cancel();
         } else {
             ui.chord.cancel();
         }
@@ -1098,10 +1097,10 @@ test "the which-key list is drawn over the text while the leader is open (headle
     defer app.deinit();
     const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
-    // a point at the far right of the second popup row: no glyph reaches it
+    // a point at the far right of the third popup row: no glyph reaches it, and it is not the selected row
     const x = frame.bounds.w - 4;
     // the list is a header row and one row per entry, bottom-aligned above the status bar
-    const y = lay.text.h - @as(f32, @floatFromInt(keymap.root.len + 1)) * lay.line_h + 1.5 * lay.line_h;
+    const y = lay.text.h - @as(f32, @floatFromInt(keymap.root.len + 1)) * lay.line_h + 2.5 * lay.line_h;
 
     var pixels: [320 * 420 * 4]u8 = undefined;
     var snap = editor.Snapshot.init(gpa);

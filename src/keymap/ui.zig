@@ -445,15 +445,18 @@ pub const Ui = struct {
 
     // ---- chords ----
 
-    /// A letter after the leader. Esc leaving and Backspace going up a level are the host's to call on the chord.
+    /// A letter after the leader. The keys that are not letters (Esc, Backspace, the arrows, Enter) are `chordNav`'s.
     pub fn chordLetter(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, letter: u21) !void {
         switch (ui.chord.press(letter)) {
             .pending, .cancelled => {},
-            .run => |binding| {
-                if (!(binding == .shell and binding.shell == .quit)) ui.quit_armed = false;
-                try ui.runBinding(gpa, rt, binding);
-            },
+            .run => |binding| try ui.runChord(gpa, rt, binding),
         }
+    }
+
+    /// Runs a binding a chord settled on, exactly as its letter does: the quit guard is cleared for anything but the leader's own quit.
+    fn runChord(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, binding: keymap.Binding) !void {
+        if (!(binding == .shell and binding.shell == .quit)) ui.quit_armed = false;
+        try ui.runBinding(gpa, rt, binding);
     }
 
     /// A key that is not a letter, while a chord is in progress. Esc leaves the chord; Backspace and Left go up one level (out of the chord
@@ -462,11 +465,24 @@ pub const Ui = struct {
     /// (an action that does not apply right now is not run, and the chord ends). Returns whether the key was the chord's; for any other key
     /// (text, Page Up, ...) it returns false and changes nothing, and the host leaves the chord.
     pub fn chordNav(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, n: Nav) !bool {
-        _ = ui;
-        _ = gpa;
-        _ = rt;
-        _ = n;
-        @panic("TODO");
+        switch (n) {
+            .escape => ui.chord.cancel(),
+            .backspace, .left => ui.chord.back(),
+            .up => ui.chord.move(-1),
+            .down => ui.chord.move(1),
+            .home => ui.chord.selectEdge(false),
+            .end => ui.chord.selectEdge(true),
+            .right => switch (ui.chord.activate(true)) {
+                .pending, .cancelled => {},
+                .run => |binding| try ui.runChord(gpa, rt, binding),
+            },
+            .enter => switch (ui.chord.activate(false)) {
+                .pending, .cancelled => {},
+                .run => |binding| try ui.runChord(gpa, rt, binding),
+            },
+            else => return false,
+        }
+        return true;
     }
 
     /// Runs what a chord asked for: an editor action if it applies right now (the file ones are the runtime's), or a

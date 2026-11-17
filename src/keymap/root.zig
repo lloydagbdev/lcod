@@ -29,6 +29,9 @@ pub const overlay = @import("overlay.zig");
 pub const hover = @import("hover.zig");
 /// The left mouse button: clicks, double and triple clicks, drags.
 pub const Mouse = @import("mouse.zig").Mouse;
+/// The direct keys of a host, as data the menus show beside an action: see `shortcuts.zig`.
+pub const shortcuts = @import("shortcuts.zig");
+pub const Shortcut = shortcuts.Shortcut;
 /// What the status bar says, as parts with tones, so both hosts draw the same words.
 pub const status = @import("status.zig");
 /// The command line both editors share: files to open, `--version`, `--help`, an unknown option.
@@ -278,7 +281,7 @@ fn walkChords(path: *ChordPath, menu: []const Entry, binding: Binding) bool {
     return false;
 }
 
-fn sameBinding(a: Binding, b: Binding) bool {
+pub fn sameBinding(a: Binding, b: Binding) bool {
     return switch (a) {
         .editor => |id| switch (b) {
             .editor => |other| std.mem.eql(u8, id, other),
@@ -774,5 +777,6 @@ test {
     _ = @import("finder.zig");
     _ = @import("mouse.zig");
     _ = @import("overlay.zig");
+    _ = @import("shortcuts.zig");
     _ = @import("hover.zig");
 }

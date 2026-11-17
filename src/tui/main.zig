@@ -369,6 +369,120 @@ test "the chrome: dim numbers, a lighter caret line, a grey status band, coloure
     try std.testing.expect(dim.bg != .default and dim.fg != .default); // on the band, not on the screen's own background
 }
 
+/// The terminal's direct keys, as the menus show them beside an action (`keymap.Shortcut`). Only keys that `handleKey` below does handle as the
+/// binding says (the test "every shortcut ... is a key" runs each one); `Ctrl+/` is a terminal key, and the window has none.
+const shortcuts: []const keymap.Shortcut = &.{
+    .{ .binding = .{ .editor = "history.undo" }, .keys = "Ctrl+Z" },
+    .{ .binding = .{ .editor = "history.redo" }, .keys = "Ctrl+Y" },
+    .{ .binding = .{ .editor = "select.all" }, .keys = "Ctrl+A" },
+    .{ .binding = .{ .editor = "edit.toggle_comment" }, .keys = "Ctrl+/" },
+    .{ .binding = .{ .editor = "edit.outdent" }, .keys = "Shift+Tab" },
+    .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Alt+Up" },
+    .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Alt+Down" },
+    .{ .binding = .{ .editor = "edit.move_lines_up" }, .keys = "Alt+Shift+Up" },
+    .{ .binding = .{ .editor = "edit.move_lines_down" }, .keys = "Alt+Shift+Down" },
+    .{ .binding = .{ .editor = "edit.delete_word_back" }, .keys = "Alt+Backspace" },
+    .{ .binding = .{ .editor = "edit.delete_word_forward" }, .keys = "Ctrl+Delete" },
+    .{ .binding = .{ .editor = "file.save" }, .keys = "Ctrl+S" },
+    .{ .binding = .{ .editor = "search.next" }, .keys = "F3" },
+    .{ .binding = .{ .editor = "search.previous" }, .keys = "Shift+F3" },
+    .{ .binding = .{ .shell = .copy }, .keys = "Ctrl+C" },
+    .{ .binding = .{ .shell = .cut }, .keys = "Ctrl+X" },
+    .{ .binding = .{ .shell = .paste }, .keys = "Ctrl+V" },
+    .{ .binding = .{ .shell = .file_open }, .keys = "Ctrl+O" },
+    .{ .binding = .{ .shell = .quick_open }, .keys = "Ctrl+P" },
+    .{ .binding = .{ .shell = .find }, .keys = "Ctrl+F" },
+    .{ .binding = .{ .shell = .replace }, .keys = "Ctrl+R" },
+    .{ .binding = .{ .shell = .goto_line }, .keys = "Ctrl+G" },
+    .{ .binding = .{ .shell = .quit }, .keys = "Ctrl+Q" },
+    .{ .binding = .{ .shell = .palette }, .keys = "F1" },
+};
+
+/// The key event a shortcut's `keys` name, for the tests: only the keys of `shortcuts`.
+fn shortcutKey(keys: []const u8) ?vaxis.Key {
+    const ctrl: vaxis.Key.Modifiers = .{ .ctrl = true };
+    const alt: vaxis.Key.Modifiers = .{ .alt = true };
+    const shift: vaxis.Key.Modifiers = .{ .shift = true };
+    const alt_shift: vaxis.Key.Modifiers = .{ .alt = true, .shift = true };
+    const table = [_]struct { keys: []const u8, key: vaxis.Key }{
+        .{ .keys = "Ctrl+Z", .key = .{ .codepoint = 'z', .mods = ctrl } },
+        .{ .keys = "Ctrl+Y", .key = .{ .codepoint = 'y', .mods = ctrl } },
+        .{ .keys = "Ctrl+A", .key = .{ .codepoint = 'a', .mods = ctrl } },
+        .{ .keys = "Ctrl+/", .key = .{ .codepoint = '/', .mods = ctrl } },
+        .{ .keys = "Shift+Tab", .key = .{ .codepoint = vaxis.Key.tab, .mods = shift } },
+        .{ .keys = "Alt+Up", .key = .{ .codepoint = vaxis.Key.up, .mods = alt } },
+        .{ .keys = "Alt+Down", .key = .{ .codepoint = vaxis.Key.down, .mods = alt } },
+        .{ .keys = "Alt+Shift+Up", .key = .{ .codepoint = vaxis.Key.up, .mods = alt_shift } },
+        .{ .keys = "Alt+Shift+Down", .key = .{ .codepoint = vaxis.Key.down, .mods = alt_shift } },
+        .{ .keys = "Alt+Backspace", .key = .{ .codepoint = vaxis.Key.backspace, .mods = alt } },
+        .{ .keys = "Ctrl+Backspace", .key = .{ .codepoint = vaxis.Key.backspace, .mods = ctrl } },
+        .{ .keys = "Ctrl+Delete", .key = .{ .codepoint = vaxis.Key.delete, .mods = ctrl } },
+        .{ .keys = "Ctrl+S", .key = .{ .codepoint = 's', .mods = ctrl } },
+        .{ .keys = "Ctrl+C", .key = .{ .codepoint = 'c', .mods = ctrl } },
+        .{ .keys = "Ctrl+X", .key = .{ .codepoint = 'x', .mods = ctrl } },
+        .{ .keys = "Ctrl+V", .key = .{ .codepoint = 'v', .mods = ctrl } },
+        .{ .keys = "Ctrl+O", .key = .{ .codepoint = 'o', .mods = ctrl } },
+        .{ .keys = "Ctrl+P", .key = .{ .codepoint = 'p', .mods = ctrl } },
+        .{ .keys = "Ctrl+F", .key = .{ .codepoint = 'f', .mods = ctrl } },
+        .{ .keys = "Ctrl+R", .key = .{ .codepoint = 'r', .mods = ctrl } },
+        .{ .keys = "Ctrl+G", .key = .{ .codepoint = 'g', .mods = ctrl } },
+        .{ .keys = "Ctrl+Q", .key = .{ .codepoint = 'q', .mods = ctrl } },
+        .{ .keys = "F1", .key = .{ .codepoint = vaxis.Key.f1 } },
+        .{ .keys = "F3", .key = .{ .codepoint = vaxis.Key.f3 } },
+        .{ .keys = "Shift+F3", .key = .{ .codepoint = vaxis.Key.f3, .mods = shift } },
+    };
+    for (table) |t| if (std.mem.eql(u8, t.keys, keys)) return t.key;
+    return null;
+}
+
+fn pressShortcut(ctx: *anyopaque, gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, keys: []const u8) anyerror!void {
+    _ = ctx;
+    try handleKey(gpa, rt, ui, shortcutKey(keys) orelse return error.NoKeyForShortcut);
+}
+
+test "every shortcut the terminal shows is a key that does what its binding does" {
+    var ctx: u8 = 0;
+    try keymap.shortcuts.expectTruthful(std.testing.allocator, shortcuts, &ctx, pressShortcut);
+}
+
+test "the terminal shows the shortcuts everybody expects" {
+    const want = [_]struct { keys: []const u8, binding: keymap.Binding }{
+        .{ .keys = "Ctrl+Z", .binding = .{ .editor = "history.undo" } },
+        .{ .keys = "Ctrl+Y", .binding = .{ .editor = "history.redo" } },
+        .{ .keys = "Ctrl+A", .binding = .{ .editor = "select.all" } },
+        .{ .keys = "Ctrl+/", .binding = .{ .editor = "edit.toggle_comment" } },
+        .{ .keys = "Shift+Tab", .binding = .{ .editor = "edit.outdent" } },
+        .{ .keys = "Alt+Up", .binding = .{ .editor = "cursor.add_above" } },
+        .{ .keys = "Alt+Down", .binding = .{ .editor = "cursor.add_below" } },
+        .{ .keys = "Alt+Shift+Up", .binding = .{ .editor = "edit.move_lines_up" } },
+        .{ .keys = "Alt+Shift+Down", .binding = .{ .editor = "edit.move_lines_down" } },
+        .{ .keys = "Alt+Backspace", .binding = .{ .editor = "edit.delete_word_back" } },
+        .{ .keys = "Ctrl+Delete", .binding = .{ .editor = "edit.delete_word_forward" } },
+        .{ .keys = "Ctrl+S", .binding = .{ .editor = "file.save" } },
+        .{ .keys = "F3", .binding = .{ .editor = "search.next" } },
+        .{ .keys = "Shift+F3", .binding = .{ .editor = "search.previous" } },
+        .{ .keys = "Ctrl+C", .binding = .{ .shell = .copy } },
+        .{ .keys = "Ctrl+X", .binding = .{ .shell = .cut } },
+        .{ .keys = "Ctrl+V", .binding = .{ .shell = .paste } },
+        .{ .keys = "Ctrl+O", .binding = .{ .shell = .file_open } },
+        .{ .keys = "Ctrl+P", .binding = .{ .shell = .quick_open } },
+        .{ .keys = "Ctrl+F", .binding = .{ .shell = .find } },
+        .{ .keys = "Ctrl+R", .binding = .{ .shell = .replace } },
+        .{ .keys = "Ctrl+G", .binding = .{ .shell = .goto_line } },
+        .{ .keys = "Ctrl+Q", .binding = .{ .shell = .quit } },
+        .{ .keys = "F1", .binding = .{ .shell = .palette } },
+    };
+    for (want) |w| {
+        try std.testing.expectEqualStrings(w.keys, keymap.shortcuts.lookup(shortcuts, w.binding) orelse return error.MissingShortcut);
+    }
+}
+
+test "the terminal hands its shortcuts to the Ui" {
+    var ui: keymap.Ui = .{};
+    initUi(&ui);
+    try std.testing.expect(ui.shortcuts.len == shortcuts.len);
+}
+
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
 fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, mono: bool) !void {
@@ -473,6 +587,12 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
             break;
         }
     }
+}
+
+/// What the terminal gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`).
+fn initUi(ui: *keymap.Ui) void {
+    _ = ui;
+    @panic("TODO");
 }
 
 /// The leader: Alt+K, or Ctrl+K where Alt is awkward in a terminal.

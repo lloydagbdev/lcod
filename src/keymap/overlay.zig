@@ -55,7 +55,8 @@ pub const Overlay = struct {
 /// `keymap.shellDescription`, and for a menu the labels of its entries, in order, joined with `, ` (what is in it). The
 /// text of every row of a menu is padded to the width of the longest, so the detail column starts in one place; the
 /// marker and the label stay at the start of the row.
-pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *const keymap.Chord) !Overlay {
+pub fn whichKey(frame: std.mem.Allocator, rt: *const editor.Runtime, chord: *const keymap.Chord, shortcuts: []const keymap.Shortcut) !Overlay {
+    _ = shortcuts;
     var header: std.ArrayList(u8) = .empty;
     try header.appendSlice(frame, " Alt+K");
     for (chord.path()) |k| {
@@ -197,7 +198,7 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
     defer arena.deinit();
     var chord: keymap.Chord = .{};
     chord.begin();
-    const top = try whichKey(arena.allocator(), &rt, &chord);
+    const top = try whichKey(arena.allocator(), &rt, &chord, &.{});
     try std.testing.expectEqualStrings(" Alt+K   Up/Down, Enter, Esc", top.header);
     try std.testing.expectEqual(@as(?usize, 0), top.selected); // the first row, until an arrow moves it
     var found_menu = false;
@@ -208,13 +209,13 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
     try std.testing.expectEqual(@as(usize, keymap.root.len), top.rows.len);
 
     _ = chord.press('t');
-    const text = try whichKey(arena.allocator(), &rt, &chord);
+    const text = try whichKey(arena.allocator(), &rt, &chord, &.{});
     try std.testing.expectEqualStrings(" Alt+K t   Up/Down, Enter, Esc", text.header);
     try std.testing.expectEqual(@as(usize, 7), text.rows.len);
     try std.testing.expect(std.mem.startsWith(u8, text.rows[0].text, "  c  case >"));
 
     _ = chord.press('c');
-    const sub = try whichKey(arena.allocator(), &rt, &chord);
+    const sub = try whichKey(arena.allocator(), &rt, &chord, &.{});
     try std.testing.expectEqualStrings(" Alt+K t c   Up/Down, Enter, Esc", sub.header);
     try std.testing.expectEqual(@as(usize, 3), sub.rows.len);
     try std.testing.expect(std.mem.startsWith(u8, sub.rows[0].text, "  u  "));
@@ -229,7 +230,7 @@ test "which-key: the columns line up, an action shows its description, a menu wh
     defer arena.deinit();
     var chord: keymap.Chord = .{};
     chord.begin();
-    const top = try whichKey(arena.allocator(), &rt, &chord);
+    const top = try whichKey(arena.allocator(), &rt, &chord, &.{});
 
     // one width for the text of every row of a menu, so the detail column starts in one place (the hosts put it two cells after the text)
     for (top.rows) |r| try std.testing.expectEqual(top.rows[0].text.len, r.text.len);
@@ -263,12 +264,44 @@ test "which-key: the columns line up, an action shows its description, a menu wh
     // inside a menu too: the case menu's rows have descriptions and line up
     _ = chord.press('t');
     _ = chord.press('c');
-    const sub = try whichKey(arena.allocator(), &rt, &chord);
+    const sub = try whichKey(arena.allocator(), &rt, &chord, &.{});
     for (sub.rows) |r| {
         try std.testing.expectEqual(sub.rows[0].text.len, r.text.len);
         try std.testing.expect(r.detail.len > 0);
     }
     try std.testing.expectEqualStrings(editor.actions.byId("text.upper").?.description, sub.rows[0].detail);
+}
+
+test "which-key: an action that has a direct key shows it before its description" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var arena = arenaFor(gpa);
+    defer arena.deinit();
+    const table = [_]keymap.Shortcut{
+        .{ .binding = .{ .editor = "history.undo" }, .keys = "Ctrl+Z" },
+        .{ .binding = .{ .shell = .quit }, .keys = "Ctrl+Q" },
+    };
+    var chord: keymap.Chord = .{};
+    chord.begin();
+    const top = try whichKey(arena.allocator(), &rt, &chord, &table);
+    for (top.rows, chord.entries()) |r, e| {
+        if (e.key == 'q') try std.testing.expectEqualStrings("Ctrl+Q  Quit; asks again if any buffer has unsaved changes.", r.detail);
+        if (e.key == 't') try std.testing.expect(std.mem.startsWith(u8, r.detail, "case, sort lines")); // a menu has no key of its own
+    }
+
+    _ = chord.press('e');
+    const edit = try whichKey(arena.allocator(), &rt, &chord, &table);
+    var seen_undo = false;
+    for (edit.rows, chord.entries()) |r, e| {
+        if (e.key == 'u') {
+            seen_undo = true;
+            const undo = editor.actions.byId("history.undo").?;
+            try std.testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "Ctrl+Z  {s}", .{undo.description}), r.detail);
+        }
+        if (e.key == 'c') try std.testing.expectEqualStrings(keymap.shellDescription(.copy), r.detail); // no shortcut in this table: as it was
+    }
+    try std.testing.expect(seen_undo);
 }
 
 test "buffer picker: name, modified mark, lines, current" {

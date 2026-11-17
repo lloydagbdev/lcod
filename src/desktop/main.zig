@@ -200,6 +200,124 @@ fn drawCaret(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.Rec
     canvas.rect(.{ .x = cellX(font, r, row.cell(at)), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
 }
 
+/// The window's direct keys, as the menus show them beside an action (`keymap.Shortcut`). Only keys that `handleKey` below does handle as the
+/// binding says (the test "every shortcut ... is a key" runs each one). The window has no `Ctrl+/` (no slash key in gris).
+const shortcuts: []const keymap.Shortcut = &.{
+    .{ .binding = .{ .editor = "history.undo" }, .keys = "Ctrl+Z" },
+    .{ .binding = .{ .editor = "history.redo" }, .keys = "Ctrl+Y" },
+    .{ .binding = .{ .editor = "select.all" }, .keys = "Ctrl+A" },
+    .{ .binding = .{ .editor = "edit.outdent" }, .keys = "Shift+Tab" },
+    .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Alt+Up" },
+    .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Alt+Down" },
+    .{ .binding = .{ .editor = "edit.move_lines_up" }, .keys = "Alt+Shift+Up" },
+    .{ .binding = .{ .editor = "edit.move_lines_down" }, .keys = "Alt+Shift+Down" },
+    .{ .binding = .{ .editor = "edit.delete_word_back" }, .keys = "Ctrl+Backspace" },
+    .{ .binding = .{ .editor = "edit.delete_word_forward" }, .keys = "Ctrl+Delete" },
+    .{ .binding = .{ .editor = "file.save" }, .keys = "Ctrl+S" },
+    .{ .binding = .{ .editor = "search.next" }, .keys = "F3" },
+    .{ .binding = .{ .editor = "search.previous" }, .keys = "Shift+F3" },
+    .{ .binding = .{ .shell = .copy }, .keys = "Ctrl+C" },
+    .{ .binding = .{ .shell = .cut }, .keys = "Ctrl+X" },
+    .{ .binding = .{ .shell = .paste }, .keys = "Ctrl+V" },
+    .{ .binding = .{ .shell = .file_open }, .keys = "Ctrl+O" },
+    .{ .binding = .{ .shell = .quick_open }, .keys = "Ctrl+P" },
+    .{ .binding = .{ .shell = .find }, .keys = "Ctrl+F" },
+    .{ .binding = .{ .shell = .replace }, .keys = "Ctrl+R" },
+    .{ .binding = .{ .shell = .goto_line }, .keys = "Ctrl+G" },
+    .{ .binding = .{ .shell = .quit }, .keys = "Ctrl+Q" },
+    .{ .binding = .{ .shell = .palette }, .keys = "F1" },
+};
+
+/// The key event a shortcut's `keys` name, for the tests: only the keys of `shortcuts`.
+fn shortcutKey(keys: []const u8) ?struct { key: gris.Key, mods: gris.Mods } {
+    const ctrl: gris.Mods = .{ .ctrl = true };
+    const alt: gris.Mods = .{ .alt = true };
+    const shift: gris.Mods = .{ .shift = true };
+    const alt_shift: gris.Mods = .{ .alt = true, .shift = true };
+    const none: gris.Mods = .{};
+    const table = [_]struct { keys: []const u8, key: gris.Key, mods: gris.Mods }{
+        .{ .keys = "Ctrl+Z", .key = .z, .mods = ctrl },
+        .{ .keys = "Ctrl+Y", .key = .y, .mods = ctrl },
+        .{ .keys = "Ctrl+A", .key = .a, .mods = ctrl },
+        .{ .keys = "Shift+Tab", .key = .tab, .mods = shift },
+        .{ .keys = "Alt+Up", .key = .up, .mods = alt },
+        .{ .keys = "Alt+Down", .key = .down, .mods = alt },
+        .{ .keys = "Alt+Shift+Up", .key = .up, .mods = alt_shift },
+        .{ .keys = "Alt+Shift+Down", .key = .down, .mods = alt_shift },
+        .{ .keys = "Ctrl+Backspace", .key = .backspace, .mods = ctrl },
+        .{ .keys = "Ctrl+Delete", .key = .delete, .mods = ctrl },
+        .{ .keys = "Ctrl+S", .key = .s, .mods = ctrl },
+        .{ .keys = "Ctrl+C", .key = .c, .mods = ctrl },
+        .{ .keys = "Ctrl+X", .key = .x, .mods = ctrl },
+        .{ .keys = "Ctrl+V", .key = .v, .mods = ctrl },
+        .{ .keys = "Ctrl+O", .key = .o, .mods = ctrl },
+        .{ .keys = "Ctrl+P", .key = .p, .mods = ctrl },
+        .{ .keys = "Ctrl+F", .key = .f, .mods = ctrl },
+        .{ .keys = "Ctrl+R", .key = .r, .mods = ctrl },
+        .{ .keys = "Ctrl+G", .key = .g, .mods = ctrl },
+        .{ .keys = "Ctrl+Q", .key = .q, .mods = ctrl },
+        .{ .keys = "F1", .key = .f1, .mods = none },
+        .{ .keys = "F3", .key = .f3, .mods = none },
+        .{ .keys = "Shift+F3", .key = .f3, .mods = shift },
+    };
+    for (table) |t| if (std.mem.eql(u8, t.keys, keys)) return .{ .key = t.key, .mods = t.mods };
+    return null;
+}
+
+fn pressShortcut(ctx: *anyopaque, gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, keys: []const u8) anyerror!void {
+    _ = ctx;
+    const k = shortcutKey(keys) orelse return error.NoKeyForShortcut;
+    try handleKey(gpa, rt, ui, k.key, 0, k.mods);
+}
+
+test "every shortcut the window shows is a key that does what its binding does" {
+    var ctx: u8 = 0;
+    try keymap.shortcuts.expectTruthful(std.testing.allocator, shortcuts, &ctx, pressShortcut);
+}
+
+test "the window shows the shortcuts everybody expects" {
+    const want = [_]struct { keys: []const u8, binding: keymap.Binding }{
+        .{ .keys = "Ctrl+Z", .binding = .{ .editor = "history.undo" } },
+        .{ .keys = "Ctrl+Y", .binding = .{ .editor = "history.redo" } },
+        .{ .keys = "Ctrl+A", .binding = .{ .editor = "select.all" } },
+        .{ .keys = "Shift+Tab", .binding = .{ .editor = "edit.outdent" } },
+        .{ .keys = "Alt+Up", .binding = .{ .editor = "cursor.add_above" } },
+        .{ .keys = "Alt+Down", .binding = .{ .editor = "cursor.add_below" } },
+        .{ .keys = "Alt+Shift+Up", .binding = .{ .editor = "edit.move_lines_up" } },
+        .{ .keys = "Alt+Shift+Down", .binding = .{ .editor = "edit.move_lines_down" } },
+        .{ .keys = "Ctrl+Backspace", .binding = .{ .editor = "edit.delete_word_back" } },
+        .{ .keys = "Ctrl+Delete", .binding = .{ .editor = "edit.delete_word_forward" } },
+        .{ .keys = "Ctrl+S", .binding = .{ .editor = "file.save" } },
+        .{ .keys = "F3", .binding = .{ .editor = "search.next" } },
+        .{ .keys = "Shift+F3", .binding = .{ .editor = "search.previous" } },
+        .{ .keys = "Ctrl+C", .binding = .{ .shell = .copy } },
+        .{ .keys = "Ctrl+X", .binding = .{ .shell = .cut } },
+        .{ .keys = "Ctrl+V", .binding = .{ .shell = .paste } },
+        .{ .keys = "Ctrl+O", .binding = .{ .shell = .file_open } },
+        .{ .keys = "Ctrl+P", .binding = .{ .shell = .quick_open } },
+        .{ .keys = "Ctrl+F", .binding = .{ .shell = .find } },
+        .{ .keys = "Ctrl+R", .binding = .{ .shell = .replace } },
+        .{ .keys = "Ctrl+G", .binding = .{ .shell = .goto_line } },
+        .{ .keys = "Ctrl+Q", .binding = .{ .shell = .quit } },
+        .{ .keys = "F1", .binding = .{ .shell = .palette } },
+    };
+    for (want) |w| {
+        try std.testing.expectEqualStrings(w.keys, keymap.shortcuts.lookup(shortcuts, w.binding) orelse return error.MissingShortcut);
+    }
+}
+
+test "the window hands its shortcuts to the Ui" {
+    var ui: keymap.Ui = .{};
+    initUi(&ui);
+    try std.testing.expect(ui.shortcuts.len == shortcuts.len);
+}
+
+/// What the window gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`).
+fn initUi(ui: *keymap.Ui) void {
+    _ = ui;
+    @panic("TODO");
+}
+
 /// The leader: Alt+K, or Ctrl+K as a fallback.
 fn isLeader(key: gris.Key, mods: gris.Mods) bool {
     return key == .k and (mods.alt or mods.ctrl);

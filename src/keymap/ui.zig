@@ -30,6 +30,8 @@ pub const Ui = struct {
     hover_spot: keymap.hover.Spot = .{ .x = 0, .y = 0, .w = 0, .h = 0, .above = false },
     /// The host's clipboard, filled in at startup; empty, copies go nowhere and pastes find nothing.
     clipboard: keymap.Clipboard = .{},
+    /// The host's direct keys, filled in at startup (`keymap.Shortcut`): the which-key list and the palette show them beside an action.
+    shortcuts: []const keymap.Shortcut = &.{},
     /// The find bar's options, and the last text searched for (what Ctrl+F offers again).
     match_case: bool = false,
     whole_word: bool = false,
@@ -83,7 +85,7 @@ pub const Ui = struct {
         if (ui.files.open) return try keymap.overlay.filePicker(frame, rt, &ui.files);
         if (ui.finder.open) return try keymap.overlay.finder(frame, &ui.finder);
         if (ui.picker.open) return try keymap.overlay.picker(frame, &ui.picker);
-        if (ui.chord.active()) return try keymap.overlay.whichKey(frame, rt, &ui.chord);
+        if (ui.chord.active()) return try keymap.overlay.whichKey(frame, rt, &ui.chord, ui.shortcuts);
         return null;
     }
 
@@ -1110,6 +1112,43 @@ test "Enter runs the selected action as its letter would: only where it applies"
     try std.testing.expect(try ui.chordNav(gpa, &rt, .enter));
     _ = try rt.snapshot(&snap, 4, 0);
     try std.testing.expect(snap.selecting);
+}
+
+test "the palette shows an action's direct key before its chord" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello\nworld");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    ui.shortcuts = &.{
+        .{ .binding = .{ .editor = "select.all" }, .keys = "Ctrl+A" },
+        .{ .binding = .{ .shell = .file_open }, .keys = "Ctrl+O" },
+    };
+    try ui.openPalette(gpa, &rt);
+    var seen_editor = false;
+    var seen_shell = false;
+    for (0..ui.finder.count()) |i| {
+        const item = ui.finder.at(i).?;
+        if (std.mem.eql(u8, item.label, "Select all")) {
+            seen_editor = true;
+            try std.testing.expect(std.mem.endsWith(u8, item.detail, "  (Ctrl+A, Alt+K e a)")); // the description first, as ever
+        }
+        if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) {
+            seen_shell = true;
+            try std.testing.expectEqualStrings("Ctrl+O, Alt+K f f", item.detail);
+        }
+    }
+    try std.testing.expect(seen_editor and seen_shell);
+
+    // with no shortcuts the details are what they were
+    ui.hideFinder(gpa);
+    ui.shortcuts = &.{};
+    try ui.openPalette(gpa, &rt);
+    for (0..ui.finder.count()) |i| {
+        const item = ui.finder.at(i).?;
+        if (std.mem.eql(u8, item.label, "Select all")) try std.testing.expect(std.mem.endsWith(u8, item.detail, "  (Alt+K e a)"));
+        if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) try std.testing.expectEqualStrings("Alt+K f f", item.detail);
+    }
 }
 
 test "the palette lists what applies, narrows by typing, and runs the chosen action" {

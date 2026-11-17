@@ -1160,19 +1160,30 @@ test "the chrome is plain until the terminal says its colours, then it is tinted
     try std.testing.expect(hasTruecolorBackground(s.out.items[mark..])); // the status bar is a tint now
 }
 
+/// Waits (up to `ms`) until the editor's output so far contains `needle`: the syntax is parsed on the editor's own tick, after the first frame.
+fn waitForOutput(s: *Session, needle: []const u8, ms: usize) !bool {
+    var waited: usize = 0;
+    while (std.mem.indexOf(u8, s.out.items, needle) == null and waited < ms / 100) : (waited += 1) _ = try s.pump(100);
+    return std.mem.indexOf(u8, s.out.items, needle) != null;
+}
+
 test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none sends no hue for the code" {
-    // the sample has `const` (a keyword, magenta in variant 1) and a string (green)
-    var def = try Session.start(std.testing.allocator, 24, 80);
+    // `const` is a keyword (magenta in variant 1), the string is green. (A file: the built-in sample has no path, so it is not parsed.)
+    var d = try Dir.init(&.{.{ "a.zig", "const x = \"s\";\n" }});
+    defer d.deinit();
+
+    var def = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer def.deinit();
-    try std.testing.expect(std.mem.indexOf(u8, def.out.items, "\x1b[35m") != null);
-    try std.testing.expect(std.mem.indexOf(u8, def.out.items, "\x1b[32m") != null);
+    try std.testing.expect(try waitForOutput(&def, "\x1b[35m", 5000));
+    try std.testing.expect(try waitForOutput(&def, "\x1b[32m", 5000));
 
-    var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, null, &.{}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "quiet:2" });
+    var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "quiet:2" });
     defer blue.deinit(); // variant 2: the keyword is blue
-    try std.testing.expect(std.mem.indexOf(u8, blue.out.items, "\x1b[34m") != null);
+    try std.testing.expect(try waitForOutput(&blue, "\x1b[34m", 5000));
 
-    var none = try Session.startWithEnv(std.testing.allocator, 24, 80, null, &.{}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "none" });
+    var none = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "none" });
     defer none.deinit();
+    _ = try none.pump(1500); // long enough for the parse the other two waited for
     for ([_][]const u8{ "\x1b[35m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[36m" }) |hue| {
         try std.testing.expect(std.mem.indexOf(u8, none.out.items, hue) == null);
     }

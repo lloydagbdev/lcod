@@ -527,10 +527,17 @@ pub const Ui = struct {
     /// variant changes nothing and the message says `syntax colours: none has no variants`. A host without syntax styles
     /// (`syntax_supported` false) changes nothing and says `syntax colours are a terminal editor setting`.
     pub fn cycleSyntax(ui: *Ui, gpa: std.mem.Allocator, which: enum { density, variant }) !void {
-        _ = ui;
-        _ = gpa;
-        _ = which;
-        @panic("TODO");
+        if (!ui.syntax_supported) return ui.say(gpa, "syntax colours are a terminal editor setting", .{});
+        switch (which) {
+            .density => ui.syntax_style = ui.syntax_style.nextDensity(),
+            .variant => {
+                // `none` colours only the comment, so it has no variant to go to
+                if (ui.syntax_style.density == .none) return ui.say(gpa, "syntax colours: none has no variants", .{});
+                ui.syntax_style = ui.syntax_style.nextVariant();
+            },
+        }
+        var buf: [16]u8 = undefined;
+        try ui.say(gpa, "syntax colours: {s}", .{ui.syntax_style.format(&buf)});
     }
 
     // ---- the fuzzy list: palette and quick open ----
@@ -567,7 +574,9 @@ pub const Ui = struct {
         }
 
         inline for (std.meta.tags(keymap.Shell)) |s| {
-            if (s != .palette) {
+            // the syntax colours are the terminal editor's: a host without them does not offer the actions
+            const hidden = (s == .syntax_next_density or s == .syntax_next_variant) and !ui.syntax_supported;
+            if (s != .palette and !hidden) {
                 const binding = keymap.Binding{ .shell = s };
                 var hint_buf: [64]u8 = undefined;
                 const hint = keymap.chordHint(&hint_buf, binding);

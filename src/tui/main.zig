@@ -18,16 +18,17 @@ const vaxis = @import("vaxis");
 const editor = @import("editor");
 const keymap = @import("keymap");
 const chrome = @import("chrome.zig");
+const syntax_style = @import("syntax_style.zig");
 
 test {
     _ = chrome;
-    _ = @import("syntax_style.zig");
+    _ = syntax_style;
 }
 const build_options = @import("build_options");
 
 /// The environment variables the terminal editor reads, in the order `--help` lists them.
 const cli_env: []const []const u8 = &.{
-    "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP", "FUGON_TUI_TRACE",
+    "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP", "FUGON_SYNTAX", "FUGON_TUI_TRACE",
 };
 
 /// Restores the terminal before the default panic handler runs.
@@ -204,16 +205,11 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
     // `mono` wins over the tints: NO_COLOR means the terminal is sent no colours, so the plain look is used instead.
     const tints: ?chrome.Tints = if (mono) null else look.tints;
     var style: vaxis.Style = .{};
-    if (seg.syntax) |class| switch (class) {
-        .plain, .variable, .punctuation, .function, .type, .operator => {},
-        .keyword => style.fg = .{ .index = 5 },
-        .string => style.fg = .{ .index = 2 },
-        .number => style.fg = .{ .index = 3 },
-        .comment => {
-            style.fg = .{ .index = 8 };
-            style.italic = true;
-        },
-    };
+    if (seg.syntax) |class| {
+        // the style picks the palette colour; a class it leaves alone keeps the terminal's text colour
+        if (syntax_style.paletteIndex(look.syntax, class)) |index| style.fg = .{ .index = index };
+        if (class == .comment) style.italic = true;
+    }
     if (seg.mark) |kind| switch (kind) {
         .syntax, .breakpoint, .execution => {},
         .match => {
@@ -1032,8 +1028,8 @@ const State = struct {
     /// wins over the tints.
     fn look(st: *const State) chrome.Look {
         const mono = st.vx.caps.no_color;
-        if (!mono) if (st.bg) |bg| if (st.fg) |fg| return .{ .tints = chrome.derive(bg, fg) };
-        return .{ .mono = mono };
+        if (!mono) if (st.bg) |bg| if (st.fg) |fg| return .{ .tints = chrome.derive(bg, fg), .syntax = st.ui.syntax_style };
+        return .{ .mono = mono, .syntax = st.ui.syntax_style };
     }
 
     /// Remembers a colour the terminal reported. Only its own foreground and background matter; a report for anything else is ignored.
@@ -1250,6 +1246,10 @@ pub fn main(init: std.process.Init) !void {
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     initUi(&ui);
+    // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `FUGON_SYNTAX` names (the
+    // default when it names nothing), and the palette actions cycle it.
+    ui.syntax_supported = true;
+    ui.syntax_style = keymap.SyntaxStyle.parse(init.environ_map.get("FUGON_SYNTAX"));
     defer ui.deinit(gpa);
     var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
     var pasting: ?std.ArrayList(u8) = null; // between a bracketed paste's start and end

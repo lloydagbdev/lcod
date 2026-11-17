@@ -21,6 +21,7 @@ const chrome = @import("chrome.zig");
 
 test {
     _ = chrome;
+    _ = @import("syntax_style.zig");
 }
 const build_options = @import("build_options");
 

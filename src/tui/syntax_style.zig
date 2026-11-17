@@ -13,9 +13,26 @@ const keymap = @import("keymap");
 /// - `.rich` also colours function, type and operator.
 /// - A variant outside 1 to `keymap.SyntaxStyle`'s range is treated as 1 (no panic).
 pub fn paletteIndex(style: keymap.SyntaxStyle, class: editor.SyntaxClass) ?u8 {
-    _ = style;
-    _ = class;
-    @panic("TODO");
+    // The table's columns, in its order. The comment is the palette's grey under every style, so it is answered here too.
+    const column: usize = switch (class) {
+        .comment => return 8,
+        .keyword => 0,
+        .string => 1,
+        .number => 2,
+        .function => 3,
+        .type => 4,
+        .operator => 5,
+        .plain, .variable, .punctuation => return null,
+    };
+    switch (style.density) {
+        .none => return null,
+        // Quiet colours the first three columns only: keyword, string and number.
+        .quiet => if (column > 2) return null,
+        .rich => {},
+    }
+    // A variant outside the range (0, or past the last) is variant 1.
+    const variant: u8 = if (style.variant >= 1 and style.variant <= keymap.variants_count) style.variant else 1;
+    return table[variant - 1][column];
 }
 
 /// One row per variant (variant 1 is row 0): the palette index of keyword, string, number, function, type, operator.

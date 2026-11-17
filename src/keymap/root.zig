@@ -388,8 +388,9 @@ test "a chord walks the tree: into a menu, then to an action" {
     try std.testing.expect(!c.active());
     c.begin();
     try std.testing.expect(c.active());
+    try std.testing.expectEqual(Chord.Result.pending, c.press('t'));
     try std.testing.expectEqual(Chord.Result.pending, c.press('c'));
-    try std.testing.expectEqualStrings("c", c.path());
+    try std.testing.expectEqualStrings("tc", c.path());
     try std.testing.expectEqualStrings("text.upper", c.press('U').run.editor); // case does not matter
     try std.testing.expect(!c.active());
 }
@@ -415,8 +416,10 @@ test "a shell action is a binding like any other" {
 }
 
 test "labels come from the catalog unless the entry has its own" {
-    try std.testing.expectEqualStrings("Selection mode", labelOf(root[0]));
-    try std.testing.expectEqualStrings("case", labelOf(root[1]));
+    try std.testing.expectEqualStrings("files", labelOf(root[0])); // a menu has its own
+    for (root) |e| {
+        if (e.key == 'v') try std.testing.expectEqualStrings("Selection mode", labelOf(e)); // an action's comes from the catalog
+    }
 }
 
 test "the file chords are where the leader's files menu says" {
@@ -438,14 +441,176 @@ test "every shell action has a name" {
 test "the chord of a binding is written out, and an action with none has none" {
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("Alt+K q", chordHint(&buf, .{ .shell = .quit }).?);
-    try std.testing.expectEqualStrings("Alt+K u", chordHint(&buf, .{ .editor = "history.undo" }).?);
+    try std.testing.expectEqualStrings("Alt+K e u", chordHint(&buf, .{ .editor = "history.undo" }).?);
     try std.testing.expectEqualStrings("Alt+K l c", chordHint(&buf, .{ .editor = "completion.request" }).?);
     try std.testing.expectEqualStrings("Alt+K p", chordHint(&buf, .{ .shell = .palette }).?);
     try std.testing.expectEqualStrings("Alt+K f k", chordHint(&buf, .{ .shell = .quick_open }).?);
-    try std.testing.expectEqualStrings("Alt+K g l", chordHint(&buf, .{ .shell = .goto_line }).?);
+    try std.testing.expectEqualStrings("Alt+K g", chordHint(&buf, .{ .shell = .goto_line }).?);
     try std.testing.expect(chordHint(&buf, .{ .editor = "no.such.action" }) == null);
     var tiny: [3]u8 = undefined;
     try std.testing.expect(chordHint(&tiny, .{ .shell = .quit }) == null); // does not fit
+}
+
+/// Every chord, by what it runs: an editor action's id, or `shell:` and the shell action's name. This is the user's muscle memory: a change
+/// to this table is a change of keys, so it is made on purpose, with the user guide beside it.
+const golden = [_]struct { chord: []const u8, runs: []const u8 }{
+    .{ .chord = "ff", .runs = "shell:file_open" },
+    .{ .chord = "fk", .runs = "shell:quick_open" },
+    .{ .chord = "fp", .runs = "shell:file_open_path" },
+    .{ .chord = "fs", .runs = "file.save" },
+    .{ .chord = "fa", .runs = "shell:file_save_as" },
+    .{ .chord = "fo", .runs = "file.save_overwrite" },
+    .{ .chord = "fr", .runs = "file.reload" },
+    .{ .chord = "fv", .runs = "file.revert" },
+    .{ .chord = "fd", .runs = "shell:file_set_root" },
+    .{ .chord = "bl", .runs = "shell:buffer_list" },
+    .{ .chord = "bn", .runs = "buffer.next" },
+    .{ .chord = "bp", .runs = "buffer.previous" },
+    .{ .chord = "bc", .runs = "buffer.new" },
+    .{ .chord = "bd", .runs = "buffer.close" },
+    .{ .chord = "ec", .runs = "shell:copy" },
+    .{ .chord = "ex", .runs = "shell:cut" },
+    .{ .chord = "ev", .runs = "shell:paste" },
+    .{ .chord = "ed", .runs = "edit.delete_selection" },
+    .{ .chord = "eu", .runs = "history.undo" },
+    .{ .chord = "er", .runs = "history.redo" },
+    .{ .chord = "ea", .runs = "select.all" },
+    .{ .chord = "ek", .runs = "cursor.collapse" },
+    .{ .chord = "eld", .runs = "edit.duplicate_lines" },
+    .{ .chord = "elk", .runs = "edit.delete_lines" },
+    .{ .chord = "elu", .runs = "edit.move_lines_up" },
+    .{ .chord = "elj", .runs = "edit.move_lines_down" },
+    .{ .chord = "esc", .runs = "shell:copy_system" },
+    .{ .chord = "esx", .runs = "shell:cut_system" },
+    .{ .chord = "esv", .runs = "shell:paste_system" },
+    .{ .chord = "tcu", .runs = "text.upper" },
+    .{ .chord = "tcl", .runs = "text.lower" },
+    .{ .chord = "tct", .runs = "text.title" },
+    .{ .chord = "tsa", .runs = "text.sort_asc" },
+    .{ .chord = "tsd", .runs = "text.sort_desc" },
+    .{ .chord = "tnn", .runs = "text.sequence_numbers" },
+    .{ .chord = "tnl", .runs = "text.sequence_letters" },
+    .{ .chord = "tt", .runs = "text.trim_trailing" },
+    .{ .chord = "ti", .runs = "edit.indent" },
+    .{ .chord = "to", .runs = "edit.outdent" },
+    .{ .chord = "tm", .runs = "edit.toggle_comment" },
+    .{ .chord = "sf", .runs = "shell:find" },
+    .{ .chord = "sn", .runs = "search.next" },
+    .{ .chord = "sp", .runs = "search.previous" },
+    .{ .chord = "sr", .runs = "shell:replace" },
+    .{ .chord = "sa", .runs = "shell:replace_all" },
+    .{ .chord = "sc", .runs = "search.clear" },
+    .{ .chord = "ss", .runs = "shell:project_search" },
+    .{ .chord = "g", .runs = "shell:goto_line" },
+    .{ .chord = "lc", .runs = "completion.request" },
+    .{ .chord = "lh", .runs = "lsp.hover" },
+    .{ .chord = "ld", .runs = "lsp.definition" },
+    .{ .chord = "lb", .runs = "lsp.back" },
+    .{ .chord = "la", .runs = "lsp.auto_complete" },
+    .{ .chord = "db", .runs = "debug.breakpoint" },
+    .{ .chord = "ds", .runs = "debug.start" },
+    .{ .chord = "dc", .runs = "debug.continue" },
+    .{ .chord = "dn", .runs = "debug.next" },
+    .{ .chord = "di", .runs = "debug.step_in" },
+    .{ .chord = "do", .runs = "debug.step_out" },
+    .{ .chord = "dx", .runs = "debug.stop" },
+    .{ .chord = "hn", .runs = "vcs.next_change" },
+    .{ .chord = "hp", .runs = "vcs.previous_change" },
+    .{ .chord = "rr", .runs = "macro.record" },
+    .{ .chord = "rs", .runs = "macro.stop" },
+    .{ .chord = "rp", .runs = "macro.replay" },
+    .{ .chord = "v", .runs = "select.toggle_mode" },
+    .{ .chord = "p", .runs = "shell:palette" },
+    .{ .chord = "q", .runs = "shell:quit" },
+};
+
+/// What a binding is called in `golden`.
+fn bindingName(buf: []u8, b: Binding) []const u8 {
+    return switch (b) {
+        .editor => |id| id,
+        .shell => |s| std.fmt.bufPrint(buf, "shell:{s}", .{@tagName(s)}) catch "?",
+    };
+}
+
+/// Every leaf of `menu` as `"chord runs"`, appended to `out` (each owned by the caller).
+fn collect(menu: []const Entry, prefix: []const u8, out: *std.ArrayList([]u8), gpa: std.mem.Allocator) !void {
+    for (menu) |e| {
+        const chord = try std.fmt.allocPrint(gpa, "{s}{c}", .{ prefix, e.key });
+        defer gpa.free(chord);
+        switch (e.node) {
+            .menu => |sub| try collect(sub, chord, out, gpa),
+            .run => |b| {
+                var buf: [64]u8 = undefined;
+                try out.append(gpa, try std.fmt.allocPrint(gpa, "{s} {s}", .{ chord, bindingName(&buf, b) }));
+            },
+        }
+    }
+}
+
+test "the leader tree is exactly the golden chord map, in both directions" {
+    const gpa = std.testing.allocator;
+    var found: std.ArrayList([]u8) = .empty;
+    defer {
+        for (found.items) |line| gpa.free(line);
+        found.deinit(gpa);
+    }
+    try collect(root, "", &found, gpa);
+    try std.testing.expectEqual(golden.len, found.items.len);
+    for (golden) |g| {
+        const want = try std.fmt.allocPrint(gpa, "{s} {s}", .{ g.chord, g.runs });
+        defer gpa.free(want);
+        var seen = false;
+        for (found.items) |line| {
+            if (std.mem.eql(u8, line, want)) seen = true;
+        }
+        if (!seen) std.debug.print("missing from the tree: {s}\n", .{want});
+        try std.testing.expect(seen);
+    }
+}
+
+test "the top menu is in this order, and its menus are named" {
+    var keys: [32]u8 = undefined;
+    for (root, 0..) |e, i| keys[i] = e.key;
+    try std.testing.expectEqualStrings("fbetsgldhrvpq", keys[0..root.len]);
+    const names = [_]struct { key: u8, label: []const u8 }{
+        .{ .key = 'f', .label = "files" },
+        .{ .key = 'b', .label = "buffers" },
+        .{ .key = 'e', .label = "edit" },
+        .{ .key = 't', .label = "text" },
+        .{ .key = 's', .label = "search" },
+        .{ .key = 'g', .label = "go to line..." },
+    };
+    for (names) |n| {
+        for (root) |e| {
+            if (e.key == n.key) try std.testing.expectEqualStrings(n.label, labelOf(e));
+        }
+    }
+}
+
+test "every action that was reachable by a chord in 0.0.1a still is" {
+    // by catalog id and shell name, from the old tree: it moved, it did not go away
+    const old = [_][]const u8{
+        "select.toggle_mode",    "text.upper",            "text.lower",           "text.title",       "text.sort_asc",         "text.sort_desc",
+        "text.sequence_numbers", "text.sequence_letters", "text.trim_trailing",   "macro.record",     "macro.stop",            "macro.replay",
+        "buffer.next",           "buffer.previous",       "buffer.new",           "buffer.close",     "edit.delete_selection", "edit.duplicate_lines",
+        "edit.delete_lines",     "edit.move_lines_up",    "edit.move_lines_down", "edit.indent",      "edit.outdent",          "edit.toggle_comment",
+        "completion.request",    "lsp.hover",             "lsp.definition",       "lsp.back",         "lsp.auto_complete",     "debug.breakpoint",
+        "debug.start",           "debug.continue",        "debug.next",           "debug.step_in",    "debug.step_out",        "debug.stop",
+        "vcs.next_change",       "vcs.previous_change",   "search.next",          "search.previous",  "search.clear",          "file.save",
+        "file.save_overwrite",   "file.reload",           "file.revert",          "history.undo",     "history.redo",          "select.all",
+        "cursor.collapse",       "shell:quit",            "shell:buffer_list",    "shell:copy",       "shell:cut",             "shell:paste",
+        "shell:copy_system",     "shell:cut_system",      "shell:paste_system",   "shell:find",       "shell:replace",         "shell:replace_all",
+        "shell:goto_line",       "shell:project_search",  "shell:file_open",      "shell:quick_open", "shell:file_open_path",  "shell:file_save_as",
+        "shell:file_set_root",   "shell:palette",
+    };
+    for (old) |name| {
+        var seen = false;
+        for (golden) |g| {
+            if (std.mem.eql(u8, g.runs, name)) seen = true;
+        }
+        if (!seen) std.debug.print("no chord any more: {s}\n", .{name});
+        try std.testing.expect(seen);
+    }
 }
 
 test {

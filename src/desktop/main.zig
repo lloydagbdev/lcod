@@ -1003,6 +1003,7 @@ test "the leader walks the chord tree, and an action runs only when it applies" 
     // upper case with nothing selected: the chord completes and nothing happens
     try app.key(.k, 'k', .{ .alt = true });
     try std.testing.expect(app.ui.chord.active());
+    try app.key(.t, 't', .{});
     try app.key(.c, 'c', .{});
     try app.key(.u, 'u', .{});
     try std.testing.expect(!app.ui.chord.active());
@@ -1010,6 +1011,7 @@ test "the leader walks the chord tree, and an action runs only when it applies" 
 
     try app.rt.run(.select_all);
     try app.key(.k, 'k', .{ .ctrl = true }); // the fallback leader
+    try app.key(.t, 't', .{});
     try app.key(.c, 'c', .{});
     try app.key(.u, 'u', .{});
     try app.expectText("HELLO");
@@ -1019,13 +1021,15 @@ test "a chord goes by the character a key types, so it means the same on another
     var app: App = undefined;
     try app.init("t", "hi");
     defer app.deinit();
-    try app.rt.run(.{ .insert = "x" });
-    try app.rt.run(.undo);
 
-    // a German layout: the key in the Z position types y. The chord is leader, y: redo.
+    // a French layout: the key in the Q position types a. The chord is leader, e, a: select all.
     try app.key(.k, 'k', .{ .alt = true });
-    try app.key(.z, 'y', .{});
-    try app.expectText("xhi");
+    try app.key(.e, 'e', .{});
+    try app.key(.q, 'a', .{});
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    _ = try app.rt.snapshot(&snap, 4, 0);
+    try std.testing.expect(snap.rows()[0].ranges.len > 0);
 }
 
 test "Esc leaves the chord without collapsing the carets, and the leader's quit is a shell action" {
@@ -1380,7 +1384,7 @@ test "Ctrl+F finds as it is typed, F3 steps, Ctrl+R replaces, and Esc ends the s
     try std.testing.expectEqualStrings("replaced one; 2 left", app.ui.message.items);
     try app.expectText("one two 1 two one"); // the second match, which was current
 
-    try app.chord("ga"); // replace all, from the search menu
+    try app.chord("sa"); // replace all, from the search menu
     try app.typeText("X");
     try app.key(.enter, 0, .{});
     try app.expectText("X two 1 two X");

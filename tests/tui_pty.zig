@@ -612,13 +612,13 @@ test "selection mode extends, and a text tool acts on the selection" {
     _ = try s.pump(150);
     try s.send(key.leader ++ "cu");
     try expectRow(&s, 0, "1 CONST std");
-    try s.send(key.leader ++ "cl");
+    try s.send(key.leader ++ "tcl");
     try expectRow(&s, 0, "1 const std");
 
     try s.send(key.leader ++ "v"); // off again, and shift extends by itself
     try s.send(key.home);
     try s.send(key.shift_right ++ key.shift_right ++ key.shift_right);
-    try s.send(key.leader ++ "ct");
+    try s.send(key.leader ++ "tct");
     try expectRow(&s, 0, "1 Const std");
 }
 
@@ -627,7 +627,7 @@ test "a sequence goes into each caret, and a recording runs again" {
     defer s.deinit();
     try s.send(key.alt_down ++ key.alt_down);
     try s.waitForText("3 carets");
-    try s.send(key.leader ++ "nn");
+    try s.send(key.leader ++ "tnn");
     try expectRow(&s, 0, "1 1const std");
     try expectRow(&s, 1, "2 2");
     try expectRow(&s, 2, "3 3pub fn main");
@@ -656,11 +656,14 @@ test "the leader lists what can follow, a letter narrows it, and Esc leaves with
     try s.send(key.leader);
     try s.waitForText("LEADER");
     try std.testing.expect(try s.screenHas("Selection mode")); // from the editor's catalog
-    try std.testing.expect(try s.screenHas("sort lines >")); // a menu
+    try std.testing.expect(try s.screenHas("text >")); // a menu
+    try std.testing.expect(try s.screenHas("search >")); // another
     try std.testing.expect(try s.screenHas("quit")); // the shell's own action, beside the editor's
 
+    try s.send("t");
+    try s.waitForText("sort lines >"); // the text menu: only what the new state shows
     try s.send("c");
-    try std.testing.expect(try s.screenHas("Upper case"));
+    try s.waitForText("Upper case");
     try std.testing.expect(!try s.screenHas("sort lines"));
 
     try s.send(key.escape);
@@ -668,14 +671,15 @@ test "the leader lists what can follow, a letter narrows it, and Esc leaves with
     try std.testing.expect(!try s.screenHas("LEADER"));
     try expectRow(&s, 0, "1 const std = @import");
 
-    try s.send(key.leader ++ "s" ++ key.backspace ++ "x"); // back up one level, then x: collapse (nothing to do)
+    try s.send(key.leader ++ "e" ++ key.backspace ++ "v"); // into edit, back up one level, then v: selection mode, from the top menu
+    try s.waitForText("SELECT");
     try expectRow(&s, status_row, "Ln 1, Col 1");
 }
 
 test "an action that does not apply is not run, and an unknown letter leaves the chord" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
-    try s.send(key.leader ++ "cu"); // upper case, with nothing selected
+    try s.send(key.leader ++ "tcu"); // upper case, with nothing selected
     try expectRow(&s, 0, "1 const std");
     try std.testing.expect(!try s.screenHas("LEADER"));
 
@@ -698,7 +702,7 @@ test "sorting orders the selected lines, and trimming takes trailing spaces off"
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.send(key.ctrl_a);
-    try s.send(key.leader ++ "sa");
+    try s.send(key.leader ++ "tsa");
     // the empty last line, after the final newline, is not part of a selection that ends where it starts
     try expectRow(&s, 1, "2     std.debug.print");
     try expectRow(&s, 2, "3 const std");
@@ -712,7 +716,7 @@ test "sorting orders the selected lines, and trimming takes trailing spaces off"
     try s.waitForText("Ln 1, Col 1");
     try s.send(key.end ++ "  ");
     try s.waitForText("Col 30"); // 27 characters and two spaces
-    try s.send(key.leader ++ "t");
+    try s.send(key.leader ++ "tt");
     try s.waitForText("Col 28"); // the caret goes back to where the line now ends
 }
 
@@ -1154,7 +1158,7 @@ test "replace and replace all take their text from a prompt" {
     try s.send(key_enter);
     try s.waitForText("replaced one; 2 left");
     try expectRow(&s, 0, "const lib = @import(\"std\");");
-    try s.send(key.leader ++ "ga"); // replace all
+    try s.send(key.leader ++ "sa"); // replace all
     try s.waitForText("Replace all with:");
     try s.send("Z");
     try s.send(key_enter);
@@ -1169,24 +1173,24 @@ test "replace and replace all take their text from a prompt" {
 test "the search menu under the leader finds, steps and clears" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
-    try s.send(key.leader ++ "gf");
+    try s.send(key.leader ++ "sf");
     try s.waitForText("Find:");
     try s.send("main");
     try s.waitForText("Find 1/1: main");
     try s.send(key.escape);
-    try s.send(key.leader ++ "gn");
+    try s.send(key.leader ++ "sn");
     try s.waitForText("find 1/1");
-    try s.send(key.leader ++ "gc");
+    try s.send(key.leader ++ "sc");
     try std.testing.expect(!try s.screenHas("find 1/1"));
 }
 
-test "Alt+K g s searches in files, lists the matching lines, and Enter opens the file at its line" {
+test "Alt+K s s searches in files, lists the matching lines, and Enter opens the file at its line" {
     var d = try Dir.init(&.{ .{ "a.txt", "one\nfind me\nthree\n" }, .{ "b.txt", "x\nfind me too\n" } });
     defer d.deinit();
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{});
     defer s.deinit();
 
-    try s.send(key.leader ++ "gs");
+    try s.send(key.leader ++ "ss");
     try s.waitForText("Search in files:");
     try s.send("find me");
     try s.waitForText("Search in files: find me");

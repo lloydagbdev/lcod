@@ -989,10 +989,10 @@ test "replace and replace all take their text from a prompt, and need a search" 
 test "the search chords are in the leader's search menu" {
     var c: keymap.Chord = .{};
     c.begin();
-    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('g'));
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('s'));
     try std.testing.expectEqual(keymap.Shell.find, c.press('f').run.shell);
     c.begin();
-    _ = c.press('g');
+    _ = c.press('s');
     try std.testing.expectEqualStrings("search.next", c.press('n').run.editor);
 }
 
@@ -1014,7 +1014,7 @@ test "the palette lists what applies, narrows by typing, and runs the chosen act
 
     _ = try ui.modalKey(gpa, &rt, .{ .text = "select all" });
     try std.testing.expectEqualStrings("Select all", ui.finder.chosen().?.label);
-    try std.testing.expect(std.mem.indexOf(u8, ui.finder.chosen().?.detail, "Alt+K a") != null); // its chord is shown
+    try std.testing.expect(std.mem.indexOf(u8, ui.finder.chosen().?.detail, "Alt+K e a") != null); // its chord is shown
     _ = try ui.modalKey(gpa, &rt, .enter);
     try std.testing.expect(!ui.finder.open); // closed, and it ran
     var snap = editor.Snapshot.init(gpa);
@@ -1117,10 +1117,10 @@ test "search in files lists the matching lines, and the chosen one opens its fil
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
 
-    // the chord: leader, g, s
+    // the chord: leader, s, s
     var c: keymap.Chord = .{};
     c.begin();
-    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('g'));
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('s'));
     try std.testing.expectEqual(keymap.Shell.project_search, c.press('s').run.shell);
 
     try ui.runBinding(gpa, &rt, .{ .shell = .project_search });

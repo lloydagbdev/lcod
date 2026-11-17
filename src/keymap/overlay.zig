@@ -162,14 +162,20 @@ test "which-key: the keys so far in the header, a row per key, a menu marked, wh
     try std.testing.expect(top.selected == null);
     var found_menu = false;
     for (top.rows) |r| {
-        if (std.mem.eql(u8, r.text, "  c  case >")) found_menu = true;
+        if (std.mem.eql(u8, r.text, "  t  text >")) found_menu = true;
     }
     try std.testing.expect(found_menu);
     try std.testing.expectEqual(@as(usize, keymap.root.len), top.rows.len);
 
+    _ = chord.press('t');
+    const text = try whichKey(arena.allocator(), &rt, &chord);
+    try std.testing.expectEqualStrings(" Alt+K t", text.header);
+    try std.testing.expectEqual(@as(usize, 7), text.rows.len);
+    try std.testing.expectEqualStrings("  c  case >", text.rows[0].text);
+
     _ = chord.press('c');
     const sub = try whichKey(arena.allocator(), &rt, &chord);
-    try std.testing.expectEqualStrings(" Alt+K c", sub.header);
+    try std.testing.expectEqualStrings(" Alt+K t c", sub.header);
     try std.testing.expectEqual(@as(usize, 3), sub.rows.len);
     try std.testing.expect(std.mem.startsWith(u8, sub.rows[0].text, "  u  "));
     for (sub.rows) |r| try std.testing.expectEqual(Style.dim, r.style); // changing case needs a selection, and there is none

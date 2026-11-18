@@ -451,7 +451,7 @@ test "containerAt: the innermost bracket pair around the caret, and none at the 
     try testing.expect(containerAt(&fx.sx, fx.src(), fx.at("const", 0) + 2) == null); // top level
     const inner = fx.at("1", 1); // the `1` in f(1)
     const p = containerAt(&fx.sx, fx.src(), inner).?;
-    try testing.expectEqual(fx.at("(", 3), p.open.start); // f( ... )
+    try testing.expectEqual(fx.at("(", 2), p.open.start); // f( ... ): the third `(` of the text
     // between `{` and the first statement: the block
     const body = containerAt(&fx.sx, fx.src(), fx.at("h", 0)).?;
     try testing.expectEqual(fx.at("{", 0), body.open.start);

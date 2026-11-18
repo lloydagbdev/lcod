@@ -102,6 +102,31 @@ pub fn LinesOf(comptime Self: type) type {
             ed.setSelectionsAfter(sels, primary);
         }
 
+        /// `.insert` of `typed` (one byte, as typed) at every selection, with the runtime's say per selection in `acts` (one entry per selection, in
+        /// order; `null`, or a list of another length, is `.plain` everywhere):
+        /// - `.plain`: the plain insert (a selection is replaced);
+        /// - `.dedent(base)`: as an entry of `insertWith`;
+        /// - `.pair(closer)`: for a selection that selects nothing, inserts `typed` and `closer` and puts the caret between them; for a selection
+        ///   that selects something, the plain insert;
+        /// - `.step`: for a selection that selects nothing and has a byte after it, inserts nothing and moves the caret past that byte (the typed
+        ///   closer or quote is taken by the one already there); otherwise the plain insert.
+        /// - `.wrap(closer)`: for a selection that selects something, inserts `typed` at its start and `closer` at its end and keeps the selection on
+        ///   the same text (anchor and head each one byte later, so the direction is kept); for an empty one, the plain insert.
+        /// One `transact`, so one undo step (a list of only steps changes no text: the carets move and nothing goes on the undo stack).
+        /// A selection is an empty caret afterwards, except one that was wrapped.
+        pub fn typeWith(ed: *Self, typed: []const u8, acts: ?[]const core.TypedAction) !void {
+            _ = .{ ed, typed, acts };
+            @panic("TODO");
+        }
+
+        /// `.delete_back` where `pairs`, when given (one entry per selection, in order), says that the selection is an empty caret between the two
+        /// halves of an auto-closed pair: for those the byte before the caret and the byte after it are both deleted (one byte each: the halves are
+        /// ASCII). Every other selection is `deleteEverywhere(false)`. One undo step. `null`, or a list of another length, is `deleteEverywhere(false)`.
+        pub fn deleteBackWith(ed: *Self, pairs: ?[]const bool) !void {
+            _ = .{ ed, pairs };
+            @panic("TODO");
+        }
+
         /// `newlineEverywhere` with the runtime's say about the indentation: `hints`, when given, has one entry per selection (in order), and each
         /// replaces the text rule for that selection:
         /// - `.keep`: the line's own indentation as far as the caret, and no extra level after a bracket;

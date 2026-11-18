@@ -530,3 +530,233 @@ test "the runtime's indent hints, on the flat storage" {
 test "the runtime's indent hints, on the gap buffer" {
     try hintSuite(core.BufferOf(core.GapText));
 }
+
+pub fn typeSuite(comptime B: type) !void {
+    // a bracket pairs: both halves, the caret between
+    {
+        var ed = try made(B, "x ", 2);
+        defer ed.deinit();
+        try ed.typeWith("(", &.{.{ .pair = ')' }});
+        try expectDoc(&ed, "x ()");
+        try testing.expectEqual(@as(usize, 3), head(&ed));
+    }
+    // a quote pairs the same way
+    {
+        var ed = try made(B, "x = ", 4);
+        defer ed.deinit();
+        try ed.typeWith("\"", &.{.{ .pair = '"' }});
+        try expectDoc(&ed, "x = \"\"");
+        try testing.expectEqual(@as(usize, 5), head(&ed));
+    }
+    // a step takes the byte after the caret: nothing is inserted
+    {
+        var ed = try made(B, "f()", 2);
+        defer ed.deinit();
+        try ed.typeWith(")", &.{.step});
+        try expectDoc(&ed, "f()");
+        try testing.expectEqual(@as(usize, 3), head(&ed));
+        try testing.expect(ed.sels.items[0].isEmpty());
+    }
+    // a step with nothing after the caret is the plain insert
+    {
+        var ed = try made(B, "f(", 2);
+        defer ed.deinit();
+        try ed.typeWith(")", &.{.step});
+        try expectDoc(&ed, "f()");
+        try testing.expectEqual(@as(usize, 3), head(&ed));
+    }
+    // a selection that selects something: pair is the plain insert (the typed byte replaces the selection); so is a step
+    {
+        var ed = try made(B, "ab", 0);
+        defer ed.deinit();
+        try select(&ed, 0, 2);
+        try ed.typeWith("(", &.{.{ .pair = ')' }});
+        try expectDoc(&ed, "(");
+        try testing.expectEqual(@as(usize, 1), head(&ed));
+    }
+    {
+        var ed = try made(B, "a)b", 0);
+        defer ed.deinit();
+        try select(&ed, 0, 1);
+        try ed.typeWith(")", &.{.step});
+        try expectDoc(&ed, ")b");
+    }
+    // wrap: the selection is surrounded and stays selected, in its direction
+    {
+        var ed = try made(B, "a bc d", 0);
+        defer ed.deinit();
+        try select(&ed, 2, 4);
+        try ed.typeWith("(", &.{.{ .wrap = ')' }});
+        try expectDoc(&ed, "a (bc) d");
+        try testing.expectEqual(@as(usize, 3), ed.sels.items[0].anchor);
+        try testing.expectEqual(@as(usize, 5), ed.sels.items[0].head);
+        try ed.typeWith("\"", &.{.{ .wrap = '"' }}); // wrapping again wraps the same text
+        try expectDoc(&ed, "a (\"bc\") d");
+        try testing.expectEqual(@as(usize, 4), ed.sels.items[0].anchor);
+        try testing.expectEqual(@as(usize, 6), ed.sels.items[0].head);
+        try ed.run(.undo); // one step each
+        try expectDoc(&ed, "a (bc) d");
+    }
+    {
+        var ed = try made(B, "a bc d", 0);
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 4 } });
+        try ed.run(.{ .extend = .{ .to = 2 } }); // backwards: head before anchor
+        try ed.typeWith("[", &.{.{ .wrap = ']' }});
+        try expectDoc(&ed, "a [bc] d");
+        try testing.expectEqual(@as(usize, 5), ed.sels.items[0].anchor);
+        try testing.expectEqual(@as(usize, 3), ed.sels.items[0].head);
+    }
+    // wrap over several lines, and with two selections
+    {
+        var ed = try made(B, "ab\ncd", 0);
+        defer ed.deinit();
+        try select(&ed, 1, 4);
+        try ed.typeWith("{", &.{.{ .wrap = '}' }});
+        try expectDoc(&ed, "a{b\nc}d");
+    }
+    {
+        var ed = try made(B, "ab cd", 0);
+        defer ed.deinit();
+        try ed.setSelections(&.{ .{ .anchor = 0, .head = 2, .goal_col = 2 }, .{ .anchor = 3, .head = 5, .goal_col = 5 } }, 0);
+        try testing.expectEqual(@as(usize, 2), ed.sels.items.len);
+        try ed.typeWith("'", &.{ .{ .wrap = '\'' }, .{ .wrap = '\'' } });
+        try expectDoc(&ed, "'ab' 'cd'");
+        try testing.expectEqual(@as(usize, 1), ed.sels.items[0].anchor);
+        try testing.expectEqual(@as(usize, 3), ed.sels.items[0].head);
+        try testing.expectEqual(@as(usize, 6), ed.sels.items[1].anchor);
+        try testing.expectEqual(@as(usize, 8), ed.sels.items[1].head);
+    }
+    // wrap with a caret that selects nothing is the plain insert
+    {
+        var ed = try made(B, "ab", 1);
+        defer ed.deinit();
+        try ed.typeWith("(", &.{.{ .wrap = ')' }});
+        try expectDoc(&ed, "a(b");
+    }
+    // the electric closer through the same method
+    {
+        var ed = try made(B, "    f {\n        ", 16);
+        defer ed.deinit();
+        try ed.typeWith("}", &.{.{ .dedent = "    " }});
+        try expectDoc(&ed, "    f {\n    }");
+        try testing.expectEqual(@as(usize, 13), head(&ed));
+    }
+    // null and a list of another length are the plain insert
+    {
+        var ed = try made(B, "", 0);
+        defer ed.deinit();
+        try ed.typeWith("(", null);
+        try expectDoc(&ed, "(");
+        try ed.typeWith("[", &.{ .{ .pair = ']' }, .step });
+        try expectDoc(&ed, "([");
+    }
+    // two carets, each its own action: one pairs, one steps
+    {
+        var ed = try made(B, "a\nb()", 1);
+        defer ed.deinit();
+        try ed.run(.add_cursor_below);
+        try testing.expectEqual(@as(usize, 2), ed.sels.items.len);
+        ed.sels.items[1] = .{ .anchor = 4, .head = 4, .goal_col = ed.cellAt(4) }; // between `(` and `)` of line 1
+        try ed.typeWith("(", &.{ .{ .pair = ')' }, .step });
+        try expectDoc(&ed, "a()\nb()");
+        try testing.expectEqual(@as(usize, 2), ed.sels.items[0].head);
+        try testing.expectEqual(@as(usize, 7), ed.sels.items[1].head);
+    }
+    // two carets that both pair: the carets follow their own text
+    {
+        var ed = try made(B, "a\nb", 1);
+        defer ed.deinit();
+        try ed.run(.add_cursor_below);
+        try ed.run(.{ .move = .line_end });
+        try ed.typeWith("(", &.{ .{ .pair = ')' }, .{ .pair = ')' } });
+        try expectDoc(&ed, "a()\nb()");
+        try testing.expectEqual(@as(usize, 2), ed.sels.items.len);
+        try testing.expectEqual(@as(usize, 2), ed.sels.items[0].head);
+        try testing.expectEqual(@as(usize, 6), ed.sels.items[1].head);
+    }
+    // one undo step for a pair
+    {
+        var ed = try made(B, "x ", 2);
+        defer ed.deinit();
+        try ed.typeWith("{", &.{.{ .pair = '}' }});
+        try ed.run(.undo);
+        try expectDoc(&ed, "x ");
+    }
+    // a step changes no text: one undo undoes the edit before it, not the step
+    {
+        var ed = try made(B, "", 0);
+        defer ed.deinit();
+        try ed.typeWith("(", &.{.{ .pair = ')' }});
+        try ed.typeWith(")", &.{.step});
+        try expectDoc(&ed, "()");
+        try testing.expectEqual(@as(usize, 2), head(&ed));
+        try ed.run(.undo);
+        try expectDoc(&ed, "");
+    }
+}
+
+test "typing with the runtime's say, on the flat storage" {
+    try typeSuite(core.BufferOf(core.Text));
+}
+
+test "typing with the runtime's say, on the gap buffer" {
+    try typeSuite(core.BufferOf(core.GapText));
+}
+
+pub fn deleteBackSuite(comptime B: type) !void {
+    // a flagged caret deletes both halves
+    {
+        var ed = try made(B, "f()", 2);
+        defer ed.deinit();
+        try ed.deleteBackWith(&.{true});
+        try expectDoc(&ed, "f");
+        try testing.expectEqual(@as(usize, 1), head(&ed));
+    }
+    // not flagged, null, a list of another length: the plain delete
+    {
+        var ed = try made(B, "f()", 2);
+        defer ed.deinit();
+        try ed.deleteBackWith(&.{false});
+        try expectDoc(&ed, "f)");
+        try ed.deleteBackWith(null);
+        try expectDoc(&ed, ")");
+        try ed.deleteBackWith(&.{ true, true });
+        try expectDoc(&ed, "");
+    }
+    // a selection is deleted as it is, flagged or not
+    {
+        var ed = try made(B, "(ab)", 0);
+        defer ed.deinit();
+        try select(&ed, 1, 3);
+        try ed.deleteBackWith(&.{true});
+        try expectDoc(&ed, "()");
+    }
+    // two carets: one in an empty pair, one that is not; one undo step
+    {
+        var ed = try made(B, "()\nab", 1);
+        defer ed.deinit();
+        try ed.run(.add_cursor_below);
+        try ed.run(.{ .move = .line_end });
+        try testing.expectEqual(@as(usize, 2), ed.sels.items.len);
+        try ed.deleteBackWith(&.{ true, false });
+        try expectDoc(&ed, "\na");
+        try ed.run(.undo);
+        try expectDoc(&ed, "()\nab");
+    }
+    // at the start of the text there is nothing to delete, flagged or not
+    {
+        var ed = try made(B, "()", 0);
+        defer ed.deinit();
+        try ed.deleteBackWith(&.{true});
+        try expectDoc(&ed, "()");
+    }
+}
+
+test "backspace between a pair, on the flat storage" {
+    try deleteBackSuite(core.BufferOf(core.Text));
+}
+
+test "backspace between a pair, on the gap buffer" {
+    try deleteBackSuite(core.BufferOf(core.GapText));
+}

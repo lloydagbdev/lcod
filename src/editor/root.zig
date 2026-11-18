@@ -170,6 +170,21 @@ pub const Motion = union(enum) {
     to_line_cell: struct { line: usize, cell: usize },
 };
 
+/// What typing one character does at one selection, decided by the runtime (`Buffer.typeWith`).
+pub const TypedAction = union(enum) {
+    /// The plain insert (a selection is replaced).
+    plain,
+    /// The electric closer: the base indentation to put before the typed closer (as `Buffer.insertWith`'s entries).
+    dedent: []const u8,
+    /// Auto-closing: insert the typed byte and then this closing byte, with the caret between them.
+    pair: u8,
+    /// Typing over a closer that is already there: insert nothing, the caret goes past the next byte.
+    step,
+    /// A selection that selects something and an opening bracket or quote was typed: surround it. The typed byte goes before the selection, this
+    /// closing byte after it, and the selection stays on the same text (shifted by one byte, same direction).
+    wrap: u8,
+};
+
 /// How the line Enter starts is indented, for one selection, when the runtime knows better than the text rule (`Buffer.newlineWith`).
 pub const IndentHint = union(enum) {
     /// The line's own indentation as far as the caret, and nothing more after a bracket: for a caret in a comment or a string.
@@ -1170,6 +1185,8 @@ pub fn BufferOf(comptime Store: type) type {
         pub const newlineEverywhere = LinesOf(Self).newlineEverywhere;
         pub const newlineWith = LinesOf(Self).newlineWith;
         pub const insertWith = LinesOf(Self).insertWith;
+        pub const typeWith = LinesOf(Self).typeWith;
+        pub const deleteBackWith = LinesOf(Self).deleteBackWith;
         pub const duplicateLines = LinesOf(Self).duplicateLines;
         pub const deleteLines = LinesOf(Self).deleteLines;
         pub const moveLines = LinesOf(Self).moveLines;
@@ -1796,6 +1813,7 @@ test {
     _ = @import("viewport.zig");
     _ = @import("brackets.zig");
     _ = @import("runtime_structure_test.zig");
+    _ = @import("runtime_autoclose_test.zig");
     _ = @import("actions.zig");
     _ = @import("snapshot.zig");
     _ = @import("workspace.zig");

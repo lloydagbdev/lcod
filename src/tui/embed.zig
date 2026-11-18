@@ -14,6 +14,7 @@ const editor = @import("editor");
 const keymap = @import("keymap");
 const vaxis = @import("vaxis");
 const tui = @import("main.zig");
+const embed_core = @import("embed_core.zig");
 
 const mp = protocol.msgpack;
 
@@ -211,11 +212,20 @@ pub const Service = struct {
                 try self.answerView(out, req.id, v.look.have);
             },
             .ext => |ext| {
-                if (!std.mem.eql(u8, ext.op, "terminal")) {
-                    try self.fail(out, req.id, .unsupported);
+                if (std.mem.eql(u8, ext.op, "terminal")) {
+                    try self.terminal(ext.payload, out, req.id);
                     return;
                 }
-                try self.terminal(ext.payload, out, req.id);
+                // the core level: one answer map per op (`embed_core.zig`)
+                var result: mp.Writer = .{ .gpa = self.gpa };
+                defer result.deinit();
+                const known = embed_core.answer(self.gpa, &self.rt, &self.ui, ext.op, ext.payload, &result) catch |err| switch (err) {
+                    error.BadPayload => return self.fail(out, req.id, .bad_request),
+                    else => |e| return e,
+                };
+                if (!known) return self.fail(out, req.id, .unsupported);
+                try self.ui.reportEvents(self.gpa, &self.rt);
+                try self.reply(out, req.id, .{ .ok = .{ .ext = .{ .op = ext.op, .payload = result.bytes() } } });
             },
             else => try self.fail(out, req.id, .unsupported),
         }
@@ -709,5 +719,6 @@ pub fn run(init: std.process.Init, files: []const []const u8) !void {
 }
 
 test {
+    _ = embed_core;
     _ = @import("embed_test.zig");
 }

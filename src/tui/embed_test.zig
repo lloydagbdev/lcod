@@ -312,3 +312,290 @@ test "an idle tick says nothing and asks for no wake" {
     try testing.expectEqual(@as(usize, 0), c.out.bytes().len);
     try testing.expectEqual(@as(?u32, null), c.svc.nextWake());
 }
+
+// ------------------------------------------------------------------ the core level (`embed_core.zig`)
+
+/// A payload of `n` pairs is built by the caller: the map header, then the pairs.
+fn mapOf(w: *mp.Writer, n: usize) !void {
+    try w.map(n);
+}
+
+fn pairStr(w: *mp.Writer, key: []const u8, value: []const u8) !void {
+    try w.str(key);
+    try w.str(value);
+}
+
+fn pairUint(w: *mp.Writer, key: []const u8, value: u64) !void {
+    try w.str(key);
+    try w.uint(value);
+}
+
+/// Asks the core op `op` with `payload` and returns the bytes of the answer's payload (a copy owned by `arena`).
+fn core(c: *Client, arena: std.mem.Allocator, op: []const u8, payload: []const u8) ![]const u8 {
+    const r = try c.ask(arena, .{ .ext = .{ .op = op, .payload = payload } });
+    try testing.expectEqualStrings(op, r.ok.ext.op);
+    return r.ok.ext.payload;
+}
+
+const empty_map = "\x80";
+
+/// The value of `key` in the answer map, read as a string, or null when the key is absent or nil.
+fn answerStr(bytes: []const u8, key: []const u8) !?[]const u8 {
+    var cur = mp.Cursor.init(bytes);
+    const n = try cur.readMapLen();
+    for (0..n) |_| {
+        const k = try cur.readStr();
+        if (std.mem.eql(u8, k, key)) {
+            if (try cur.peek() == .nil) return null;
+            return try cur.readStr();
+        }
+        try cur.skip();
+    }
+    return error.NoKey;
+}
+
+fn answerUint(bytes: []const u8, key: []const u8) !u64 {
+    var cur = mp.Cursor.init(bytes);
+    const n = try cur.readMapLen();
+    for (0..n) |_| {
+        const k = try cur.readStr();
+        if (std.mem.eql(u8, k, key)) return try cur.readUint();
+        try cur.skip();
+    }
+    return error.NoKey;
+}
+
+fn answerBool(bytes: []const u8, key: []const u8) !bool {
+    var cur = mp.Cursor.init(bytes);
+    const n = try cur.readMapLen();
+    for (0..n) |_| {
+        const k = try cur.readStr();
+        if (std.mem.eql(u8, k, key)) return try cur.readBool();
+        try cur.skip();
+    }
+    return error.NoKey;
+}
+
+test "core: text says what the buffer holds, its path, whether it is changed, and the selections" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\n" }});
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const first = try core(&c, a, "text", empty_map);
+    try testing.expectEqualStrings("fn f() void {}\n", (try answerStr(first, "text")).?);
+    try testing.expect(std.mem.endsWith(u8, (try answerStr(first, "path")).?, "a.zig"));
+    try testing.expect(!try answerBool(first, "dirty"));
+    try testing.expectEqual(@as(u64, 0), try answerUint(first, "primary"));
+
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 1);
+    try pairStr(&w, "text", "xy");
+    _ = try core(&c, a, "insert", w.bytes());
+    const after = try core(&c, a, "text", empty_map);
+    try testing.expectEqualStrings("xyfn f() void {}\n", (try answerStr(after, "text")).?);
+    try testing.expect(try answerBool(after, "dirty"));
+}
+
+test "core: move and select set the carets, clamped to the text" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\n" }});
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 1);
+    try pairUint(&w, "to", 4);
+    _ = try core(&c, a, "move", w.bytes());
+    var typed: mp.Writer = .{ .gpa = testing.allocator };
+    defer typed.deinit();
+    try mapOf(&typed, 1);
+    try pairStr(&typed, "text", "Z");
+    _ = try core(&c, a, "insert", typed.bytes());
+    const t = try core(&c, a, "text", empty_map);
+    try testing.expectEqualStrings("fn fZ() void {}\n", (try answerStr(t, "text")).?);
+
+    w.clear();
+    try mapOf(&w, 2);
+    try pairUint(&w, "anchor", 3);
+    try pairUint(&w, "head", 1000);
+    _ = try core(&c, a, "select", w.bytes());
+    const sel = try core(&c, a, "text", empty_map);
+    var cur = mp.Cursor.init(sel);
+    const n = try cur.readMapLen();
+    var found = false;
+    for (0..n) |_| {
+        const k = try cur.readStr();
+        if (std.mem.eql(u8, k, "selections")) {
+            try testing.expectEqual(@as(usize, 1), try cur.readArrayLen());
+            try testing.expectEqual(@as(usize, 2), try cur.readArrayLen());
+            try testing.expectEqual(@as(u64, 3), try cur.readUint());
+            try testing.expectEqual(@as(u64, 15), try cur.readUint()); // the text is 15 bytes: clamped
+            found = true;
+        } else try cur.skip();
+    }
+    try testing.expect(found);
+}
+
+test "core: actions lists the catalog, and run runs one by its id as the palette does" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\n" }});
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = try core(&c, a, "actions", empty_map);
+    var cur = mp.Cursor.init(list);
+    const n = try cur.readMapLen();
+    var seen_undo = false;
+    var count: usize = 0;
+    for (0..n) |_| {
+        const k = try cur.readStr();
+        if (!std.mem.eql(u8, k, "actions")) {
+            try cur.skip();
+            continue;
+        }
+        count = try cur.readArrayLen();
+        for (0..count) |_| {
+            const m = try cur.readMapLen();
+            var id: []const u8 = "";
+            var label: []const u8 = "";
+            for (0..m) |_| {
+                const key = try cur.readStr();
+                if (std.mem.eql(u8, key, "id")) id = try cur.readStr() else if (std.mem.eql(u8, key, "label")) label = try cur.readStr() else try cur.skip();
+            }
+            if (std.mem.eql(u8, id, "history.undo")) {
+                seen_undo = true;
+                try testing.expectEqualStrings("Undo", label);
+            }
+        }
+    }
+    try testing.expect(count > 50);
+    try testing.expect(seen_undo);
+
+    // type, then undo through `run`
+    var typed: mp.Writer = .{ .gpa = testing.allocator };
+    defer typed.deinit();
+    try mapOf(&typed, 1);
+    try pairStr(&typed, "text", "q");
+    _ = try core(&c, a, "insert", typed.bytes());
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 1);
+    try pairStr(&w, "action", "history.undo");
+    const ran = try core(&c, a, "run", w.bytes());
+    try testing.expect(try answerBool(ran, "ran"));
+    const t = try core(&c, a, "text", empty_map);
+    try testing.expectEqualStrings("fn f() void {}\n", (try answerStr(t, "text")).?);
+
+    // an id that is not in the catalog is a bad request
+    w.clear();
+    try mapOf(&w, 1);
+    try pairStr(&w, "action", "no.such.thing");
+    const bad = try c.ask(a, .{ .ext = .{ .op = "run", .payload = w.bytes() } });
+    try testing.expectEqual(protocol.ErrorCode.bad_request, bad.err.code);
+}
+
+test "core: snapshot gives the rows and their marks: the pair next to the caret" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\nconst x = 1;\n" }});
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 1);
+    try pairUint(&w, "to", 4);
+    _ = try core(&c, a, "move", w.bytes());
+    w.clear();
+    try mapOf(&w, 1);
+    try pairUint(&w, "rows", 10);
+    const snap = try core(&c, a, "snapshot", w.bytes());
+    try testing.expectEqual(@as(u64, 2), try answerUint(snap, "total_lines"));
+    var cur = mp.Cursor.init(snap);
+    const n = try cur.readMapLen();
+    var pair_marks: usize = 0;
+    var rows: usize = 0;
+    for (0..n) |_| {
+        const k = try cur.readStr();
+        if (!std.mem.eql(u8, k, "rows")) {
+            try cur.skip();
+            continue;
+        }
+        rows = try cur.readArrayLen();
+        for (0..rows) |_| {
+            const m = try cur.readMapLen();
+            var line: u64 = 99;
+            var text: []const u8 = "";
+            for (0..m) |_| {
+                const key = try cur.readStr();
+                if (std.mem.eql(u8, key, "line")) {
+                    line = try cur.readUint();
+                } else if (std.mem.eql(u8, key, "text")) {
+                    text = try cur.readStr();
+                } else if (std.mem.eql(u8, key, "marks")) {
+                    const marks = try cur.readArrayLen();
+                    for (0..marks) |_| {
+                        try testing.expectEqual(@as(usize, 3), try cur.readArrayLen());
+                        const start = try cur.readUint();
+                        _ = try cur.readUint();
+                        const kind = try cur.readStr();
+                        if (line == 0 and std.mem.eql(u8, kind, "pair")) {
+                            try testing.expect(start == 4 or start == 5);
+                            pair_marks += 1;
+                        }
+                    }
+                } else try cur.skip();
+            }
+            if (line == 0) try testing.expectEqualStrings("fn f() void {}", text);
+        }
+    }
+    try testing.expectEqual(@as(usize, 2), rows);
+    try testing.expectEqual(@as(usize, 2), pair_marks);
+}
+
+test "core and host levels are one editor: a core insert shows in the next picture" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\n" }});
+    defer c.deinit();
+    try c.attach(10, 40);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 1);
+    try pairStr(&w, "text", "// ");
+    _ = try core(&c, a, "insert", w.bytes());
+    try c.send(null);
+    try c.expectBody(0, "// fn f() void {}");
+}
+
+test "core: a payload that is not the map the op reads is a bad request, and an op nobody knows is unsupported" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "x\n" }});
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "insert", "move", "select", "run" }) |op| {
+        const none = try c.ask(a, .{ .ext = .{ .op = op, .payload = empty_map } });
+        try testing.expectEqual(protocol.ErrorCode.bad_request, none.err.code);
+        const junk = try c.ask(a, .{ .ext = .{ .op = op, .payload = "\x01" } });
+        try testing.expectEqual(protocol.ErrorCode.bad_request, junk.err.code);
+    }
+    const unknown = try c.ask(a, .{ .ext = .{ .op = "nothing", .payload = empty_map } });
+    try testing.expectEqual(protocol.ErrorCode.unsupported, unknown.err.code);
+    // a key an op does not know is skipped
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 2);
+    try pairStr(&w, "text", "k");
+    try pairStr(&w, "later", "version");
+    _ = try core(&c, a, "insert", w.bytes());
+}

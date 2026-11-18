@@ -1832,6 +1832,8 @@ test {
     _ = @import("runtime_vcs_test.zig");
     _ = @import("lines_test.zig");
     _ = @import("runtime_files_test.zig");
+    _ = @import("runtime_save_test.zig");
+    _ = @import("atomic_write.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
     _ = @import("fuzz_test.zig");

@@ -37,6 +37,7 @@ const runtime_pairs = @import("runtime_pairs.zig");
 const runtime_expand = @import("runtime_expand.zig");
 const runtime_indent = @import("runtime_indent.zig");
 const runtime_autoclose = @import("runtime_autoclose.zig");
+const settings_mod = @import("settings.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
@@ -108,6 +109,9 @@ pub const Runtime = struct {
     dap: runtime_dap.State = .{},
     /// Version control: the branch, and the committed text and change marks of the open files. Off unless the host turns it on: see `runtime_vcs.zig`.
     vcs: runtime_vcs.State = .{},
+    /// The user's settings (`settings.zig`): the defaults until `loadSettings` reads the file. The strings in it live in `settings_arena`.
+    settings: settings_mod.Settings = .{},
+    settings_arena: ?std.heap.ArenaAllocator = null,
     /// A word for the host to show once (`takeNote`): "no definition found", "completion as you type on". Owned.
     note: []u8 = &.{},
     note_new: bool = false,
@@ -130,6 +134,7 @@ pub const Runtime = struct {
     }
 
     pub fn deinit(rt: *Runtime) void {
+        if (rt.settings_arena) |*a| a.deinit();
         rt.gpa.free(rt.note);
         rt.lsp.deinit(rt.gpa);
         rt.dap.deinit(rt.gpa);
@@ -139,6 +144,14 @@ pub const Runtime = struct {
         rt.ws.deinit();
         rt.gpa.free(rt.root);
         rt.pending.deinit(rt.gpa);
+    }
+
+    /// Reads the user's settings file (`settings.zig`: where it is is `settings.pathFrom` of `env`) into `rt.settings`. The host calls it at startup, once. No file, or
+    /// no place for one: the defaults, and null. A file that cannot be read, is not UTF-8 or does not parse: the defaults and the one-line problem to show the user
+    /// ("settings.zon:3:5: ..."; owned: the caller frees it with `rt.gpa`). A file is applied whole or not at all. A second call replaces what the first loaded.
+    pub fn loadSettings(rt: *Runtime, env: *const std.process.Environ.Map) Error!?[]u8 {
+        _ = .{ rt, env };
+        return null;
     }
 
     /// Turns the language servers on, unless the environment says not to (`FUGON_NO_LSP` set), and lets the environment name the

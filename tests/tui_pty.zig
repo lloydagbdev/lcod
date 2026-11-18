@@ -1189,6 +1189,30 @@ test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none send
     }
 }
 
+test "the settings file sets the syntax colours; a bad one is one message at startup and the defaults" {
+    var d = try Dir.init(&.{
+        .{ "a.zig", "const x = \"s\";\n" },
+        .{ "good.zon", ".{ .syntax = \"quiet:2\" }" }, // variant 2: the keyword is blue (the default's is red)
+        .{ "bad.zon", ".{ .syntax = \"quiet:2\", .tab_witdh = 2 }" },
+    });
+    defer d.deinit();
+    const good = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/good.zon", .{d.path}, 0);
+    defer std.testing.allocator.free(good);
+    const bad = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/bad.zon", .{d.path}, 0);
+    defer std.testing.allocator.free(bad);
+
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", good });
+    defer s.deinit();
+    try std.testing.expect(try waitForOutput(&s, "\x1b[34m", 5000));
+    try std.testing.expect(std.mem.indexOf(u8, s.out.items, "settings.zon") == null); // a good file says nothing
+
+    var b = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", bad });
+    defer b.deinit();
+    try b.waitForText("tab_witdh"); // the problem is named on the status line
+    _ = try b.pump(1500); // long enough for the parse
+    try std.testing.expect(std.mem.indexOf(u8, b.out.items, "\x1b[34m") == null); // none of the file applied: the keyword is not blue
+}
+
 test "Alt+K l s opens the syntax picker, and choosing a style applies it" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

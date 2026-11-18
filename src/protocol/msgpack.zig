@@ -3,7 +3,7 @@
 //! one fix: `lenOf` took 0 for "no 1-byte form", so the byte 0x00 (a fixint) was read as an array or map
 //! header. Reworked here: the `Writer` is bounded (`limit`, `error.TooLarge`).
 //!
-//! msgpack: MessagePack, the encoding the typed protocol speaks when a peer cannot use `wire`, and the
+//! msgpack: MessagePack, the typed protocol's one encoding, and the one the
 //! library adapters are written with (a foreign program that speaks msgpack-rpc, `nvim --embed`, is read and
 //! written with this). Std only. Encoding appends to a buffer in the smallest form; decoding is a cursor over
 //! bytes that are already there (nothing is allocated, strings and binaries borrow from the buffer).

@@ -833,7 +833,7 @@ fn readFields(cur: *mp.Cursor, alloc: std.mem.Allocator) DecodeError!Fields {
             .codecs => {
                 const count = try cur.readArrayLen();
                 const list = try makeSlice(message.Codec, alloc, cur, count);
-                for (list) |*c| c.* = try codecOf(try cur.readStr());
+                for (list) |*c| c.* = codecOf(try cur.readStr());
                 f.codecs = list;
             },
             .server => f.server = try cur.readStr(),
@@ -1258,9 +1258,11 @@ fn readPatch(cur: *mp.Cursor, alloc: std.mem.Allocator) DecodeError![]const fram
 
 // ---- from fields to messages ----
 
-fn codecOf(s: ?[]const u8) DecodeError!message.Codec {
-    const name = s orelse return .msgpack;
-    return std.meta.stringToEnum(message.Codec, name) orelse error.Malformed;
+/// The codec a peer named. This version speaks one, `msgpack`, and it is the codec every peer can do: a name
+/// from a peer that knows another (an older or a later version's, `wire` say) is taken as msgpack, and the
+/// frames after it say whether the peer meant that.
+fn codecOf(s: ?[]const u8) message.Codec {
+    return std.meta.stringToEnum(message.Codec, s orelse "msgpack") orelse .msgpack;
 }
 
 const Op = enum {
@@ -1293,7 +1295,7 @@ fn requestFrom(f: Fields) DecodeError!message.Request {
         .hello => .{ .hello = .{
             .proto = f.proto orelse message.version,
             .client = f.client orelse "",
-            .codecs = f.codecs orelse &.{ .wire, .msgpack },
+            .codecs = f.codecs orelse &.{.msgpack},
             .channels = f.channels,
             .capabilities = f.capabilities,
         } },
@@ -1415,7 +1417,7 @@ fn replyFrom(f: Fields) DecodeError!message.Reply {
         .caps = f.caps orelse .{},
         .units = f.units orelse .{},
         .accepts = f.accepts orelse .{},
-        .codec = try codecOf(f.codec),
+        .codec = codecOf(f.codec),
         .surfaces = f.surfaces orelse &.{},
         .kinds = f.kinds orelse &.{},
         .layouts = f.layouts orelse &.{},

@@ -47,11 +47,12 @@ Version: **2** (`message.version`). The first message says it, and a peer that d
 A service that offers nothing (it shows no grid, hosts no children and provides no capability) is refused by the host.
 A tool sends nothing on a nonzero channel, and no capability request, unless the host said it understands them.
 
-## Codecs
+## Codec
 
-Two codecs carry the same typed messages. **`msgpack`** is the one every peer can do and the one to implement first.
-**`wire`** is a binary layout for two processes on one machine; it is optional, little-endian only, and a peer that
-cannot speak it simply does not offer it in `hello`.
+One codec carries the typed messages: **`msgpack`**, the one every peer can do and the one to implement first.
+The protocol has this one codec today. The hello still names codecs as a list, best first, so a later version
+can add one; a peer that offers a name this version does not know is still answered with `msgpack`
+(`codec.negotiate`).
 
 ### msgpack
 
@@ -102,13 +103,6 @@ answers an op it does not know with an `unsupported` error.**
 
 The hello and hello reply carry more (units, accepts, surfaces, layouts, kinds, provides); `message.zig` documents
 each field, and `conformance/surfaces.json` and `service.json` show them in use.
-
-### wire
-
-Pictures as columns of fixed-width integers plus one text arena, validated in one pass and read in place; every other
-message is its typed fields in a fixed layout behind a 32-byte head. The layout is described at the top of
-`src/core/wire.zig`, and every message in the corpus is given in it too (`"wire"`). It is an optimisation, not a
-second protocol: a port may skip it and lose nothing but speed.
 
 ## Pictures
 
@@ -179,8 +173,6 @@ nothing changed. A `seq` is 1, 2, ... in the stream of a surface.
 - Frame body: 16 MiB. Nesting of values: 32. A child's `text`: 4096 bytes.
 - Never trust what the bytes claim: an array longer than the bytes left to hold it is malformed before anything is
   allocated.
-- Wire only: a surface has at most 32767 rows in a patch (15 bits), a run's text is at most 65535 bytes, `seq` and
-  `base` are 32 bits there. A thing the layout cannot say is an error, never cut silently.
 
 ## Conformance
 
@@ -217,5 +209,4 @@ What the code does today, which a port can rely on:
   `unsupported`, and the host must be ready for that.
 - `hello` is always msgpack on channel 0, so any two versions can at least tell they cannot talk.
 
-Not yet decided: how long two versions are kept side by side, and whether `wire` is versioned apart from `proto` (it has
-its own `version` byte in the head today).
+Not yet decided: how long two versions are kept side by side, and when a second codec earns its place.

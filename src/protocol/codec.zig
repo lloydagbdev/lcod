@@ -14,13 +14,12 @@
 //! there. The first message of a connection is `hello`, always in MessagePack and always on channel 0, and it
 //! names the codec for everything after it.
 //!
-//! The codec is a union picked by a `switch`: no vtable, and a codec this machine cannot speak (`wire` on a
-//! big-endian host) is an error value, not a hole.
+//! The codec is a value, not a vtable: `msgpack` is the only one this version speaks, and the seam names it
+//! explicitly so another is a new case here and not a new API.
 const std = @import("std");
 const mp = @import("msgpack.zig");
 const message = @import("message.zig");
 const msgpack_codec = @import("msgpack_codec.zig");
-const wire = @import("wire.zig");
 
 /// The largest body a frame may carry (16 MiB); a frame longer than this ends the connection.
 pub const max_frame: u32 = 16 * 1024 * 1024;
@@ -28,40 +27,28 @@ pub const max_frame: u32 = 16 * 1024 * 1024;
 /// The bytes before a frame's body: the length, then the channel.
 pub const header_len = 8;
 
-/// Everything `decode` can fail with: the MessagePack errors (`wire`'s are mapped onto them: a body that is
-/// not a message of the codec is `Malformed`, a tag it does not know is `Unknown`), or a codec this machine
-/// cannot speak.
-pub const DecodeError = msgpack_codec.DecodeError || error{UnsupportedCodec};
-/// Why a message could not be written: no codec, a body over `max_frame`, a thing the codec's layout cannot
-/// say, or out of memory.
-pub const EncodeError = error{ UnsupportedCodec, FrameTooLarge, Unrepresentable, OutOfMemory };
+/// Everything `decode` can fail with: the MessagePack errors (a body that is not a message of the codec is
+/// `Malformed`, a tag it does not know is `Unknown`).
+pub const DecodeError = msgpack_codec.DecodeError;
+/// Why a message could not be written: a body over `max_frame`, or out of memory.
+pub const EncodeError = error{ FrameTooLarge, OutOfMemory };
 
 /// What a service answers a `hello` with: the first codec of `offered` (the host's, best first) that is also
-/// one of `mine` and that this machine can speak, or null when there is none (the service answers
-/// `unsupported`).
+/// one of `mine`; when they have none in common, `msgpack`, the one codec every peer can do and the only one
+/// this version speaks (a host that offered a name it does not know is still answered with msgpack). Null
+/// only when `mine` does not have msgpack either.
 pub fn negotiate(offered: []const message.Codec, mine: []const message.Codec) ?message.Codec {
-    return negotiateWith(offered, mine, wire.available);
-}
-
-/// `negotiate` with whether this machine can speak `wire` given (for the test that a host that cannot is not
-/// offered it).
-pub fn negotiateWith(
-    offered: []const message.Codec,
-    mine: []const message.Codec,
-    can_wire: bool,
-) ?message.Codec {
     for (offered) |o| {
-        if (o == .wire and !can_wire) continue;
         for (mine) |m| if (m == o) return o;
     }
+    for (mine) |m| if (m == .msgpack) return m;
     return null;
 }
 
-/// Whether this machine can speak `codec`: `msgpack` always, `wire` on a little-endian host.
+/// Whether this machine can speak `codec`: `msgpack` always, and it is the only one there is.
 pub fn available(codec: message.Codec) bool {
     return switch (codec) {
         .msgpack => true,
-        .wire => wire.available,
     };
 }
 
@@ -80,23 +67,16 @@ pub fn encodeOn(
     channel: message.Channel,
     m: message.Message,
 ) EncodeError!void {
+    // One codec exists, msgpack; the parameter stays so the seam keeps its shape and a later codec is passed
+    // the same way.
+    _ = codec;
     const start = w.buf.items.len;
     errdefer w.buf.shrinkRetainingCapacity(start);
     try w.buf.appendNTimes(w.gpa, 0, header_len); // the length and the channel, filled in below
-    switch (codec) {
-        .msgpack => msgpack_codec.write(w, m) catch |e| return if (e == error.TooLarge)
-            error.FrameTooLarge
-        else
-            error.OutOfMemory,
-        .wire => if (!wire.available)
-            return error.UnsupportedCodec
-        else
-            wire.write(w, m) catch |e| return switch (e) {
-                error.TooLarge => error.FrameTooLarge,
-                error.Unrepresentable => error.Unrepresentable,
-                error.OutOfMemory => error.OutOfMemory,
-            },
-    }
+    msgpack_codec.write(w, m) catch |e| return if (e == error.TooLarge)
+        error.FrameTooLarge
+    else
+        error.OutOfMemory;
     const body_len = w.buf.items.len - start - header_len;
     if (body_len > max_frame) return error.FrameTooLarge;
     // The check above keeps `body_len` under 16 MiB, so it fits a u32.
@@ -110,14 +90,6 @@ pub fn encodeOn(
 pub fn decode(codec: message.Codec, body: []const u8, alloc: std.mem.Allocator) DecodeError!message.Message {
     return switch (codec) {
         .msgpack => msgpack_codec.read(body, alloc),
-        .wire => if (!wire.available)
-            error.UnsupportedCodec
-        else
-            wire.read(body, alloc) catch |e| switch (e) {
-                error.BadMessage, error.BadValue => error.Malformed,
-                error.UnknownTag => error.Unknown,
-                error.OutOfMemory => error.OutOfMemory,
-            },
     };
 }
 
@@ -126,7 +98,6 @@ pub fn decode(codec: message.Codec, body: []const u8, alloc: std.mem.Allocator) 
 pub fn peekId(codec: message.Codec, body: []const u8) ?message.Id {
     return switch (codec) {
         .msgpack => msgpack_codec.peekId(body),
-        .wire => wire.peekId(body),
     };
 }
 

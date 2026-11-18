@@ -5,7 +5,6 @@
 //! Text is copied in: the picture it came from (and the bytes behind it) can go as soon as `apply` returns.
 const std = @import("std");
 const frame = @import("frame.zig");
-const wire = @import("wire.zig");
 
 /// What `apply` did with a picture.
 pub const Applied = enum {
@@ -39,8 +38,6 @@ pub const Screen = struct {
     /// Scratch for merging placed runs.
     merge_runs: std.ArrayList(Stored) = .empty,
     merge_text: std.ArrayList(u8) = .empty,
-    /// The placed runs of a patch row read from a view, as typed runs, for `mergeRow`.
-    view_runs: std.ArrayList(frame.Run) = .empty,
 
     /// An empty screen holding no picture; its `seq` is 0 until the first whole frame.
     pub fn init(gpa: std.mem.Allocator) Screen {
@@ -58,7 +55,6 @@ pub const Screen = struct {
         self.classes.deinit(self.gpa);
         self.merge_runs.deinit(self.gpa);
         self.merge_text.deinit(self.gpa);
-        self.view_runs.deinit(self.gpa);
     }
 
     /// Replaces what is held (a whole frame) or patches it, copying all text in. A patch whose `base` is not
@@ -97,91 +93,6 @@ pub const Screen = struct {
             },
         }
         return .ok;
-    }
-
-    /// Applies a picture that `wire.parseFrame` validated, in place: the columns are copied into the rows,
-    /// with no typed picture made in between. Whatever `apply` would do with the same picture, this does (the
-    /// cross-codec tests hold the two to it).
-    pub fn applyView(self: *Screen, v: wire.FrameView) error{OutOfMemory}!Applied {
-        var text_at: usize = 0;
-        if (!v.isPatch()) {
-            self.names.clearRetainingCapacity();
-            self.classes.clearRetainingCapacity();
-            try self.addViewClasses(v);
-            try self.setCount(v.n_rows);
-            for (0..v.n_rows) |i| try self.setRowFromView(i, v, i, &text_at);
-            self.cursor = v.cursor();
-            self.wake = v.wakeMs();
-            self.tick = v.tickValue();
-            self.seq = v.seq;
-            return .ok;
-        }
-        if (self.seq == 0 or v.base != self.seq) return .stale;
-        try self.addViewClasses(v);
-        try self.setCount(v.count);
-        for (0..v.n_rows) |i| {
-            const row: usize = v.rowId(i);
-            if (row >= self.count) { // a row past the count is dropped, but its text is still in the arena
-                for (v.rowStart(i)..v.rowStart(i + 1)) |j| text_at += v.runLen(j);
-                continue;
-            }
-            if (v.rowPlaced(i)) {
-                self.view_runs.clearRetainingCapacity();
-                for (v.rowStart(i)..v.rowStart(i + 1)) |j| {
-                    const n = v.runLen(j);
-                    try self.view_runs.append(self.gpa, .{
-                        .text = v.text()[text_at..][0..n],
-                        .class = v.runClass(j),
-                        .col = v.runCol(j),
-                    });
-                    text_at += n;
-                }
-                try self.mergeRow(row, self.view_runs.items);
-            } else try self.setRowFromView(row, v, i, &text_at);
-        }
-        if (v.flags & wire.flag.cursor_changed != 0) self.cursor = v.cursor();
-        if (v.flags & wire.flag.wake_changed != 0) self.wake = v.wakeMs();
-        if (v.tickValue()) |t| self.tick = t;
-        self.seq = v.seq;
-        return .ok;
-    }
-
-    fn addViewClasses(self: *Screen, v: wire.FrameView) !void {
-        for (0..v.n_classes) |k| {
-            const name = v.className(k);
-            try self.classes.append(self.gpa, .{
-                .off = @intCast(self.names.items.len),
-                .len = @intCast(name.len),
-                .look = v.classLook(k),
-            });
-            try self.names.appendSlice(self.gpa, name);
-        }
-    }
-
-    fn setRowFromView(self: *Screen, row: usize, v: wire.FrameView, i: usize, text_at: *usize) !void {
-        const r = &self.rows.items[row];
-        r.runs.clearRetainingCapacity();
-        r.text.clearRetainingCapacity();
-        const first = v.rowStart(i);
-        const last = v.rowStart(i + 1);
-        // a row's text is contiguous in the arena: one copy for the row, and the runs only say where in it
-        // they are
-        var bytes: usize = 0;
-        for (first..last) |j| bytes += v.runLen(j);
-        try r.runs.ensureTotalCapacity(self.gpa, last - first);
-        try r.text.appendSlice(self.gpa, v.text()[text_at.*..][0..bytes]);
-        var off: u32 = 0;
-        for (first..last) |j| {
-            const n: u32 = @intCast(v.runLen(j));
-            r.runs.appendAssumeCapacity(.{
-                .off = off,
-                .len = n,
-                .class = v.runClass(j),
-                .col = if (v.runCol(j)) |c| c else -1,
-            });
-            off += n;
-        }
-        text_at.* += bytes;
     }
 
     fn addClasses(self: *Screen, defs: []const frame.ClassDef) !void {

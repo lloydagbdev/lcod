@@ -3,7 +3,6 @@
 //! since lost.
 const std = @import("std");
 const mp = @import("msgpack.zig");
-const message = @import("message.zig");
 const frame = @import("frame.zig");
 const draft = @import("draft.zig");
 const codec = @import("codec.zig");
@@ -41,39 +40,22 @@ fn draftRows(f: draft.Frame, out: *std.ArrayList(u8)) !void {
     }
 }
 
-/// The three ways a picture reaches a host's screen: MessagePack, decoded into a typed picture; `wire`,
-/// decoded into a typed picture; and `wire`, validated and applied in place with no typed picture in between.
-/// All three must leave the screen the same.
-const Path = enum { msgpack, wire_typed, wire_view };
-
-/// One picture across the seam: encoded, framed, cut, read back by `path`, applied.
-fn acrossBy(
-    path: Path,
-    w: *mp.Writer,
-    scratch: *std.heap.FixedBufferAllocator,
-    p: frame.Picture,
-    screen: *Screen,
-) !@import("screen.zig").Applied {
-    w.clear();
-    const codec_kind: message.Codec = if (path == .msgpack) .msgpack else .wire;
-    try codec.encode(codec_kind, w, .{ .reply = .{
-        .id = 1,
-        .result = .{ .ok = .{ .picture = .{ .picture = p } } },
-    } });
-    scratch.reset();
-    const f = codec.next(w.bytes()).frame;
-    if (path == .wire_view) return screen.applyView(try @import("wire.zig").parseFrame(f.body));
-    const got = try codec.decode(codec_kind, f.body, scratch.allocator());
-    return screen.apply(got.reply.result.ok.picture.picture);
-}
-
+/// One picture across the seam: encoded in msgpack, framed, cut, read back, applied.
 fn across(
     w: *mp.Writer,
     scratch: *std.heap.FixedBufferAllocator,
     p: frame.Picture,
     screen: *Screen,
 ) !@import("screen.zig").Applied {
-    return acrossBy(.msgpack, w, scratch, p, screen);
+    w.clear();
+    try codec.encode(.msgpack, w, .{ .reply = .{
+        .id = 1,
+        .result = .{ .ok = .{ .picture = .{ .picture = p } } },
+    } });
+    scratch.reset();
+    const f = codec.next(w.bytes()).frame;
+    const got = try codec.decode(.msgpack, f.body, scratch.allocator());
+    return screen.apply(got.reply.result.ok.picture.picture);
 }
 
 const words = [_][]const u8{
@@ -82,12 +64,10 @@ const words = [_][]const u8{
 const class_names = [_][]const u8{ "", "keyword", "string", "comment", "dim" };
 
 test "the host holds what the presenter drew after changes, drops and reconnects" {
-    try hostHolds(.msgpack);
-    try hostHolds(.wire_typed);
-    try hostHolds(.wire_view);
+    try hostHolds();
 }
 
-fn hostHolds(path: Path) !void {
+fn hostHolds() !void {
     var prng = std.Random.DefaultPrng.init(0x5eed);
     const rnd = prng.random();
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -145,7 +125,7 @@ fn hostHolds(path: Path) !void {
         var dec: std.heap.FixedBufferAllocator = .init(&dec_buf);
         try std.testing.expectEqual(
             @import("screen.zig").Applied.ok,
-            try acrossBy(path, &w, &dec, pic, &screen),
+            try across(&w, &dec, pic, &screen),
         );
         have = screen.seq;
 
@@ -492,62 +472,4 @@ test "once warm, a frame and a patch cross the seam without one request to the h
         have = screen.seq;
     }
     try std.testing.expectEqual(warm_asked, heap.asked);
-}
-
-test "a placed row, a dropped row and a stale patch behave the same in place as typed" {
-    // two screens, one fed typed and one fed in place, through the same pictures
-    var typed: Screen = .init(gpa);
-    defer typed.deinit();
-    var viewed: Screen = .init(gpa);
-    defer viewed.deinit();
-    var w: mp.Writer = .{ .gpa = gpa };
-    defer w.deinit();
-    var buf: [8192]u8 = undefined;
-    var fba: std.heap.FixedBufferAllocator = .init(&buf);
-
-    const base_row = [_]frame.Run{ .{ .text = "#####" }, .{ .text = "o", .col = 2, .class = 1 } };
-    const lines = [_]frame.Row{ &base_row, &base_row, &base_row };
-    const defs = [_]frame.ClassDef{.{ .name = "dot", .look = .{ .fg = 0xffff00 } }};
-    const whole: frame.Picture = .{ .whole = .{
-        .seq = 1,
-        .classes = &defs,
-        .lines = &lines,
-        .cursor = .{ .row = 1, .offset = 2 },
-    } };
-    const moved = [_]frame.Run{
-        .{ .text = "o", .col = 3, .class = 1 },
-        .{ .text = "o", .col = 2, .class = 1 },
-    };
-    const gone = [_]frame.Run{.{ .text = "past the count" }};
-    // the dropped one first: its text is skipped, not read as the next row's
-    const rows = [_]frame.RowPatch{
-        .{ .row = 5, .runs = &gone },
-        .{ .row = 1, .runs = &moved, .placed = true },
-    };
-    const patch: frame.Picture = .{ .patch = .{
-        .seq = 2,
-        .base = 1,
-        .count = 3,
-        .rows = &rows,
-        .cursor = .{ .set = null },
-        .wake = .{ .set = 50 },
-    } };
-    const stale: frame.Picture = .{ .patch = .{ .seq = 9, .base = 7, .count = 3 } };
-    for ([_]frame.Picture{ whole, patch, stale }) |p| {
-        const a = try acrossBy(.wire_typed, &w, &fba, p, &typed);
-        const b = try acrossBy(.wire_view, &w, &fba, p, &viewed);
-        try std.testing.expectEqual(a, b);
-        var ta: std.ArrayList(u8) = .empty;
-        defer ta.deinit(gpa);
-        var tb: std.ArrayList(u8) = .empty;
-        defer tb.deinit(gpa);
-        try screenRows(&typed, &ta);
-        try screenRows(&viewed, &tb);
-        try std.testing.expectEqualStrings(ta.items, tb.items);
-        try std.testing.expectEqual(typed.cursor, viewed.cursor);
-        try std.testing.expectEqual(typed.wake, viewed.wake);
-        try std.testing.expectEqual(typed.seq, viewed.seq);
-    }
-    try std.testing.expectEqual(@as(usize, 3), viewed.rowCount()); // the row past the count was dropped
-    try std.testing.expectEqual(@as(?u32, 50), viewed.wake);
 }

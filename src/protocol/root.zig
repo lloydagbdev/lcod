@@ -6,7 +6,7 @@
 //! bridge maps them by name, and a picture is data that a thin grid layer draws.
 //!
 //! The vocabulary that crosses the wire is flat: `protocol.Message`, `protocol.Input`, `protocol.Picture`, …
-//! The codec and transport seams (`protocol.codec`, `protocol.msgpack`, `protocol.wire`, `protocol.tcodec`, …)
+//! The codec and transport seams (`protocol.codec`, `protocol.msgpack`, …)
 //! and the machinery built on messages (`protocol.screen`, `protocol.sender`) keep their namespaces, because
 //! they are separate layers rather than message vocabulary.
 const message = @import("message.zig");
@@ -26,7 +26,7 @@ pub const speaks = message.speaks;
 pub const Channel = message.Channel;
 /// Channel 0: the process on the other end itself.
 pub const own_channel = message.own_channel;
-/// The wire encoding of the rest of a conversation: MessagePack or the local `wire` codec.
+/// The wire encoding of the rest of a conversation: MessagePack, the one codec there is.
 pub const Codec = message.Codec;
 /// A request id chosen by the host; the reply carries the same one.
 pub const Id = message.Id;
@@ -186,14 +186,10 @@ pub const scratch = @import("scratch.zig");
 pub const channels = @import("channels.zig");
 /// Reads bytes and yields typed messages in a caller-provided buffer.
 pub const reader = @import("reader.zig");
-/// A binary codec derived from Zig types, used by `wire` for non-picture messages.
-pub const tcodec = @import("tcodec.zig");
 /// The conformance conversations, as typed values (`conformance.conversations`).
 pub const conformance = @import("conformance.zig");
 /// The conformance conversations rendered as JSON for other languages (`corpus.render`).
 pub const corpus = @import("corpus.zig");
-/// The local wire codec: pictures as columns, other messages by `tcodec`.
-pub const wire = @import("wire.zig");
 
 /// The loop of a service program on stdin and stdout.
 pub const service = @import("service.zig");
@@ -211,8 +207,6 @@ test {
     _ = @import("scratch.zig");
     _ = @import("channels.zig");
     _ = @import("reader.zig");
-    _ = @import("tcodec.zig");
-    _ = @import("wire.zig");
     _ = @import("msgpack_codec.zig");
     _ = @import("codec_test.zig");
     _ = @import("sync_test.zig");

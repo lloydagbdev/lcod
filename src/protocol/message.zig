@@ -39,7 +39,7 @@ pub const Channel = u32;
 pub const own_channel: Channel = 0;
 
 /// What the rest of the conversation is written in. `hello` itself is always `msgpack`.
-pub const Codec = enum { msgpack, wire };
+pub const Codec = enum { msgpack };
 
 /// The host chooses it per request; the reply carries the same one.
 pub const Id = u32;
@@ -57,9 +57,9 @@ pub const Hello = struct {
     /// Who is asking, for a log. Borrowed.
     client: []const u8 = "",
     /// The codecs the host can speak, best first. The service answers with the first of them it can speak too
-    /// (`codec.negotiate`), in `HelloReply.codec`. `wire` is the default between processes on one machine;
-    /// `msgpack` is what any peer can do.
-    codecs: []const Codec = &.{ .wire, .msgpack },
+    /// (`codec.negotiate`), in `HelloReply.codec`; when there is no other, `msgpack`, the codec every peer can
+    /// do and the only one this version has. The field stays a list so a later version can add one.
+    codecs: []const Codec = &.{.msgpack},
     /// "I understand channels": a service sends nothing on a nonzero channel unless the host said so here.
     /// Only a connection to a service that hosts children has any use for it.
     channels: bool = false,

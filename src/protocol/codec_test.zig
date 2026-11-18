@@ -41,7 +41,7 @@ const classes = [_]frame.ClassDef{
 
 test "requests round-trip" {
     const bodies = [_]message.Body{
-        .{ .hello = .{ .client = "desktop", .codecs = &.{.wire} } },
+        .{ .hello = .{ .client = "desktop", .codecs = &.{.msgpack} } },
         .open,
         .close,
         .{ .attach = .{ .surface = 2, .rows = 24, .cols = 60 } },
@@ -281,33 +281,8 @@ test "framing: a partial frame waits, a whole one is cut exactly, a huge length 
     try std.testing.expect(codec.next(&big) == .need_more);
 }
 
-test "each codec says whether this machine can speak it, and a body of one is not a message of the other" {
+test "msgpack is the codec every machine can speak" {
     try std.testing.expect(codec.available(.msgpack));
-    try std.testing.expectEqual(@import("builtin").cpu.arch.endian() == .little, codec.available(.wire));
-    var w: mp.Writer = .{ .gpa = std.testing.allocator };
-    defer w.deinit();
-    var scratch: [1024]u8 = undefined;
-    var fba: std.heap.FixedBufferAllocator = .init(&scratch);
-    const m: message.Message = .{ .request = .{ .id = 1, .body = .open } };
-    try codec.encode(.msgpack, &w, m);
-    const as_msgpack = codec.next(w.bytes()).frame.body;
-    try std.testing.expectError(error.Malformed, codec.decode(.wire, as_msgpack, fba.allocator()));
-    w.clear();
-    try codec.encode(.wire, &w, m);
-    const as_wire = codec.next(w.bytes()).frame.body;
-    try std.testing.expect(std.meta.isError(codec.decode(.msgpack, as_wire, fba.allocator())));
-    // a thing the layout cannot say is `Unrepresentable`, and the buffer is as it was
-    w.clear();
-    const huge = [_]frame.RowPatch{.{ .row = 0x8000, .runs = &.{} }};
-    const bad: message.Message = .{
-        .event = .{ .frame = .{ .picture = .{
-            .patch = .{ .seq = 2, .base = 1, .count = 1, .rows = &huge },
-        } } },
-    };
-    try std.testing.expectError(error.Unrepresentable, codec.encode(.wire, &w, bad));
-    try std.testing.expectEqual(@as(usize, 0), w.bytes().len);
-    // the msgpack form of the same patch is fine: the limit is the wire layout's
-    try codec.encode(.msgpack, &w, bad);
 }
 
 test "damaged and hostile bytes are an error, never a crash or a huge allocation" {
@@ -505,21 +480,11 @@ test "encodeOn leaves the writer as it was when it fails, on any channel" {
     try codec.encodeOn(.msgpack, &w, 2, .{ .request = .{ .id = 1, .body = .open } });
     const before = try std.testing.allocator.dupe(u8, w.bytes());
     defer std.testing.allocator.free(before);
-    // a message the wire layout cannot say (a patch row past 32767) fails after the header was written, on a
-    // channel that is not 0
-    const rows = [_]frame.RowPatch{.{ .row = 0x8000, .runs = &.{} }};
-    const unsayable: message.Message = .{
-        .event = .{ .frame = .{ .picture = .{
-            .patch = .{ .seq = 2, .base = 1, .count = 1, .rows = &rows },
-        } } },
-    };
-    try std.testing.expectError(error.Unrepresentable, codec.encodeOn(.wire, &w, 9, unsayable));
-    try std.testing.expectEqualSlices(u8, before, w.bytes());
-    // and one past the writer's limit
+    // one past the writer's limit fails after the header was written, on a channel that is not 0
     w.limit = before.len + 4;
     try std.testing.expectError(
         error.FrameTooLarge,
-        codec.encodeOn(.wire, &w, 9, .{ .request = .{ .id = 2, .body = .open } }),
+        codec.encodeOn(.msgpack, &w, 9, .{ .request = .{ .id = 2, .body = .open } }),
     );
     try std.testing.expectEqualSlices(u8, before, w.bytes());
 }
@@ -940,30 +905,16 @@ test "damaged capability bytes are an error, never a crash" {
     }
 }
 
-test "the service picks the first codec the host offered that it can speak, and none when there is none" {
-    const both = [_]message.Codec{ .wire, .msgpack };
+test "the service picks the first codec the host offered that it can speak, and msgpack when there is none" {
     const only_mp = [_]message.Codec{.msgpack};
-    const only_wire = [_]message.Codec{.wire};
-    try std.testing.expectEqual(@as(?message.Codec, .wire), codec.negotiateWith(&both, &both, true));
-    try std.testing.expectEqual(
-        @as(?message.Codec, .msgpack),
-        codec.negotiateWith(&both, &only_mp, true),
-    ); // the service has no wire
-    try std.testing.expectEqual(
-        @as(?message.Codec, .msgpack),
-        codec.negotiateWith(&both, &both, false),
-    ); // this machine cannot
-    try std.testing.expectEqual(@as(?message.Codec, null), codec.negotiateWith(&only_wire, &only_mp, true));
-    try std.testing.expectEqual(@as(?message.Codec, null), codec.negotiateWith(&only_wire, &both, false));
-    try std.testing.expectEqual(
-        @as(?message.Codec, .msgpack),
-        codec.negotiateWith(&.{ .msgpack, .wire }, &both, true),
-    ); // the host's order rules
-    try std.testing.expectEqual(@as(?message.Codec, null), codec.negotiateWith(&.{}, &both, true));
-    // the default hello offers wire first and msgpack after
+    try std.testing.expectEqual(@as(?message.Codec, .msgpack), codec.negotiate(&only_mp, &only_mp));
+    // a host that offered no codec this version knows is still answered with msgpack
+    try std.testing.expectEqual(@as(?message.Codec, .msgpack), codec.negotiate(&.{}, &only_mp));
+    try std.testing.expectEqual(@as(?message.Codec, null), codec.negotiate(&.{}, &.{}));
+    // the default hello offers msgpack
     const h: message.Hello = .{};
-    try std.testing.expectEqual(message.Codec.wire, h.codecs[0]);
-    try std.testing.expectEqual(message.Codec.msgpack, h.codecs[1]);
+    try std.testing.expectEqual(@as(usize, 1), h.codecs.len);
+    try std.testing.expectEqual(message.Codec.msgpack, h.codecs[0]);
     // and the list crosses the wire as it was
     var w: mp.Writer = .{ .gpa = std.testing.allocator };
     defer w.deinit();
@@ -971,9 +922,32 @@ test "the service picks the first codec the host offered that it can speak, and 
     var fba: std.heap.FixedBufferAllocator = .init(&scratch);
     try codec.encode(.msgpack, &w, .{ .request = .{
         .id = 1,
-        .body = .{ .hello = .{ .codecs = &.{ .msgpack, .wire } } },
+        .body = .{ .hello = .{ .codecs = &.{.msgpack} } },
     } });
     const got = try codec.decode(.msgpack, codec.next(w.bytes()).frame.body, fba.allocator());
-    try std.testing.expectEqual(@as(usize, 2), got.request.body.hello.codecs.len);
+    try std.testing.expectEqual(@as(usize, 1), got.request.body.hello.codecs.len);
     try std.testing.expectEqual(message.Codec.msgpack, got.request.body.hello.codecs[0]);
+}
+
+test "a hello that offers a codec this version does not know is answered with msgpack" {
+    // {id: 1, op: "hello", codecs: ["wire"]}: a name from a peer that knows another codec
+    var w: mp.Writer = .{ .gpa = std.testing.allocator };
+    defer w.deinit();
+    try w.map(3);
+    try w.str("id");
+    try w.uint(1);
+    try w.str("op");
+    try w.str("hello");
+    try w.str("codecs");
+    try w.array(1);
+    try w.str("wire");
+    var scratch: [256]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&scratch);
+    const got = try codec.decode(.msgpack, w.bytes(), fba.allocator());
+    const offered = got.request.body.hello.codecs;
+    try std.testing.expectEqualSlices(message.Codec, &.{.msgpack}, offered);
+    try std.testing.expectEqual(
+        @as(?message.Codec, .msgpack),
+        codec.negotiate(offered, &.{.msgpack}),
+    );
 }

@@ -1,12 +1,12 @@
 //! The conformance corpus as text another language can read. `conformance.zig` holds the conversations as typed Zig
 //! values; this turns each one into JSON, one step per line, so a port does not have to read Zig to know what to test:
 //!
-//!     {"from":"host","channel":0,"msgpack":"<hex of the whole frame>","wire":"<hex>","json":<the message>}
+//!     {"from":"host","channel":0,"msgpack":"<hex of the whole frame>","json":<the message>}
 //!
 //! - `from` is who sent it (`host` or `tool`); `channel` is the frame's channel.
-//! - `msgpack` and `wire` are the whole frame (the 8-byte header and the body) as the Zig implementation writes it,
-//!   in hex. A port must read them into the same message; writing them byte for byte is the stronger test, and the
-//!   one to aim for with `msgpack`, whose key order is fixed.
+//! - `msgpack` is the whole frame (the 8-byte header and the body) as the Zig implementation writes it, in hex.
+//!   A port must read it into the same message; writing it byte for byte is the stronger test, and that is what
+//!   to aim for, since msgpack's key order is fixed.
 //! - `json` is the `msgpack` body decoded as a generic value: maps stay maps, a string stays a string, and a `bin`
 //!   becomes `{"$bin":"<hex>"}`. This is the schema in action: the keys and shapes the protocol uses.
 //! - `"stale":true` on a step means the picture in it is a patch against a frame the host does not hold, and the host
@@ -98,7 +98,7 @@ fn putValue(out: *Out, gpa: std.mem.Allocator, c: *mp.Cursor) !void {
     }
 }
 
-/// One message step: who, which channel, both encodings and the decoded map.
+/// One message step: who, which channel, the encoding and the decoded map.
 fn putMessage(
     out: *Out,
     gpa: std.mem.Allocator,
@@ -113,18 +113,12 @@ fn putMessage(
     const mpk = w.bytes();
     const body = mpk[codec.header_len..];
 
-    var ww: mp.Writer = .{ .gpa = gpa };
-    defer ww.deinit();
-    try codec.encodeOn(.wire, &ww, channel, m);
-
     try put(out, gpa, "{\"from\":\"");
     try put(out, gpa, from);
     try putFmt(out, gpa, "\",\"channel\":{d},", .{channel});
     if (stale) try put(out, gpa, "\"stale\":true,");
     try put(out, gpa, "\"msgpack\":\"");
     try putHex(out, gpa, mpk);
-    try put(out, gpa, "\",\"wire\":\"");
-    try putHex(out, gpa, ww.bytes());
     try put(out, gpa, "\",\"json\":");
     var c = mp.Cursor.init(body);
     try putValue(out, gpa, &c);

@@ -337,30 +337,6 @@ test "what a message borrows stays valid until the next call" {
     try testing.expect(second.message.msg.request.body == .open);
 }
 
-test "the codec set after hello is the one the next frames are read in" {
-    var w: mp.Writer = .{ .gpa = testing.allocator };
-    defer w.deinit();
-    const bytes = try frames(&w, &.{.{ 0, open_msg }});
-    var storage: [64]u8 = undefined;
-    var r: Reader = .init(&storage);
-    r.codec = .wire; // the bytes are MessagePack: not a message of this codec
-    @memcpy(r.spare()[0..bytes.len], bytes);
-    r.filled(bytes.len);
-    var scratch: [64]u8 = undefined;
-    var fba: std.heap.FixedBufferAllocator = .init(&scratch);
-    try testing.expectEqual(error.Malformed, r.next(fba.allocator()).unreadable.err);
-    // and wire bytes are read as wire once the codec says so
-    w.clear();
-    try codec_mod.encodeOn(.wire, &w, 2, open_msg);
-    var other: Reader = .init(&storage);
-    other.codec = .wire;
-    @memcpy(other.spare()[0..w.bytes().len], w.bytes());
-    other.filled(w.bytes().len);
-    const item = other.next(fba.allocator());
-    try testing.expectEqual(@as(u32, 2), item.message.channel);
-    try testing.expect(item.message.msg.request.body == .open);
-}
-
 test "random bytes in any pieces never panic, and the reader stays inside its buffer" {
     var prng = std.Random.DefaultPrng.init(0xf00d);
     const rnd = prng.random();

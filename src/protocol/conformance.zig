@@ -543,27 +543,25 @@ pub const wide = blk: {
     };
 };
 
-/// Every built-in conversation the conformance test runs through each codec.
+/// Every built-in conversation the conformance test runs.
 pub const conversations = .{ echo, game, surfaces, service, watcher, controls, wide };
 
 /// The conversations of one tool, which can be replayed as a child's: they do not use the control plane
 /// themselves.
 const replayable = .{ echo, game, surfaces, watcher };
 
-const codecs = [_]message.Codec{ .msgpack, .wire };
+const msgpack_codec: message.Codec = .msgpack;
 
-test "every conversation passes through every codec that is built" {
+test "every conversation passes through the codec" {
     inline for (conversations) |convo| {
-        for (codecs) |c| try check(std.testing.allocator, c, &convo);
+        try check(std.testing.allocator, msgpack_codec, &convo);
     }
 }
 
 test "a tool's conversation is the same on a child channel; the frame names the channel" {
     inline for (replayable) |convo| {
-        for (codecs) |c| {
-            for ([_]message.Channel{ 1, 7, 0x0100_0000, 0xffff_ffff }) |k| {
-                try checkOn(std.testing.allocator, c, k, &convo);
-            }
+        for ([_]message.Channel{ 1, 7, 0x0100_0000, 0xffff_ffff }) |k| {
+            try checkOn(std.testing.allocator, msgpack_codec, k, &convo);
         }
     }
 }

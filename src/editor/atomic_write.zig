@@ -12,11 +12,62 @@
 //! - `source` is anything with `fn next(*Source) anyerror!?[]const u8` (the text is not one slice: it comes piece by piece, `Text.chunks`). An error from
 //!   it is returned as it is, after the temporary file is removed.
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// Writes everything `source` gives to `path` as described above. `path` is absolute or relative to the working directory.
 pub fn write(io: std.Io, gpa: std.mem.Allocator, path: []const u8, source: anytype) !void {
-    _ = .{ io, gpa, path, source };
-    @panic("TODO");
+    // A symbolic link is followed: the file it points to is the one replaced, and the link itself stays. The canonical form
+    // is also what makes the folder and the name in it agree for `dirname` and `basename`. A target that does not exist yet
+    // has no canonical form: the path is used as it is (and the create makes it).
+    const real: ?[:0]u8 = std.Io.Dir.cwd().realPathFileAlloc(io, path, gpa) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => null, // a missing target, or one whose folder cannot be read: the write itself says what is wrong
+    };
+    defer if (real) |p| gpa.free(p);
+    const target = real orelse path;
+
+    const folder = std.fs.path.dirname(target) orelse ".";
+    const name = std.fs.path.basename(target);
+    var dir = try std.Io.Dir.cwd().openDir(io, folder, .{});
+    defer dir.close(io);
+
+    // An existing file keeps its mode bits (an executable script stays executable); a new one gets the default for a new
+    // file. A target that cannot be stat'ed is treated as new: the create below says whether it may be made.
+    const existing: ?std.Io.File.Permissions = if (dir.statFile(io, name, .{})) |st| switch (st.kind) {
+        .directory => return error.IsDir,
+        // a file nobody may write is not replaced behind the user's back: the same refusal as writing into it in place
+        // (not on Windows: the standard library's `readOnly` does not compile there)
+        else => if (builtin.os.tag != .windows and st.permissions.readOnly()) return error.AccessDenied else st.permissions,
+    } else |_| null;
+
+    var af = dir.createFileAtomic(io, name, .{ .permissions = existing orelse .default_file, .replace = true }) catch |err| switch (err) {
+        // No new file can be made beside the target, but the target itself can still be written: save as it always was.
+        error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => return writeInPlace(io, dir, name, source),
+        else => |e| return e,
+    };
+    defer af.deinit(io); // the temporary file is gone on every path, those that return early included
+    // The creation mode is subject to the umask, so an existing target's mode bits are put on the file itself as well. A new
+    // file keeps what the create gave it: the default, minus the umask.
+    if (existing) |permissions| try af.file.setPermissions(io, permissions);
+    try copy(io, af.file, source);
+    try af.file.sync(io);
+    try af.replace(io);
+}
+
+/// Gives every piece `source` has to `file`.
+fn copy(io: std.Io, file: std.Io.File, source: anytype) !void {
+    var src = source;
+    while (try src.next()) |part| try file.writeStreamingAll(io, part);
+}
+
+/// The old way: truncate the target and write into it. Used only when no new file can be made in the folder (a folder that is
+/// not writable, a read-only file system) while the target itself can be written: a save that worked before keeps working.
+/// Only here can a crash leave half a file, as it always could.
+fn writeInPlace(io: std.Io, dir: std.Io.Dir, name: []const u8, source: anytype) !void {
+    var file = try dir.createFile(io, name, .{});
+    defer file.close(io);
+    try copy(io, file, source);
+    try file.sync(io);
 }
 
 const testing = std.testing;
@@ -178,6 +229,21 @@ test "a symbolic link stays a link, and the file it points to is the one replace
     defer testing.allocator.free(text);
     try testing.expectEqualStrings("through the link", text);
     try testing.expectEqual(@as(usize, 2), try count(&tmp));
+}
+
+test "a read-only file is refused, and left as it was" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "ro.txt", .data = "old", .flags = .{ .permissions = .fromMode(0o444) } });
+    const path = try pathIn(&tmp, "ro.txt");
+    defer testing.allocator.free(path);
+    var parts: Parts = .{ .pieces = &.{"new"} };
+    try testing.expectError(error.AccessDenied, write(testing.io, testing.allocator, path, &parts));
+    const kept = try readAll(&tmp, "ro.txt");
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings("old", kept);
+    try testing.expectEqual(@as(usize, 1), try count(&tmp));
 }
 
 test "a folder that cannot take a new file but a file in it can be written: the text is written in place" {

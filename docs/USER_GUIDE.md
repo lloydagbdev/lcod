@@ -35,6 +35,8 @@ Type to insert at every caret. `Tab` inserts four spaces, or indents the lines a
 
 `Ctrl+S` saves the current buffer. A buffer with no file has nowhere to save: use `Alt+K f a` (Save as) to name it. Save as refuses a name that already exists.
 
+A save writes the text to a new file next to the old one, flushes it to disk and only then replaces the old file with it in one step. A crash, a full disk or a kill in the middle of a save therefore leaves either the old file or the whole new one, never half a file. The file keeps its permissions (an executable script stays executable); its owner, its other hard links and its extended attributes are not kept, because the saved file is a new file. A symbolic link is followed: the link stays a link and the file it points to is replaced. A file that nobody may write (mode `444`) is not replaced: the save fails with a permission error, as it always did. A target that does not exist yet is created. In a folder where no new file can be made (it is not writable, or the file system is read-only) but the file itself can be written, the text goes into the existing file in place, as before, so a save that worked keeps working; only then can a crash leave half a file.
+
 A buffer that changes on disk is watched. If it has no unsaved changes it is reloaded by itself and the status bar says so. If it has unsaved changes it is left alone, the status bar shows `[CHANGED ON DISK]`, and `Ctrl+S` refuses until you save over the disk version (`Alt+K f o`) or discard your changes and reload (`Alt+K f v`). `Alt+K f r` reloads only when the buffer has no unsaved changes. A file deleted on disk keeps its text in the buffer; saving writes it again.
 
 ### Opening
@@ -554,7 +556,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Regular expressions in search, and non-ASCII case folding.
 - References, rename, code actions and formatting in the language-server client.
 - A language server for JSON.
-- Atomic saves; files are written in place. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
+- CRLF files and files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.
 - In the terminal: `Ctrl+Backspace` and `Ctrl+Shift` plus a letter need a terminal that reports them (section 5); `Ctrl+/` depends on the terminal sending it; the system clipboard needs a terminal that allows OSC 52; and the leader needs Alt to arrive as Alt.
 

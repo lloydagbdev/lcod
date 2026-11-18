@@ -41,6 +41,7 @@ const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
+const atomic_write = @import("atomic_write.zig");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
 pub const Event = union(enum) {
@@ -417,13 +418,17 @@ pub const Runtime = struct {
     /// Writes the buffer to `path`; if `new_path` is given it becomes the buffer's file.
     fn write(rt: *Runtime, op: Event.Op, id: core.BufferId, path: []const u8, new_path: ?[]const u8) Error!void {
         const ed = rt.ws.bufferOf(id) orelse return;
-        // the text is written piece by piece: it is not necessarily one slice
-        var file = std.Io.Dir.cwd().createFile(rt.io, path, .{}) catch |err| return rt.fail(op, mapWriteError(err), id);
-        defer file.close(rt.io);
-        var parts = ed.text().chunks(0, ed.text().len());
-        while (parts.next()) |part| {
-            file.writeStreamingAll(rt.io, part) catch |err| return rt.fail(op, mapWriteError(err), id);
-        }
+        // the text is written piece by piece: it is not necessarily one slice, and the save is atomic (see atomic_write.zig)
+        const parts = ed.text().chunks(0, ed.text().len());
+        const Source = struct {
+            parts: @TypeOf(parts),
+
+            pub fn next(s: *@This()) anyerror!?[]const u8 {
+                return s.parts.next();
+            }
+        };
+        var source: Source = .{ .parts = parts };
+        atomic_write.write(rt.io, rt.gpa, path, &source) catch |err| return rt.fail(op, mapWriteError(err), id);
         const disk = rt.statOf(path) catch null; // written, so a failed stat only means the next poll sees a change
         if (new_path) |p| {
             try rt.ws.setFile(id, p, rt.nameFor(p), disk);

@@ -443,11 +443,20 @@ pub const watcher = blk: {
 pub const controls = blk: {
     const classes = [_]frame.ClassDef{.{ .name = "ok", .look = .{ .fg = 0x00ff00, .bold = true } }};
     const new_classes = [_]frame.ClassDef{.{ .name = "warn", .look = .{ .bg = 0x202020, .italic = true } }};
+    const fancy = [_]frame.ClassDef{.{ .name = "fancy", .look = .{
+        .underline = .curly,
+        .reverse = true,
+        .dim = true,
+        .fg_index = 4,
+        .bg_index = 0,
+    } }};
     const r0 = [_]frame.Run{.{ .text = "ready", .class = 1 }};
     const r1 = [_]frame.Run{.{ .text = "> " }};
     const r1x = [_]frame.Run{.{ .text = "> x", .class = 2 }};
+    const r1y = [_]frame.Run{.{ .text = "> x", .class = 3 }};
     const lines = [_]frame.Row{ &r0, &r1 };
     const rows = [_]frame.RowPatch{.{ .row = 1, .runs = &r1x }};
+    const rows_fancy = [_]frame.RowPatch{.{ .row = 1, .runs = &r1y }};
     const views = [_]message.ChildId{ 1, 2 };
     const objects = [_]message.ObjectInfo{
         .{ .key = "notes.txt", .name = "notes.txt", .kind = "buffer", .dirty = true, .views = &views },
@@ -498,6 +507,15 @@ pub const controls = blk: {
             .cursor = .{ .set = null },
             .wake = .{ .set = null },
             .tick = 7,
+        } }) },
+        .{ .screen = .{ .rows = &.{ "ready", "> x" } } },
+        // a class that brings the rest of the look: an underline, reverse, dim and palette colours
+        .{ .tool = push(0, .{ .patch = .{
+            .seq = 4,
+            .base = 3,
+            .count = 2,
+            .rows = &rows_fancy,
+            .new_classes = &fancy,
         } }) },
         .{ .screen = .{ .rows = &.{ "ready", "> x" } } },
         // a tool's own op and event, which the protocol carries and does not read

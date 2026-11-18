@@ -111,7 +111,11 @@ its runs one after another.
 
 - A **class** is a role, not a colour: `plain` is 0 and is never in the table; the host's theme styles the others
   (`keyword`, `dim`, `status`, ...), and a class the host does not know is drawn plain. A tool that must have its own
-  colours (a game) sends a class with a `look` (`fg`, `bg` as `0xRRGGBB`, `bold`, `italic`).
+  colours (a game) sends a class with a `look` (`fg`, `bg` as `0xRRGGBB`, `bold`, `italic`). A look may also carry
+  `underline` (`single`, `curly` or `dotted`; absent is none), `reverse` and `dim` (booleans, sent only when true),
+  and `fg_index` / `bg_index` (a colour of the host's own palette by number, 0-255, sent only when set; when both
+  `fg` and `fg_index` are present `fg` wins). A reader skips a key it does not know, as everywhere, and an
+  `underline` string it does not know reads as none.
 - In msgpack a row is an array of runs, and a run is the string itself (class 0, follows the previous run),
   `[text, class]`, or `[text, class, col]` (starts at cell column `col`, for a sparse row).
 - **Columns are cells, and every end counts them the same way** (the rule is `src/core/width.zig`; `protocol.width`

@@ -48,7 +48,20 @@ pub const ClassDef = struct {
         bg: ?Rgb = null,
         bold: bool = false,
         italic: bool = false,
+        /// The line under the text. A terminal editor draws diagnostics with `curly` and `dotted`.
+        underline: Underline = .none,
+        /// Foreground and background swapped (the status bar and the selection of a terminal with no colours of its own).
+        reverse: bool = false,
+        /// Fainter than ordinary text.
+        dim: bool = false,
+        /// A colour of the host's own palette by number (0-255) instead of an `Rgb`, for a tool that follows the theme of a terminal:
+        /// the host looks the number up in its theme. When both a `fg` and a `fg_index` are present `fg` wins.
+        fg_index: ?u8 = null,
+        bg_index: ?u8 = null,
     };
+
+    /// The line under text.
+    pub const Underline = enum { none, single, curly, dotted };
 };
 
 /// What the cursor is drawn as: a bar, a block, or an underline.

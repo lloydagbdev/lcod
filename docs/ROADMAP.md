@@ -209,6 +209,20 @@ Still to do, in the order they are meant to be taken:
 
 Items 4 and 5 are larger and may move to 0.0.1b.
 
+### Later: splits
+
+Splits (and with them tabs and the file tree, which are the same kind of work) are not in 0.0.1ab, and have to be worked on at some point. What they need, so the
+design is not a surprise when it comes:
+
+- **In the core: views.** Today there is one set of carets and one scroll position per document. A split needs *a view*: a window onto one document with its own
+  carets, scroll and search state, where two views of one document share the text and its undo history (milestone 4 already says so). The registry then has
+  documents and views, and commands act on the focused view. The snapshot is per view.
+- **In the hosts: the layout.** The tree of panes, focus, resizing, closing, moving a document between panes, and the chords and mouse that drive them
+  (`src/keymap` holds what both interfaces share; the tiling itself is each host's drawing). Splits come to both interfaces together (rule 6).
+- **Through `--embed` and the protocol:** a view is a natural grid surface, so a client that hosts the editor (the workspace idea in `docs/EMBED.md`) can show
+  several; the protocol's `surfaces` already lets a tool list more than one.
+- **Order:** views in the core first (with tests that two views of one text stay consistent through edits and undo), then the terminal's layout, then the window's.
+
 ## Rules
 
 Carried over from fcod, because they held up; changed where fugon differs.

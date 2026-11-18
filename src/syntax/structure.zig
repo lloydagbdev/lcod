@@ -24,10 +24,33 @@ pub const Pair = struct { open: Range, close: Range };
 /// The pair that has a delimiter at the byte `at` (the opener or the closer), the smallest one if several nodes qualify, or null: no tree, `at` is not
 /// a delimiter of a node of the tree, or the node is an error or has a missing closer.
 pub fn pairAt(sx: *const Syntax, src: Source, at: usize) ?Pair {
-    _ = sx;
-    _ = src;
-    _ = at;
-    @panic("TODO");
+    const tree = sx.tree orelse return null;
+    if (byteAt(src, at) == null) return null; // past the end of the text
+    const from = offset(at) orelse return null;
+    const to = offset(at + 1) orelse return null;
+
+    // The smallest node that covers the byte, then each ancestor that still has it as its first or last byte: the
+    // delimiter an editor cares about is the edge of the innermost node whose edges it is.
+    var node = c.ts_node_descendant_for_byte_range(c.ts_tree_root_node(tree), from, to);
+    while (!c.ts_node_is_null(node)) {
+        const s: usize = c.ts_node_start_byte(node);
+        const e: usize = c.ts_node_end_byte(node);
+        if (s != at and e != at + 1) return null; // this node no longer has `at` at an edge: nothing further up can
+        if (pairOfNode(src, node)) |p| return p;
+        // A grammar may keep a delimiter pair as two sibling tokens instead of a node of its own: tree-sitter-zig
+        // 1.1.2 writes a call's `(` and `)` straight into `call_expression` (an *argument list* the docs call a pair),
+        // so the parent that holds both is where they pair.
+        if (e == s + 1) {
+            const parent = c.ts_node_parent(node);
+            if (!c.ts_node_is_null(parent)) {
+                if (childPairContaining(src, parent, at, at + 1)) |p| {
+                    if (p.open.start == at or p.close.start == at) return p;
+                }
+            }
+        }
+        node = c.ts_node_parent(node);
+    }
+    return null;
 }
 
 /// The range one step larger than `[start, end)` that follows the tree, or null at the top (or with no tree). Walking up from the smallest named node
@@ -35,28 +58,207 @@ pub fn pairAt(sx: *const Syntax, src: Source, at: usize) ?Pair {
 /// what is selected), then the node itself; the first offer that strictly contains `[start, end)` is the answer. So from `a` in `f(a, b)` the steps are
 /// `a`, `a, b`, `(a, b)`, `f(a, b)`, and so on up to the whole text.
 pub fn expandFrom(sx: *const Syntax, src: Source, start: usize, end: usize) ?Range {
-    _ = sx;
-    _ = src;
-    _ = start;
-    _ = end;
-    @panic("TODO");
+    const tree = sx.tree orelse return null;
+    if (start > end) return null;
+    _ = offset(start) orelse return null;
+    _ = offset(end) orelse return null;
+
+    var node = namedNodeAt(c.ts_tree_root_node(tree), src, start, end) orelse return null;
+    while (!c.ts_node_is_null(node)) {
+        // inside the delimiters first: from `a` in `f(a, b)` the step is `a, b` before `(a, b)`
+        if (pairOfNode(src, node)) |p| {
+            const inside = Range{ .start = p.open.end, .end = p.close.start };
+            if (inside.end > inside.start and grows(inside, start, end)) return inside;
+        } else if (childPairContaining(src, node, start, end)) |p| {
+            // a pair written as two sibling tokens: its inside is the *argument list* of a call, its whole range the call's parentheses
+            const inside = Range{ .start = p.open.end, .end = p.close.start };
+            if (inside.end > inside.start and grows(inside, start, end)) return inside;
+            const whole = Range{ .start = p.open.start, .end = p.close.end };
+            if (grows(whole, start, end)) return whole;
+        }
+        const own = Range{ .start = c.ts_node_start_byte(node), .end = c.ts_node_end_byte(node) };
+        if (grows(own, start, end)) return own;
+        node = c.ts_node_parent(node);
+    }
+    return null;
 }
 
 /// The innermost pair of brackets (`()`, `[]`, `{}`; not quotes, not `<>`) the caret at `at` is inside: the opener ends at or before `at` and the
 /// closer starts at or after it. A caret just after the closer is outside. Null at the top level or with no tree.
 pub fn containerAt(sx: *const Syntax, src: Source, at: usize) ?Pair {
-    _ = sx;
-    _ = src;
-    _ = at;
-    @panic("TODO");
+    const tree = sx.tree orelse return null;
+    if (byteAt(src, at) == null) return null; // past the end of the text
+    const from = offset(at) orelse return null;
+    const to = offset(at + 1) orelse return null;
+
+    var node = c.ts_node_descendant_for_byte_range(c.ts_tree_root_node(tree), from, to);
+    while (!c.ts_node_is_null(node)) {
+        if (pairOfNode(src, node)) |p| {
+            if (isBracketPair(src, p) and encloses(p, at)) return p;
+        } else if (childPairContaining(src, node, at, at + 1)) |p| {
+            // a call's argument list: the `(` and `)` are sibling tokens of the call, not a node of their own
+            if (isBracketPair(src, p) and encloses(p, at)) return p;
+        }
+        node = c.ts_node_parent(node);
+    }
+    return null;
 }
 
 /// Whether the byte at `at` is inside a comment or a string (or character) literal according to the tree: the node there has a type that mentions
 /// `comment`, `string` or `character`. False with no tree.
 pub fn inCommentOrString(sx: *const Syntax, at: usize) bool {
-    _ = sx;
-    _ = at;
-    @panic("TODO");
+    const tree = sx.tree orelse return false;
+    const from = offset(at) orelse return false;
+    const to = offset(at + 1) orelse return false;
+
+    var node = c.ts_node_descendant_for_byte_range(c.ts_tree_root_node(tree), from, to);
+    while (!c.ts_node_is_null(node)) {
+        const name = std.mem.span(c.ts_node_type(node));
+        if (std.mem.indexOf(u8, name, "comment") != null or
+            std.mem.indexOf(u8, name, "string") != null or
+            std.mem.indexOf(u8, name, "character") != null) return true;
+        node = c.ts_node_parent(node);
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- the tree, read through `src`
+
+/// `at` as the tree's 32-bit offset, or null when it cannot be one (`u32` is what tree-sitter counts bytes in).
+fn offset(at: usize) ?u32 {
+    if (at > std.math.maxInt(u32)) return null;
+    return @intCast(at);
+}
+
+/// The byte at `at`, read through the source however the text is stored, or null at or past the end.
+fn byteAt(src: Source, at: usize) ?u8 {
+    const piece = src.chunkFn(src.ctx, at);
+    if (piece.len == 0) return null;
+    return piece[0];
+}
+
+/// Whether two bytes are the two halves of a pair: brackets that mirror, and quotes and backticks that close themselves.
+fn delimitersMatch(open: u8, close: u8) bool {
+    return switch (open) {
+        '(' => close == ')',
+        '[' => close == ']',
+        '{' => close == '}',
+        '<' => close == '>',
+        '"', '\'', '`' => close == open,
+        else => false,
+    };
+}
+
+/// The pair a node forms, when its own first and last bytes are matching delimiters and it is real text: a node the parser
+/// invented (a missing closer) or an error node is no pair, and neither is a one-byte token (`<` in `a < b` belongs to a
+/// node that starts at `a`, so it never gets here as a pair).
+fn pairOfNode(src: Source, node: c.TSNode) ?Pair {
+    if (c.ts_node_is_null(node) or c.ts_node_is_missing(node) or c.ts_node_is_error(node)) return null;
+    const s: usize = c.ts_node_start_byte(node);
+    const e: usize = c.ts_node_end_byte(node);
+    if (e < s + 2) return null; // at least two bytes: a delimiter and its partner
+    const open = byteAt(src, s) orelse return null;
+    const close = byteAt(src, e - 1) orelse return null;
+    if (!delimitersMatch(open, close)) return null;
+    return .{ .open = .{ .start = s, .end = s + 1 }, .close = .{ .start = e - 1, .end = e } };
+}
+
+/// Whether `b` can open a pair.
+fn isOpener(b: u8) bool {
+    return switch (b) {
+        '(', '[', '{', '<', '"', '\'', '`' => true,
+        else => false,
+    };
+}
+
+/// Whether both delimiters of a pair are brackets an editor nests inside: `()`, `[]` or `{}` (not quotes, not `<>`).
+fn isBracketPair(src: Source, p: Pair) bool {
+    const open = byteAt(src, p.open.start) orelse return false;
+    return open == '(' or open == '[' or open == '{';
+}
+
+/// Whether the caret at `at` is between the delimiters, opener and closer included; a caret just after the closer is
+/// outside.
+fn encloses(p: Pair, at: usize) bool {
+    return p.open.end <= at and at <= p.close.start;
+}
+
+/// The innermost pair written as two *sibling* tokens of `node` that covers `[start, end)`: some grammars keep a
+/// delimiter pair as two anonymous children rather than a node of its own (a call's argument list in tree-sitter-zig),
+/// and there the parent is what holds both halves. Null when no such pair is there.
+fn childPairContaining(src: Source, node: c.TSNode, start: usize, end: usize) ?Pair {
+    const n = c.ts_node_child_count(node);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const first = c.ts_node_child(node, i);
+        const fs: usize = c.ts_node_start_byte(first);
+        const fe: usize = c.ts_node_end_byte(first);
+        if (fe != fs + 1) continue; // a delimiter is one byte
+        const open = byteAt(src, fs) orelse continue;
+        if (!isOpener(open)) continue;
+        const close = matchingSibling(src, node, i + 1, open) orelse continue;
+        const p: Pair = .{ .open = .{ .start = fs, .end = fs + 1 }, .close = .{ .start = close, .end = close + 1 } };
+        if (p.open.start <= start and p.close.end >= end) return p;
+    }
+    return null;
+}
+
+/// The offset of the byte that closes the `open` delimiter among `node`'s children from index `from` on, or null. Only
+/// direct child tokens count: a nested pair is a child *node*, so its delimiters are not seen here.
+fn matchingSibling(src: Source, node: c.TSNode, from: u32, open: u8) ?usize {
+    const quote = open == '"' or open == '\'' or open == '`';
+    var depth: usize = 1;
+    const n = c.ts_node_child_count(node);
+    var j = from;
+    while (j < n) : (j += 1) {
+        const child = c.ts_node_child(node, j);
+        const s: usize = c.ts_node_start_byte(child);
+        const e: usize = c.ts_node_end_byte(child);
+        if (e != s + 1) continue;
+        const b = byteAt(src, s) orelse continue;
+        if (quote) {
+            if (b == open) return s; // a quote closes the one it repeats
+        } else if (b == open) {
+            depth += 1;
+        } else if (delimitersMatch(open, b)) {
+            depth -= 1;
+            if (depth == 0) return s;
+        }
+    }
+    return null;
+}
+
+/// The named node `expandFrom` walks up from. A range starts at the smallest named node that covers it. A caret (an empty
+/// range) starts at the node that covers the byte it is on, except at the end of a node, where it starts at that node:
+/// the byte there belongs to whatever comes next, which is not what the caret is meant to grow from.
+fn namedNodeAt(root: c.TSNode, src: Source, start: usize, end: usize) ?c.TSNode {
+    const from = offset(start) orelse return null;
+    if (start < end) {
+        const to = offset(end) orelse return null;
+        const node = c.ts_node_named_descendant_for_byte_range(root, from, to);
+        return if (c.ts_node_is_null(node)) null else node;
+    }
+    // a caret: the byte under it, unless no node starts there
+    if (byteAt(src, start) != null) {
+        const to = offset(start + 1) orelse return null;
+        const under = c.ts_node_named_descendant_for_byte_range(root, from, to);
+        if (!c.ts_node_is_null(under)) {
+            if (c.ts_node_start_byte(under) == from) return under; // a node begins here: grow from it
+            // the caret is at the end of a node: grow from the node it ends, not from the text after it
+            const before = c.ts_node_named_descendant_for_byte_range(root, from -| 1, from);
+            if (!c.ts_node_is_null(before) and c.ts_node_end_byte(before) == from) return before;
+            return under;
+        }
+    }
+    if (start == 0) return null;
+    const before = c.ts_node_named_descendant_for_byte_range(root, from - 1, from);
+    return if (c.ts_node_is_null(before)) null else before;
+}
+
+/// Whether `offer` covers the selection and is bigger than it: the step an expansion takes. A range equal to the selection
+/// is not a step (the caller is already there).
+fn grows(offer: Range, start: usize, end: usize) bool {
+    return offer.start <= start and offer.end >= end and (offer.start < start or offer.end > end);
 }
 
 // ---------------------------------------------------------------- tests

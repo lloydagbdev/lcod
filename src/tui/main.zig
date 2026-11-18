@@ -21,10 +21,12 @@ const chrome = @import("chrome.zig");
 const syntax_style = @import("syntax_style.zig");
 
 test {
+    _ = embed;
     _ = chrome;
     _ = syntax_style;
 }
 const build_options = @import("build_options");
+const embed = @import("embed.zig");
 
 /// The environment variables the terminal editor reads, in the order `--help` lists them.
 const cli_env: []const []const u8 = &.{
@@ -1229,6 +1231,7 @@ pub fn main(init: std.process.Init) !void {
             try out.flush();
             std.process.exit(2);
         },
+        .embed => |files| return embed.run(init, files),
         .run => |files| files,
     };
 

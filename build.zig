@@ -207,6 +207,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "vaxis", .module = vaxis },
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
+                .{ .name = "protocol", .module = protocol },
                 .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),

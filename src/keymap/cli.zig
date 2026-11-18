@@ -9,6 +9,9 @@ const builtin = @import("builtin");
 pub const Parsed = union(enum) {
     /// Open these files, in order; none means start with the sample buffer.
     run: []const []const u8,
+    /// The terminal editor with no terminal (`--embed`): speak the protocol on stdin and stdout, with these files opened. The desktop editor
+    /// has no such mode and reports the option as unknown.
+    embed: []const []const u8,
     /// Print the version and the target, then exit 0.
     version,
     /// Print the usage, then exit 0.
@@ -136,4 +139,31 @@ test "the version, usage and unknown-option text" {
     try writeUnknown(&out.writer, "fugon", "-x");
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "fugon: unknown option '-x'") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "fugon --help") != null);
+}
+
+test "--embed asks for the embedded mode with the files given, anywhere before --, and is listed in the usage" {
+    const gpa = std.testing.allocator;
+    const a = try parse(gpa, &.{ "fugon", "--embed", "a.txt" });
+    defer gpa.free(a.embed);
+    try std.testing.expectEqual(@as(usize, 1), a.embed.len);
+    try std.testing.expectEqualStrings("a.txt", a.embed[0]);
+
+    const b = try parse(gpa, &.{ "fugon", "a.txt", "b.txt", "--embed" });
+    defer gpa.free(b.embed);
+    try std.testing.expectEqual(@as(usize, 2), b.embed.len);
+
+    const none = try parse(gpa, &.{ "fugon", "--embed" });
+    defer gpa.free(none.embed);
+    try std.testing.expectEqual(@as(usize, 0), none.embed.len);
+
+    // after `--` it is a file called --embed; --help still wins
+    const dashed = try parse(gpa, &.{ "fugon", "--", "--embed" });
+    defer gpa.free(dashed.run);
+    try std.testing.expectEqualStrings("--embed", dashed.run[0]);
+    try std.testing.expectEqual(std.meta.Tag(Parsed).help, std.meta.activeTag(try parse(gpa, &.{ "fugon", "--embed", "--help" })));
+
+    var buf: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try writeUsage(&w, "fugon", &.{});
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "--embed") != null);
 }

@@ -813,6 +813,13 @@ pub fn main(init: std.process.Init) !void {
             try out.flush();
             std.process.exit(2);
         },
+        // the embedded mode is the terminal editor's
+        .embed => {
+            var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeUnknown(&out.interface, "fugon-desktop", "--embed");
+            try out.flush();
+            std.process.exit(2);
+        },
         .run => |files| files,
     };
 

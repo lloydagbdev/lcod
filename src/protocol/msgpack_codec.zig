@@ -497,6 +497,18 @@ fn putCursor(w: *mp.Writer, c: frame.Cursor) !void {
     if (c.shape != .bar) try putStr(w, "shape", @tagName(c.shape));
 }
 
+/// How many pairs `putClasses` writes for a class with a look: the name, and each field that says something.
+/// A look that only has `fg`, `bg`, `bold` or `italic` writes the same bytes it did before the richer fields
+/// existed, because a field at its default is not written.
+fn lookCount(look: frame.ClassDef.Look) usize {
+    var n: usize = 1; // name
+    n += flag(look.fg != null) + flag(look.bg != null) +
+        flag(look.bold) + flag(look.italic) +
+        flag(look.underline != .none) + flag(look.reverse) + flag(look.dim) +
+        flag(look.fg_index != null) + flag(look.bg_index != null);
+    return n;
+}
+
 fn putClasses(w: *mp.Writer, classes: []const frame.ClassDef) !void {
     try w.str("classes");
     try w.array(classes.len);
@@ -505,15 +517,17 @@ fn putClasses(w: *mp.Writer, classes: []const frame.ClassDef) !void {
             try w.str(c.name);
             continue;
         };
-        try w.map(
-            1 + @as(usize, flag(look.fg != null)) + flag(look.bg != null) +
-                flag(look.bold) + flag(look.italic),
-        );
+        try w.map(lookCount(look));
         try putStr(w, "name", c.name);
         if (look.fg) |x| try putUint(w, "fg", x);
         if (look.bg) |x| try putUint(w, "bg", x);
         if (look.bold) try putBool(w, "bold", true);
         if (look.italic) try putBool(w, "italic", true);
+        if (look.underline != .none) try putStr(w, "underline", @tagName(look.underline));
+        if (look.reverse) try putBool(w, "reverse", true);
+        if (look.dim) try putBool(w, "dim", true);
+        if (look.fg_index) |x| try putUint(w, "fg_index", x);
+        if (look.bg_index) |x| try putUint(w, "bg_index", x);
     }
 }
 
@@ -1214,6 +1228,18 @@ fn readClasses(cur: *mp.Cursor, alloc: std.mem.Allocator) DecodeError![]const fr
                 look.bold = try cur.readBool();
             } else if (std.mem.eql(u8, k, "italic")) {
                 look.italic = try cur.readBool();
+            } else if (std.mem.eql(u8, k, "underline")) {
+                // An underline this version does not know is none: a later peer's style draws as no line.
+                look.underline = std.meta.stringToEnum(frame.ClassDef.Underline, try cur.readStr()) orelse
+                    .none;
+            } else if (std.mem.eql(u8, k, "reverse")) {
+                look.reverse = try cur.readBool();
+            } else if (std.mem.eql(u8, k, "dim")) {
+                look.dim = try cur.readBool();
+            } else if (std.mem.eql(u8, k, "fg_index")) {
+                look.fg_index = try num(u8, cur);
+            } else if (std.mem.eql(u8, k, "bg_index")) {
+                look.bg_index = try num(u8, cur);
             } else try cur.skip();
         }
         c.look = look;

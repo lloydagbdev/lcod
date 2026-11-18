@@ -366,12 +366,14 @@ In the terminal editor the colours are the terminal's own palette (red, green, y
 
 | Variant | keyword | string | number | function | type | operator |
 |---|---|---|---|---|---|---|
-| 1 (the default) | magenta | green | yellow | blue | cyan | red |
+| 1 (the default) | red | green | magenta | yellow | blue | red |
 | 2 | blue | green | magenta | yellow | cyan | red |
 | 3 | yellow | green | magenta | blue | cyan | red |
 | 4 | cyan | yellow | magenta | green | blue | red |
 | 5 | red | green | yellow | blue | magenta | cyan |
 | 6 | green | yellow | red | magenta | blue | cyan |
+
+Variant 1, the default, is arranged to resemble the Ayu themes: the keyword is warm, the function yellow and the type blue. The actual colours are the terminal theme's own.
 
 Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, `Alt+K l s` opens a list of every style (`quiet:1` to `quiet:6`, `rich:1` to `rich:6`, `none`), each with what it colours and the current one marked; Enter picks it. The command palette also has **Syntax colours: next density** and **Syntax colours: next variant**. The status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
 

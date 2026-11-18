@@ -1341,7 +1341,7 @@ test "the syntax picker lists every style with what it colours, marks the curren
     try std.testing.expectEqual(keymap.syntax_choices.len, ui.finder.count());
     try std.testing.expectEqualStrings("quiet:1", ui.finder.chosen().?.label);
     try std.testing.expectEqualStrings("(current)", ui.finder.chosen().?.keys);
-    try std.testing.expectEqualStrings("keyword magenta, string green, number yellow", ui.finder.chosen().?.detail);
+    try std.testing.expectEqualStrings("keyword red, string green, number magenta", ui.finder.chosen().?.detail);
 
     // narrowing by typing: the row for rich:2 says what it is, and is not the current one
     _ = try ui.modalKey(gpa, &rt, .{ .text = "rich:2" });

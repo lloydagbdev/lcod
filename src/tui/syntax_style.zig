@@ -93,15 +93,18 @@ test "quiet colours keyword, string and number, and leaves function, type and op
     }
 }
 
-test "in a variant no two coloured classes share a hue, and none is black, white or the comment grey" {
+test "in a variant no two coloured classes share a hue, except keyword and operator, and none is black, white or the comment grey" {
+    const classes = [_]Class{ .keyword, .string, .number, .function, .type, .operator };
     for (1..keymap.variants_count + 1) |v| {
         const s: keymap.SyntaxStyle = .{ .density = .rich, .variant = @intCast(v) };
-        var seen: [16]bool = @splat(false);
-        for ([_]Class{ .keyword, .string, .number, .function, .type, .operator }) |c| {
-            const index = paletteIndex(s, c).?;
+        // Ayu gives a keyword and an operator the same warm hue (variant 1), the one pair allowed to agree; all else must differ.
+        for (classes, 0..) |a, i| {
+            const index = paletteIndex(s, a).?;
             try std.testing.expect(index >= 1 and index <= 6);
-            try std.testing.expect(!seen[index]);
-            seen[index] = true;
+            for (classes[i + 1 ..]) |b| {
+                if (a == .keyword and b == .operator) continue;
+                try std.testing.expect(index != paletteIndex(s, b).?);
+            }
         }
     }
 }

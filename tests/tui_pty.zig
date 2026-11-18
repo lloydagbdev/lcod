@@ -1168,13 +1168,13 @@ fn waitForOutput(s: *Session, needle: []const u8, ms: usize) !bool {
 }
 
 test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none sends no hue for the code" {
-    // `const` is a keyword (magenta in variant 1), the string is green. (A file: the built-in sample has no path, so it is not parsed.)
+    // `const` is a keyword (red in variant 1), the string is green. (A file: the built-in sample has no path, so it is not parsed.)
     var d = try Dir.init(&.{.{ "a.zig", "const x = \"s\";\n" }});
     defer d.deinit();
 
     var def = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer def.deinit();
-    try std.testing.expect(try waitForOutput(&def, "\x1b[35m", 5000));
+    try std.testing.expect(try waitForOutput(&def, "\x1b[31m", 5000));
     try std.testing.expect(try waitForOutput(&def, "\x1b[32m", 5000));
 
     var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "quiet:2" });
@@ -1184,7 +1184,7 @@ test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none send
     var none = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "none" });
     defer none.deinit();
     _ = try none.pump(1500); // long enough for the parse the other two waited for
-    for ([_][]const u8{ "\x1b[35m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[36m" }) |hue| {
+    for ([_][]const u8{ "\x1b[31m", "\x1b[35m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[36m" }) |hue| {
         try std.testing.expect(std.mem.indexOf(u8, none.out.items, hue) == null);
     }
 }
@@ -1195,7 +1195,7 @@ test "Alt+K l s opens the syntax picker, and choosing a style applies it" {
     try s.send(key.leader ++ "ls");
     try s.waitForText("Syntax");
     try s.waitForText("(current)");
-    try s.waitForText("keyword magenta, string green, number yellow");
+    try s.waitForText("keyword red, string green, number magenta");
     try s.send("rich:3");
     try s.waitForText("keyword yellow, string green, number magenta, function blue");
     try s.send("\r");
@@ -1324,9 +1324,9 @@ test "a .zig file is coloured by tree-sitter in the terminal, and a .txt file is
         var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
         defer s.deinit();
         try s.waitForText("1 const x = 42;");
-        // the colours may come in a later frame than the text: wait for them (keyword 5, number 3)
+        // the colours may come in a later frame than the text: wait for them (keyword 1, number 5)
         const deadline = Session.nowMs() + 5000;
-        while (!(setsForeground(s.out.items, 5) and setsForeground(s.out.items, 3))) {
+        while (!(setsForeground(s.out.items, 1) and setsForeground(s.out.items, 5))) {
             if (Session.nowMs() > deadline) {
                 s.dump();
                 return error.NoColoursSent;
@@ -1339,7 +1339,7 @@ test "a .zig file is coloured by tree-sitter in the terminal, and a .txt file is
         defer s.deinit();
         try s.waitForText("1 const x = 42;");
         _ = try s.pump(1200); // long enough for the colours to have come, were there any
-        try std.testing.expect(!setsForeground(s.out.items, 5) and !setsForeground(s.out.items, 3));
+        try std.testing.expect(!setsForeground(s.out.items, 1) and !setsForeground(s.out.items, 5));
     }
 }
 

@@ -309,7 +309,7 @@ test "tinted: a selection is the tint behind the text, which keeps its own colou
     try std.testing.expectEqual(vaxis.Cell.Color.default, plain.fg); // no lifting to white: the terminal's own text colour
     const kw = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = .match }, tinted);
     try std.testing.expectEqual(rgbOf(test_tints.selection), kw.bg); // the selection wins over a match
-    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 5 }, kw.fg); // and a keyword stays the palette's own colour
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 1 }, kw.fg); // and a keyword stays the palette's own colour
     const comment = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .comment, .mark = null }, tinted);
     try std.testing.expect(!comment.italic);
     try std.testing.expectEqual(vaxis.Cell.Color{ .index = 8 }, comment.fg);
@@ -326,7 +326,7 @@ test "syntax colours are few: keyword, string, number and a dim comment; the res
     // an operator or a bracket is not. The same in every look that has colours.
     for ([_]chrome.Look{ tinted, plain_look }) |look| {
         const want = [_]struct { editor.SyntaxClass, ?u8 }{
-            .{ .keyword, 5 },     .{ .string, 2 },   .{ .number, 3 },      .{ .comment, 8 },
+            .{ .keyword, 1 },     .{ .string, 2 },   .{ .number, 5 },      .{ .comment, 8 },
             .{ .function, null }, .{ .type, null },  .{ .operator, null }, .{ .punctuation, null },
             .{ .variable, null }, .{ .plain, null },
         };
@@ -382,7 +382,7 @@ test "plain (the terminal's colours are not known): a selection is reverse video
         try std.testing.expect(s.reverse and s.fg == .default and s.bg == .default and !s.italic);
     }
     const unselected = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null }, plain_look);
-    try std.testing.expect(!unselected.reverse and unselected.bg == .default and vaxis.Cell.Color.eql(unselected.fg, .{ .index = 5 }));
+    try std.testing.expect(!unselected.reverse and unselected.bg == .default and vaxis.Cell.Color.eql(unselected.fg, .{ .index = 1 }));
     const soft = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = null, .mark = .match }, plain_look);
     try std.testing.expectEqual(vaxis.Cell.Color{ .index = 3 }, soft.bg);
     try std.testing.expectEqual(vaxis.Cell.Color{ .index = 0 }, soft.fg);

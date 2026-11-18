@@ -12,7 +12,7 @@ pub const Density = enum { quiet, rich, none };
 /// The palette colour (1 red, 2 green, 3 yellow, 4 blue, 5 magenta, 6 cyan) of keyword, string, number, function, type and operator, one row per variant
 /// (variant 1 is row 0). The terminal editor draws with it (`src/tui/syntax_style.zig`), and the picker names the hues from it.
 pub const table = [variants][6]u8{
-    .{ 5, 2, 3, 4, 6, 1 },
+    .{ 1, 2, 5, 3, 4, 1 },
     .{ 4, 2, 5, 3, 6, 1 },
     .{ 3, 2, 5, 4, 6, 1 },
     .{ 6, 3, 5, 2, 4, 1 },
@@ -82,8 +82,8 @@ pub const Style = struct {
         return .{ .density = s.density, .variant = variant };
     }
 
-    /// What the style colours, in words, for a picker: `keyword magenta, string green, number yellow` for quiet, the same and
-    /// `, function blue, type cyan, operator red` for rich (the hues are the variant's row of `table`), and `comments only` for none. Written into
+    /// What the style colours, in words, for a picker: `keyword red, string green, number magenta` for quiet, the same and
+    /// `, function yellow, type blue, operator red` for rich (the hues are the variant's row of `table`), and `comments only` for none. Written into
     /// `buf` (128 bytes always fit).
     pub fn describe(s: Style, buf: []u8) []const u8 {
         if (s.density == .none) return std.fmt.bufPrint(buf, "comments only", .{}) catch buf[0..0];
@@ -183,9 +183,9 @@ test "format writes what parse reads, for every style" {
 
 test "describe names the hues of the variant's row, and what each density leaves out" {
     var buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("keyword magenta, string green, number yellow", (Style{}).describe(&buf));
+    try std.testing.expectEqualStrings("keyword red, string green, number magenta", (Style{}).describe(&buf));
     try std.testing.expectEqualStrings(
-        "keyword magenta, string green, number yellow, function blue, type cyan, operator red",
+        "keyword red, string green, number magenta, function yellow, type blue, operator red",
         (Style{ .density = .rich, .variant = 1 }).describe(&buf),
     );
     try std.testing.expectEqualStrings(

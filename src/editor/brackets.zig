@@ -39,8 +39,27 @@ pub fn find(text: []const u8, caret: usize) ?Match {
 /// a closer of the same kind met on the way back is skipped together with its opener (`{ { } |` finds the first `{`). It looks back at most
 /// `scan_limit` bytes. Null for a `closer` that is not one of the three, or when nothing is open.
 pub fn openerBefore(text: []const u8, at: usize, closer: u8) ?usize {
-    _ = .{ text, at, closer };
-    @panic("TODO");
+    const kind: Kind = switch (closer) {
+        ')' => .{ .open = '(', .close = ')' },
+        ']' => .{ .open = '[', .close = ']' },
+        '}' => .{ .open = '{', .close = '}' },
+        else => return null,
+    };
+    if (at > text.len) return null; // a caret past the end has no text to read
+    var depth: usize = 1;
+    var i = at;
+    while (i > 0) {
+        i -= 1;
+        if (at - i > scan_limit) return null;
+        const ch = text[i];
+        if (ch == kind.close) {
+            depth += 1; // a pair of the same kind that is already closed
+        } else if (ch == kind.open) {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
+    }
+    return null;
 }
 
 /// The two delimiters of a bracket kind.

@@ -409,10 +409,9 @@ pub fn insertSuite(comptime B: type) !void {
     }
     // two carets, one of them on a blank line: each gets its own
     {
-        var ed = try made(B, "a\n    \nb(", 0);
+        var ed = try made(B, "a\n    \nb(", 6);
         defer ed.deinit();
-        try ed.run(.{ .move = .{ .to = 7 } });
-        try ed.run(.add_cursor_above);
+        try ed.run(.add_cursor_below);
         try testing.expectEqual(@as(usize, 2), ed.sels.items.len);
         try ed.insertWith(")", &.{ "", null });
         try expectDoc(&ed, "a\n)\nb()");

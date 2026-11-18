@@ -419,11 +419,11 @@ test "typing a closer in a comment does not move it" {
     var fx: Fixture = undefined;
     try fx.init();
     defer fx.deinit();
-    const src = "int f() {\n    /* a\n       ";
+    const src = "int f() {\n    /* a\n       \n    */\n}\n";
     try fx.open("a.c", src);
-    try fx.caret(src.len);
+    try fx.caret(std.mem.indexOf(u8, src, "\n    */").?);
     try fx.rt.run(.{ .insert = "}" });
-    try fx.expectText("int f() {\n    /* a\n       }");
+    try fx.expectText("int f() {\n    /* a\n       }\n    */\n}\n");
 }
 
 test "a file with no grammar, a paste and a longer text leave the text as typed" {

@@ -6,6 +6,7 @@ const core = @import("root.zig");
 const Runtime = @import("runtime.zig").Runtime;
 const runtime_syntax = @import("runtime_syntax.zig");
 const syntax = @import("syntax");
+const brackets = @import("brackets.zig");
 
 /// `newline` in the current buffer. With a tree, a hint for every selection:
 /// - in a comment or a string (`structure.inCommentOrString` for the byte at the caret or the byte before it, so the end of a line comment counts): `.keep`, the line's own indentation and no more;
@@ -53,6 +54,53 @@ pub fn newline(rt: *Runtime) Runtime.Error!void {
 /// `Buffer.insertWith`. In every other case (no tree, other text, a longer text) it is the plain `rt.ws.run(.{ .insert = typed })`.
 /// Paste is not an insert: it never comes here.
 pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
-    _ = .{ rt, text };
-    @panic("TODO");
+    if (text.len != 1 or (text[0] != ')' and text[0] != ']' and text[0] != '}')) {
+        try rt.ws.run(.{ .insert = text });
+        return;
+    }
+    const id = rt.ws.currentId();
+    const ed = rt.ws.current();
+    const tree = runtime_syntax.treeOf(rt, id, ed) orelse {
+        try rt.ws.run(.{ .insert = text });
+        return;
+    };
+    var arena: std.heap.ArenaAllocator = .init(rt.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sels = ed.selections();
+    const dedents = try a.alloc(?[]const u8, sels.len);
+    const b = ed.text();
+    var any = false;
+    for (sels, dedents) |s, *dedent| {
+        dedent.* = null;
+        if (!s.isEmpty()) continue;
+        const caret = s.start();
+        const line = b.lineOf(caret);
+        const ls = b.lineStart(line);
+        const lt = b.line(line);
+        var k: usize = 0;
+        while (k < caret - ls and (lt[k] == ' ' or lt[k] == '\t')) k += 1;
+        if (k != caret - ls) continue; // text before the caret: the closer stays where it is
+        if (syntax.structure.inCommentOrString(tree.sx, caret)) continue;
+        if (caret > 0 and syntax.structure.inCommentOrString(tree.sx, caret - 1)) continue;
+        // A window of the text before the caret, at most `brackets.scan_limit` bytes, copied as `runtime_pairs` copies one.
+        const from = if (caret <= brackets.scan_limit) 0 else caret - brackets.scan_limit;
+        const to = caret;
+        var window: std.ArrayList(u8) = .empty;
+        defer window.deinit(rt.gpa);
+        try window.ensureTotalCapacity(rt.gpa, to - from);
+        var parts = b.chunks(from, to);
+        while (parts.next()) |part| window.appendSliceAssumeCapacity(part);
+        const open = brackets.openerBefore(window.items, caret - from, text[0]) orelse continue;
+        const olt = b.line(b.lineOf(from + open));
+        var n: usize = 0;
+        while (n < olt.len and (olt[n] == ' ' or olt[n] == '\t')) n += 1;
+        dedent.* = try a.dupe(u8, olt[0..n]);
+        any = true;
+    }
+    if (!any) {
+        try rt.ws.run(.{ .insert = text });
+        return;
+    }
+    try ed.insertWith(text, dedents);
 }

@@ -13,6 +13,34 @@ const syntax = @import("syntax");
 /// - anywhere else (the top level): `.top`, no indentation.
 /// Without a tree, no hints: the text rule.
 pub fn newline(rt: *Runtime) Runtime.Error!void {
-    // TODO: hints from the tree. Until then, the text rule.
-    try rt.ws.run(.newline);
+    const id = rt.ws.currentId();
+    const ed = rt.ws.current();
+    const tree = runtime_syntax.treeOf(rt, id, ed) orelse {
+        try rt.ws.run(.newline);
+        return;
+    };
+    var arena: std.heap.ArenaAllocator = .init(rt.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sels = ed.selections();
+    const hints = try a.alloc(core.IndentHint, sels.len);
+    const text = ed.text();
+    for (sels, hints) |s, *hint| {
+        const caret = s.start();
+        if (syntax.structure.inCommentOrString(tree.sx, caret) or
+            (caret > 0 and syntax.structure.inCommentOrString(tree.sx, caret - 1)))
+        {
+            hint.* = .keep;
+            continue;
+        }
+        if (syntax.structure.containerAt(tree.sx, tree.src, caret)) |pair| {
+            const lt = text.line(text.lineOf(pair.open.start));
+            var n: usize = 0;
+            while (n < lt.len and (lt[n] == ' ' or lt[n] == '\t')) n += 1;
+            hint.* = .{ .inside = try a.dupe(u8, lt[0..n]) };
+            continue;
+        }
+        hint.* = .top;
+    }
+    try ed.newlineWith(hints);
 }

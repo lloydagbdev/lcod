@@ -54,7 +54,6 @@ pub fn LinesOf(comptime Self: type) type {
         ///   as the closer's indentation.
         /// `null`, or a `hints` of another length, is the plain text rule.
         pub fn newlineWith(ed: *Self, hints: ?[]const core.IndentHint) !void {
-            _ = hints; // TODO
             var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
             defer arena.deinit();
             const a = arena.allocator();
@@ -63,8 +62,9 @@ pub fn LinesOf(comptime Self: type) type {
             const primary = ed.primary;
             const edits = try a.alloc(core.Edit, n);
             const carets = try a.alloc(usize, n);
+            const use_hints = hints != null and hints.?.len == n;
             var delta: isize = 0;
-            for (ed.sels.items, edits, carets) |s, *e, *caret| {
+            for (ed.sels.items, 0..) |s, i| {
                 const start = s.start();
                 const end = s.end();
                 const line = b.lineOf(start);
@@ -72,31 +72,70 @@ pub fn LinesOf(comptime Self: type) type {
                 const lt = b.line(line);
                 var ws: usize = 0;
                 while (ws < lt.len and (lt[ws] == ' ' or lt[ws] == '\t')) ws += 1;
-                var indent: []const u8 = lt[0..@min(ws, start - ls)];
-                const open: ?u8 = if (start > 0) switch (b.byteAt(start - 1)) {
-                    '{', '(', '[' => b.byteAt(start - 1),
-                    else => null,
-                } else null;
-                const pair = open != null and start == end and end < b.len() and switch (open.?) {
-                    '{' => b.byteAt(end) == '}',
-                    '(' => b.byteAt(end) == ')',
-                    '[' => b.byteAt(end) == ']',
-                    else => false,
-                };
                 var ins: []const u8 = undefined;
                 var rel: usize = undefined;
-                if (pair) {
-                    const inner = try std.fmt.allocPrint(a, "{s}    ", .{indent});
-                    ins = try std.fmt.allocPrint(a, "\n{s}\n{s}", .{ inner, lt[0..ws] });
-                    rel = 1 + inner.len;
+                if (use_hints) {
+                    switch (hints.?[i]) {
+                        .keep => {
+                            const indent = lt[0..@min(ws, start - ls)];
+                            ins = try std.fmt.allocPrint(a, "\n{s}", .{indent});
+                            rel = ins.len;
+                        },
+                        .top => {
+                            ins = "\n";
+                            rel = ins.len;
+                        },
+                        .inside => |base| {
+                            const closer: ?u8 = if (end < b.len()) b.byteAt(end) else null;
+                            const next_is_closer = closer != null and switch (closer.?) {
+                                ')', ']', '}' => true,
+                                else => false,
+                            };
+                            if (!next_is_closer) {
+                                const indent = try std.fmt.allocPrint(a, "{s}    ", .{base});
+                                ins = try std.fmt.allocPrint(a, "\n{s}", .{indent});
+                                rel = ins.len;
+                            } else if (start == end and start > 0 and b.byteAt(start - 1) == switch (closer.?) {
+                                ')' => @as(u8, '('),
+                                ']' => @as(u8, '['),
+                                '}' => @as(u8, '{'),
+                                else => unreachable,
+                            }) {
+                                // `{|}`: the text rule's three-line form, with `base` as the closer's indentation
+                                const inner = try std.fmt.allocPrint(a, "{s}    ", .{base});
+                                ins = try std.fmt.allocPrint(a, "\n{s}\n{s}", .{ inner, base });
+                                rel = 1 + inner.len;
+                            } else {
+                                ins = try std.fmt.allocPrint(a, "\n{s}", .{base});
+                                rel = ins.len;
+                            }
+                        },
+                    }
                 } else {
-                    if (open != null) indent = try std.fmt.allocPrint(a, "{s}    ", .{indent});
-                    ins = try std.fmt.allocPrint(a, "\n{s}", .{indent});
-                    rel = ins.len;
+                    var indent: []const u8 = lt[0..@min(ws, start - ls)];
+                    const open: ?u8 = if (start > 0) switch (b.byteAt(start - 1)) {
+                        '{', '(', '[' => b.byteAt(start - 1),
+                        else => null,
+                    } else null;
+                    const pair = open != null and start == end and end < b.len() and switch (open.?) {
+                        '{' => b.byteAt(end) == '}',
+                        '(' => b.byteAt(end) == ')',
+                        '[' => b.byteAt(end) == ']',
+                        else => false,
+                    };
+                    if (pair) {
+                        const inner = try std.fmt.allocPrint(a, "{s}    ", .{indent});
+                        ins = try std.fmt.allocPrint(a, "\n{s}\n{s}", .{ inner, lt[0..ws] });
+                        rel = 1 + inner.len;
+                    } else {
+                        if (open != null) indent = try std.fmt.allocPrint(a, "{s}    ", .{indent});
+                        ins = try std.fmt.allocPrint(a, "\n{s}", .{indent});
+                        rel = ins.len;
+                    }
                 }
                 const at = @as(usize, @intCast(@as(isize, @intCast(start)) + delta));
-                caret.* = at + rel;
-                e.* = .{ .start = start, .end = end, .text = ins };
+                carets[i] = at + rel;
+                edits[i] = .{ .start = start, .end = end, .text = ins };
                 delta += @as(isize, @intCast(ins.len)) - @as(isize, @intCast(end - start));
             }
             try ed.transact(edits, .keep);

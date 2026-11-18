@@ -19,7 +19,8 @@ pub const Item = struct {
 
 pub const Finder = struct {
     open: bool = false,
-    /// What it is for, shown in its header (`Run`, `Open`). Borrowed (a literal).
+    /// What it is for, shown in its header (`Run`, `Open`). Owned: `show` copies what it is given (a literal is fine) and `hide` frees it,
+    /// so the text it came from may go as soon as `show` returns.
     title: []const u8 = "",
     /// The typed text (owned).
     query: std.ArrayList(u8) = .empty,
@@ -31,10 +32,10 @@ pub const Finder = struct {
     selected: usize = 0,
 
     /// Opens on `list` (copied; `Item`s are cloned including their strings), with an empty query, everything shown in the order given and the first
-    /// row selected. Replaces what was there.
+    /// row selected. Replaces what was there. The title is copied, so the caller may drop the text it came from.
     pub fn show(f: *Finder, gpa: std.mem.Allocator, title: []const u8, list: []const Item) !void {
         f.hide(gpa);
-        f.title = title;
+        f.title = try gpa.dupe(u8, title);
         errdefer f.hide(gpa);
         for (list) |item| {
             const label = try gpa.dupe(u8, item.label);
@@ -62,6 +63,7 @@ pub const Finder = struct {
         f.query = .empty;
         f.shown.deinit(gpa);
         f.shown = .empty;
+        gpa.free(f.title);
         f.title = "";
         f.selected = 0;
         f.open = false;

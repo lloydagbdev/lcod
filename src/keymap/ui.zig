@@ -1514,6 +1514,37 @@ test "search in files lists the matching lines, and the chosen one opens its fil
     try std.testing.expect(!ui.prompt.open);
 }
 
+test "search in files says in the title that it stopped at the cap, and the title outlives the search's own arena" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    // One matching line more than the cap: the search stops at `hits_max` and reports that it truncated.
+    var many: std.ArrayList(u8) = .empty;
+    defer many.deinit(gpa);
+    for (0..editor.SearchHits.hits_max + 1) |_| try many.appendSlice(gpa, "needle\n");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "many.txt", .data = many.items });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "needle" });
+    _ = try ui.modalKey(gpa, &rt, .enter);
+
+    // Both are still right after the call that ran the search: the title was built in an arena the search freed, and the
+    // rows' labels in it too, so the finder must have copies of both.
+    try std.testing.expect(ui.finder.open);
+    var want: [64]u8 = undefined;
+    const expected = try std.fmt.bufPrint(&want, "Search (first {d})", .{editor.SearchHits.hits_max});
+    try std.testing.expectEqualStrings(expected, ui.finder.title);
+    try std.testing.expectEqual(editor.SearchHits.hits_max, ui.finder.count());
+    try std.testing.expectEqualStrings("many.txt:1", ui.finder.at(0).?.label);
+    try std.testing.expectEqualStrings("needle", ui.finder.at(0).?.detail);
+}
+
 test "the hover box: wrapped and placed, scrolled by the user, dismissed, and shown again for a new text" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

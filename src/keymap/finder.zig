@@ -187,6 +187,20 @@ test "it opens on everything in the order given, with the first row selected" {
     try testing.expectEqualStrings("", f.query.items);
 }
 
+test "the title is the finder's own copy: it stays right when the text it came from is gone" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    const title = try std.fmt.allocPrint(testing.allocator, "Search (first {d})", .{500});
+    try f.show(testing.allocator, title, &sample);
+    @memset(title, 'x'); // what a freed arena looks like
+    testing.allocator.free(title);
+    try testing.expectEqualStrings("Search (first 500)", f.title);
+    try f.show(testing.allocator, "Open", &sample); // a second show frees the first copy, and a literal works too
+    try testing.expectEqualStrings("Open", f.title);
+    f.hide(testing.allocator);
+    try testing.expectEqualStrings("", f.title);
+}
+
 test "typing narrows and orders the list, backspace widens it, and each resets the selection" {
     var f: Finder = .{};
     defer f.hide(testing.allocator);

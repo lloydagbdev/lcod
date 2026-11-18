@@ -37,19 +37,19 @@ pub fn paletteIndex(style: keymap.SyntaxStyle, class: editor.SyntaxClass) ?u8 {
 
 const Class = editor.SyntaxClass;
 
-test "variant 1 is the colouring the terminal editor had before the styles" {
+test "variant 1, the default, is the Ayu arrangement: keyword and operator red (the warm one), string green, number magenta, function yellow, type blue" {
     const s: keymap.SyntaxStyle = .{ .density = .rich, .variant = 1 };
-    try std.testing.expectEqual(@as(?u8, 5), paletteIndex(s, .keyword));
+    try std.testing.expectEqual(@as(?u8, 1), paletteIndex(s, .keyword));
     try std.testing.expectEqual(@as(?u8, 2), paletteIndex(s, .string));
-    try std.testing.expectEqual(@as(?u8, 3), paletteIndex(s, .number));
-    try std.testing.expectEqual(@as(?u8, 4), paletteIndex(s, .function));
-    try std.testing.expectEqual(@as(?u8, 6), paletteIndex(s, .type));
+    try std.testing.expectEqual(@as(?u8, 5), paletteIndex(s, .number));
+    try std.testing.expectEqual(@as(?u8, 3), paletteIndex(s, .function));
+    try std.testing.expectEqual(@as(?u8, 4), paletteIndex(s, .type));
     try std.testing.expectEqual(@as(?u8, 1), paletteIndex(s, .operator));
 }
 
 test "the six variants are the table in the user guide" {
     const want = [_][6]u8{
-        .{ 5, 2, 3, 4, 6, 1 }, .{ 4, 2, 5, 3, 6, 1 }, .{ 3, 2, 5, 4, 6, 1 },
+        .{ 1, 2, 5, 3, 4, 1 }, .{ 4, 2, 5, 3, 6, 1 }, .{ 3, 2, 5, 4, 6, 1 },
         .{ 6, 3, 5, 2, 4, 1 }, .{ 1, 2, 3, 4, 5, 6 }, .{ 2, 3, 1, 5, 4, 6 },
     };
     try std.testing.expectEqual(@as(usize, keymap.variants_count), want.len);

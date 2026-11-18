@@ -24,9 +24,121 @@ pub const Match = struct { open: usize, close: usize };
 /// - A delimiter with no partner is skipped, and the byte before the caret is tried: `)` with nothing to close, then null if that has none either.
 /// - Null for a caret that is not next to a delimiter, past the end of the text, or in empty text.
 pub fn find(text: []const u8, caret: usize) ?Match {
-    _ = text;
-    _ = caret;
-    @panic("TODO");
+    if (caret < text.len) {
+        if (partnerAt(text, caret)) |m| return m;
+    }
+    // A caret just past the closer of a line (`f(x)` with the caret after the `)`) has no byte at the caret.
+    if (caret > 0 and caret - 1 < text.len) {
+        if (partnerAt(text, caret - 1)) |m| return m;
+    }
+    return null;
+}
+
+/// The two delimiters of a bracket kind.
+const Kind = struct { open: u8, close: u8 };
+
+fn kindOf(ch: u8) ?Kind {
+    return switch (ch) {
+        '(' => .{ .open = '(', .close = ')' },
+        '[' => .{ .open = '[', .close = ']' },
+        '{' => .{ .open = '{', .close = '}' },
+        '<' => .{ .open = '<', .close = '>' },
+        ')' => .{ .open = '(', .close = ')' },
+        ']' => .{ .open = '[', .close = ']' },
+        '}' => .{ .open = '{', .close = '}' },
+        '>' => .{ .open = '<', .close = '>' },
+        else => null,
+    };
+}
+
+fn isQuote(ch: u8) bool {
+    return ch == '"' or ch == '\'' or ch == '`';
+}
+
+/// The partner of the delimiter byte at `at`, or null when that byte is not a delimiter or has no partner.
+fn partnerAt(text: []const u8, at: usize) ?Match {
+    const ch = text[at];
+    if (isQuote(ch)) return quotePartner(text, at, ch);
+    const kind = kindOf(ch) orelse return null;
+    // `<` and `>` pair only within one line: a comparison must not reach across the file.
+    const one_line = ch == '<' or ch == '>';
+    if (ch == kind.open) return scanForward(text, at, kind, one_line);
+    return scanBackward(text, at, kind, one_line);
+}
+
+/// From an opener, look forward for the closer that brings the depth back to zero.
+fn scanForward(text: []const u8, start: usize, kind: Kind, one_line: bool) ?Match {
+    var depth: usize = 1;
+    var at = start + 1;
+    while (at < text.len and at - start <= scan_limit) : (at += 1) {
+        const ch = text[at];
+        if (one_line and ch == '\n') return null;
+        if (ch == kind.open) {
+            depth += 1;
+        } else if (ch == kind.close) {
+            depth -= 1;
+            if (depth == 0) return .{ .open = start, .close = at };
+        }
+    }
+    return null;
+}
+
+/// From a closer, look backward for the opener that brings the depth back to zero.
+fn scanBackward(text: []const u8, start: usize, kind: Kind, one_line: bool) ?Match {
+    var depth: usize = 1;
+    var at = start;
+    while (at > 0) {
+        at -= 1;
+        if (start - at > scan_limit) return null;
+        const ch = text[at];
+        if (one_line and ch == '\n') return null;
+        if (ch == kind.close) {
+            depth += 1;
+        } else if (ch == kind.open) {
+            depth -= 1;
+            if (depth == 0) return .{ .open = at, .close = start };
+        }
+    }
+    return null;
+}
+
+/// The other quote of the same kind on the line: `at` opens when an even number of its kind precedes it there, and closes when odd.
+fn quotePartner(text: []const u8, at: usize, quote: u8) ?Match {
+    const start = lineStart(text, at);
+    if (escaped(text, start, at)) return null; // escaped quotes are text, not delimiters
+    var before: usize = 0;
+    var i = start;
+    while (i < at) : (i += 1) {
+        if (text[i] == quote and !escaped(text, start, i)) before += 1;
+    }
+    if (before % 2 == 0) {
+        var j = at + 1;
+        while (j < text.len and text[j] != '\n' and j - at <= scan_limit) : (j += 1) {
+            if (text[j] == quote and !escaped(text, start, j)) return .{ .open = at, .close = j };
+        }
+    } else {
+        var j = at;
+        while (j > start) {
+            j -= 1;
+            if (at - j > scan_limit) break;
+            if (text[j] == quote and !escaped(text, start, j)) return .{ .open = j, .close = at };
+        }
+    }
+    return null;
+}
+
+/// The first byte of the line holding `at` (lines end at `\n`).
+fn lineStart(text: []const u8, at: usize) usize {
+    var i = at;
+    while (i > 0 and text[i - 1] != '\n') : (i -= 1) {}
+    return i;
+}
+
+/// Whether the byte at `at` is escaped: an odd run of backslashes before it, counted back no farther than `start`.
+fn escaped(text: []const u8, start: usize, at: usize) bool {
+    var i = at;
+    while (i > start and text[i - 1] == '\\') : (i -= 1) {}
+    return (at - i) % 2 == 1;
 }
 
 // ---------------------------------------------------------------- tests

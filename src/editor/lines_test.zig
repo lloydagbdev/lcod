@@ -758,3 +758,80 @@ test "backspace between a pair, on the flat storage" {
 test "backspace between a pair, on the gap buffer" {
     try deleteBackSuite(core.BufferOf(core.GapText));
 }
+
+pub fn tabWidthSuite(comptime B: type) !void {
+    // Tab inserts `tab_width` spaces
+    {
+        var ed = try made(B, "x", 0);
+        defer ed.deinit();
+        ed.tab_width = 2;
+        try ed.run(.tab);
+        try expectDoc(&ed, "  x");
+        try testing.expectEqual(@as(usize, 2), head(&ed));
+    }
+    {
+        var ed = try made(B, "x", 0);
+        defer ed.deinit();
+        ed.tab_width = 8;
+        try ed.run(.tab);
+        try expectDoc(&ed, "        x");
+    }
+    // indent and outdent a selection of lines by `tab_width`; an outdent takes up to that many spaces
+    {
+        var ed = try made(B, "a\nb", 0);
+        defer ed.deinit();
+        ed.tab_width = 3;
+        try select(&ed, 0, 3);
+        try ed.run(.indent);
+        try expectDoc(&ed, "   a\n   b");
+        try ed.run(.outdent);
+        try expectDoc(&ed, "a\nb");
+        var odd = try made(B, "     a", 6); // five spaces: one outdent of width 3 leaves two
+        defer odd.deinit();
+        odd.tab_width = 3;
+        try odd.run(.outdent);
+        try expectDoc(&odd, "  a");
+    }
+    // Enter after an opening bracket indents one level of `tab_width`: the text rule, a hint and the three-line form
+    {
+        var ed = try made(B, "f {", 3);
+        defer ed.deinit();
+        ed.tab_width = 2;
+        try ed.run(.newline);
+        try expectDoc(&ed, "f {\n  ");
+        try testing.expectEqual(@as(usize, 6), head(&ed));
+    }
+    {
+        var ed = try made(B, "f {}", 3);
+        defer ed.deinit();
+        ed.tab_width = 2;
+        try ed.run(.newline);
+        try expectDoc(&ed, "f {\n  \n}");
+        try testing.expectEqual(@as(usize, 6), head(&ed));
+    }
+    {
+        var ed = try made(B, "g(", 2);
+        defer ed.deinit();
+        ed.tab_width = 3;
+        try ed.newlineWith(&.{.{ .inside = " " }});
+        try expectDoc(&ed, "g(\n    "); // the base (one space) and one level (three)
+    }
+    // display columns: a tab stop is `tab_width` cells
+    {
+        var ed = try made(B, "\tx", 0);
+        defer ed.deinit();
+        try testing.expectEqual(@as(usize, 4), ed.cellAt(1)); // the default
+        ed.tab_width = 3;
+        try testing.expectEqual(@as(usize, 3), ed.cellAt(1));
+        ed.tab_width = 8;
+        try testing.expectEqual(@as(usize, 8), ed.cellAt(1));
+    }
+}
+
+test "tab width, on the flat storage" {
+    try tabWidthSuite(core.BufferOf(core.Text));
+}
+
+test "tab width, on the gap buffer" {
+    try tabWidthSuite(core.BufferOf(core.GapText));
+}

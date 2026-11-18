@@ -142,8 +142,8 @@ pub const Marks = struct {
 
 // ---- commands ----
 
-/// Spaces a `tab` inserts. A named constant for now; it becomes a setting the interface passes in.
-pub const tab_width = 4;
+/// Spaces a `tab` inserts, and the width of a tab stop, until a setting (`settings.zig`) says otherwise: every buffer starts with this as its `tab_width`.
+pub const default_tab_width = 4;
 
 /// Where a caret goes. `to` and `to_line_col` (a click) leave one caret; the others act on every selection.
 pub const Motion = union(enum) {
@@ -468,6 +468,9 @@ pub fn BufferOf(comptime Store: type) type {
         selecting: bool = false,
         /// What starts a comment in this text (`//`), borrowed; empty when the text has no comments to toggle (the runtime sets it from the file's language).
         comment_prefix: []const u8 = "",
+        /// How wide a tab stop is, and how many spaces a Tab, a new indentation level and an outdent count: `settings.tab_width_min` to `settings.tab_width_max`
+        /// (the runtime sets it from the user's settings, `Runtime.loadSettings`). Display columns, goal columns and the snapshot's rows follow it.
+        tab_width: u8 = default_tab_width,
         /// Which lines are shown. Read it through `viewport()`; the editor keeps it up to date.
         view: Viewport = .{},
         /// Changes whenever anything a host shows may have changed: the text, the carets, the view, the modes.
@@ -641,13 +644,13 @@ pub fn BufferOf(comptime Store: type) type {
         pub fn cellAt(ed: *const Self, at: usize) usize {
             const l = ed.store.lineOf(at);
             const ls = ed.store.lineStart(l);
-            return width.cellOf(ed.store.line(l), at - ls, tab_width);
+            return width.cellOf(ed.store.line(l), at - ls, default_tab_width);
         }
 
         /// The byte offset in `line` that display cell `cell` maps to (clamped to the line).
         pub fn offsetAtCell(ed: *const Self, line: usize, cell: usize) usize {
             const ls = ed.store.lineStart(line);
-            return ls + width.offsetAtCell(ed.store.line(line), cell, tab_width);
+            return ls + width.offsetAtCell(ed.store.line(line), cell, default_tab_width);
         }
 
         pub fn position(ed: *const Self) Position {
@@ -809,7 +812,7 @@ pub fn BufferOf(comptime Store: type) type {
                     if (spans) {
                         try ed.indentLines(false);
                     } else {
-                        const spaces: [tab_width]u8 = @splat(' ');
+                        const spaces: [default_tab_width]u8 = @splat(' ');
                         try ed.insertEverywhere(&spaces);
                     }
                 },

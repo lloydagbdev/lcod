@@ -502,7 +502,7 @@ pub fn LinesOf(comptime Self: type) type {
         /// any selection spans more than one line, and inserts spaces as before otherwise.
         pub fn indentLines(ed: *Self, out: bool) !void {
             const b = &ed.store;
-            const spaces: [core.tab_width]u8 = @splat(' ');
+            const spaces: [core.default_tab_width]u8 = @splat(' ');
             var edits: std.ArrayList(core.Edit) = .empty;
             defer edits.deinit(ed.store.gpa);
             var next_line: usize = 0;
@@ -518,7 +518,7 @@ pub fn LinesOf(comptime Self: type) type {
                         if (lt.len > 0 and lt[0] == '\t') {
                             n = 1;
                         } else {
-                            while (n < lt.len and n < core.tab_width and lt[n] == ' ') n += 1;
+                            while (n < lt.len and n < core.default_tab_width and lt[n] == ' ') n += 1;
                         }
                         if (n > 0) try edits.append(ed.store.gpa, .{ .start = ls, .end = ls + n, .text = "" });
                     } else {

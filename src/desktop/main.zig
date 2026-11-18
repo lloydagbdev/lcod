@@ -181,7 +181,7 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
         };
         const color = if (seg.syntax) |class| colors.syntax(class) else colors.text;
         var shown: std.ArrayList(u8) = .empty;
-        const piece = if (editor.expandTabs(row.text[seg.start..seg.end], row.cell(seg.start), editor.tab_width, fixed.allocator(), &shown)) |_| shown.items else |_| row.text[seg.start..seg.end];
+        const piece = if (editor.expandTabs(row.text[seg.start..seg.end], row.cell(seg.start), editor.default_tab_width, fixed.allocator(), &shown)) |_| shown.items else |_| row.text[seg.start..seg.end];
         drawText(canvas, font, piece, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
         if (seg.mark) |kind| switch (kind) {
             .diagnostic_error, .diagnostic_warning, .diagnostic_info, .diagnostic_hint => {
@@ -522,7 +522,7 @@ fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay
         };
         drawText(canvas, font, row.text, row_rect, false, color);
         if (row.detail.len > 0) {
-            const cells = editor.cellOf(row.text, row.text.len, editor.tab_width);
+            const cells = editor.cellOf(row.text, row.text.len, editor.default_tab_width);
             const detail_x = row_rect.x + @as(f32, @floatFromInt(cells + 2)) * cw;
             drawText(canvas, font, row.detail, .{ .x = detail_x, .y = row_rect.y, .w = @max(0, row_rect.x + row_rect.w - detail_x), .h = row_rect.h }, false, colors.dim);
         }

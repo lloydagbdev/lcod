@@ -41,11 +41,14 @@ pub const Row = struct {
     execution: bool = false,
     /// How this line differs from the committed text: the gutter's change bar (`Snapshot.setLineChanges`, set by the runtime).
     change: core.ChangeMark = .none,
+    /// The tab stop width of the buffer this row is from (`Buffer.tab_width`): `cell` and a host that expands tabs to draw use it, so what is drawn and what the
+    /// carets count agree.
+    tab_width: u8 = core.default_tab_width,
 
     /// The display cell a byte of this row lands on (tabs and wide characters counted): where to place a caret, a selection
     /// edge or a segment.
     pub fn cell(row: Row, byte: usize) usize {
-        return core.cellOf(row.text, byte, core.tab_width);
+        return core.cellOf(row.text, byte, core.default_tab_width);
     }
 };
 
@@ -708,4 +711,19 @@ test "the search shows as match decorations on the rows, and its status is in th
     try std.testing.expect(try snap.update(&ed, 3, 0));
     try std.testing.expect(!snap.search.active);
     try std.testing.expectEqual(@as(usize, 0), snap.rows()[1].decorations.len);
+}
+
+test "a snapshot's rows carry the buffer's tab width, and a row's cell follows it" {
+    var ed = try core.BufferOf(core.Text).init(std.testing.allocator);
+    defer ed.deinit();
+    try ed.load("\tx\n");
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    _ = try snap.update(&ed, 4, 0);
+    try std.testing.expectEqual(@as(u8, 4), snap.rows()[0].tab_width);
+    try std.testing.expectEqual(@as(usize, 4), snap.rows()[0].cell(1));
+    ed.tab_width = 2;
+    _ = try snap.update(&ed, 4, 0);
+    try std.testing.expectEqual(@as(u8, 2), snap.rows()[0].tab_width);
+    try std.testing.expectEqual(@as(usize, 2), snap.rows()[0].cell(1));
 }

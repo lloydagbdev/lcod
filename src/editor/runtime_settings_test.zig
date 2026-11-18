@@ -128,3 +128,42 @@ test "auto_close = false: typing an opening bracket or a quote is the plain inse
     defer testing.allocator.free(last);
     try testing.expectEqualStrings(")[ = (\"", last);
 }
+
+test "tab_width is in force: a Tab types that many spaces, in the buffers open before the load and in those opened after, and a snapshot says it" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "before.txt", .data = "x" });
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "after.txt", .data = "\ty" });
+    _ = try fx.rt.open("before.txt");
+    try fx.config(".{ .tab_width = 2 }");
+    try testing.expect((try fx.rt.loadSettings(&fx.env)) == null);
+    try fx.rt.run(.{ .move = .{ .to = 0 } });
+    try fx.rt.run(.tab);
+    const first = try fx.rt.documentText(testing.allocator);
+    defer testing.allocator.free(first);
+    try testing.expectEqualStrings("  x", first);
+    _ = try fx.rt.open("after.txt");
+    try fx.rt.run(.{ .move = .{ .to = 1 } }); // after the tab
+    try fx.rt.run(.tab);
+    const second = try fx.rt.documentText(testing.allocator);
+    defer testing.allocator.free(second);
+    try testing.expectEqualStrings("\t  y", second);
+    var snap = core.Snapshot.init(testing.allocator);
+    defer snap.deinit();
+    _ = try fx.rt.snapshot(&snap, 4, 0);
+    try testing.expectEqual(@as(u8, 2), snap.rows()[0].tab_width);
+    try testing.expectEqual(@as(usize, 4), snap.rows()[0].cell(3)); // the tab (2 cells) and two spaces
+}
+
+test "a load that fails keeps the tab width the earlier one set" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.config(".{ .tab_width = 3 }");
+    try testing.expect((try fx.rt.loadSettings(&fx.env)) == null);
+    try fx.config(".{ .tab_width = 99 }");
+    const msg = (try fx.rt.loadSettings(&fx.env)) orelse return error.TestExpectedMessage;
+    defer testing.allocator.free(msg);
+    try testing.expectEqual(@as(u8, 3), fx.rt.settings.tab_width);
+}

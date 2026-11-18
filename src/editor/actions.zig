@@ -54,6 +54,12 @@ pub const catalog = [_]Action{
     .{ .id = "select.all", .group = .select, .label = "Select all", .description = "Select the whole text.", .command = .select_all },
     .{ .id = "select.toggle_mode", .group = .select, .label = "Selection mode", .description = "Toggle selection mode: moves extend the selection until it is turned off.", .command = .toggle_selecting },
 
+    // structure
+    .{ .id = "move.pair", .group = .move, .label = "Go to matching bracket", .description = "Move each caret next to a bracket or a quote to its partner, on the same side of it.", .command = .goto_pair },
+    .{ .id = "select.pair", .group = .select, .label = "Select bracket pair", .description = "Select from a bracket or a quote next to each caret to its partner, both included.", .command = .select_pair },
+    .{ .id = "select.expand", .group = .select, .label = "Expand selection", .description = "Grow each selection to the next larger piece of the syntax tree.", .command = .expand_selection },
+    .{ .id = "select.shrink", .group = .select, .label = "Shrink selection", .description = "Undo the last expansion of the selection.", .command = .shrink_selection },
+
     // cursor
     .{ .id = "cursor.add_above", .group = .cursor, .label = "Add caret above", .description = "Add a caret on the line above the newest one.", .command = .add_cursor_above },
     .{ .id = "cursor.add_below", .group = .cursor, .label = "Add caret below", .description = "Add a caret on the line below the newest one.", .command = .add_cursor_below },

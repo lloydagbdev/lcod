@@ -42,6 +42,19 @@ pub fn LinesOf(comptime Self: type) type {
         /// `(` or `[`; when the byte after it is the matching closer, the closer goes on a line of its own after that, at the original indentation
         /// (`{|}` becomes `{`, an indented empty line with the caret on it, `}`). A selection is replaced as in the plain insert.
         pub fn newlineEverywhere(ed: *Self) !void {
+            return ed.newlineWith(null);
+        }
+
+        /// `newlineEverywhere` with the runtime's say about the indentation: `hints`, when given, has one entry per selection (in order), and each
+        /// replaces the text rule for that selection:
+        /// - `.keep`: the line's own indentation as far as the caret, and no extra level after a bracket;
+        /// - `.top`: no indentation;
+        /// - `.inside(base)`: `base` plus one level; but when the next byte after the caret is a closing `)`, `]` or `}` the new line gets `base` alone,
+        ///   and when that closer is right there with its opener right before the caret (`{|}`), the three-line form of the text rule is used with `base`
+        ///   as the closer's indentation.
+        /// `null`, or a `hints` of another length, is the plain text rule.
+        pub fn newlineWith(ed: *Self, hints: ?[]const core.IndentHint) !void {
+            _ = hints; // TODO
             var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
             defer arena.deinit();
             const a = arena.allocator();

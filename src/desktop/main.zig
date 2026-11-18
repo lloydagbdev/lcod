@@ -38,6 +38,8 @@ const colors = struct {
     const warn = gris.Color.rgb(224, 146, 78);
     const match = gris.Color.rgb(70, 66, 40);
     const match_current = gris.Color.rgb(120, 104, 40);
+    /// The bar under the delimiters of the bracket pair next to the caret.
+    const pair = gris.Color.rgb(130, 170, 220);
     const diag_error = gris.Color.rgb(229, 83, 83);
     const diag_warning = gris.Color.rgb(224, 190, 78);
     const diag_info = gris.Color.rgb(86, 156, 214);
@@ -1072,6 +1074,39 @@ test "a search match is drawn behind its text, from the editor's decorations (he
     const cw = font.metrics().cell_width;
     try expectPixel(&pixels, r.x + 3 * cw, r.y + 1, colors.match); // the middle of cells 2 and 3, "cd"
     try expectPixel(&pixels, r.x + 5 * cw + 1, r.y + 1, colors.current_line);
+}
+
+test "the bracket pair next to the caret is a bar under each delimiter, from the editor's decorations (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 120);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var app: App = undefined;
+    try app.init("t", "abcdef");
+    defer app.deinit();
+    const id = (try app.rt.buffers(gpa));
+    const buffer = id[0].id;
+    gpa.free(id);
+    try app.rt.setDecorations(buffer, .pair, &.{ .{ .start = 1, .end = 2, .kind = .pair }, .{ .start = 4, .end = 5, .kind = .pair } });
+
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
+    canvas.end();
+    var pixels: [320 * 120 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+    const r = lay.lineRect(0);
+    const cw = font.metrics().cell_width;
+    // the bottom edge of the row (no glyph reaches it): coloured under cells 1 and 4, and not under 2
+    try expectPixel(&pixels, r.x + cw + cw / 2, r.y + r.h - 1, colors.pair);
+    try expectPixel(&pixels, r.x + 4 * cw + cw / 2, r.y + r.h - 1, colors.pair);
+    try expectPixel(&pixels, r.x + 2 * cw + cw / 2, r.y + r.h - 1, colors.current_line);
 }
 
 test "a selection is drawn over a search match under it, and a diagnostic marks its line in the gutter (headless)" {

@@ -13,7 +13,7 @@
 const std = @import("std");
 
 /// Who set a group of decorations. Setting a group replaces what that owner set before.
-pub const Owner = enum { syntax, diagnostics, search, debug };
+pub const Owner = enum { syntax, diagnostics, search, debug, pair };
 
 pub const Kind = enum {
     /// Coloring from the grammar: see `Class`.
@@ -22,6 +22,8 @@ pub const Kind = enum {
     diagnostic_warning,
     diagnostic_info,
     diagnostic_hint,
+    /// The two delimiters of the bracket pair or the quote pair the caret is next to (one byte each): see `runtime_pairs.zig`.
+    pair,
     /// A search match, and the one the user is on.
     match,
     match_current,

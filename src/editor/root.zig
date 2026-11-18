@@ -170,6 +170,16 @@ pub const Motion = union(enum) {
     to_line_cell: struct { line: usize, cell: usize },
 };
 
+/// How the line Enter starts is indented, for one selection, when the runtime knows better than the text rule (`Buffer.newlineWith`).
+pub const IndentHint = union(enum) {
+    /// The line's own indentation as far as the caret, and nothing more after a bracket: for a caret in a comment or a string.
+    keep,
+    /// No indentation: the top level.
+    top,
+    /// Inside a bracket pair: the leading blanks of the line where the innermost pair around the caret opens (its indentation).
+    inside: []const u8,
+};
+
 pub const CaseKind = enum { upper, lower, title };
 
 pub const SequenceKind = enum { numbers, letters_upper, letters_lower };
@@ -269,6 +279,15 @@ pub const Command = union(enum) {
     /// against the committed text (`setChangeMarks`), wrapping at the ends of the text. Nothing when the buffer has no marks.
     vcs_next_change,
     vcs_previous_change,
+
+    /// Structure (the runtime's: they need the syntax tree or the text around the caret, see `runtime_pairs.zig` and `runtime_expand.zig`).
+    /// Every caret next to a bracket or a quote moves to its partner, keeping which side of the delimiter it was on (inside or outside).
+    goto_pair,
+    /// Every caret next to a bracket or a quote selects from the opener to the closer, delimiters included.
+    select_pair,
+    /// Every selection grows to the next larger piece of the syntax tree, and shrinks back, as long as nothing else was done in between.
+    expand_selection,
+    shrink_selection,
 
     /// A caret on the line above or below the primary one.
     add_cursor_above,
@@ -575,6 +594,17 @@ pub fn BufferOf(comptime Store: type) type {
             return ed.sels.items;
         }
 
+        /// Replaces the selections (a move, not an edit: nothing is recorded for undo). Sorted and merged as ever (`normalize`), `primary` the index
+        /// of the one that keeps the primary caret; the column each caret aims for vertical moves is where it is now. Nothing when `sels` is empty.
+        pub fn setSelections(ed: *Self, sels: []const Selection, primary: usize) error{OutOfMemory}!void {
+            if (sels.len == 0) return;
+            ed.sels.clearRetainingCapacity();
+            try ed.sels.appendSlice(ed.store.gpa, sels);
+            ed.primary = @min(primary, ed.sels.items.len - 1);
+            ed.normalize();
+            for (ed.sels.items) |*s| s.goal_col = ed.cellAt(s.head);
+        }
+
         /// Whether moves extend the selection (selection mode is on).
         pub fn isSelecting(ed: *const Self) bool {
             return ed.selecting;
@@ -680,7 +710,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -810,7 +840,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => {}, // the workspace's and the runtime's
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -1138,6 +1168,7 @@ pub fn BufferOf(comptime Store: type) type {
         // ---- lines ---- (moved to buffer_lines.zig)
 
         pub const newlineEverywhere = LinesOf(Self).newlineEverywhere;
+        pub const newlineWith = LinesOf(Self).newlineWith;
         pub const duplicateLines = LinesOf(Self).duplicateLines;
         pub const deleteLines = LinesOf(Self).deleteLines;
         pub const moveLines = LinesOf(Self).moveLines;
@@ -1763,6 +1794,7 @@ test "running out of memory at any point leaves nothing leaked and the editor us
 test {
     _ = @import("viewport.zig");
     _ = @import("brackets.zig");
+    _ = @import("runtime_structure_test.zig");
     _ = @import("actions.zig");
     _ = @import("snapshot.zig");
     _ = @import("workspace.zig");

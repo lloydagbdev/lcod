@@ -363,10 +363,99 @@ pub fn suite(comptime B: type) !void {
     }
 }
 
+pub fn hintSuite(comptime B: type) !void {
+    // `.keep`: the line's own indentation, and no extra level though a bracket is just before the caret (a comment, a string)
+    {
+        var ed = try made(B, "    // see (", 12);
+        defer ed.deinit();
+        try ed.newlineWith(&.{.keep});
+        try expectDoc(&ed, "    // see (\n    ");
+        try testing.expectEqual(@as(usize, 17), head(&ed));
+    }
+    // `.top`: no indentation, whatever the line had
+    {
+        var ed = try made(B, "        a);", 11);
+        defer ed.deinit();
+        try ed.newlineWith(&.{.top});
+        try expectDoc(&ed, "        a);\n");
+        try testing.expectEqual(@as(usize, 12), head(&ed));
+    }
+    // `.inside(base)`: the base and one level, whatever the line the caret is on has
+    {
+        var ed = try made(B, "    g(\n            a,", 20);
+        defer ed.deinit();
+        try ed.newlineWith(&.{.{ .inside = "    " }});
+        try expectDoc(&ed, "    g(\n            a,\n        ");
+        try testing.expectEqual(@as(usize, 29), head(&ed));
+    }
+    // inside, and the next byte is the closer: the line takes the base only, and the closer stays after it
+    {
+        var ed = try made(B, "  g(a, )", 7);
+        defer ed.deinit();
+        try ed.newlineWith(&.{.{ .inside = "  " }});
+        try expectDoc(&ed, "  g(a, \n  )");
+    }
+    // inside, between a bracket and its closer: the three-line form, the closer at the base
+    {
+        var ed = try made(B, "  g()", 4);
+        defer ed.deinit();
+        try ed.newlineWith(&.{.{ .inside = "  " }});
+        try expectDoc(&ed, "  g(\n      \n  )");
+        try testing.expectEqual(@as(usize, 11), head(&ed));
+    }
+    // a base that is tabs is kept as tabs, and the level is spaces as in the text rule
+    {
+        var ed = try made(B, "\tg(", 3);
+        defer ed.deinit();
+        try ed.newlineWith(&.{.{ .inside = "\t" }});
+        try expectDoc(&ed, "\tg(\n\t    ");
+    }
+    // a hint list of another length, or none, is the text rule
+    {
+        var ed = try made(B, "  a(", 4);
+        defer ed.deinit();
+        try ed.newlineWith(&.{ .top, .top });
+        try expectDoc(&ed, "  a(\n      ");
+    }
+    {
+        var ed = try made(B, "  a(", 4);
+        defer ed.deinit();
+        try ed.newlineWith(null);
+        try expectDoc(&ed, "  a(\n      ");
+    }
+    // two carets, each with its own hint, and one undo step undoes both
+    {
+        var ed = try made(B, "  a(\n  b", 4);
+        defer ed.deinit();
+        try ed.run(.add_cursor_below);
+        try ed.run(.{ .move = .line_end });
+        try ed.newlineWith(&.{ .{ .inside = "" }, .top });
+        try expectDoc(&ed, "  a(\n    \n  b\n");
+        try ed.run(.undo);
+        try expectDoc(&ed, "  a(\n  b");
+    }
+    // a selection is replaced, as in the plain newline
+    {
+        var ed = try made(B, "  f(xyz, 1)", 4);
+        defer ed.deinit();
+        try select(&ed, 4, 7);
+        try ed.newlineWith(&.{.{ .inside = "  " }});
+        try expectDoc(&ed, "  f(\n      , 1)");
+    }
+}
+
 test "line operations on the flat storage" {
     try suite(core.BufferOf(core.Text));
 }
 
 test "line operations on the gap buffer" {
     try suite(core.BufferOf(core.GapText));
+}
+
+test "the runtime's indent hints, on the flat storage" {
+    try hintSuite(core.BufferOf(core.Text));
+}
+
+test "the runtime's indent hints, on the gap buffer" {
+    try hintSuite(core.BufferOf(core.GapText));
 }

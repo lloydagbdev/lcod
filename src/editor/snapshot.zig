@@ -66,12 +66,13 @@ pub const Segment = struct {
 fn markRank(k: core.DecorationKind) u8 {
     return switch (k) {
         .syntax => 0,
-        .match => 1,
-        .match_current => 2,
-        .diagnostic_hint => 3,
-        .diagnostic_info => 4,
-        .diagnostic_warning => 5,
-        .diagnostic_error => 6,
+        .pair => 1, // attributes only: any other mark over the same byte is stronger
+        .match => 2,
+        .match_current => 3,
+        .diagnostic_hint => 4,
+        .diagnostic_info => 5,
+        .diagnostic_warning => 6,
+        .diagnostic_error => 7,
         .breakpoint, .execution => 0, // line marks, never in a row's decorations
     };
 }

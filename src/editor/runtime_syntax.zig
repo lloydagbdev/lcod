@@ -161,3 +161,19 @@ fn publishSyntax(rt: *Runtime, entry: *SyntaxEntry, src: syntax.Source, ed: *cor
     try ed.setDecorations(.syntax, decos);
     rt.redraw = true;
 }
+
+/// What a buffer's tree-sitter parser can be asked: the parser, and a `Source` over the buffer's text. Null when the buffer has no parser, no tree yet, or
+/// is too big for one: the callers then read the text instead. While a parse is unfinished the tree is the previous one, moved through the edits.
+pub const Tree = struct {
+    sx: *const syntax.Syntax,
+    src: syntax.Source,
+};
+
+pub fn treeOf(rt: *const Runtime, id: core.BufferId, ed: *const core.Buffer) ?Tree {
+    for (rt.syn.entries.items) |*e| {
+        if (e.id != id) continue;
+        if (e.too_big or e.sx.tree == null) return null;
+        return .{ .sx = &e.sx, .src = .{ .ctx = ed, .chunkFn = chunkOf } };
+    }
+    return null;
+}

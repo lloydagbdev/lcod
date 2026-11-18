@@ -180,6 +180,12 @@ pub const root: []const Entry = &.{
         .{ .key = 'a', .node = .{ .run = .{ .editor = "lsp.auto_complete" } } },
         .{ .key = 's', .label = "syntax colours...", .node = .{ .run = .{ .shell = .syntax_pick } } },
     } } },
+    .{ .key = 'c', .label = "code", .node = .{ .menu = &.{
+        .{ .key = 'b', .node = .{ .run = .{ .editor = "move.pair" } } },
+        .{ .key = 's', .node = .{ .run = .{ .editor = "select.pair" } } },
+        .{ .key = 'e', .node = .{ .run = .{ .editor = "select.expand" } } },
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "select.shrink" } } },
+    } } },
     .{ .key = 'd', .label = "debug", .node = .{ .menu = &.{
         .{ .key = 'b', .node = .{ .run = .{ .editor = "debug.breakpoint" } } },
         .{ .key = 's', .node = .{ .run = .{ .editor = "debug.start" } } },
@@ -674,6 +680,10 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "sc", .runs = "search.clear" },
     .{ .chord = "ss", .runs = "shell:project_search" },
     .{ .chord = "g", .runs = "shell:goto_line" },
+    .{ .chord = "cb", .runs = "move.pair" },
+    .{ .chord = "cs", .runs = "select.pair" },
+    .{ .chord = "ce", .runs = "select.expand" },
+    .{ .chord = "cr", .runs = "select.shrink" },
     .{ .chord = "ls", .runs = "shell:syntax_pick" },
     .{ .chord = "lc", .runs = "completion.request" },
     .{ .chord = "lh", .runs = "lsp.hover" },
@@ -744,7 +754,7 @@ test "the leader tree is exactly the golden chord map, in both directions" {
 test "the top menu is in this order, and its menus are named" {
     var keys: [32]u8 = undefined;
     for (root, 0..) |e, i| keys[i] = e.key;
-    try std.testing.expectEqualStrings("fbetsgldhrvpq", keys[0..root.len]);
+    try std.testing.expectEqualStrings("fbetsglcdhrvpq", keys[0..root.len]);
     const names = [_]struct { key: u8, label: []const u8 }{
         .{ .key = 'f', .label = "files" },
         .{ .key = 'b', .label = "buffers" },

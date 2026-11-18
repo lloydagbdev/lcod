@@ -33,6 +33,9 @@ const Workspace = ws_mod.Workspace;
 const Disk = ws_mod.Disk;
 const syntax = @import("syntax");
 const runtime_syntax = @import("runtime_syntax.zig");
+const runtime_pairs = @import("runtime_pairs.zig");
+const runtime_expand = @import("runtime_expand.zig");
+const runtime_indent = @import("runtime_indent.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
@@ -93,6 +96,10 @@ pub const Runtime = struct {
     pending: std.ArrayList(Event) = .empty,
     /// The syntax highlighting of the buffers whose file has a language: see `runtime_syntax.zig`.
     syn: runtime_syntax.State = .{},
+    /// Bracket pairs next to the caret (marks and commands): see `runtime_pairs.zig`.
+    pairs: runtime_pairs.State = .{},
+    /// Expanding the selection by the syntax tree: see `runtime_expand.zig`.
+    expand: runtime_expand.State = .{},
     /// Language servers, completion and navigation: see `runtime_lsp.zig`.
     lsp: runtime_lsp.State = .{},
     /// Debugging: see `runtime_dap.zig`.
@@ -126,6 +133,7 @@ pub const Runtime = struct {
         rt.dap.deinit(rt.gpa);
         rt.vcs.deinit(rt.gpa);
         rt.syn.deinit(rt.gpa);
+        rt.expand.deinit(rt.gpa);
         rt.ws.deinit();
         rt.gpa.free(rt.root);
         rt.pending.deinit(rt.gpa);
@@ -254,6 +262,8 @@ pub const Runtime = struct {
         try rt.runCommand(cmd);
         rt.assignComments(); // a file opened or saved under another name has another kind of comment
         try rt.serviceSyntax(); // the text may have changed
+        runtime_expand.afterCommand(rt, cmd);
+        try runtime_pairs.updateMarks(rt);
         try rt.autoCompleteAfter(cmd);
     }
 
@@ -268,6 +278,11 @@ pub const Runtime = struct {
                 .revert => try rt.reload(true),
                 .set_root => |p| try rt.setRoot(p),
             },
+            .goto_pair => try runtime_pairs.gotoPair(rt),
+            .select_pair => try runtime_pairs.selectPair(rt),
+            .expand_selection => try runtime_expand.expand(rt),
+            .shrink_selection => try runtime_expand.shrink(rt),
+            .newline => try runtime_indent.newline(rt),
             .complete => try rt.requestCompletion(null),
             .hover => try rt.requestHover(),
             .definition => try rt.requestDefinition(),
@@ -294,6 +309,9 @@ pub const Runtime = struct {
                     .revert => has_path and (dirty or conflict),
                 };
             },
+            .goto_pair, .select_pair => return runtime_pairs.available(rt),
+            .expand_selection => return runtime_expand.canExpand(rt),
+            .shrink_selection => return runtime_expand.canShrink(rt),
             .complete => return rt.completionReady(),
             .hover, .definition => return rt.completionReady(), // the same: a server that has the document and is ready
             .definition_back => return rt.lsp.jumps.items.len > 0,
@@ -309,6 +327,7 @@ pub const Runtime = struct {
         const id = try rt.openFile(path);
         rt.assignComments();
         try rt.serviceSyntax();
+        try runtime_pairs.updateMarks(rt);
         return id;
     }
 

@@ -212,6 +212,7 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
     }
     if (seg.mark) |kind| switch (kind) {
         .syntax, .breakpoint, .execution => {},
+        .pair => {}, // TODO: bold and underlined
         .match => {
             if (mono) {
                 style.bg = .{ .index = match_bg }; // `mono` keeps the colours the editor had before the terminal could be asked
@@ -351,6 +352,18 @@ test "the syntax style picks the palette colours: variant 2 of rich, and none" {
     const quiet3: chrome.Look = .{ .syntax = .{ .density = .quiet, .variant = 3 } };
     const f = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .function, .mark = null }, quiet3);
     try std.testing.expect(f.fg == .default);
+}
+
+test "a bracket pair is bold and underlined in every look, and the selection wins over it" {
+    for ([_]chrome.Look{ tinted, plain_look, mono_look }) |look| {
+        const p = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = .pair }, look);
+        try std.testing.expect(p.bold and p.ul_style == .single);
+        try std.testing.expect(!p.reverse and p.bg == .default); // attributes only: no tint to hold to contrast limits
+        const plain = segmentStyle(.{ .start = 0, .end = 1, .selected = false, .syntax = .keyword, .mark = null }, look);
+        try std.testing.expect(vaxis.Cell.Color.eql(p.fg, plain.fg)); // the text keeps its colour
+        const sel = segmentStyle(.{ .start = 0, .end = 1, .selected = true, .syntax = .keyword, .mark = .pair }, look);
+        try std.testing.expect(!sel.bold and sel.ul_style == .off);
+    }
 }
 
 test "plain (the terminal's colours are not known): a selection is reverse video, matches are the palette's yellow, nothing is tinted" {

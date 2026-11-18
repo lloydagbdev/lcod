@@ -192,6 +192,10 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
                 };
                 canvas.rect(.{ .x = x0, .y = r.y + r.h - 3 - (m.line_height - m.ascent - m.descent) / 2, .w = x1 - x0, .h = 2 }, .{ .fill = c });
             },
+            .pair => {
+                // The bracket pair next to the caret: a bar under the delimiter, after the text so it shows. The selection wins over it.
+                if (!seg.selected) canvas.rect(.{ .x = x0, .y = r.y + r.h - 2, .w = x1 - x0, .h = 2 }, .{ .fill = colors.pair });
+            },
             else => {},
         };
     }

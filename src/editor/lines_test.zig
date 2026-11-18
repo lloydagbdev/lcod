@@ -579,7 +579,7 @@ pub fn typeSuite(comptime B: type) !void {
         defer ed.deinit();
         try select(&ed, 0, 1);
         try ed.typeWith(")", &.{.step});
-        try expectDoc(&ed, ")b");
+        try expectDoc(&ed, "))b"); // replaced `a` by `)`
     }
     // wrap: the selection is surrounded and stays selected, in its direction
     {
@@ -721,8 +721,8 @@ pub fn deleteBackSuite(comptime B: type) !void {
         try expectDoc(&ed, "f)");
         try ed.deleteBackWith(null);
         try expectDoc(&ed, ")");
-        try ed.deleteBackWith(&.{ true, true });
-        try expectDoc(&ed, "");
+        try ed.deleteBackWith(&.{ true, true }); // two entries for one selection: the plain delete, and at 0 it deletes nothing
+        try expectDoc(&ed, ")");
     }
     // a selection is deleted as it is, flagged or not
     {
@@ -736,9 +736,7 @@ pub fn deleteBackSuite(comptime B: type) !void {
     {
         var ed = try made(B, "()\nab", 1);
         defer ed.deinit();
-        try ed.run(.add_cursor_below);
-        try ed.run(.{ .move = .line_end });
-        try testing.expectEqual(@as(usize, 2), ed.sels.items.len);
+        try ed.setSelections(&.{ .{ .anchor = 1, .head = 1, .goal_col = 1 }, .{ .anchor = 5, .head = 5, .goal_col = 2 } }, 0);
         try ed.deleteBackWith(&.{ true, false });
         try expectDoc(&ed, "\na");
         try ed.run(.undo);

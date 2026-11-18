@@ -115,16 +115,165 @@ pub fn LinesOf(comptime Self: type) type {
         /// One `transact`, so one undo step (a list of only steps changes no text: the carets move and nothing goes on the undo stack).
         /// A selection is an empty caret afterwards, except one that was wrapped.
         pub fn typeWith(ed: *Self, typed: []const u8, acts: ?[]const core.TypedAction) !void {
-            _ = .{ ed, typed, acts };
-            @panic("TODO");
+            var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const b = &ed.store;
+            const n = ed.sels.items.len;
+            const primary = ed.primary;
+            const use_acts = acts != null and acts.?.len == n;
+            // at most two edits per selection: the two halves of a wrap
+            const edits = try a.alloc(core.Edit, 2 * n);
+            const sels = try a.alloc(core.Selection, n);
+            var count: usize = 0;
+            var delta: isize = 0;
+            var prev_end: usize = 0;
+            for (ed.sels.items, 0..) |s, i| {
+                const start = s.start();
+                const end = s.end();
+                const act: core.TypedAction = if (use_acts) acts.?[i] else .plain;
+                var local: [2]core.Edit = undefined;
+                var local_n: usize = 0;
+                var anchor: usize = undefined;
+                var head: usize = undefined;
+                switch (act) {
+                    .plain => {
+                        local[0] = .{ .start = start, .end = end, .text = typed };
+                        local_n = 1;
+                        anchor = start + typed.len;
+                        head = anchor;
+                    },
+                    .dedent => |base| {
+                        var e_start = start;
+                        var e_end = end;
+                        var ins = typed;
+                        if (s.isEmpty()) {
+                            const line = b.lineOf(start);
+                            const ls = b.lineStart(line);
+                            const lt = b.line(line);
+                            const off = start - ls;
+                            var k: usize = 0;
+                            while (k < off and (lt[k] == ' ' or lt[k] == '\t')) k += 1;
+                            if (k == off) { // only blanks between the line's start and the caret
+                                e_start = ls;
+                                e_end = start;
+                                ins = try std.fmt.allocPrint(a, "{s}{s}", .{ base, typed });
+                            }
+                        }
+                        local[0] = .{ .start = e_start, .end = e_end, .text = ins };
+                        local_n = 1;
+                        anchor = e_start + ins.len;
+                        head = anchor;
+                    },
+                    .pair => |closer| {
+                        if (s.isEmpty()) {
+                            const ins = try a.alloc(u8, typed.len + 1);
+                            @memcpy(ins[0..typed.len], typed);
+                            ins[typed.len] = closer;
+                            local[0] = .{ .start = start, .end = end, .text = ins };
+                            anchor = start + typed.len;
+                            head = anchor;
+                        } else {
+                            local[0] = .{ .start = start, .end = end, .text = typed };
+                            anchor = start + typed.len;
+                            head = anchor;
+                        }
+                        local_n = 1;
+                    },
+                    .step => {
+                        if (s.isEmpty() and start < b.len()) {
+                            anchor = b.next(start);
+                            head = anchor;
+                        } else {
+                            local[0] = .{ .start = start, .end = end, .text = typed };
+                            local_n = 1;
+                            anchor = start + typed.len;
+                            head = anchor;
+                        }
+                    },
+                    .wrap => |closer| {
+                        if (!s.isEmpty()) {
+                            const closing = try a.alloc(u8, 1);
+                            closing[0] = closer;
+                            local[0] = .{ .start = start, .end = start, .text = typed };
+                            local[1] = .{ .start = end, .end = end, .text = closing };
+                            local_n = 2;
+                            anchor = s.anchor + typed.len;
+                            head = s.head + typed.len;
+                        } else {
+                            local[0] = .{ .start = start, .end = end, .text = typed };
+                            local_n = 1;
+                            anchor = start + typed.len;
+                            head = anchor;
+                        }
+                    },
+                }
+                // edits must stay ordered and not overlap: a blank line shared by two carets can make one dedent reach back into another
+                if (local_n > 0 and local[0].start < prev_end) {
+                    local[0] = .{ .start = start, .end = end, .text = typed };
+                    local_n = 1;
+                    anchor = start + typed.len;
+                    head = anchor;
+                }
+                sels[i] = .{
+                    .anchor = shift(anchor, delta),
+                    .head = shift(head, delta),
+                };
+                for (local[0..local_n]) |e| {
+                    edits[count] = e;
+                    count += 1;
+                    delta += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
+                }
+                if (local_n > 0) {
+                    const last = local[local_n - 1];
+                    // a later edit must start past this one: past what it removed, and past the point where it inserted
+                    prev_end = if (last.start == last.end) last.start + 1 else last.end;
+                }
+            }
+            if (count == 0) {
+                // only steps: the carets move and nothing goes on the undo stack
+                try ed.setSelections(sels, primary);
+                return;
+            }
+            try ed.transact(edits[0..count], .keep);
+            for (sels) |*s| s.goal_col = ed.cellAt(s.head);
+            ed.setSelectionsAfter(sels, primary);
+        }
+
+        /// `at` moved through `delta` bytes (the running change of the edits taken so far).
+        fn shift(at: usize, delta: isize) usize {
+            return @intCast(@as(isize, @intCast(at)) + delta);
         }
 
         /// `.delete_back` where `pairs`, when given (one entry per selection, in order), says that the selection is an empty caret between the two
         /// halves of an auto-closed pair: for those the byte before the caret and the byte after it are both deleted (one byte each: the halves are
         /// ASCII). Every other selection is `deleteEverywhere(false)`. One undo step. `null`, or a list of another length, is `deleteEverywhere(false)`.
         pub fn deleteBackWith(ed: *Self, pairs: ?[]const bool) !void {
-            _ = .{ ed, pairs };
-            @panic("TODO");
+            const gpa = ed.store.gpa;
+            const use_pairs = pairs != null and pairs.?.len == ed.sels.items.len;
+            var edits: std.ArrayList(core.Edit) = .empty;
+            defer edits.deinit(gpa);
+            for (ed.sels.items, 0..) |s, i| {
+                var e: core.Edit = .{ .start = s.start(), .end = s.end(), .text = "" };
+                if (s.isEmpty()) {
+                    // between the two halves of an empty pair: both go (one byte each)
+                    if (use_pairs and pairs.?[i] and s.head > 0 and s.head < ed.store.len()) {
+                        e.start = s.head - 1;
+                        e.end = s.head + 1;
+                    } else {
+                        if (s.head == 0) continue;
+                        e.start = ed.store.prev(s.head);
+                    }
+                }
+                // carets next to each other can ask for overlapping ranges: one deletion over the union
+                if (edits.items.len > 0 and e.start < edits.items[edits.items.len - 1].end) {
+                    const last = &edits.items[edits.items.len - 1];
+                    last.end = @max(last.end, e.end);
+                    continue;
+                }
+                try edits.append(gpa, e);
+            }
+            try ed.transact(edits.items, .cursor_after);
         }
 
         /// `newlineEverywhere` with the runtime's say about the indentation: `hints`, when given, has one entry per selection (in order), and each

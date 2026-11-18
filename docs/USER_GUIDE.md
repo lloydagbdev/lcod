@@ -394,6 +394,8 @@ The `code` chords (`Alt+K c`) and the editor's marks use the structure of the co
 
 **Typing a closer** (`)`, `]` or `}`) on a line that has only blanks before the caret moves it to the indentation of the line where its bracket opens, so a block closes in line with its start. It is one undo step, and it needs a language. It does nothing in a comment or a string, after other text on the line, when nothing is open, or when the text is pasted.
 
+**Typing an opener or a quote closes it.** `(`, `[` and `{` type their closer too, with the caret between; so do `"`, `'` and a backtick. It happens where what follows leaves room for the pair: the end of the text or of the line, a space, a tab, a comma, a semicolon, or a closer. A quote does not pair inside a word (after a letter, a digit, `_` or a non-ASCII character), so `don't` and `a'` stay as typed, and it does not pair right after the same quote (`""` and then `"` is just a third quote). With a language, nothing pairs in a comment or a string. Typing the closer or the quote when it is already right after the caret steps over it instead of typing it again; `)`, `]` and `}` do that when their opener is before the caret. Over a selection, an opener or a quote surrounds it instead (the selection stays, one byte in, and typing another one wraps it again). Backspace between the two halves of an empty pair deletes both. Each of these is one undo step. There is no setting to turn it off yet.
+
 ### The language server
 
 A server is started for a language the first time a file of that language is opened, if the program is on the `PATH` and runs in the project root. It is not started again if it is not installed, and a server that dies is not restarted.

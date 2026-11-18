@@ -82,7 +82,7 @@ test "a bracket closes itself before a closer, a space or the end of a line, and
     try fx.expect("x = []\nb", 5);
     try fx.open("a.zig", "x  y", 1); // before a space
     try fx.type_("(");
-    try fx.expect("x() y", 2);
+    try fx.expect("x()  y", 2);
     try fx.open("a.zig", "ab", 0); // before a word: plain
     try fx.type_("(");
     try fx.expect("(ab", 1);

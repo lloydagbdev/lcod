@@ -174,7 +174,7 @@ pub const Motion = union(enum) {
 pub const TypedAction = union(enum) {
     /// The plain insert (a selection is replaced).
     plain,
-    /// The electric closer: the base indentation to put before the typed closer (as `Buffer.insertWith`'s entries).
+    /// The electric closer: the base indentation to put before the typed closer.
     dedent: []const u8,
     /// Auto-closing: insert the typed byte and then this closing byte, with the caret between them.
     pair: u8,
@@ -1184,7 +1184,6 @@ pub fn BufferOf(comptime Store: type) type {
 
         pub const newlineEverywhere = LinesOf(Self).newlineEverywhere;
         pub const newlineWith = LinesOf(Self).newlineWith;
-        pub const insertWith = LinesOf(Self).insertWith;
         pub const typeWith = LinesOf(Self).typeWith;
         pub const deleteBackWith = LinesOf(Self).deleteBackWith;
         pub const duplicateLines = LinesOf(Self).duplicateLines;

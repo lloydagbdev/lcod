@@ -45,67 +45,11 @@ pub fn LinesOf(comptime Self: type) type {
             return ed.newlineWith(null);
         }
 
-        /// `.insert` of `typed` at every selection, with the runtime's say about a line that is only blanks before the caret (typing a closing bracket:
-        /// the electric closer). `dedents`, when given, has one entry per selection (in order); an entry that is not null, for a selection that
-        /// selects nothing and has only spaces and tabs between its line's start and the caret, replaces those blanks and the selection by `base`
-        /// followed by `typed`, with the caret after `typed`. Every other selection is the plain insert. One `transact`, so one undo step.
-        /// `null`, or a `dedents` of another length, is the plain insert.
-        pub fn insertWith(ed: *Self, typed: []const u8, dedents: ?[]const ?[]const u8) !void {
-            var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
-            defer arena.deinit();
-            const a = arena.allocator();
-            const b = &ed.store;
-            const n = ed.sels.items.len;
-            const primary = ed.primary;
-            const edits = try a.alloc(core.Edit, n);
-            const carets = try a.alloc(usize, n);
-            const use_dedents = dedents != null and dedents.?.len == n;
-            var delta: isize = 0;
-            var prev_end: usize = 0;
-            for (ed.sels.items, 0..) |s, i| {
-                const caret = s.start();
-                var start = s.start();
-                var end = s.end();
-                var ins: []const u8 = typed;
-                if (use_dedents) {
-                    const dedent: ?[]const u8 = dedents.?[i];
-                    if (dedent != null and s.isEmpty()) {
-                        const line = b.lineOf(start);
-                        const ls = b.lineStart(line);
-                        const lt = b.line(line);
-                        const off = start - ls;
-                        var k: usize = 0;
-                        while (k < off and (lt[k] == ' ' or lt[k] == '\t')) k += 1;
-                        if (k == off) { // only blanks between the line's start and the caret
-                            ins = try std.fmt.allocPrint(a, "{s}{s}", .{ dedent.?, typed });
-                            start = ls;
-                            end = caret;
-                        }
-                    }
-                }
-                // edits must stay ordered and not overlap: a blank line shared by two carets can make one dedent reach back into another
-                if (start < prev_end) {
-                    start = caret;
-                    end = caret;
-                    ins = typed;
-                }
-                const at = @as(usize, @intCast(@as(isize, @intCast(start)) + delta));
-                carets[i] = at + ins.len;
-                edits[i] = .{ .start = start, .end = end, .text = ins };
-                delta += @as(isize, @intCast(ins.len)) - @as(isize, @intCast(end - start));
-                // a later edit must start past this one: past what it removed, and past the point where it inserted
-                prev_end = if (start == end) start + 1 else end;
-            }
-            try ed.transact(edits, .keep);
-            const sels = try a.alloc(core.Selection, n);
-            for (carets, sels) |caret, *out| out.* = .{ .anchor = caret, .head = caret, .goal_col = ed.cellAt(caret) };
-            ed.setSelectionsAfter(sels, primary);
-        }
-
         /// `.insert` of `typed` (one byte, as typed) at every selection, with the runtime's say per selection in `acts` (one entry per selection, in
         /// order; `null`, or a list of another length, is `.plain` everywhere):
         /// - `.plain`: the plain insert (a selection is replaced);
-        /// - `.dedent(base)`: as an entry of `insertWith`;
+        /// - `.dedent(base)`: for a selection that selects nothing and has only spaces and tabs between its line's start and the caret, replaces
+        ///   those blanks by `base` followed by `typed`, with the caret after `typed`; otherwise the plain insert;
         /// - `.pair(closer)`: for a selection that selects nothing, inserts `typed` and `closer` and puts the caret between them; for a selection
         ///   that selects something, the plain insert;
         /// - `.step`: for a selection that selects nothing and has a byte after it, inserts nothing and moves the caret past that byte (the typed

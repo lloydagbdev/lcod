@@ -392,6 +392,8 @@ The `code` chords (`Alt+K c`) and the editor's marks use the structure of the co
 
 **Enter** indents the new line from the structure when the file has a language. Inside a bracket pair it is one level in from the line where that pair opens, which is not always the line above: after a call that went over several lines, the next statement is indented as the block is. Between `{` and `}` the closer goes on its own line. At the top level there is no indentation. In a comment or a string the line keeps its own indentation and no more. Without a language, or while the tree is not ready, Enter keeps the line's indentation and adds one level after an opening bracket, as before.
 
+**Typing a closer** (`)`, `]` or `}`) on a line that has only blanks before the caret moves it to the indentation of the line where its bracket opens, so a block closes in line with its start. It is one undo step, and it needs a language. It does nothing in a comment or a string, after other text on the line, when nothing is open, or when the text is pasted.
+
 ### The language server
 
 A server is started for a language the first time a file of that language is opened, if the program is on the `PATH` and runs in the project root. It is not started again if it is not installed, and a server that dies is not restarted.

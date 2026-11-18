@@ -951,3 +951,32 @@ test "a hello that offers a codec this version does not know is answered with ms
         codec.negotiate(offered, &.{.msgpack}),
     );
 }
+
+test "a class look carries underline, reverse, dim and palette colours, and a look with none of them is as small as before" {
+    const full = [_]frame.ClassDef{
+        .{ .name = "err", .look = .{ .fg = 0xff0000, .underline = .curly, .bold = true } },
+        .{ .name = "bar", .look = .{ .reverse = true, .dim = true } },
+        .{ .name = "kw", .look = .{ .fg_index = 5, .bg_index = 0, .underline = .dotted, .italic = true } },
+        .{ .name = "u", .look = .{ .underline = .single } },
+        .{ .name = "plain-look", .look = .{} },
+    };
+    try roundTrip(.{ .reply = .{ .id = 1, .result = .{ .ok = .{ .picture = .{ .surface = 0, .picture = .{ .whole = .{
+        .seq = 1,
+        .classes = &full,
+        .lines = &lines,
+    } } } } } } });
+    // a patch's new classes carry them too
+    try roundTrip(.{ .reply = .{ .id = 2, .result = .{ .ok = .{ .picture = .{ .surface = 0, .picture = .{ .patch = .{
+        .seq = 2,
+        .base = 1,
+        .count = 3,
+        .new_classes = full[1..3],
+    } } } } } } });
+    // an old reader's look (fg, bg, bold, italic only) encodes as it did: no new keys
+    var w: mp.Writer = .{ .gpa = std.testing.allocator };
+    defer w.deinit();
+    const old = [_]frame.ClassDef{.{ .name = "a", .look = .{ .fg = 1, .bold = true } }};
+    try codec.encode(.msgpack, &w, .{ .reply = .{ .id = 1, .result = .{ .ok = .{ .picture = .{ .surface = 0, .picture = .{ .whole = .{ .seq = 1, .classes = &old, .lines = &lines } } } } } } });
+    for ([_][]const u8{ "underline", "reverse", "dim", "fg_index", "bg_index" }) |key|
+        try std.testing.expect(std.mem.indexOf(u8, w.bytes(), key) == null);
+}

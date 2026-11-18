@@ -382,11 +382,11 @@ pub fn hintSuite(comptime B: type) !void {
     }
     // `.inside(base)`: the base and one level, whatever the line the caret is on has
     {
-        var ed = try made(B, "    g(\n            a,", 20);
+        var ed = try made(B, "    g(\n            a,", 21);
         defer ed.deinit();
         try ed.newlineWith(&.{.{ .inside = "    " }});
         try expectDoc(&ed, "    g(\n            a,\n        ");
-        try testing.expectEqual(@as(usize, 29), head(&ed));
+        try testing.expectEqual(@as(usize, 30), head(&ed));
     }
     // inside, and the next byte is the closer: the line takes the base only, and the closer stays after it
     {

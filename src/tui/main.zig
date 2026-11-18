@@ -30,7 +30,7 @@ const embed = @import("embed.zig");
 
 /// The environment variables the terminal editor reads, in the order `--help` lists them.
 const cli_env: []const []const u8 = &.{
-    "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP", "FUGON_SYNTAX", "FUGON_TUI_TRACE",
+    "FUGON_CONFIG", "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP", "FUGON_SYNTAX", "FUGON_TUI_TRACE",
 };
 
 /// Restores the terminal before the default panic handler runs.
@@ -1266,16 +1266,20 @@ pub fn main(init: std.process.Init) !void {
         try editor.Runtime.init(gpa, io, ".", "sample.zig", sample);
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
+    var settings_problem = try rt.loadSettings(init.environ_map);
+    defer if (settings_problem) |p| gpa.free(p);
     rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     initUi(&ui);
-    // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `FUGON_SYNTAX` names (the
-    // default when it names nothing), and the palette actions cycle it.
+    // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `FUGON_SYNTAX` names, else the settings
+    // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;
-    ui.syntax_style = keymap.SyntaxStyle.parse(init.environ_map.get("FUGON_SYNTAX"));
+    ui.syntax_style = keymap.SyntaxStyle.parse(if (init.environ_map.get("FUGON_SYNTAX")) |s|
+        (if (s.len > 0) s else null)
+    else if (rt.settings.syntax.len > 0) rt.settings.syntax else null);
     defer ui.deinit(gpa);
     var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
     var pasting: ?std.ArrayList(u8) = null; // between a bracketed paste's start and end
@@ -1313,6 +1317,8 @@ pub fn main(init: std.process.Init) !void {
 
     // a flood of events (a touchpad sends a long stream of wheel turns) is one batch and one frame
     const max_batch_events = 256;
+    // Whether the first frame has been drawn: the settings problem is said after it (see the end of the loop).
+    var first_frame = false;
 
     while (ui.running) {
         var event: Event = loop.nextEvent() catch break;
@@ -1352,6 +1358,16 @@ pub fn main(init: std.process.Init) !void {
                 try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), state.look());
                 try vx.render(tty.writer());
                 draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));
+                first_frame = true;
+            }
+        }
+        // The settings problem is the startup message, said once the first frame is on the screen: a message takes the place's line in the status
+        // bar, and the first frame shows the place as usual. The note makes the next tick draw it.
+        if (settings_problem) |problem| {
+            if (first_frame and ui.running) {
+                try rt.setNote("{s}", .{problem});
+                gpa.free(problem);
+                settings_problem = null;
             }
         }
         const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));

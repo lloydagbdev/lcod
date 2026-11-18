@@ -2,7 +2,8 @@
 //! caret between; typing a closer or quote that is already right after the caret steps over it; Backspace between an empty pair deletes both.
 //! The policy is here (it reads the text around every caret and the syntax tree); the edit is `Buffer.typeWith` and `Buffer.deleteBackWith`.
 //! The electric closer (a closer typed on a line that is only blanks before the caret goes back to the indentation of its opener) is decided here
-//! too, since a closer can also be a step.
+//! too, since a closer can also be a step. With `settings.auto_close` off, none of the pairing happens (a bracket or quote is the plain insert, and
+//! Backspace deletes one byte); only the electric closer stays, since it is indentation.
 //!
 //! The rules, per selection (an `insert` of one byte; any other text, and a paste, are the plain insert):
 //! - a selection that selects something: typed `(`, `[`, `{`, `"`, `'` or backtick is `.wrap` (it surrounds the selection, which stays selected, so
@@ -43,6 +44,7 @@ pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
         try rt.ws.run(.{ .insert = text });
         return;
     }
+    const auto_close = rt.settings.auto_close;
     const id = rt.ws.currentId();
     const ed = rt.ws.current();
     const tree = runtime_syntax.treeOf(rt, id, ed);
@@ -64,25 +66,30 @@ pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
         else
             false;
         if (is_open) {
-            if (!s.isEmpty()) {
-                act.* = .{ .wrap = closerOf(ch).? };
-            } else if (openAfter(next) and !quoted) {
-                act.* = .{ .pair = closerOf(ch).? };
+            if (auto_close) {
+                if (!s.isEmpty()) {
+                    act.* = .{ .wrap = closerOf(ch).? };
+                } else if (openAfter(next) and !quoted) {
+                    act.* = .{ .pair = closerOf(ch).? };
+                }
             }
         } else if (is_quote) {
-            if (!s.isEmpty()) {
-                act.* = .{ .wrap = ch };
-            } else if (next != null and next.? == ch) {
-                act.* = .step;
-            } else if (openAfter(next) and !quoted and !isWordByte(prev) and prev != ch) {
-                act.* = .{ .pair = ch };
+            if (auto_close) {
+                if (!s.isEmpty()) {
+                    act.* = .{ .wrap = ch };
+                } else if (next != null and next.? == ch) {
+                    act.* = .step;
+                } else if (openAfter(next) and !quoted and !isWordByte(prev) and prev != ch) {
+                    act.* = .{ .pair = ch };
+                }
             }
         } else if (s.isEmpty()) { // a closer
-            if (next != null and next.? == ch and textBeforeCaret(b, caret) and
+            if (auto_close and next != null and next.? == ch and textBeforeCaret(b, caret) and
                 try openerBeforeCaret(rt, b, caret, ch) != null)
             {
                 act.* = .step;
             } else if (try electricDedent(rt, a, b, tree, caret, ch)) |base| {
+                // the electric closer stays even with auto-close off: it is indentation, not a pair
                 act.* = .{ .dedent = base };
             }
         }
@@ -100,6 +107,10 @@ pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
 
 /// `delete_back` in the current buffer, with the rule above.
 pub fn deleteBack(rt: *Runtime) Runtime.Error!void {
+    if (!rt.settings.auto_close) {
+        try rt.ws.run(.delete_back);
+        return;
+    }
     const ed = rt.ws.current();
     const b = ed.text();
     const sels = ed.selections();

@@ -18,6 +18,7 @@
 //! Where the file is (`pathFrom`): the file `FUGON_CONFIG` names, else `fugon/settings.zon` under `XDG_CONFIG_HOME`, else `~/.config/fugon/settings.zon`
 //! (`HOME`), on Windows `fugon\settings.zon` under `APPDATA`. No variable set: no file.
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// The settings. Every field has a default; the file names only what it changes.
 pub const Settings = struct {
@@ -55,14 +56,98 @@ pub const Outcome = union(enum) {
 /// Parses `source`, a `settings.zon`. A field that is not named keeps its default. Any problem (syntax, an unknown field, a value of the wrong type, `tab_width` outside
 /// `tab_width_min`..`tab_width_max`) is `.bad` with the first problem's message; nothing is applied then. Any bytes in, no panic out (a file that is not UTF-8 is `.bad`).
 pub fn parse(gpa: std.mem.Allocator, source: []const u8) error{OutOfMemory}!Outcome {
-    _ = .{ gpa, source };
-    @panic("TODO");
+    if (!std.unicode.utf8ValidateSlice(source)) return .{ .bad = try gpa.dupe(u8, file_name ++ ":1:1: the file is not UTF-8 text") };
+    // The ZON parser wants a sentinel after the source; the arena holds the values it builds (and the strings in them).
+    const z = try gpa.dupeSentinel(u8, source, 0);
+    defer gpa.free(z);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = std.zon.parse.fromSlice(Settings, .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .source = z,
+        .diagnostics = &diag,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseZon => {
+            // The messages live in the arena, so format ours first, then let the half-built values go.
+            const problem = try firstProblem(gpa, source, &diag);
+            arena.deinit();
+            return .{ .bad = problem };
+        },
+    };
+    if (parsed.tab_width < tab_width_min or parsed.tab_width > tab_width_max) {
+        const problem = try std.fmt.allocPrint(gpa, "{s}: tab_width {d} is outside {d} to {d}", .{
+            file_name, parsed.tab_width, tab_width_min, tab_width_max,
+        });
+        arena.deinit();
+        return .{ .bad = problem };
+    }
+    return .{ .ok = .{ .arena = arena, .settings = parsed } };
+}
+
+/// The first diagnostic error as one line, "settings.zon:3:5: ...". A wrong value is named by its field, since the parser's message ("expected type
+/// 'bool'") does not say which field it was about. The parser's `msg` strings live in the arena given to it, so this must run before that arena is freed.
+fn firstProblem(gpa: std.mem.Allocator, source: []const u8, diag: *const std.zon.parse.Diagnostics) error{OutOfMemory}![]u8 {
+    if (diag.errors.len == 0) return std.fmt.allocPrint(gpa, "{s}: cannot parse the file", .{file_name});
+    const e = diag.errors[0];
+    if (fieldBefore(source, e.loc.line, e.loc.column)) |field| {
+        if (std.mem.indexOf(u8, e.msg, field) == null)
+            return std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}: {s}", .{ file_name, e.loc.line + 1, e.loc.column + 1, field, e.msg });
+    }
+    return std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}", .{ file_name, e.loc.line + 1, e.loc.column + 1, e.msg });
+}
+
+/// How far back from a bad value the field it belongs to is looked for. A settings file is a short list of `.name = value`; a value nested deeper than this
+/// in one object is not worth the scan, and the bound keeps a pathological file from making the message quadratic.
+const field_scan_limit = 4096;
+
+/// The name of the field whose `=` is before the byte at `line`/`column` (the parser's 0-based position), if any: `.auto_close` for the `1` in
+/// `.{ .auto_close = 1 }`. Null when there is no such field on the way back.
+fn fieldBefore(source: []const u8, line: usize, column: usize) ?[]const u8 {
+    var start: usize = 0;
+    var l: usize = 0;
+    while (l < line) : (l += 1) {
+        const nl = std.mem.indexOfScalar(u8, source[start..], '\n') orelse return null;
+        start += nl + 1;
+    }
+    const end = @min(start + column, source.len);
+    const from = if (end > field_scan_limit) @max(end - field_scan_limit, start) else start;
+    var i = end;
+    while (i > from) {
+        i -= 1;
+        if (source[i] != '.') continue;
+        const name_start = i + 1;
+        var j = name_start;
+        while (j < end and (std.ascii.isAlphanumeric(source[j]) or source[j] == '_')) j += 1;
+        if (j == name_start) continue;
+        var k = j;
+        while (k < end and (source[k] == ' ' or source[k] == '\t')) k += 1;
+        if (k < end and source[k] == '=' and (k + 1 >= end or source[k + 1] != '=')) return source[name_start..j];
+    }
+    return null;
 }
 
 /// Where the settings file is, from the environment (see the module comment), or null when the environment says nowhere. Owned: free it with `gpa`.
 pub fn pathFrom(gpa: std.mem.Allocator, env: *const std.process.Environ.Map) error{OutOfMemory}!?[]u8 {
-    _ = .{ gpa, env };
-    @panic("TODO");
+    // An empty variable counts as not set: a shell that exports it with nothing is not pointing anywhere.
+    if (env.get("FUGON_CONFIG")) |path| {
+        if (path.len > 0) return try gpa.dupe(u8, path);
+    }
+    if (env.get("XDG_CONFIG_HOME")) |dir| {
+        if (dir.len > 0) return try std.fs.path.join(gpa, &.{ dir, "fugon", file_name });
+    }
+    if (builtin.os.tag == .windows) {
+        if (env.get("APPDATA")) |dir| {
+            if (dir.len > 0) return try std.fs.path.join(gpa, &.{ dir, "fugon", file_name });
+        }
+        return null;
+    }
+    if (env.get("HOME")) |home| {
+        if (home.len > 0) return try std.fs.path.join(gpa, &.{ home, ".config", "fugon", file_name });
+    }
+    return null;
 }
 
 const testing = std.testing;

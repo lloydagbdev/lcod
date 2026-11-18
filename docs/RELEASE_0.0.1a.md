@@ -47,7 +47,7 @@ removes exactly the files it installed. Make sure `~/.local/bin` is on your `PAT
 
 ## Known gaps
 
-- Not there yet: splits, tabs, a file tree, a settings file and themes, soft wrap, go to symbol, bracket matching, the debugger's variables and call
+- Not there yet: splits, tabs, a file tree, themes, soft wrap, go to symbol, bracket matching, the debugger's variables and call
   stack panels, git staging and committing, blame and a diff view, regular expressions in search, project-wide replace.
 - Debugging has been run against the real `lldb-dap` from the terminal editor only; the window editor's debugging, its mouse drag, and the release of
   the button outside the window are covered by headless tests but have not been used with a real window.

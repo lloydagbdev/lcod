@@ -6,7 +6,8 @@ and the class look extended with underline, reverse, dim and palette indexes.
 
 `fugon --embed` starts the terminal executable with no terminal: it reads frames from stdin, writes frames to stdout, and speaks the protocol of
 `docs/PROTOCOL.md` (framed MessagePack, version 2). The idea is nvim's `--embed`: whoever starts it owns the screen and the keyboard, and the editor
-is the engine. Three users, in this order:
+is the engine. It does not read the settings file (`settings.zon`, `docs/USER_GUIDE.md` section 12): a test host must be deterministic and supplies
+everything itself. Three users, in this order:
 
 1. **Tests and validation by agents.** Keys in, the screen out, no pty, no tmux, no timing. A test says what the terminal answers (its colours) and
    what time it is, so a run is deterministic.

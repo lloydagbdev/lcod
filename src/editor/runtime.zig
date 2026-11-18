@@ -89,6 +89,9 @@ pub const DirEntry = struct {
 /// The most a file can be and still be opened.
 pub const max_file_size: usize = 256 * 1024 * 1024;
 
+/// The most the settings file can be. It is a handful of lines; anything larger is not a settings file, and reading it is not worth the memory.
+pub const max_settings_size: usize = 64 * 1024;
+
 pub const Runtime = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -150,8 +153,54 @@ pub const Runtime = struct {
     /// no place for one: the defaults, and null. A file that cannot be read, is not UTF-8 or does not parse: the defaults and the one-line problem to show the user
     /// ("settings.zon:3:5: ..."; owned: the caller frees it with `rt.gpa`). A file is applied whole or not at all. A second call replaces what the first loaded.
     pub fn loadSettings(rt: *Runtime, env: *const std.process.Environ.Map) Error!?[]u8 {
-        _ = .{ rt, env };
-        return null;
+        const path = (try settings_mod.pathFrom(rt.gpa, env)) orelse {
+            rt.defaultSettings();
+            return null;
+        };
+        defer rt.gpa.free(path);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(rt.io, path, rt.gpa, .limited(max_settings_size)) catch |err| switch (mapOpenError(err)) {
+            error.NotFound => {
+                rt.defaultSettings();
+                return null;
+            },
+            error.OutOfMemory => return error.OutOfMemory,
+            else => |reason| return try rt.settingsProblem(path, reason),
+        };
+        defer rt.gpa.free(bytes);
+        const out = try settings_mod.parse(rt.gpa, bytes);
+        switch (out) {
+            .ok => |parsed| {
+                rt.defaultSettings(); // free the old arena, whose strings `rt.settings` still points into
+                rt.settings_arena = parsed.arena;
+                rt.settings = parsed.settings;
+                return null;
+            },
+            .bad => |problem| return problem,
+        }
+    }
+
+    /// The settings are the defaults and no file's strings are kept alive any more.
+    fn defaultSettings(rt: *Runtime) void {
+        rt.settings = .{}; // before the arena goes: nothing in it points into the arena now
+        if (rt.settings_arena) |*a| {
+            a.deinit();
+            rt.settings_arena = null;
+        }
+    }
+
+    /// The one line for a settings file that could not be read: "settings.zon: cannot read <path>: <reason>".
+    fn settingsProblem(rt: *Runtime, path: []const u8, reason: IoError) Error![]u8 {
+        const why: []const u8 = switch (reason) {
+            error.AccessDenied => "permission denied",
+            error.IsDirectory => "it is a folder",
+            error.NotDirectory => "a folder on the way is not a folder",
+            error.TooBig => "it is too big",
+            error.NotUtf8 => "it is not UTF-8 text",
+            error.NotFound => "it is not there",
+            error.Io => "the read failed",
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        return std.fmt.allocPrint(rt.gpa, "{s}: cannot read {s}: {s}", .{ settings_mod.file_name, path, why });
     }
 
     /// Turns the language servers on, unless the environment says not to (`FUGON_NO_LSP` set), and lets the environment name the

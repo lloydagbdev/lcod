@@ -19,7 +19,8 @@ pub const Item = struct {
 
 pub const Finder = struct {
     open: bool = false,
-    /// What it is for, shown in its header (`Run`, `Open`). Borrowed (a literal).
+    /// What it is for, shown in its header (`Run`, `Open`). Owned: `show` copies what it is given (a literal is fine) and `hide` frees it,
+    /// so the text it came from may go as soon as `show` returns.
     title: []const u8 = "",
     /// The typed text (owned).
     query: std.ArrayList(u8) = .empty,
@@ -31,10 +32,10 @@ pub const Finder = struct {
     selected: usize = 0,
 
     /// Opens on `list` (copied; `Item`s are cloned including their strings), with an empty query, everything shown in the order given and the first
-    /// row selected. Replaces what was there.
+    /// row selected. Replaces what was there. The title is copied, so the caller may drop the text it came from.
     pub fn show(f: *Finder, gpa: std.mem.Allocator, title: []const u8, list: []const Item) !void {
         f.hide(gpa);
-        f.title = title;
+        f.title = try gpa.dupe(u8, title);
         errdefer f.hide(gpa);
         for (list) |item| {
             const label = try gpa.dupe(u8, item.label);
@@ -62,6 +63,7 @@ pub const Finder = struct {
         f.query = .empty;
         f.shown.deinit(gpa);
         f.shown = .empty;
+        gpa.free(f.title);
         f.title = "";
         f.selected = 0;
         f.open = false;
@@ -185,6 +187,20 @@ test "it opens on everything in the order given, with the first row selected" {
     try testing.expect(f.at(3) == null);
     try testing.expectEqual(@as(usize, 10), f.chosen().?.value);
     try testing.expectEqualStrings("", f.query.items);
+}
+
+test "the title is the finder's own copy: it stays right when the text it came from is gone" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    const title = try std.fmt.allocPrint(testing.allocator, "Search (first {d})", .{500});
+    try f.show(testing.allocator, title, &sample);
+    @memset(title, 'x'); // what a freed arena looks like
+    testing.allocator.free(title);
+    try testing.expectEqualStrings("Search (first 500)", f.title);
+    try f.show(testing.allocator, "Open", &sample); // a second show frees the first copy, and a literal works too
+    try testing.expectEqualStrings("Open", f.title);
+    f.hide(testing.allocator);
+    try testing.expectEqualStrings("", f.title);
 }
 
 test "typing narrows and orders the list, backspace widens it, and each resets the selection" {

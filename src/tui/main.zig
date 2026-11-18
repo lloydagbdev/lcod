@@ -212,7 +212,11 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
     }
     if (seg.mark) |kind| switch (kind) {
         .syntax, .breakpoint, .execution => {},
-        .pair => {}, // TODO: bold and underlined
+        .pair => {
+            // The bracket pair next to the caret: attributes only, so the text keeps its syntax colour (the colour story is closed).
+            style.bold = true;
+            style.ul_style = .single;
+        },
         .match => {
             if (mono) {
                 style.bg = .{ .index = match_bg }; // `mono` keeps the colours the editor had before the terminal could be asked
@@ -251,8 +255,12 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
     };
     if (seg.selected) {
         // A colour or a match background kept under the selection would paint it in different blocks (and, in reverse video, swap them).
-        // Only the diagnostic underline stays.
+        // Only the diagnostic underline stays: the pair's bold and underline must not survive it.
         style.italic = false;
+        if (seg.mark) |kind| if (kind == .pair) {
+            style.bold = false;
+            style.ul_style = .off;
+        };
         style.bg = .default;
         if (mono) {
             style.fg = .default;

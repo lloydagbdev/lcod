@@ -175,6 +175,10 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
 | `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
 | `Alt+K l s` | Syntax colours... | Pick how much the terminal editor colours and which hues, from a list that says what each colours. | shell |
+| `Alt+K c b` | Go to matching bracket | Move each caret next to a bracket or a quote to its partner, on the same side of it. | editor |
+| `Alt+K c s` | Select bracket pair | Select from a bracket or a quote next to each caret to its partner, both included. | editor |
+| `Alt+K c e` | Expand selection | Grow each selection to the next larger piece of the syntax tree. | editor |
+| `Alt+K c r` | Shrink selection | Undo the last expansion of the selection. | editor |
 | `Alt+K d b` | Toggle breakpoint | Set or remove a breakpoint on the caret's line. | editor |
 | `Alt+K d s` | Start debugging | Run the program of `.fugon/launch.json` under the debugger. | editor |
 | `Alt+K d c` | Continue | Run on to the next breakpoint. | editor |
@@ -372,6 +376,21 @@ In the terminal editor the colours are the terminal's own palette (red, green, y
 Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, `Alt+K l s` opens a list of every style (`quiet:1` to `quiet:6`, `rich:1` to `rich:6`, `none`), each with what it colours and the current one marked; Enter picks it. The command palette also has **Syntax colours: next density** and **Syntax colours: next variant**. The status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
 
 Extensions are compared without regard to case. A file over 2 MiB is not coloured. A buffer with no file is plain.
+
+### Brackets, quotes and structure
+
+The `code` chords (`Alt+K c`) and the editor's marks use the structure of the code. They need no setting.
+
+**The pair next to the caret.** When the caret is next to a bracket or a quote, both delimiters of the pair are marked: bold and underlined in the terminal, a bar under each in the window. Next to means the byte after the caret, or else the byte before it, so a caret just inside or just outside either delimiter finds it. The mark is drawn for the primary caret only. The pairs are `()`, `[]`, `{}`, `<>`, `""`, `''` and backticks.
+
+- With a language (a `.zig`, `.c` or `.json` file, section 8), the pairs come from the syntax tree. A bracket inside a string or a comment is not a bracket, so it has no partner and the real one skips it. `a < b` and `a >> 1` have no pair, because the `<` and `>` there are operators; `<stdio.h>` in C is a pair. While the tree is not ready (the first moments of a big file) the text is read instead, as below.
+- Without a language, for a file over 2 MiB, or before the first parse is done, the text is read: a bracket pairs with the next one of its own kind, counting nesting; a quote pairs within its line, and a backslash escapes it; `<` and `>` pair only on one line; and a partner more than 64 KiB away is not found.
+
+**`Alt+K c b`, go to the matching bracket,** moves every caret next to a pair to its partner and keeps its side: a caret just outside the opener goes just outside the closer, and one just inside goes just inside, so pressing it twice returns. **`Alt+K c s`, select the bracket pair,** selects from the opener to the closer, delimiters included. Carets that are not next to a pair stay where they are.
+
+**`Alt+K c e`, expand the selection,** grows each selection to the next larger piece of the syntax tree, for each caret: from a name to the arguments inside the call's parentheses, then the parentheses, then the whole call, the statement, the block, up to the whole text. Pressing it again goes up one step. **`Alt+K c r`, shrink the selection,** goes back down the same steps, as long as nothing else was done in between; after typing, moving or any other command, the steps are forgotten. Selections that grow into each other become one, and shrinking gives them back. It needs a language: in plain text it does nothing.
+
+**Enter** indents the new line from the structure when the file has a language. Inside a bracket pair it is one level in from the line where that pair opens, which is not always the line above: after a call that went over several lines, the next statement is indented as the block is. Between `{` and `}` the closer goes on its own line. At the top level there is no indentation. In a comment or a string the line keeps its own indentation and no more. Without a language, or while the tree is not ready, Enter keeps the line's indentation and adds one level after an opening bracket, as before.
 
 ### The language server
 

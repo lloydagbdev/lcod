@@ -101,6 +101,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    // the protocol a host speaks with a tool: typed messages, codecs, pictures, and the service loop on stdin/stdout (imports only std)
+    const protocol = b.addModule("protocol", .{
+        .root_source_file = b.path("src/protocol/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     // version control (git): the line diff, where the repository is, the committed text of a file (no editor types)
     const vcs = b.addModule("vcs", .{
         .root_source_file = b.path("src/vcs/root.zig"),
@@ -245,6 +251,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vcs })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = protocol })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dap })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap })).step);

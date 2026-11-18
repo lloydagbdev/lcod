@@ -19,6 +19,7 @@ src/keymap    host code both interfaces share: chords, pickers, the command pale
               state machine, the hover box layout, the lists drawn at the bottom of the screen (overlay). Depends on `editor` only.
 src/tui       the terminal editor (libvaxis).        src/desktop   the desktop editor (gris).
 src/syntax    tree-sitter, for one document.          src/vcs       the line diff, finding a git repository, the committed text.
+src/protocol  the protocol a host speaks with a tool (messages, codecs, pictures, the service loop); `fugon --embed` speaks it. Imports only std. See docs/PROTOCOL.md.
 src/rpc       what language servers and debug adapters share: framing, the process on pipes, one generic client.
 src/lsp       the language-server client (protocol as a state machine).     src/dap   the debug-adapter client.
 tests/        fake language server and debug adapter, the terminal driven through a pty, real-zls and real-lldb-dap tests, the seam check.

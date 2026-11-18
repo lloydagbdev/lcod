@@ -226,20 +226,17 @@ pub const Runtime = struct {
     /// The whole text of the current buffer, as bytes (line ends are `\n`). The caller frees it. For a client that wants the document itself
     /// (`fugon --embed`), not a view of it: a host that paints uses `snapshot`.
     pub fn documentText(rt: *const Runtime, gpa: std.mem.Allocator) ![]u8 {
-        _ = .{ rt, gpa };
-        @panic("TODO");
+        return rt.ws.current().text().toOwned(gpa);
     }
 
     /// The current buffer's selections in order (an empty one is a caret), borrowed until the next command.
     pub fn selections(rt: *const Runtime) []const core.Selection {
-        _ = rt;
-        @panic("TODO");
+        return rt.ws.current().selections();
     }
 
     /// Which of `selections` is the primary one (the one the view follows).
     pub fn primarySelection(rt: *const Runtime) usize {
-        _ = rt;
-        @panic("TODO");
+        return rt.ws.current().primary;
     }
 
     /// What a copy puts on the clipboard: the selected text (several selections one per line), or null when nothing is

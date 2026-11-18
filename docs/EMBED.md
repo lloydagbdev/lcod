@@ -1,6 +1,6 @@
 # `fugon --embed`: the editor as a process others drive
 
-Status: the host level is built (`src/tui/embed.zig`, `fugon --embed`); the core level is not. This file says what `--embed` is for, which two levels
+Status: both levels are built (`src/tui/embed.zig`, `src/tui/embed_core.zig`, `fugon --embed`). This file says what `--embed` is for, which two levels
 it has, and the order they are built in. The protocol is `src/protocol` (`docs/PROTOCOL.md`), copied from an earlier exploration, with its optional binary codec removed
 and the class look extended with underline, reverse, dim and palette indexes.
 
@@ -48,6 +48,26 @@ a `key` (chords and named keys; a plain character comes as `text`, except that a
 optionally a new size. The reply is a picture, a patch against `look.have`. The `ext` op `terminal` (`{fg, bg}` as `0xRRGGBB`) tells the editor what its terminal looks like;
 until then the chrome is plain. Classes are named from the cell style (`fg=i4 bg=#fdf6e3 b u:curly rev dim`) and carry a `look`. Not done: `NO_COLOR`, which needs a tty
 to be read the way the terminal editor reads it.
+
+## The core level, as built
+
+`ext` ops on the same connection and the same editor (a core `insert` shows in the next `view`). Each takes and answers one MessagePack map; the table is the module comment of `src/tui/embed_core.zig`.
+
+| op | payload | answer |
+| --- | --- | --- |
+| `actions` | `{}` | `{actions: [{id, label, group, available}]}` |
+| `run` | `{action: id}` | `{ran}`: runs a catalog action as the palette does |
+| `insert` | `{text}` | `{}` |
+| `move` | `{to}` | `{}`: one caret at the byte offset (clamped) |
+| `select` | `{anchor, head}` | `{}` |
+| `text` | `{}` | `{text, path, dirty, selections, primary}` |
+| `snapshot` | `{rows, top}` | `{total_lines, line, col, rows: [{line, text, marks: [[start, end, kind]]}]}` |
+
+A payload that is not the map an op reads is `bad_request`; an op nobody knows is `unsupported`. Known gap: `text` of a document larger than the protocol's frame limit (16 MiB) fails as an internal error instead of an error reply; a later version should answer in pieces. Events (diagnostics, files changed on disk) are not in the core level yet.
+
+## Looking at the editor without a terminal
+
+`zig build screen -- file.zig -- size:12x50 key:end text:} show attrs` starts `fugon --embed` over pipes and prints the screen as text (`show`) and the runs that are not plain with their look (`attrs`). Steps: `key:alt+k`, `text:abc`, `size:RxC`, `colors:light|dark|plain`, `show`, `attrs` (`tests/screen.zig`).
 
 ## Order of work
 

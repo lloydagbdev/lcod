@@ -13,9 +13,13 @@
 //! | `text` | `{}` | `{text, path: str or nil, dirty, selections: [[anchor, head]...], primary: index}`: the current buffer |
 //! | `snapshot` | `{rows: n (24), top: line (0)}` | `{total_lines, line, col, rows: [{line, text, marks: [[start, end, kind]...]}]}`: what a host paints from: the visible lines from `top`, the decorations of each line (bytes from the line's start, `kind` the name of the decoration's kind) |
 //!
-//! A text that ends with a newline has one more line in the snapshot than it has lines of text: the empty line after the last newline. A host
-//! paints lines, and a newline ends a line rather than starting one, so that line is not one of them: `snapshot` leaves it out (and does not count
-//! it in `total_lines`), and `move`/`select` clamp their offsets before it. `text` still answers the bytes exactly, the newline included.
+//! A text that ends with a newline has one more line than it has lines of text: the empty line after the last newline. That is the editor's own
+//! count (`total_lines` counts it, and its row may come among the rows), so a host paints the lines as they come and asks for the lines it has
+//! room for. `snapshot`'s `top` is the first line it answers: the op scrolls the view there with the wheel's command (which moves no caret)
+//! and leaves it there, so the host that asked for that region is showing it.
+//!
+//! `text`, `move` and `select` do not move the view: `text` asks the runtime for the document and its selections, and the commands `move` and
+//! `select` run clamp their offsets to the text themselves.
 //!
 //! No op blocks and none writes more than the limits below allow.
 const std = @import("std");
@@ -27,10 +31,6 @@ const mp = protocol.msgpack;
 
 pub const Error = error{BadPayload} || std.mem.Allocator.Error || mp.WriteError;
 
-/// Reading the whole text for `text`, `move` or `select` can also fail because there is too much of it to hold in one answer (see
-/// `max_text_lines`): that is not a payload the caller can fix, so it is its own error and the op decides what to make of it.
-const ReadError = Error || error{TextTooLong};
-
 /// The most rows one `snapshot` answers: a host asks again for more, and the answer stays far under the protocol's frame limit.
 pub const max_snapshot_rows: usize = 1000;
 
@@ -40,11 +40,6 @@ const default_snapshot_rows: usize = 24;
 /// The most pairs one payload may hold. Every op here reads at most two keys and a later version may add one or two; each pair costs at
 /// least two bytes, so a map of more pairs than the bytes can hold is nonsense and a bound keeps a hostile map from being walked.
 const max_payload_fields: usize = 16;
-
-/// The most lines a `text`, `move` or `select` reads: the whole text travels in one answer and is read through a snapshot that keeps a
-/// row (its text, ranges and decorations) per line, so past this the op would spend hundreds of megabytes on one request. A text with more
-/// lines is not one an embedded client asks for whole.
-const max_text_lines: usize = 100_000;
 
 /// The largest line a payload's `top` may name. A protocol frame holds at most 16 MiB, so no text has more one-byte lines than this; a
 /// bigger number is clamped to the end of the text, as a scroll is.
@@ -100,7 +95,7 @@ pub fn answer(
             if (std.mem.eql(u8, k, "to")) to = try p.uint() else try p.skipValue();
         }
         try p.finish();
-        try moveTo(gpa, rt, to orelse return error.BadPayload);
+        try moveTo(rt, to orelse return error.BadPayload);
         try out.map(0);
         return true;
     }
@@ -116,7 +111,7 @@ pub fn answer(
             } else try p.skipValue();
         }
         try p.finish();
-        try selectTo(gpa, rt, anchor orelse return error.BadPayload, head orelse return error.BadPayload);
+        try selectTo(rt, anchor orelse return error.BadPayload, head orelse return error.BadPayload);
         try out.map(0);
         return true;
     }
@@ -240,202 +235,55 @@ fn writeActions(rt: *editor.Runtime, out: *mp.Writer) !void {
 
 // ---- the carets --------------------------------------------------------------------------------------------------------------------------
 
-/// Moves to `offset`: one caret, nothing selected. The offset stops before the empty line a final newline leaves (see the module doc).
-fn moveTo(gpa: std.mem.Allocator, rt: *editor.Runtime, offset: u64) Error!void {
-    const cap = maxOffset(gpa, rt) catch |e| switch (e) {
-        // too many lines to read: the editor's own clamp is the only one left, and it is right for every offset it can see
-        error.TextTooLong => std.math.maxInt(usize),
-        else => |x| return x,
-    };
-    try rt.run(.{ .move = .{ .to = @min(offsetOf(offset), cap) } });
+/// Moves to `offset`: one caret, nothing selected. `Command.move`'s `to` motion clamps to the text.
+fn moveTo(rt: *editor.Runtime, offset: u64) Error!void {
+    try rt.run(.{ .move = .{ .to = offsetOf(offset) } });
 }
 
 /// One selection from `anchor` to `head`: a move to the anchor, then an extend to the head (`Command.move` then `Command.extend`, whose
 /// `to` motion leaves one selection and clamps to the text).
-fn selectTo(gpa: std.mem.Allocator, rt: *editor.Runtime, anchor: u64, head: u64) Error!void {
-    const cap = maxOffset(gpa, rt) catch |e| switch (e) {
-        error.TextTooLong => std.math.maxInt(usize),
-        else => |x| return x,
-    };
-    try rt.run(.{ .move = .{ .to = @min(offsetOf(anchor), cap) } });
-    try rt.run(.{ .extend = .{ .to = @min(offsetOf(head), cap) } });
-}
-
-/// Where an offset past the end of the text stops: the text's length without the empty line a final newline leaves.
-fn maxOffset(gpa: std.mem.Allocator, rt: *editor.Runtime) ReadError!usize {
-    var w = Whole.init(gpa);
-    defer w.deinit(gpa);
-    try readWhole(gpa, rt, &w);
-    return w.length();
+fn selectTo(rt: *editor.Runtime, anchor: u64, head: u64) Error!void {
+    try rt.run(.{ .move = .{ .to = offsetOf(anchor) } });
+    try rt.run(.{ .extend = .{ .to = offsetOf(head) } });
 }
 
 // ---- the whole text ---------------------------------------------------------------------------------------------------------------------
 
-/// The current buffer as the core level presents it: the bytes exactly (the newline at the end included), the offset each line starts at,
-/// and the snapshot the text is copied out of (whose rows the selections are read from, and whose `path` and `dirty` the answer carries).
-/// The seam has no accessor for the whole text or for the selections, so both are read from the snapshot the runtime hands out.
-const Whole = struct {
-    snap: editor.Snapshot,
-    body: std.ArrayList(u8) = .empty,
-    starts: std.ArrayList(usize) = .empty,
-
-    fn init(gpa: std.mem.Allocator) Whole {
-        return .{ .snap = editor.Snapshot.init(gpa) };
-    }
-
-    fn deinit(w: *Whole, gpa: std.mem.Allocator) void {
-        w.body.deinit(gpa);
-        w.starts.deinit(gpa);
-        w.snap.deinit();
-    }
-
-    /// The length the core level's offsets stop at: the text without the empty line a final newline leaves (see the module doc).
-    fn length(w: *const Whole) usize {
-        const n = w.body.items.len;
-        return if (n > 0 and w.body.items[n - 1] == '\n') n - 1 else n;
-    }
-};
-
-/// Copies every line of the current buffer into `w`. The view is scrolled to the first line while the snapshot is read (a snapshot only
-/// holds the lines the view shows) and back afterwards; the visible size ends as the text's length in lines, which the next draw or
-/// snapshot resets. `TextTooLong` past `max_text_lines`.
-fn readWhole(gpa: std.mem.Allocator, rt: *editor.Runtime, w: *Whole) ReadError!void {
-    _ = try rt.snapshot(&w.snap, 1, 0); // the line count and the view's place, cheaply
-    const lines = w.snap.total_lines;
-    if (lines > max_text_lines) return error.TextTooLong;
-    const top = w.snap.top;
-
-    try scrollTo(rt, &w.snap, 0);
-    _ = try rt.snapshot(&w.snap, lines, 0);
-    const rows = w.snap.rows();
-    try w.body.ensureTotalCapacity(gpa, @max(lines, 1));
-    try w.starts.ensureTotalCapacity(gpa, rows.len);
-    for (rows, 0..) |row, i| {
-        w.starts.appendAssumeCapacity(w.body.items.len);
-        try w.body.appendSlice(gpa, row.text);
-        if (i + 1 < rows.len) try w.body.append(gpa, '\n');
-    }
-    // the rows stay in the snapshot after the editor's view moves: nothing below points into the editor
-    if (top != 0) try scrollTo(rt, &w.snap, top);
-}
-
+/// The current buffer as the core level presents it: the bytes exactly (the newline at the end included), the path, whether it is changed,
+/// and the selections in order with the primary one's index. Nothing here moves the view.
 fn writeText(gpa: std.mem.Allocator, rt: *editor.Runtime, out: *mp.Writer) Error!void {
-    var w = Whole.init(gpa);
-    defer w.deinit(gpa);
-    readWhole(gpa, rt, &w) catch |e| switch (e) {
-        // one answer cannot hold it: `text` has no shorter form to give
-        error.TextTooLong => return error.BadPayload,
-        else => |x| return x,
-    };
-    const rows = w.snap.rows();
-
-    // The heads of the selections, from the rows: the primary one where the snapshot says it is, the others from the extra carets. The
-    // selections are sorted by position, so sorting the heads by offset gives their order, and the primary head's index is `primary`.
-    var heads: std.ArrayList(Head) = .empty;
-    defer heads.deinit(gpa);
-    for (rows, 0..) |row, i| {
-        const start = w.starts.items[i];
-        if (row.primary) |off| try heads.append(gpa, .{ .at = start + off, .primary = true });
-        for (row.carets) |off| try heads.append(gpa, .{ .at = start + off, .primary = false });
-    }
-    std.mem.sort(Head, heads.items, {}, headLessThan);
-    var primary: usize = 0;
-    for (heads.items, 0..) |h, i| {
-        if (h.primary) primary = i;
-    }
+    const text = try rt.documentText(gpa);
+    defer gpa.free(text);
+    const sels = rt.selections();
+    const primary = rt.primarySelection();
 
     try out.map(5);
     try out.str("text");
-    try out.str(w.body.items);
+    try out.str(text);
     try out.str("path");
-    if (w.snap.path) |path| try out.str(path) else try out.nil();
+    if (rt.currentPath()) |path| try out.str(path) else try out.nil();
     try out.str("dirty");
-    try out.boolean(w.snap.dirty);
+    try out.boolean(try currentDirty(gpa, rt));
     try out.str("selections");
-    try out.array(heads.items.len);
-    for (heads.items) |h| {
-        const sel = selectionOf(rows, w.starts.items, h.at);
+    try out.array(sels.len);
+    for (sels) |s| {
         try out.array(2);
-        try out.uint(sel[0]);
-        try out.uint(sel[1]);
+        try out.uint(s.anchor);
+        try out.uint(s.head);
     }
     try out.str("primary");
     try out.uint(primary);
 }
 
-/// One caret: where its head is, and whether it is the primary one.
-const Head = struct { at: usize, primary: bool };
-
-fn headLessThan(_: void, a: Head, b: Head) bool {
-    return a.at < b.at;
-}
-
-/// The selection whose head is `head`, as `[anchor, head]`. The rows give the selected ranges, per line and in selection order; a range
-/// that starts at its line's first byte and whose line above ends in a range that reaches the line's end is one selection across the
-/// newline, so the anchor is found by walking up (and down, for a head that is an anchor on the far side). A caret that selects nothing
-/// is `[head, head]`.
-fn selectionOf(rows: []const editor.Row, starts: []const usize, head: usize) [2]usize {
-    const r = rowOf(starts, head);
-    const row = rows[r];
-    const h = head - starts[r];
-
-    // the range the head is at an end of: its end for a forward selection, its start for a backward one
-    var choice: ?usize = null;
-    var score: u8 = 0;
-    for (row.ranges, 0..) |range, i| {
-        const s: u8 = if (range.end == h) 3 else if (range.start == h) 2 else 0;
-        if (s > score) {
-            score = s;
-            choice = i;
-        }
+/// Whether the current buffer has changes: from the buffer list, not a snapshot, because building a snapshot lays the view out and `text`
+/// must not move the view.
+fn currentDirty(gpa: std.mem.Allocator, rt: *const editor.Runtime) Error!bool {
+    const infos = try rt.buffers(gpa);
+    defer gpa.free(infos);
+    for (infos) |info| {
+        if (info.current) return info.dirty;
     }
-    const c = choice orelse return .{ head, head };
-
-    var first = r;
-    var last = r;
-    var from = starts[r] + row.ranges[c].start;
-    var to = starts[r] + row.ranges[c].end;
-
-    while (first > 0 and from == starts[first]) {
-        const above = rows[first - 1];
-        const up = lastRangeEndingAt(above) orelse break;
-        first -= 1;
-        from = starts[first] + above.ranges[up].start;
-    }
-    while (last + 1 < rows.len and to == starts[last] + rows[last].text.len) {
-        const below = rows[last + 1];
-        const down = firstRangeStartingAtZero(below) orelse break;
-        last += 1;
-        to = starts[last] + below.ranges[down].end;
-    }
-
-    if (head <= from) return .{ to, head };
-    if (head >= to) return .{ from, head };
-    return if (head - from < to - head) .{ to, head } else .{ from, head };
-}
-
-/// The line `at` is on: the last line whose first byte is at or before it.
-fn rowOf(starts: []const usize, at: usize) usize {
-    var r: usize = 0;
-    while (r + 1 < starts.len and starts[r + 1] <= at) r += 1;
-    return r;
-}
-
-/// The range of `row` that reaches the end of its line (the one a selection continues from), if any.
-fn lastRangeEndingAt(row: editor.Row) ?usize {
-    var found: ?usize = null;
-    for (row.ranges, 0..) |range, i| {
-        if (range.end == row.text.len) found = i;
-    }
-    return found;
-}
-
-/// The range of `row` that starts at its first byte (the one a selection continues into), if any.
-fn firstRangeStartingAtZero(row: editor.Row) ?usize {
-    for (row.ranges, 0..) |range, i| {
-        if (range.start == 0) return i;
-    }
-    return null;
+    return false;
 }
 
 // ---- the snapshot -----------------------------------------------------------------------------------------------------------------------
@@ -445,33 +293,15 @@ fn writeSnapshot(gpa: std.mem.Allocator, rt: *editor.Runtime, rows_req: usize, t
     defer snap.deinit();
 
     _ = try rt.snapshot(&snap, @max(rows_req, 1), 0);
-    const raw_total = snap.total_lines;
-
-    // Whether the text's last line is the empty one a final newline leaves: the window may already show it, and when it does not the
-    // view goes to the last line once to look (and comes back below). `total_lines` must not depend on which window is asked for.
-    // The same visible size is kept throughout, so that laying the view out again does not bring the caret into view and undo `top`.
-    var hangs = false;
-    if (raw_total > 1) {
-        if (snap.top + snap.rows().len == raw_total and snap.rows().len > 0) {
-            hangs = isLastLineEmpty(&snap);
-        } else {
-            try scrollTo(rt, &snap, raw_total - 1);
-            _ = try rt.snapshot(&snap, @max(rows_req, 1), 0);
-            hangs = isLastLineEmpty(&snap);
-        }
-    }
-
     try scrollTo(rt, &snap, top);
     _ = try rt.snapshot(&snap, @max(rows_req, 1), 0);
 
     const rows = snap.rows();
-    var shown = @min(rows.len, rows_req);
-    if (hangs and shown > 0 and rows[shown - 1].line + 1 == raw_total) shown -= 1;
-    const total = raw_total - @as(usize, @intFromBool(hangs));
+    const shown = @min(rows.len, rows_req);
 
     try out.map(4);
     try out.str("total_lines");
-    try out.uint(total);
+    try out.uint(snap.total_lines);
     try out.str("line");
     try out.uint(snap.position.line);
     try out.str("col");
@@ -493,14 +323,6 @@ fn writeSnapshot(gpa: std.mem.Allocator, rt: *editor.Runtime, rows_req: usize, t
             try out.str(@tagName(d.kind));
         }
     }
-}
-
-/// Whether the snapshot's last row is the text's last line and is empty (a final newline left it). Needs the rows to reach the last line.
-fn isLastLineEmpty(snap: *const editor.Snapshot) bool {
-    const rows = snap.rows();
-    if (rows.len == 0) return false;
-    const last = rows[rows.len - 1];
-    return last.line + 1 == snap.total_lines and last.text.len == 0;
 }
 
 /// Moves the view so its first row is line `line`, clamped by the editor to the text: the wheel's command, which moves no caret.

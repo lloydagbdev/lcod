@@ -434,7 +434,7 @@ test "core: move and select set the carets, clamped to the text" {
             try testing.expectEqual(@as(usize, 1), try cur.readArrayLen());
             try testing.expectEqual(@as(usize, 2), try cur.readArrayLen());
             try testing.expectEqual(@as(u64, 3), try cur.readUint());
-            try testing.expectEqual(@as(u64, 15), try cur.readUint()); // the text is 15 bytes: clamped
+            try testing.expectEqual(@as(u64, 16), try cur.readUint()); // the text is 16 bytes since the insert: clamped
             found = true;
         } else try cur.skip();
     }
@@ -516,7 +516,7 @@ test "core: snapshot gives the rows and their marks: the pair next to the caret"
     try mapOf(&w, 1);
     try pairUint(&w, "rows", 10);
     const snap = try core(&c, a, "snapshot", w.bytes());
-    try testing.expectEqual(@as(u64, 2), try answerUint(snap, "total_lines"));
+    try testing.expectEqual(@as(u64, 3), try answerUint(snap, "total_lines")); // two lines and the empty one after the last newline, as the editor counts them
     var cur = mp.Cursor.init(snap);
     const n = try cur.readMapLen();
     var pair_marks: usize = 0;
@@ -555,7 +555,7 @@ test "core: snapshot gives the rows and their marks: the pair next to the caret"
             if (line == 0) try testing.expectEqualStrings("fn f() void {}", text);
         }
     }
-    try testing.expectEqual(@as(usize, 2), rows);
+    try testing.expectEqual(@as(usize, 3), rows);
     try testing.expectEqual(@as(usize, 2), pair_marks);
 }
 

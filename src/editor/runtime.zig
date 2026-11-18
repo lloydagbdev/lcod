@@ -223,6 +223,25 @@ pub const Runtime = struct {
         return rt.ws.pathOf(rt.ws.currentId());
     }
 
+    /// The whole text of the current buffer, as bytes (line ends are `\n`). The caller frees it. For a client that wants the document itself
+    /// (`fugon --embed`), not a view of it: a host that paints uses `snapshot`.
+    pub fn documentText(rt: *const Runtime, gpa: std.mem.Allocator) ![]u8 {
+        _ = .{ rt, gpa };
+        @panic("TODO");
+    }
+
+    /// The current buffer's selections in order (an empty one is a caret), borrowed until the next command.
+    pub fn selections(rt: *const Runtime) []const core.Selection {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// Which of `selections` is the primary one (the one the view follows).
+    pub fn primarySelection(rt: *const Runtime) usize {
+        _ = rt;
+        @panic("TODO");
+    }
+
     /// What a copy puts on the clipboard: the selected text (several selections one per line), or null when nothing is
     /// selected. The caller frees it. The clipboard itself is the host's: this only says what goes on it.
     pub fn copyText(rt: *const Runtime, gpa: std.mem.Allocator) !?[]u8 {
@@ -1344,4 +1363,36 @@ test "a buffer gets the comment prefix of its file's kind" {
     _ = try fx.rt.open("c.txt");
     try testing.expect(!fx.rt.available(.toggle_comment)); // no known comments: nothing to toggle
     try testing.expectEqualStrings("//", Runtime.commentPrefixFor("dir/main.C"));
+}
+
+test "documentText, selections and primarySelection say what the current buffer holds" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.put("a.txt", "one\ntwo\nthree\n");
+    _ = try fx.rt.open("a.txt");
+    const whole = try fx.rt.documentText(testing.allocator);
+    defer testing.allocator.free(whole);
+    try testing.expectEqualStrings("one\ntwo\nthree\n", whole);
+    try testing.expectEqual(@as(usize, 1), fx.rt.selections().len);
+    try testing.expectEqual(@as(usize, 0), fx.rt.primarySelection());
+
+    // two carets, then a selection on the second: the list is in text order and the primary is the one that was added last
+    try fx.rt.run(.{ .move = .{ .to = 1 } });
+    try fx.rt.run(.add_cursor_below);
+    try testing.expectEqual(@as(usize, 2), fx.rt.selections().len);
+    try testing.expectEqual(@as(usize, 1), fx.rt.selections()[0].head);
+    try testing.expectEqual(@as(usize, 5), fx.rt.selections()[1].head);
+    try testing.expectEqual(@as(usize, 1), fx.rt.primarySelection());
+    try fx.rt.run(.{ .insert = "X" });
+    const edited = try fx.rt.documentText(testing.allocator);
+    defer testing.allocator.free(edited);
+    try testing.expectEqualStrings("oXne\ntXwo\nthree\n", edited);
+
+    // a different buffer is a different document
+    try fx.put("b.txt", "");
+    _ = try fx.rt.open("b.txt");
+    const empty = try fx.rt.documentText(testing.allocator);
+    defer testing.allocator.free(empty);
+    try testing.expectEqualStrings("", empty);
 }

@@ -31,7 +31,7 @@ The root directory is the directory you started the editor in. Relative paths in
 
 ### Typing and saving
 
-Type to insert at every caret. `Tab` inserts four spaces, or indents the lines a multi-line selection touches; `Enter` breaks the line at every caret. Files are UTF-8 text; a file that is not valid UTF-8, a directory, or a file over 256 MiB is refused with a message and does not open.
+Type to insert at every caret. `Tab` inserts a tab's width of spaces (four by default; see section 12), or indents the lines a multi-line selection touches; `Enter` breaks the line at every caret. Files are UTF-8 text; a file that is not valid UTF-8, a directory, or a file over 256 MiB is refused with a message and does not open.
 
 `Ctrl+S` saves the current buffer. A buffer with no file has nowhere to save: use `Alt+K f a` (Save as) to name it. Save as refuses a name that already exists.
 
@@ -251,7 +251,7 @@ A word is a run of letters, digits, `_` or non-ASCII characters; the end of a li
 
 | Key | What it does |
 |---|---|
-| `Tab` | Insert four spaces, or indent the lines a multi-line selection touches |
+| `Tab` | Insert a tab's width of spaces (four by default; section 12), or indent the lines a multi-line selection touches |
 | `Shift+Tab` | Outdent the lines the carets touch |
 | `Alt+Shift+Up`, `Alt+Shift+Down` | Move the lines the carets touch up or down |
 | `Alt+K e l d` | Duplicate the lines the carets touch |
@@ -537,6 +537,8 @@ When none of those variables is set there is no settings file. The file is a Zig
 
 ```zig
 .{
+    // how wide a tab is, in columns: 1 to 16 (default: 4)
+    .tab_width = 4,
     // the terminal editor's syntax colours, as `FUGON_SYNTAX` says them: quiet, rich, none, or a density and a variant (default: quiet:1)
     .syntax = "rich:2",
     // typing an opening bracket or quote also types the closing one (default: true)
@@ -544,7 +546,7 @@ When none of those variables is set there is no settings file. The file is a Zig
 }
 ```
 
-The fields are `syntax` and `auto_close`. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works.
+The fields are `tab_width`, `syntax` and `auto_close`. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works.
 
 The file is applied whole or not at all: a syntax error, an unknown field or a value of the wrong type leaves every setting at its default, and the editor names the first problem in one line as its startup message (`settings.zon:3:5: ...`). `fugon --embed` does not read the file: an embedded host is deterministic and supplies everything itself.
 
@@ -571,7 +573,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Editor tabs, splits and a file tree.
 - Project-wide replace. Search in files lists matches and opens them; it does not replace.
 - Soft wrap.
-- Themes, and settings beyond the syntax style and auto-close. Each host's colours are fixed.
+- Themes, and settings beyond the syntax style, auto-close and tab width. Each host's colours are fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).

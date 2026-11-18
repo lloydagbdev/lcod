@@ -669,7 +669,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
         for (cuts.items) |seg| {
             // tabs are spaces on the screen: the editor's cells and the terminal's agree only if they are drawn as such
             var shown: std.ArrayList(u8) = .empty;
-            try editor.expandTabs(content[seg.start..seg.end], snap_row.cell(seg.start), editor.default_tab_width, frame, &shown);
+            try editor.expandTabs(content[seg.start..seg.end], snap_row.cell(seg.start), snap_row.tab_width, frame, &shown);
             const style = segmentStyle(seg, look);
             try pieces.append(frame, .{ .text = shown.items, .style = if (here) onCurrentLine(style, look) else style });
         }

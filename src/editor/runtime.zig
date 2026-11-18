@@ -155,12 +155,14 @@ pub const Runtime = struct {
     pub fn loadSettings(rt: *Runtime, env: *const std.process.Environ.Map) Error!?[]u8 {
         const path = (try settings_mod.pathFrom(rt.gpa, env)) orelse {
             rt.defaultSettings();
+            rt.syncBuffers();
             return null;
         };
         defer rt.gpa.free(path);
         const bytes = std.Io.Dir.cwd().readFileAlloc(rt.io, path, rt.gpa, .limited(max_settings_size)) catch |err| switch (mapOpenError(err)) {
             error.NotFound => {
                 rt.defaultSettings();
+                rt.syncBuffers();
                 return null;
             },
             error.OutOfMemory => return error.OutOfMemory,
@@ -173,6 +175,7 @@ pub const Runtime = struct {
                 rt.defaultSettings(); // free the old arena, whose strings `rt.settings` still points into
                 rt.settings_arena = parsed.arena;
                 rt.settings = parsed.settings;
+                rt.syncBuffers();
                 return null;
             },
             .bad => |problem| return problem,
@@ -340,7 +343,7 @@ pub const Runtime = struct {
     /// Runs a command: the file commands here, everything else on the workspace.
     pub fn run(rt: *Runtime, cmd: core.Command) Error!void {
         try rt.runCommand(cmd);
-        rt.assignComments(); // a file opened or saved under another name has another kind of comment
+        rt.syncBuffers(); // a file opened or saved under another name has another kind of comment
         try rt.serviceSyntax(); // the text may have changed
         runtime_expand.afterCommand(rt, cmd);
         try runtime_pairs.updateMarks(rt);
@@ -407,7 +410,7 @@ pub const Runtime = struct {
     /// exist gives an empty buffer that creates the file when saved. Null if it failed (an `Event.failed` says why).
     pub fn open(rt: *Runtime, path: []const u8) Error!?core.BufferId {
         const id = try rt.openFile(path);
-        rt.assignComments();
+        rt.syncBuffers();
         try rt.serviceSyntax();
         try runtime_pairs.updateMarks(rt);
         return id;
@@ -566,13 +569,16 @@ pub const Runtime = struct {
         return "";
     }
 
-    /// Gives every buffer the comment prefix of its file's kind (`commentPrefixFor`): none for a buffer with no file.
-    fn assignComments(rt: *Runtime) void {
+    /// Gives every buffer what the runtime knows about it: the comment prefix of its file's kind (`commentPrefixFor`; none for a buffer
+    /// with no file), and the settings a buffer holds (`tab_width`). Called when a file is opened or saved under another name and after
+    /// the settings load.
+    fn syncBuffers(rt: *Runtime) void {
         var i: usize = 0;
         while (i < rt.ws.count()) : (i += 1) {
             const ed = rt.ws.bufferOf(rt.ws.idAt(i)) orelse continue;
             const want = if (rt.ws.pathAtIndex(i)) |p| commentPrefixFor(p) else "";
             if (!std.mem.eql(u8, ed.comment_prefix, want)) ed.comment_prefix = want;
+            if (ed.tab_width != rt.settings.tab_width) ed.tab_width = rt.settings.tab_width;
         }
     }
 

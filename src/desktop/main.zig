@@ -181,7 +181,7 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
         };
         const color = if (seg.syntax) |class| colors.syntax(class) else colors.text;
         var shown: std.ArrayList(u8) = .empty;
-        const piece = if (editor.expandTabs(row.text[seg.start..seg.end], row.cell(seg.start), editor.default_tab_width, fixed.allocator(), &shown)) |_| shown.items else |_| row.text[seg.start..seg.end];
+        const piece = if (editor.expandTabs(row.text[seg.start..seg.end], row.cell(seg.start), row.tab_width, fixed.allocator(), &shown)) |_| shown.items else |_| row.text[seg.start..seg.end];
         drawText(canvas, font, piece, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
         if (seg.mark) |kind| switch (kind) {
             .diagnostic_error, .diagnostic_warning, .diagnostic_info, .diagnostic_hint => {
@@ -491,7 +491,7 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
 /// the selected one on `colors.selection`, a `.dim` row in `colors.dim`, an `.emphasis` row in `colors.caret`, the rest `colors.text`,
 /// each row's detail two spaces after the text in `colors.dim`; with no rows, the note `ov.empty` on the first row after the header,
 /// in `colors.dim`. The rows scroll so the selected one is shown. Height: the rows plus the header, at most the text area's.
-fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32) void {
+fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32, tab_width: u8) void {
     const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
     const rows = ov.height(fit);
     if (rows == 0) return; // no room even for the header
@@ -522,7 +522,7 @@ fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay
         };
         drawText(canvas, font, row.text, row_rect, false, color);
         if (row.detail.len > 0) {
-            const cells = editor.cellOf(row.text, row.text.len, editor.default_tab_width);
+            const cells = editor.cellOf(row.text, row.text.len, editor.clampTabWidth(tab_width));
             const detail_x = row_rect.x + @as(f32, @floatFromInt(cells + 2)) * cw;
             drawText(canvas, font, row.detail, .{ .x = detail_x, .y = row_rect.y, .w = @max(0, row_rect.x + row_rect.w - detail_x), .h = row_rect.h }, false, colors.dim);
         }
@@ -723,7 +723,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     }
     if (!hovered) ui.hover_visible = false;
 
-    if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w);
+    if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w, snap.tab_width);
 
     // drawn last: it covers a line cut off at the bottom
     canvas.rect(lay.status, .{ .fill = colors.status });
@@ -1837,7 +1837,7 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const ov = try keymap.overlay.finder(arena.allocator(), &finder);
-    drawOverlay(&canvas, font, ov, lay, frame.bounds.w);
+    drawOverlay(&canvas, font, ov, lay, frame.bounds.w, editor.default_tab_width);
     canvas.end();
     var pixels: [320 * 220 * 4]u8 = undefined;
     try h.gpu.readPixels(&h.window, &pixels);
@@ -1876,7 +1876,7 @@ test "a list in a window too short for any row draws nothing and does not panic 
 
     var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
     canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
-    drawOverlay(&canvas, font, ov, lay, frame.bounds.w); // used to underflow at `rows - 1`
+    drawOverlay(&canvas, font, ov, lay, frame.bounds.w, editor.default_tab_width); // used to underflow at `rows - 1`
     canvas.end();
     var pixels: [320 * 20 * 4]u8 = undefined;
     try h.gpu.readPixels(&h.window, &pixels);

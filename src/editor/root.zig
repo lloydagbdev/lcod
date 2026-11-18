@@ -145,6 +145,12 @@ pub const Marks = struct {
 /// Spaces a `tab` inserts, and the width of a tab stop, until a setting (`settings.zig`) says otherwise: every buffer starts with this as its `tab_width`.
 pub const default_tab_width = 4;
 
+/// `tab_width`, a buffer's field, clamped to what `settings.zig` accepts (`tab_width_min` to `tab_width_max`): code that sets the field
+/// to another value cannot then overflow the arrays that hold a tab's spaces or make the tab arithmetic divide by zero.
+pub fn clampTabWidth(tab_width: u8) usize {
+    return std.math.clamp(@as(usize, tab_width), settings.tab_width_min, settings.tab_width_max);
+}
+
 /// Where a caret goes. `to` and `to_line_col` (a click) leave one caret; the others act on every selection.
 pub const Motion = union(enum) {
     left,
@@ -644,13 +650,13 @@ pub fn BufferOf(comptime Store: type) type {
         pub fn cellAt(ed: *const Self, at: usize) usize {
             const l = ed.store.lineOf(at);
             const ls = ed.store.lineStart(l);
-            return width.cellOf(ed.store.line(l), at - ls, default_tab_width);
+            return width.cellOf(ed.store.line(l), at - ls, clampTabWidth(ed.tab_width));
         }
 
         /// The byte offset in `line` that display cell `cell` maps to (clamped to the line).
         pub fn offsetAtCell(ed: *const Self, line: usize, cell: usize) usize {
             const ls = ed.store.lineStart(line);
-            return ls + width.offsetAtCell(ed.store.line(line), cell, default_tab_width);
+            return ls + width.offsetAtCell(ed.store.line(line), cell, clampTabWidth(ed.tab_width));
         }
 
         pub fn position(ed: *const Self) Position {
@@ -812,8 +818,8 @@ pub fn BufferOf(comptime Store: type) type {
                     if (spans) {
                         try ed.indentLines(false);
                     } else {
-                        const spaces: [default_tab_width]u8 = @splat(' ');
-                        try ed.insertEverywhere(&spaces);
+                        const spaces: [settings.tab_width_max]u8 = @splat(' ');
+                        try ed.insertEverywhere(spaces[0..clampTabWidth(ed.tab_width)]);
                     }
                 },
                 .delete_back => try ed.deleteEverywhere(false),

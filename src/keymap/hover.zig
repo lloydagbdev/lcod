@@ -41,7 +41,7 @@ fn withoutCarriageReturns(frame: std.mem.Allocator, line: []const u8) ![]const u
 const Cell = struct { len: usize, width: usize };
 
 /// The character at `line[i]`: its bytes and its display cells. An invalid byte is a character of its own, one cell; a tab is
-/// `editor.default_tab_width` cells.
+/// `editor.default_tab_width` cells. (Hover text is not a buffer's: it has no row and no buffer's tab width, so the default is what it uses.)
 fn cellAt(line: []const u8, i: usize) Cell {
     if (line[i] == '\t') return .{ .len = 1, .width = editor.default_tab_width };
     const n = std.unicode.utf8ByteSequenceLength(line[i]) catch return .{ .len = 1, .width = 1 };

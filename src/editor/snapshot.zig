@@ -48,7 +48,7 @@ pub const Row = struct {
     /// The display cell a byte of this row lands on (tabs and wide characters counted): where to place a caret, a selection
     /// edge or a segment.
     pub fn cell(row: Row, byte: usize) usize {
-        return core.cellOf(row.text, byte, core.default_tab_width);
+        return core.cellOf(row.text, byte, core.clampTabWidth(row.tab_width));
     }
 };
 
@@ -156,6 +156,8 @@ pub const Snapshot = struct {
     visible: usize = 0,
     /// Lines in the whole text.
     total_lines: usize = 0,
+    /// The tab width of the buffer the rows are from (`Buffer.tab_width`): every row carries it, and the completion list uses it.
+    tab_width: u8 = core.default_tab_width,
     /// Where the primary caret is.
     position: core.Position = .{ .line = 0, .col = 0, .cell = 0, .byte_in_line = 0 },
     selection_count: usize = 1,
@@ -254,7 +256,8 @@ pub const Snapshot = struct {
     pub fn update(s: *Snapshot, ed: anytype, visible: usize, extra: usize) !bool {
         ed.setViewSize(visible); // may move the view, which counts as a change
         const wanted = visible + extra;
-        if (s.version == ed.version() and s.buffer == ed.id and s.asked == wanted and !s.line_changes_new) return false;
+        const tab_width: u8 = @intCast(core.clampTabWidth(ed.tab_width));
+        if (s.version == ed.version() and s.buffer == ed.id and s.asked == wanted and s.tab_width == tab_width and !s.line_changes_new) return false;
 
         const buf = ed.text();
         const view = ed.viewport();
@@ -317,6 +320,7 @@ pub const Snapshot = struct {
 
         // from here nothing fails
         s.rows_list.clearRetainingCapacity();
+        s.tab_width = tab_width;
         for (s.drafts.items) |d| s.rows_list.appendAssumeCapacity(.{
             .line = d.line,
             .text = s.text_pool.items[d.t0..d.t1],
@@ -327,6 +331,7 @@ pub const Snapshot = struct {
             .breakpoint = d.bp,
             .execution = d.ex,
             .change = if (d.line < s.line_changes.items.len) s.line_changes.items[d.line] else .none,
+            .tab_width = s.tab_width,
         });
         s.top = view.top;
         s.visible = view.visible;

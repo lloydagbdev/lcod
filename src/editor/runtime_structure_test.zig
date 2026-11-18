@@ -367,3 +367,108 @@ test "Enter is one undo step with the tree as without" {
     try fx.rt.run(.undo);
     try fx.expectText("fn f() void {\n    g(a);\n}\n");
 }
+
+// ------------------------------------------------------------------ the electric closer
+
+test "typing } on a blank line goes back to the indentation of the line where its block opens" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const src = "fn f() void {\n    if (x) {\n        foo();\n        ";
+    try fx.open("a.zig", src);
+    try fx.caret(src.len);
+    try fx.rt.run(.{ .insert = "}" });
+    try fx.expectText("fn f() void {\n    if (x) {\n        foo();\n    }");
+    try fx.expectSel(0, 47, 47);
+}
+
+test "typing ) and ] close their own kind, from the line where it opened" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const src = "fn f() void {\n    g(\n        [\n            1,\n            ";
+    try fx.open("a.zig", src);
+    try fx.caret(src.len);
+    try fx.rt.run(.{ .insert = "]" });
+    try fx.expectText("fn f() void {\n    g(\n        [\n            1,\n        ]");
+    try fx.rt.run(.newline);
+    try fx.rt.run(.{ .insert = ")" });
+    try fx.expectText("fn f() void {\n    g(\n        [\n            1,\n        ]\n    )");
+}
+
+test "typing a closer after text on the line, or on a line with no opener, does not move it" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const src = "fn f() void {\n    g(a";
+    try fx.open("a.zig", src);
+    try fx.caret(src.len);
+    try fx.rt.run(.{ .insert = ")" });
+    try fx.expectText("fn f() void {\n    g(a)");
+
+    var none: Fixture = undefined;
+    try none.init();
+    defer none.deinit();
+    try none.open("b.zig", "const x = 1;\n    ");
+    try none.caret(17);
+    try none.rt.run(.{ .insert = "}" });
+    try none.expectText("const x = 1;\n    }");
+}
+
+test "typing a closer in a comment does not move it" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const src = "int f() {\n    /* a\n       ";
+    try fx.open("a.c", src);
+    try fx.caret(src.len);
+    try fx.rt.run(.{ .insert = "}" });
+    try fx.expectText("int f() {\n    /* a\n       }");
+}
+
+test "a file with no grammar, a paste and a longer text leave the text as typed" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.txt", "  {\n      ");
+    try fx.caret(10);
+    try fx.rt.run(.{ .insert = "}" });
+    try fx.expectText("  {\n      }");
+
+    var z: Fixture = undefined;
+    try z.init();
+    defer z.deinit();
+    const src = "fn f() void {\n    if (x) {\n        ";
+    try z.open("a.zig", src);
+    try z.caret(src.len);
+    try z.rt.run(.{ .paste = "}" });
+    try z.expectText("fn f() void {\n    if (x) {\n        }");
+    try z.rt.run(.{ .insert = "x" });
+    try z.expectText("fn f() void {\n    if (x) {\n        }x");
+}
+
+test "the electric closer is one undo step, and works with tabs" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const src = "fn f() void {\n\tif (x) {\n\t\tfoo();\n\t\t";
+    try fx.open("a.zig", src);
+    try fx.caret(src.len);
+    try fx.rt.run(.{ .insert = "}" });
+    try fx.expectText("fn f() void {\n\tif (x) {\n\t\tfoo();\n\t}");
+    try fx.rt.run(.undo);
+    try fx.expectText(src);
+}
+
+test "every caret gets its own closer" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const src = "fn f() void {\n    if (a) {\n        if (c) {\n            \n            ";
+    try fx.open("a.zig", src);
+    try fx.caret(std.mem.indexOf(u8, src, "\n            \n").? + 13);
+    try fx.rt.run(.add_cursor_below);
+    try testing.expectEqual(@as(usize, 2), fx.sels().len);
+    try fx.rt.run(.{ .insert = "}" });
+    try fx.expectText("fn f() void {\n    if (a) {\n        if (c) {\n        }\n        }");
+}

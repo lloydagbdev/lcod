@@ -283,6 +283,7 @@ pub const Runtime = struct {
             .expand_selection => try runtime_expand.expand(rt),
             .shrink_selection => try runtime_expand.shrink(rt),
             .newline => try runtime_indent.newline(rt),
+            .insert => |t| try runtime_indent.typed(rt, t),
             .complete => try rt.requestCompletion(null),
             .hover => try rt.requestHover(),
             .definition => try rt.requestDefinition(),

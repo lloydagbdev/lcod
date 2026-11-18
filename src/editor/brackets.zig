@@ -34,6 +34,15 @@ pub fn find(text: []const u8, caret: usize) ?Match {
     return null;
 }
 
+/// Where the bracket that the closer `closer` (`)`, `]` or `}`) would close opens: the offset of the nearest unmatched opener of the same kind
+/// before `at` (the byte at `at` and after are not looked at). Only brackets of that kind are counted, so `( [ )` has its `(` and ignores the `[`;
+/// a closer of the same kind met on the way back is skipped together with its opener (`{ { } |` finds the first `{`). It looks back at most
+/// `scan_limit` bytes. Null for a `closer` that is not one of the three, or when nothing is open.
+pub fn openerBefore(text: []const u8, at: usize, closer: u8) ?usize {
+    _ = .{ text, at, closer };
+    @panic("TODO");
+}
+
 /// The two delimiters of a bracket kind.
 const Kind = struct { open: u8, close: u8 };
 
@@ -245,4 +254,32 @@ test "any bytes in, no panic out, and a match is always a pair of delimiters" {
             try testing.expect(std.mem.indexOfScalar(u8, "()[]{}<>\"'`", text[m.close]) != null);
         }
     }
+}
+
+test "openerBefore finds the opener of the same kind, skipping balanced pairs and other kinds" {
+    try testing.expectEqual(@as(?usize, 0), openerBefore("{ a", 3, '}'));
+    try testing.expectEqual(@as(?usize, 0), openerBefore("{ { } b", 7, '}'));
+    try testing.expectEqual(@as(?usize, 2), openerBefore("{ { b", 5, '}'));
+    try testing.expectEqual(@as(?usize, 0), openerBefore("( [ ", 4, ')'));
+    try testing.expectEqual(@as(?usize, 2), openerBefore("( [ ", 4, ']'));
+    try testing.expectEqual(@as(?usize, 0), openerBefore("[ ( ) ( ", 8, ']'));
+}
+
+test "openerBefore does not look at the byte at the caret or after, and finds nothing when nothing is open" {
+    try testing.expectEqual(@as(?usize, null), openerBefore("a }", 2, '}'));
+    try testing.expectEqual(@as(?usize, null), openerBefore("{ }", 3, '}'));
+    try testing.expectEqual(@as(?usize, null), openerBefore("", 0, ')'));
+    try testing.expectEqual(@as(?usize, 0), openerBefore("{ {", 2, '}'));
+    try testing.expectEqual(@as(?usize, null), openerBefore("{ a", 3, 'x'));
+    try testing.expectEqual(@as(?usize, null), openerBefore("{ a", 3, '>'));
+    try testing.expectEqual(@as(?usize, null), openerBefore("{ a", 99, '}') orelse null);
+}
+
+test "openerBefore stops at the scan limit" {
+    var buf: [scan_limit + 100]u8 = undefined;
+    @memset(&buf, ' ');
+    buf[0] = '{';
+    try testing.expectEqual(@as(?usize, null), openerBefore(&buf, buf.len, '}'));
+    buf[buf.len - 10] = '{';
+    try testing.expectEqual(@as(?usize, buf.len - 10), openerBefore(&buf, buf.len, '}'));
 }

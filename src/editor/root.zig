@@ -1169,6 +1169,7 @@ pub fn BufferOf(comptime Store: type) type {
 
         pub const newlineEverywhere = LinesOf(Self).newlineEverywhere;
         pub const newlineWith = LinesOf(Self).newlineWith;
+        pub const insertWith = LinesOf(Self).insertWith;
         pub const duplicateLines = LinesOf(Self).duplicateLines;
         pub const deleteLines = LinesOf(Self).deleteLines;
         pub const moveLines = LinesOf(Self).moveLines;

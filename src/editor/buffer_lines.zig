@@ -45,6 +45,16 @@ pub fn LinesOf(comptime Self: type) type {
             return ed.newlineWith(null);
         }
 
+        /// `.insert` of `typed` at every selection, with the runtime's say about a line that is only blanks before the caret (typing a closing bracket:
+        /// the electric closer). `dedents`, when given, has one entry per selection (in order); an entry that is not null, for a selection that
+        /// selects nothing and has only spaces and tabs between its line's start and the caret, replaces those blanks and the selection by `base`
+        /// followed by `typed`, with the caret after `typed`. Every other selection is the plain insert. One `transact`, so one undo step.
+        /// `null`, or a `dedents` of another length, is the plain insert.
+        pub fn insertWith(ed: *Self, typed: []const u8, dedents: ?[]const ?[]const u8) !void {
+            _ = .{ ed, typed, dedents };
+            @panic("TODO");
+        }
+
         /// `newlineEverywhere` with the runtime's say about the indentation: `hints`, when given, has one entry per selection (in order), and each
         /// replaces the text rule for that selection:
         /// - `.keep`: the line's own indentation as far as the caret, and no extra level after a bracket;

@@ -363,6 +363,78 @@ pub fn suite(comptime B: type) !void {
     }
 }
 
+pub fn insertSuite(comptime B: type) !void {
+    // a closer on a line that is only blanks takes the base given
+    {
+        var ed = try made(B, "    f {\n        ", 16);
+        defer ed.deinit();
+        try ed.insertWith("}", &.{"    "});
+        try expectDoc(&ed, "    f {\n    }");
+        try testing.expectEqual(@as(usize, 13), head(&ed));
+    }
+    // an empty base takes the blanks away
+    {
+        var ed = try made(B, "f {\n        ", 12);
+        defer ed.deinit();
+        try ed.insertWith(")", &.{""});
+        try expectDoc(&ed, "f {\n)");
+        try testing.expectEqual(@as(usize, 5), head(&ed));
+    }
+    // a line that has text before the caret is the plain insert, whatever the dedent says
+    {
+        var ed = try made(B, "    f(a", 7);
+        defer ed.deinit();
+        try ed.insertWith(")", &.{""});
+        try expectDoc(&ed, "    f(a)");
+        try testing.expectEqual(@as(usize, 8), head(&ed));
+    }
+    // a null entry is the plain insert; a list of another length is too
+    {
+        var ed = try made(B, "    ", 4);
+        defer ed.deinit();
+        try ed.insertWith("}", &.{null});
+        try expectDoc(&ed, "    }");
+        try ed.insertWith("}", &.{ "", "" });
+        try expectDoc(&ed, "    }}");
+        try ed.insertWith("x", null);
+        try expectDoc(&ed, "    }}x");
+    }
+    // a selection is replaced as in the plain insert, with no dedent
+    {
+        var ed = try made(B, "    ab", 0);
+        defer ed.deinit();
+        try select(&ed, 4, 6);
+        try ed.insertWith("}", &.{""});
+        try expectDoc(&ed, "    }");
+    }
+    // two carets, one of them on a blank line: each gets its own
+    {
+        var ed = try made(B, "a\n    \nb(", 0);
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 7 } });
+        try ed.run(.add_cursor_above);
+        try testing.expectEqual(@as(usize, 2), ed.sels.items.len);
+        try ed.insertWith(")", &.{ "", null });
+        try expectDoc(&ed, "a\n)\nb()");
+    }
+    // one undo step
+    {
+        var ed = try made(B, "    f {\n        ", 16);
+        defer ed.deinit();
+        try ed.insertWith("}", &.{"    "});
+        try ed.run(.undo);
+        try expectDoc(&ed, "    f {\n        ");
+    }
+}
+
+test "the typed closer's dedent, on the flat storage" {
+    try insertSuite(core.BufferOf(core.Text));
+}
+
+test "the typed closer's dedent, on the gap buffer" {
+    try insertSuite(core.BufferOf(core.GapText));
+}
+
 pub fn hintSuite(comptime B: type) !void {
     // `.keep`: the line's own indentation, and no extra level though a bracket is just before the caret (a comment, a string)
     {

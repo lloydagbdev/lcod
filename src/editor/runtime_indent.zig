@@ -44,3 +44,15 @@ pub fn newline(rt: *Runtime) Runtime.Error!void {
     }
     try ed.newlineWith(hints);
 }
+
+/// `insert` of typed text in the current buffer. Typing a single `)`, `]` or `}` on a line that is only blanks before the caret (the electric
+/// closer) puts the closer at the indentation of the line where its bracket opens, instead of where the caret was: per selection, when there is a
+/// tree for the buffer, the caret is not in a comment or a string (`structure.inCommentOrString` at the caret or the byte before it), the selection
+/// selects nothing and `brackets.openerBefore` finds the opener (a scan of the text, because while one types the closer the bracket is usually not
+/// closed yet and the tree has no pair for it), `base` is the leading spaces and tabs of the line of that opener. Then one call to
+/// `Buffer.insertWith`. In every other case (no tree, other text, a longer text) it is the plain `rt.ws.run(.{ .insert = typed })`.
+/// Paste is not an insert: it never comes here.
+pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
+    _ = .{ rt, text };
+    @panic("TODO");
+}

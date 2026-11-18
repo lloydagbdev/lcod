@@ -190,6 +190,24 @@ Prior art, by you, to consult and not to copy blindly (the rewrite is by hand):
 | `fcod` | A full GUI editor, about 51k lines (0.1.0 preview): multi-caret, tree-sitter (19 grammars), language servers, find/replace, project search, pickers, split panes, terminal panes, file tree, settings, packaging. 239 commits. | The scope of "proper"; `docs/ROADMAP.md`, `docs/design-large-files.md`, `docs/performance.md`. |
 | `zcod` | fcod's editing half with no window: text, history, find, wrap, brackets, fuzzy, editor, syntax (tree-sitter), `session.zig`, workspace, picker, a service adapter. About 11.5k lines, 27 commits. | Closest to the core described here. Its `Session` also does layout and a picture, which this separation puts on the interface side. |
 
+## 0.0.1ab and what follows
+
+0.0.1ab is polish on what exists, found by using the editor every day; nothing in it is a new subsystem. Done on `dev-agents` so far: the leader tree and the
+palette, chrome that follows the terminal's colours, syntax styles, bracket pairs, expand/shrink selection and tree-based Enter, the electric closer,
+auto-closing brackets and quotes (wrapping a selection, Backspace in an empty pair), `fugon --embed` (`docs/EMBED.md`) and the screen tool.
+Still to do, in the order they are meant to be taken:
+
+1. **Typing code, the edges.** Per-language auto-close (a Rust lifetime `<'a>` gets a stray closing `'` today), toggle comment over a multi-line selection checked
+   in both editors, trailing whitespace and a final newline on save as options.
+2. **Saving safely.** Atomic save (write a temporary file next to it, then rename), CRLF files, files with invalid bytes (refused or altered today).
+3. **A small settings file.** Tab width, the syntax style, auto-close on or off, key bindings: constants and environment variables today.
+4. **Finding things.** Search across files with a list of results (a service, not the buffer's search), regular expressions behind the same search commands.
+5. **Language-server basics still missing.** References, rename, code actions and formatting (format on save first).
+6. **Looking and checking.** A look at the terminal editor in real terminals and at the window (everything so far was seen through `zig build screen`); the
+   known gaps of `--embed` (an oversized `text` reply fails as an internal error, `NO_COLOR` is ignored, clicks and scroll are untested, no events in the core level).
+
+Items 4 and 5 are larger and may move to 0.0.1b.
+
 ## Rules
 
 Carried over from fcod, because they held up; changed where fugon differs.

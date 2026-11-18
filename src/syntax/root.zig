@@ -8,10 +8,12 @@ pub const Span = @import("highlight.zig").Span;
 pub const Group = @import("highlight.zig").Group;
 pub const langForPath = @import("highlight.zig").langForPath;
 pub const max_bytes = @import("syntax.zig").max_bytes;
+pub const structure = @import("structure.zig");
 pub const flatten = @import("syntax.zig").flatten;
 
 test {
     _ = @import("syntax.zig");
     _ = @import("highlight.zig");
     _ = @import("pred.zig");
+    _ = @import("structure.zig");
 }

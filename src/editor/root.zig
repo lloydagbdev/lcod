@@ -1762,6 +1762,7 @@ test "running out of memory at any point leaves nothing leaked and the editor us
 
 test {
     _ = @import("viewport.zig");
+    _ = @import("brackets.zig");
     _ = @import("actions.zig");
     _ = @import("snapshot.zig");
     _ = @import("workspace.zig");

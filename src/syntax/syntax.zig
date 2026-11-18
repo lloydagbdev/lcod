@@ -439,11 +439,11 @@ pub fn flatten(gpa: std.mem.Allocator, spans: []const Span, out: *std.ArrayList(
 const testing = std.testing;
 
 /// A `Source` over a slice, optionally cut into two chunks at `split`, to be sure nothing assumes one contiguous slice.
-const Slice = struct {
+pub const Slice = struct {
     bytes: []const u8,
     split: ?usize = null,
 
-    fn source(s: *const Slice) Source {
+    pub fn source(s: *const Slice) Source {
         return .{ .ctx = s, .chunkFn = chunkAt };
     }
 
@@ -457,7 +457,7 @@ const Slice = struct {
     }
 };
 
-fn parseAll(sx: *Syntax, src: Source) void {
+pub fn parseAll(sx: *Syntax, src: Source) void {
     // a tiny budget: the parse is cut many times and resumed
     var guard: usize = 0;
     while (sx.work(src, 8)) : (guard += 1) {

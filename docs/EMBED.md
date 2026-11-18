@@ -1,7 +1,8 @@
 # `fugon --embed`: the editor as a process others drive
 
-Status: design, nothing built beyond the protocol copy (`src/protocol`, `docs/PROTOCOL.md`). This file says what `--embed` is for, which two levels
-it has, and the order they are built in.
+Status: the host level is built (`src/tui/embed.zig`, `fugon --embed`); the core level is not. This file says what `--embed` is for, which two levels
+it has, and the order they are built in. The protocol is `src/protocol` (`docs/PROTOCOL.md`), copied from an earlier exploration, with its optional binary codec removed
+and the class look extended with underline, reverse, dim and palette indexes.
 
 `fugon --embed` starts the terminal executable with no terminal: it reads frames from stdin, writes frames to stdout, and speaks the protocol of
 `docs/PROTOCOL.md` (framed MessagePack, version 2). The idea is nvim's `--embed`: whoever starts it owns the screen and the keyboard, and the editor
@@ -39,6 +40,14 @@ terminal editor uses and the first protocol had no use for: underline (single, c
 
 The embedded editor asks no terminal for colours: the client tells it. A `hello` extension or an `ext` op `terminal` carries the foreground and
 background (what OSC 10 and 11 would answer), and whether colour-scheme changes will be sent. A test uses it to try a dark and a light theme.
+
+## The host level, as built
+
+`fugon --embed [files]` reads frames on stdin and writes frames on stdout until stdin closes. `hello`, `open`, `attach` (rows and cols), then `view` requests carrying
+a `key` (chords and named keys; a plain character comes as `text`, except that a letter pressed while a chord is open walks the chord), `text`, `click` or `scroll`, and
+optionally a new size. The reply is a picture, a patch against `look.have`. The `ext` op `terminal` (`{fg, bg}` as `0xRRGGBB`) tells the editor what its terminal looks like;
+until then the chrome is plain. Classes are named from the cell style (`fg=i4 bg=#fdf6e3 b u:curly rev dim`) and carry a `look`. Not done: `NO_COLOR`, which needs a tty
+to be read the way the terminal editor reads it.
 
 ## Order of work
 

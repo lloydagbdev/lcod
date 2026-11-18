@@ -25,7 +25,7 @@ Each program takes any number of files and opens them as buffers; the first file
 
 The root directory is the directory you started the editor in. Relative paths in prompts and pickers are resolved against it, and a file inside it is shown by its path relative to it.
 
-`fugon --version` (or `-V`) prints the version and the platform and exits; `fugon --help` (or `-h`) prints the usage, the options and the environment variables the editor reads, and exits. `fugon-desktop` takes the same options. An unknown option starting with `-` prints an error and exits with status 2; `--` ends the options, so a file whose name starts with `-` can follow it.
+`fugon --version` (or `-V`) prints the version and the platform and exits; `fugon --help` (or `-h`) prints the usage, the options and the environment variables the editor reads, and exits. `fugon-desktop` takes the same options, except `--embed`, which only `fugon` has: it runs the editor with no terminal, speaking a protocol on standard input and output, for tests and for programs that host the editor (`docs/EMBED.md`). An unknown option starting with `-` prints an error and exits with status 2; `--` ends the options, so a file whose name starts with `-` can follow it.
 
 ## 3. The basics
 

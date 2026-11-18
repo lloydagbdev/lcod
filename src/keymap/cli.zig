@@ -27,6 +27,7 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
     var files: std.ArrayList([]const u8) = .empty;
     errdefer files.deinit(allocator);
     var options = true;
+    var embedded = false;
     const rest = if (argv.len > 1) argv[1..] else argv[0..0];
     for (rest) |arg| {
         if (options and std.mem.eql(u8, arg, "--")) {
@@ -37,6 +38,8 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
         } else if (options and (std.mem.eql(u8, arg, "-V") or std.mem.eql(u8, arg, "--version"))) {
             files.deinit(allocator);
             return .version;
+        } else if (options and std.mem.eql(u8, arg, "--embed")) {
+            embedded = true;
         } else if (options and arg.len > 1 and arg[0] == '-') {
             files.deinit(allocator);
             return .{ .unknown = arg };
@@ -44,7 +47,8 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
             try files.append(allocator, arg);
         }
     }
-    return .{ .run = try files.toOwnedSlice(allocator) };
+    const list = try files.toOwnedSlice(allocator);
+    return if (embedded) .{ .embed = list } else .{ .run = list };
 }
 
 /// `fugon 0.0.1a` and, on the next line, the target the binary was built for (`linux x86_64`).
@@ -66,6 +70,7 @@ pub fn writeUsage(w: *std.Io.Writer, program: []const u8, env: []const []const u
         \\Options:
         \\  -h, --help       show this help and exit
         \\  -V, --version    show the version and exit
+        \\  --embed          run with no terminal: speak the protocol on stdin and stdout
         \\  --               end the options; the arguments after it are files, even if they start with -
         \\
         \\Files are opened in the editor; with none, it starts with a sample buffer.

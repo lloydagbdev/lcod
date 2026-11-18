@@ -14,7 +14,7 @@ const gutter = 5;
 
 const Client = struct {
     tmp: testing.TmpDir,
-    root: []u8,
+    root: [:0]u8,
     svc: *embed.Service,
     out: mp.Writer,
     screen: protocol.screen.Screen,

@@ -377,7 +377,7 @@ In the terminal editor the colours are the terminal's own palette (red, green, y
 
 Variant 1, the default, is arranged to resemble the Ayu themes: the keyword is warm, the function yellow and the type blue. The actual colours are the terminal theme's own.
 
-Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, `Alt+K l s` opens a list of every style (`quiet:1` to `quiet:6`, `rich:1` to `rich:6`, `none`), each with what it colours and the current one marked; Enter picks it. The command palette also has **Syntax colours: next density** and **Syntax colours: next variant**. The status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
+Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, `Alt+K l s` opens a list of every style (`quiet:1` to `quiet:6`, `rich:1` to `rich:6`, `none`), each with what it colours and the current one marked; Enter picks it. The command palette also has **Syntax colours: next density** and **Syntax colours: next variant**. The status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file, or `.syntax` in `settings.zon` (section 12), to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
 
 Extensions are compared without regard to case. A file over 2 MiB is not coloured. A buffer with no file is plain.
 
@@ -527,10 +527,32 @@ The walk covers the files under the root, skipping hidden directories and `zig-o
 
 ## 12. Configuration
 
-There is no settings file yet. Tab width is four spaces, and each host has a fixed theme; neither can be changed. The editor's own configuration is the environment variables below.
+The editor reads one settings file, `settings.zon`, once at startup; a change takes effect after a restart. A missing file is the defaults and no message. It looks for the file in this order:
+
+1. the path `FUGON_CONFIG` names, when it names one;
+2. `fugon/settings.zon` under `XDG_CONFIG_HOME`;
+3. `~/.config/fugon/settings.zon` (`HOME`), on Windows `fugon\settings.zon` under `APPDATA`.
+
+When none of those variables is set there is no settings file. The file is a Zig object literal that names only what it changes; everything else keeps its default:
+
+```zig
+.{
+    // the terminal editor's syntax colours, as `FUGON_SYNTAX` says them: quiet, rich, none, or a density and a variant (default: quiet:1)
+    .syntax = "rich:2",
+    // typing an opening bracket or quote also types the closing one (default: true)
+    .auto_close = false,
+}
+```
+
+The fields are `syntax` and `auto_close`. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works.
+
+The file is applied whole or not at all: a syntax error, an unknown field or a value of the wrong type leaves every setting at its default, and the editor names the first problem in one line as its startup message (`settings.zon:3:5: ...`). `fugon --embed` does not read the file: an embedded host is deterministic and supplies everything itself.
+
+The other configuration is the environment variables below.
 
 | Variable | Read by | What it does |
 |---|---|---|
+| `FUGON_CONFIG` | Both editors | The settings file to read, instead of the one under the configuration folder (section 12) |
 | `FUGON_NO_LSP` | Both editors | Any value keeps every language server off |
 | `FUGON_LSP_ZIG` | Both editors | A command line, split at spaces, to run instead of `zls` |
 | `FUGON_LSP_C` | Both editors | A command line, split at spaces, to run instead of `clangd` |
@@ -549,7 +571,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Editor tabs, splits and a file tree.
 - Project-wide replace. Search in files lists matches and opens them; it does not replace.
 - Soft wrap.
-- A settings file and themes. Tab width and the colours are fixed.
+- Themes, and settings beyond the syntax style and auto-close. Each host's colours are fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).

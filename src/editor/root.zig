@@ -54,6 +54,8 @@ pub const Workspace = @import("workspace.zig").Workspace;
 /// The text and nothing else: the storage seam. `text.zig` has the contract and the flat implementation; `text_gap.zig`
 /// is a second one, and `conformance.zig` is what both must pass.
 pub const Text = @import("text.zig").Text;
+/// The user's settings file: the fields, the parser, where the file is (`Runtime.loadSettings` reads it).
+pub const settings = @import("settings.zig");
 const decoration = @import("decoration.zig");
 pub const Decoration = decoration.Decoration;
 pub const DecorationOwner = decoration.Owner;
@@ -1833,6 +1835,8 @@ test {
     _ = @import("lines_test.zig");
     _ = @import("runtime_files_test.zig");
     _ = @import("runtime_save_test.zig");
+    _ = @import("runtime_settings_test.zig");
+    _ = @import("settings.zig");
     _ = @import("atomic_write.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");

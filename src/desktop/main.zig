@@ -19,7 +19,7 @@ const build_options = @import("build_options");
 
 /// The environment variables the desktop editor reads, in the order `--help` lists them.
 const cli_env: []const []const u8 = &.{
-    "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP",
+    "FUGON_CONFIG", "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP",
 };
 
 const colors = struct {
@@ -838,10 +838,13 @@ pub fn main(init: std.process.Init) !void {
         try editor.Runtime.init(gpa, init.io, ".", "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
+    const settings_problem = try rt.loadSettings(init.environ_map);
+    defer if (settings_problem) |p| gpa.free(p);
     rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
     var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     initUi(&ui);
+    if (settings_problem) |problem| try ui.say(gpa, "{s}", .{problem});
     defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();

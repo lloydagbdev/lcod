@@ -167,13 +167,15 @@ fn publishSyntax(rt: *Runtime, entry: *SyntaxEntry, src: syntax.Source, ed: *cor
 pub const Tree = struct {
     sx: *const syntax.Syntax,
     src: syntax.Source,
+    /// The tree's generation (`Syntax.gen`): a caller that remembers it can tell a new tree from the one it saw.
+    gen: u64,
 };
 
 pub fn treeOf(rt: *const Runtime, id: core.BufferId, ed: *const core.Buffer) ?Tree {
     for (rt.syn.entries.items) |*e| {
         if (e.id != id) continue;
         if (e.too_big or e.sx.tree == null) return null;
-        return .{ .sx = &e.sx, .src = .{ .ctx = ed, .chunkFn = chunkOf } };
+        return .{ .sx = &e.sx, .src = .{ .ctx = ed, .chunkFn = chunkOf }, .gen = e.sx.gen };
     }
     return null;
 }

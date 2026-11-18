@@ -40,7 +40,7 @@ pub const std_options: std.Options = .{
 };
 
 /// What the loop hands us: libvaxis's input, and a tick so the runtime can look at the disk while nothing is pressed.
-const Event = union(enum) {
+pub const Event = union(enum) {
     key_press: vaxis.Key,
     mouse: vaxis.Mouse,
     winsize: vaxis.Winsize,
@@ -188,13 +188,13 @@ fn drawChangeMark(win: vaxis.Window, row: i17, gutter: u16, change: editor.Chang
 }
 
 /// Where the text starts: a gutter wide enough for the line numbers.
-fn gutterWidth(total_lines: usize) u16 {
+pub fn gutterWidth(total_lines: usize) u16 {
     const digits = @max(3, std.fmt.count("{d}", .{total_lines}));
     return @intCast(digits + 2);
 }
 
 /// Brings the snapshot up to date for a terminal of this height: all rows but the status bar.
-fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
+pub fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
     _ = try rt.snapshot(snap, win_height -| 1, 0);
 }
 
@@ -631,7 +631,7 @@ test "the terminal hands its shortcuts to the Ui" {
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
-fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
+pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
     const chord = &ui.chord;
     win.clear();
     if (win.width < 8 or win.height < 3) {
@@ -736,7 +736,7 @@ fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *key
 }
 
 /// What the terminal gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`).
-fn initUi(ui: *keymap.Ui) void {
+pub fn initUi(ui: *keymap.Ui) void {
     ui.shortcuts = shortcuts;
 }
 
@@ -1015,13 +1015,13 @@ fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
 
 /// The lines the wheel turned in one batch, for one target: the hover box or the text. `target` is null before the
 /// batch's first wheel turn.
-const Wheel = struct {
+pub const Wheel = struct {
     target: ?bool = null,
     lines: isize = 0,
 };
 
 /// Whether this event is a wheel turn, which the loop gathers instead of handling at once.
-fn isWheel(event: Event) bool {
+pub fn isWheel(event: Event) bool {
     return switch (event) {
         .mouse => |mouse| mouse.button == .wheel_up or mouse.button == .wheel_down,
         else => false,
@@ -1029,14 +1029,16 @@ fn isWheel(event: Event) bool {
 }
 
 /// The loop's state between the events of one batch: everything handling an event needs, and the wheel turns gathered
-/// so far.
-const State = struct {
+/// so far. Driven by `main` from a terminal's events, and by `embed.zig` from the client's.
+pub const State = struct {
     gpa: std.mem.Allocator,
     rt: *editor.Runtime,
     ui: *keymap.Ui,
     snap: *editor.Snapshot,
     vx: *vaxis.Vaxis,
-    tty: *vaxis.Tty,
+    /// Where vaxis writes what it must say to the terminal (a resize's redraw, a colour query). The embed mode has no terminal:
+    /// its writer is the client's.
+    out: *std.Io.Writer,
     pointer: *keymap.Mouse,
     pasting: *?std.ArrayList(u8),
     wheel: Wheel = .{},
@@ -1047,14 +1049,14 @@ const State = struct {
 
     /// How to draw the chrome: tinted from the terminal's own colours once it has said both, plain before that, and `mono` (NO_COLOR) always
     /// wins over the tints.
-    fn look(st: *const State) chrome.Look {
+    pub fn look(st: *const State) chrome.Look {
         const mono = st.vx.caps.no_color;
         if (!mono) if (st.bg) |bg| if (st.fg) |fg| return .{ .tints = chrome.derive(bg, fg), .syntax = st.ui.syntax_style };
         return .{ .mono = mono, .syntax = st.ui.syntax_style };
     }
 
     /// Remembers a colour the terminal reported. Only its own foreground and background matter; a report for anything else is ignored.
-    fn remember(st: *State, report: vaxis.Color.Report) void {
+    pub fn remember(st: *State, report: vaxis.Color.Report) void {
         const rgb: chrome.Rgb = .{ .r = report.value[0], .g = report.value[1], .b = report.value[2] };
         switch (report.kind) {
             .fg => st.fg = rgb,
@@ -1073,7 +1075,7 @@ const State = struct {
     }
 
     /// Runs the wheel turns gathered so far as one scroll of their target. The command clamps at the ends of the text.
-    fn flushWheel(st: *State) !void {
+    pub fn flushWheel(st: *State) !void {
         const hover = st.wheel.target orelse return;
         const lines = st.wheel.lines;
         st.wheel = .{};
@@ -1095,7 +1097,7 @@ const State = struct {
     /// Handles one event, as the loop body did for each. False when it left nothing to report or draw: a tick that found
     /// no change. Wheel turns are only gathered here; the batch's turns run as one scroll when the next event is not a
     /// wheel, and at the end of the batch.
-    fn handle(st: *State, event: Event) !bool {
+    pub fn handle(st: *State, event: Event) !bool {
         if (!isWheel(event)) try st.flushWheel();
         switch (event) {
             .key_press => |key| if (st.pasting.*) |*p| {
@@ -1150,13 +1152,13 @@ const State = struct {
                     }
                 }
             },
-            .winsize => |size| try st.vx.resize(st.gpa, st.tty.writer(), size),
+            .winsize => |size| try st.vx.resize(st.gpa, st.out, size),
             .color_report => |report| st.remember(report),
             .color_scheme => {
                 // The terminal switched between a light and a dark theme: ask again for both colours, so the chrome follows it. A terminal
                 // that does not answer leaves the chrome as it was.
-                st.vx.queryColor(st.tty.writer(), .fg) catch {};
-                st.vx.queryColor(st.tty.writer(), .bg) catch {};
+                st.vx.queryColor(st.out, .fg) catch {};
+                st.vx.queryColor(st.out, .bg) catch {};
             },
             .tick => {
                 try st.rt.poll();
@@ -1301,7 +1303,7 @@ pub fn main(init: std.process.Init) !void {
         .ui = &ui,
         .snap = &snap,
         .vx = &vx,
-        .tty = &tty,
+        .out = tty.writer(),
         .pointer = &pointer,
         .pasting = &pasting,
     };

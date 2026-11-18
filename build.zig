@@ -304,6 +304,21 @@ pub fn build(b: *std.Build) void {
     run_seam.has_side_effects = true; // it reads the sources at run time, which the cache cannot see: always run it
     test_step.dependOn(&run_seam.step);
 
+    // `zig build screen -- [files] -- step...`: drives `fugon --embed` over pipes and prints the screen (tests/screen.zig)
+    const screen_mod = b.createModule(.{
+        .root_source_file = b.path("tests/screen.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "protocol", .module = protocol }},
+    });
+    const screen = b.addExecutable(.{ .name = "fugon-screen", .root_module = screen_mod });
+    const run_screen = b.addRunArtifact(screen);
+    run_screen.addArg("--fugon");
+    run_screen.addArtifactArg(tui);
+    run_screen.addPassthruArgs();
+    b.step("screen", "Drive the terminal editor with no terminal and print its screen: -- [files] -- step...").dependOn(&run_screen.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = screen_mod })).step);
+
     // the command line of both programs, run for real and without a pty: version, help and an unknown option
     const cli_options = b.addOptions();
     cli_options.addOptionPath("tui_bin", tui.getEmittedBin());

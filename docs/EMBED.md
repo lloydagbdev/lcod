@@ -1,0 +1,59 @@
+# `fugon --embed`: the editor as a process others drive
+
+Status: design, nothing built beyond the protocol copy (`src/protocol`, `docs/PROTOCOL.md`). This file says what `--embed` is for, which two levels
+it has, and the order they are built in.
+
+`fugon --embed` starts the terminal executable with no terminal: it reads frames from stdin, writes frames to stdout, and speaks the protocol of
+`docs/PROTOCOL.md` (framed MessagePack, version 2). The idea is nvim's `--embed`: whoever starts it owns the screen and the keyboard, and the editor
+is the engine. Three users, in this order:
+
+1. **Tests and validation by agents.** Keys in, the screen out, no pty, no tmux, no timing. A test says what the terminal answers (its colours) and
+   what time it is, so a run is deterministic.
+2. **A workspace** that hosts the editor beside other tools (the fgn idea), as a tool that shows a grid surface.
+3. **The desktop editor**, later, as a client of the same process (the core as a separate process was always the plan).
+
+## Two levels, one process
+
+| | Host level | Core level |
+| --- | --- | --- |
+| What the client sends | keys, text, clicks, scroll (`view` requests with `input`), the size | `ext` requests carrying a `Command`, or asking for a `Snapshot`, a file, the catalog |
+| What comes back | a **picture**: the screen as rows of classed runs, the cursor | the data: the `Snapshot` rows, selections, the available actions, events (file changed, diagnostics) |
+| What runs | the terminal editor's own code: `keymap.Ui` (chords, pickers, which-key, palette, prompts) and the terminal's drawing | `editor.Runtime` alone |
+| Who it is for | tests of what the user sees; a workspace tile; a GUI that wants the terminal editor's behaviour | a GUI that draws the editor itself; tests of the core |
+
+The host level is a **grid surface**: the standard `attach`, `key`, `text`, `click`, `scroll` and `grid` requests of the protocol, nothing special,
+so any host of the protocol can show the editor with no knowledge of fugon. The core level uses the protocol's `ext` op (an opaque payload, named
+ops); the payloads are the editor's own data, described in this file once they exist.
+
+### One render path
+
+The picture is made by the same function that paints the real terminal (`draw` in `src/tui/main.zig`), drawing into an in-memory screen instead of
+the tty; the screen's cells are then turned into runs. There is no second renderer to drift from the first.
+
+A cell's look becomes a **class** of the picture: the protocol's classes carry a `look` (colours, bold, italic), extended here with what the
+terminal editor uses and the first protocol had no use for: underline (single, curly, dotted), reverse video, dim, and palette colours by index
+(a client without a terminal maps an index through its own theme, as a terminal would). The editor does not decide colours in the terminal story
+(the terminal's theme does), and this carries it over: the client decides.
+
+### What a client says about its terminal
+
+The embedded editor asks no terminal for colours: the client tells it. A `hello` extension or an `ext` op `terminal` carries the foreground and
+background (what OSC 10 and 11 would answer), and whether colour-scheme changes will be sent. A test uses it to try a dark and a light theme.
+
+## Order of work
+
+1. `src/protocol`: the copy (done), then the optional `wire` codec removed, then the look extended (underline, reverse, dim, palette index).
+2. Host level: `src/tui/embed.zig`, a service (hello, open, attach, view with input, close), `fugon --embed` in `src/tui/main.zig`, and a test
+   helper that starts it in-process and asserts screens (`tests/`). Golden screens for what has been built: the pair marks, `Alt+K c`, Enter's
+   indentation, the electric closer, the which-key list, the palette.
+3. Core level: `ext` ops `command`, `snapshot`, `actions`, and the events; one test per op through the same helper.
+4. The docs and the user guide's section on `--embed`.
+
+## What is not decided
+
+- Whether the two levels share one connection with a surface each, or the core level is another surface kind (the protocol's `surfaces` already
+  lets a tool list several).
+- Whether the core level will want its own codec for snapshots (a snapshot per keystroke over MessagePack is fine for tests; a GUI may want patches
+  like pictures have).
+- Mouse reports and the hover box in a picture (a box over the text is drawn by the terminal editor; the picture holds it as cells, which is what a
+  terminal shows).

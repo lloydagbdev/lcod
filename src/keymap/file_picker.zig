@@ -188,7 +188,7 @@ test "walking a directory: filter, go into a directory, go up, and name a new fi
     p.move(1);
     const opened = (try p.enter(gpa, &rt)).?;
     defer gpa.free(opened);
-    try std.testing.expect(std.mem.endsWith(u8, opened, "sub/inner.txt"));
+    try std.testing.expect(std.mem.endsWith(u8, opened, "sub" ++ std.fs.path.sep_str ++ "inner.txt"));
 
     try p.backspace(gpa, &rt); // up, on an empty filter
     try std.testing.expectEqualStrings(root, p.dir);
@@ -197,5 +197,5 @@ test "walking a directory: filter, go into a directory, go up, and name a new fi
     try std.testing.expectEqual(@as(usize, 0), p.shown.items.len);
     const fresh = (try p.enter(gpa, &rt)).?;
     defer gpa.free(fresh);
-    try std.testing.expect(std.mem.endsWith(u8, fresh, "/zzz"));
+    try std.testing.expect(std.mem.endsWith(u8, fresh, std.fs.path.sep_str ++ "zzz"));
 }

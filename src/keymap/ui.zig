@@ -1557,7 +1557,7 @@ test "quick open lists the project's files and opens the chosen one" {
     try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
     _ = try ui.modalKey(gpa, &rt, .enter);
     try std.testing.expect(!ui.finder.open);
-    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "src/main.zig"));
+    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "src" ++ std.fs.path.sep_str ++ "main.zig"));
 }
 
 test "go to line moves the caret, 1-based, and refuses what is not a line" {
@@ -1627,7 +1627,7 @@ test "search in files lists the matching lines, and the chosen one opens its fil
     try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
     _ = try ui.modalKey(gpa, &rt, .enter);
     try std.testing.expect(!ui.finder.open);
-    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "sub/b.txt"));
+    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "sub" ++ std.fs.path.sep_str ++ "b.txt"));
     _ = try rt.snapshot(&snap, 4, 0);
     try std.testing.expectEqual(@as(usize, 2), snap.position.line);
     try std.testing.expectEqual(@as(usize, 6), snap.position.col); // at "find me too": after "  and "

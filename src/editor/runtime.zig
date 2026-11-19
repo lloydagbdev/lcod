@@ -1329,7 +1329,7 @@ test "set_root renames the open buffers and resolves later paths against the new
     try fx.tmp.dir.createDir(testing.io, "sub", .default_dir);
     try fx.put("sub/c.txt", "C");
     _ = try fx.rt.open("sub/c.txt");
-    try testing.expectEqualStrings("sub/c.txt", fx.rt.ws.currentName());
+    try testing.expectEqualStrings("sub" ++ std.fs.path.sep_str ++ "c.txt", fx.rt.ws.currentName());
     try fx.rt.run(.{ .file = .{ .set_root = "sub" } });
     try testing.expectEqualStrings("c.txt", fx.rt.ws.currentName());
     try fx.rt.run(.{ .file = .{ .set_root = "missing" } });

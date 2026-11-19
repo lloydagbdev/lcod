@@ -172,6 +172,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K s a` | Replace all... | Ask for the replacement of every match. | shell |
 | `Alt+K s c` | Clear search | Forget the search and stop highlighting its matches. | editor |
 | `Alt+K s s` | Search in files... | Ask for text to find in the project's files. | shell |
+| `Alt+K s e` | Replace in files... | Ask for text to find in the project's files, then what to replace it with. | shell |
 | `Alt+K g` | Go to line... | Ask for a line and column. | shell |
 | `Alt+K l c` | Complete | Ask the language server for completions at the caret. | editor |
 | `Alt+K l h` | Hover | Show what the language server says about the place under the caret. | editor |
@@ -291,6 +292,8 @@ The comment prefix depends on the file name: `//` for `.zig`, `.zon`, `.c`, `.h`
 | `Ctrl+U` | Clear the prompt line; `Ctrl+A` and `Ctrl+E` go to its start and end |
 
 Case is smart by default: case is ignored until the query contains an upper-case letter. Replace needs an active search; with none it says `nothing to replace: search first (Ctrl+F)`. A replacement may be empty, which deletes the match. Replace all is one undo step.
+
+`Alt+K s e` replaces across the project's files. It asks for the text to find and then, in a second prompt, for what to replace it with; the find bar's options apply to the query as they do in search in files (`Alt+C`, `Alt+W`, `Alt+R`, and the title shows them). An empty text, a pattern that does not compile, or a text that occurs nowhere closes the prompts with a message instead of asking for the replacement. Every file with a match is edited in a buffer, one undo step per file, and the buffers are left unsaved: nothing is written to disk until `Alt+K f l` saves them all. At most 100 files are touched; more than that says so and changes nothing.
 
 `Alt+R` makes the query a regular expression, in the find bar and in search in files; the bar shows `.*` while it is on, and the options always read case (`Aa`), word (`word`), regex (`.*`). The syntax is small and does not backtrack:
 
@@ -534,7 +537,7 @@ Not in this version: staging or committing (use your terminal for that), blame, 
 
 The find bar's options apply here too: `Alt+C` for match case, `Alt+W` for whole words and `Alt+R` for a regular expression; the title shows them in the same order. A pattern runs on one line at a time, so `^` and `$` are the line and a match cannot cross a line break. An invalid pattern says `invalid pattern: ...` and opens no list.
 
-The walk covers the files under the root, skipping hidden directories and `zig-out`, `zig-pkg`, `node_modules` and `target`, and does not follow links. Files over 2 MiB and binary files are skipped. Only the files on disk are searched: unsaved buffer text is not. There is at most one hit per line, at most 500 hits are listed (the title then says `Search (first 500)`), and no match gives `no matches for "..."`. `Alt+K s e` asks for the text and the replacement, edits every file with a match in a buffer, unsaved, one undo step per file, and `Alt+K f l` saves them all.
+The walk covers the files under the root, skipping hidden directories and `zig-out`, `zig-pkg`, `node_modules` and `target`, and does not follow links. Files over 2 MiB and binary files are skipped. Only the files on disk are searched: unsaved buffer text is not. There is at most one hit per line, at most 500 hits are listed (the title then says `Search (first 500)`), and no match gives `no matches for "..."`. `Alt+K s e` replaces in files instead: it asks for the text and the replacement, applies the same options, and edits every file with a match in a buffer, unsaved, one undo step per file; `Alt+K f l` saves them all (see Find and replace).
 
 ### Quick open
 

@@ -37,6 +37,8 @@ pub const Ui = struct {
     whole_word: bool = false,
     regex: bool = false,
     last_query: std.ArrayList(u8) = .empty,
+    /// The text replace in files is looking for: kept between its two prompts, empty otherwise.
+    replace_query: std.ArrayList(u8) = .empty,
     /// Shown in the status bar in place of the position, until the next key.
     message: std.ArrayList(u8) = .empty,
     /// Quit was asked while there was unsaved work: asking again quits.
@@ -83,6 +85,23 @@ pub const Ui = struct {
         ui.prompt.hide(gpa);
         ui.message.deinit(gpa);
         ui.last_query.deinit(gpa);
+        ui.replace_query.deinit(gpa);
+    }
+
+    /// Forgets the find text replace in files keeps between its two prompts.
+    fn clearReplaceQuery(ui: *Ui, gpa: std.mem.Allocator) void {
+        ui.replace_query.deinit(gpa);
+        ui.replace_query = .empty;
+    }
+
+    /// The search spec the bar's options and `query` make, as search in files and replace in files read it.
+    fn projectSpec(ui: *const Ui, query: []const u8) editor.SearchSpec {
+        return .{
+            .query = query,
+            .case = if (ui.match_case) .sensitive else .smart,
+            .whole_word = ui.whole_word,
+            .regex = ui.regex,
+        };
     }
 
     /// The list to draw now, if one is shown, in the order the hosts show them: the file picker, the fuzzy list, the buffer picker,
@@ -223,7 +242,10 @@ pub const Ui = struct {
         const pr = &ui.prompt;
         const finding = pr.kind == .find;
         switch (nav) {
-            .escape => pr.hide(gpa), // the search stays: its matches are shown until it is cleared
+            .escape => {
+                if (pr.kind == .project_replace or pr.kind == .project_replace_with) ui.clearReplaceQuery(gpa);
+                pr.hide(gpa); // the search stays: its matches are shown until it is cleared
+            },
             .enter => switch (pr.kind) {
                 .find => try rt.run(.search_next), // the bar stays open: Enter steps through the matches
                 .replace, .replace_all => {
@@ -243,7 +265,37 @@ pub const Ui = struct {
                         pr.hide(gpa);
                     }
                 },
-                .project_replace, .project_replace_with => pr.hide(gpa), // TODO: the two steps
+                .project_replace => {
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    ui.clearReplaceQuery(gpa);
+                    if (text.len == 0) return; // nothing to find: nothing else
+                    try ui.replace_query.appendSlice(gpa, text);
+                    // a pattern that does not compile, or a text that is nowhere: say so instead of asking what to replace it with
+                    const spec = projectSpec(ui, ui.replace_query.items);
+                    if (!try rt.patternValid(spec)) {
+                        ui.clearReplaceQuery(gpa);
+                        return ui.say(gpa, "invalid pattern: {s}", .{text});
+                    }
+                    const hits = try rt.searchProject(gpa, spec);
+                    const none = hits.items.len == 0;
+                    editor.Runtime.freeHits(gpa, hits);
+                    if (none) {
+                        ui.clearReplaceQuery(gpa);
+                        return ui.say(gpa, "no matches for \"{s}\"", .{text});
+                    }
+                    try ui.prompt.show(gpa, .project_replace_with, "");
+                },
+                .project_replace_with => {
+                    const with = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(with);
+                    const query = try ui.replace_query.toOwnedSlice(gpa);
+                    defer gpa.free(query);
+                    ui.replace_query = .empty;
+                    pr.hide(gpa);
+                    try ui.replaceInProject(gpa, rt, query, with);
+                },
                 .rename => {
                     const text = try gpa.dupe(u8, pr.text());
                     defer gpa.free(text);
@@ -347,13 +399,14 @@ pub const Ui = struct {
     }
 
     /// What the prompt's title says now: for the find bar, its options and where the search stands ("Find Aa .* 3/12"); for
-    /// search in files, the same options without a count ("Search in files .*"). The options always read case, word, regex.
+    /// search in files and the first step of replace in files, the same options without a count ("Search in files .*", "Replace in
+    /// files .*"). The options always read case, word, regex.
     pub fn promptTitle(ui: *const Ui, status: editor.SearchStatus, buf: []u8) []const u8 {
         const base = ui.prompt.title();
         const case = if (ui.match_case) " Aa" else "";
         const word = if (ui.whole_word) " word" else "";
         const re = if (ui.regex) " .*" else "";
-        if (ui.prompt.kind == .project_search)
+        if (ui.prompt.kind == .project_search or ui.prompt.kind == .project_replace)
             return std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{ base, case, word, re }) catch base;
         if (ui.prompt.kind != .find) return base;
         const text = if (ui.prompt.text().len == 0)
@@ -541,7 +594,10 @@ pub const Ui = struct {
                 .quick_open => try ui.openQuickOpen(gpa, rt),
                 .goto_line => try ui.prompt.show(gpa, .goto_line, ""),
                 .project_search => try ui.prompt.show(gpa, .project_search, ""),
-                .project_replace => {}, // TODO: the first prompt
+                .project_replace => {
+                    ui.clearReplaceQuery(gpa);
+                    try ui.prompt.show(gpa, .project_replace, "");
+                },
                 .rename => {
                     if (!rt.available(.{ .rename = "x" }))
                         return ui.say(gpa, "no rename here: no language server for this file", .{});
@@ -683,12 +739,7 @@ pub const Ui = struct {
     /// Searches the project's files and shows the matching lines in the fuzzy list. An invalid pattern: a message and no list.
     /// No match: a message and no list.
     fn runProjectSearch(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, query: []const u8) !void {
-        const spec: editor.SearchSpec = .{
-            .query = query,
-            .case = if (ui.match_case) .sensitive else .smart,
-            .whole_word = ui.whole_word,
-            .regex = ui.regex,
-        };
+        const spec = projectSpec(ui, query);
         if (!try rt.patternValid(spec)) return ui.say(gpa, "invalid pattern: {s}", .{query});
         const hits = try rt.searchProject(gpa, spec);
         if (hits.items.len == 0) {
@@ -696,6 +747,19 @@ pub const Ui = struct {
             return ui.say(gpa, "no matches for \"{s}\"", .{query});
         }
         try ui.showHits(gpa, hits, "Search"); // takes the hits: freed with the list, or at once when it fails
+    }
+
+    /// Replace in files, after both prompts: the matches of `query` (with the bar's options) in the project's files are replaced by `with`, in
+    /// buffers left unsaved. An invalid pattern, more files than `Runtime.replace_files_max`, or no match at all: a message and nothing done.
+    fn replaceInProject(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, query: []const u8, with: []const u8) !void {
+        const spec = projectSpec(ui, query);
+        if (!try rt.patternValid(spec)) return ui.say(gpa, "invalid pattern: {s}", .{query});
+        const report = try rt.replaceInProject(gpa, spec, with);
+        if (report.invalid) return ui.say(gpa, "invalid pattern: {s}", .{query});
+        if (report.too_many)
+            return ui.say(gpa, "more than {d} files have matches: narrow the search", .{editor.Runtime.replace_files_max});
+        if (report.matches == 0) return ui.say(gpa, "no matches for \"{s}\"", .{query});
+        try ui.say(gpa, "replaced {d} matches in {d} files (unsaved: Alt+K f l saves them all)", .{ report.matches, report.files });
     }
 
     /// Shows `hits` (places in files: search in files, the references of a name) in the fuzzy list under `title` ("Search", "References"; "<title> (first N)" when
@@ -1922,7 +1986,7 @@ test "the prompt's title is followed by a colon, but the rename sentence by a sp
 /// A project with `a.txt` ("foo" on two lines), `sub/b.txt` ("x foo") and `c.txt` (no match), and a runtime on it.
 const ReplaceFx = struct {
     tmp: std.testing.TmpDir,
-    root: []u8,
+    root: [:0]u8,
     rt: editor.Runtime,
     ui: Ui = .{},
 

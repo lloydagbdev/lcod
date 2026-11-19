@@ -115,6 +115,9 @@ pub const Runtime = struct {
     /// The user's settings (`settings.zig`): the defaults until `loadSettings` reads the file. The strings in it live in `settings_arena`.
     settings: settings_mod.Settings = .{},
     settings_arena: ?std.heap.ArenaAllocator = null,
+    /// Where the settings file is, as `loadSettings` last found it (owned here; null when the environment names no place, or when no load has run).
+    /// `openSettings` opens and creates it there.
+    settings_path: ?[]u8 = null,
     /// A word for the host to show once (`takeNote`): "no definition found", "completion as you type on". Owned.
     note: []u8 = &.{},
     note_new: bool = false,
@@ -138,6 +141,7 @@ pub const Runtime = struct {
 
     pub fn deinit(rt: *Runtime) void {
         if (rt.settings_arena) |*a| a.deinit();
+        if (rt.settings_path) |p| rt.gpa.free(p);
         rt.gpa.free(rt.note);
         rt.lsp.deinit(rt.gpa);
         rt.dap.deinit(rt.gpa);
@@ -149,18 +153,25 @@ pub const Runtime = struct {
         rt.pending.deinit(rt.gpa);
     }
 
-    /// Reads the user's settings file (`settings.zig`: where it is is `settings.pathFrom` of `env`) into `rt.settings`. The host calls it at startup, once. No file, or
-    /// no place for one: the defaults, and null. A file that cannot be read, is not UTF-8 or does not parse: the defaults and the one-line problem to show the user
-    /// ("settings.zon:3:5: ..."; owned: the caller frees it with `rt.gpa`). A file is applied whole or not at all. A second call replaces what the first loaded.
+    /// Reads the user's settings file (`settings.zig`: where it is is `settings.pathFrom` of `env`) into `rt.settings`. The host calls it at startup, once. No file, no
+    /// place for one, or a place no file can be at (a file where a folder should be): the defaults, and null. A file that cannot be read, is not UTF-8 or does not parse:
+    /// the defaults and the one-line problem to show the user ("settings.zon:3:5: ..."; owned: the caller frees it with `rt.gpa`). A file is applied whole or not at
+    /// all. A second call replaces what the first loaded. The place is kept (`settings_path`) whatever the outcome, for `openSettings`.
     pub fn loadSettings(rt: *Runtime, env: *const std.process.Environ.Map) Error!?[]u8 {
-        const path = (try settings_mod.pathFrom(rt.gpa, env)) orelse {
+        // The place is remembered whatever happens next: a file that is missing, unreadable or bad is still the file
+        // `openSettings` opens, and a second load replaces the first place (and frees it).
+        const found = try settings_mod.pathFrom(rt.gpa, env);
+        if (rt.settings_path) |old| rt.gpa.free(old);
+        rt.settings_path = found;
+        const path = found orelse {
             rt.defaultSettings();
             rt.syncBuffers();
             return null;
         };
-        defer rt.gpa.free(path);
         const bytes = std.Io.Dir.cwd().readFileAlloc(rt.io, path, rt.gpa, .limited(max_settings_size)) catch |err| switch (mapOpenError(err)) {
-            error.NotFound => {
+            // A missing file, or a place where no file can be (a file where a folder should be): the defaults, and no
+            // message at startup. `openSettings` says the second one when the user asks for the file.
+            error.NotFound, error.NotDirectory => {
                 rt.defaultSettings();
                 rt.syncBuffers();
                 return null;
@@ -183,10 +194,45 @@ pub const Runtime = struct {
     }
 
     /// `FileCommand.open_settings`: opens the settings file, creating it (and its folder) from `settings.template` when it is not there. Never overwrites an
-    /// existing file. TODO: the path is `settings_path`, found by `loadSettings`.
+    /// existing file. The place is `settings_path`, which `loadSettings` remembered; a host that never loaded settings has none, and the command fails with `no_path`.
     fn openSettings(rt: *Runtime) Error!void {
-        _ = rt;
-        @panic("TODO");
+        const stored = rt.settings_path orelse return rt.failReason(.open, .no_path, null);
+        // The place as `loadSettings` read it: it is made absolute against the process's working directory, because
+        // `openFile` would resolve a relative path against the root, and the two are not the same folder.
+        const path = absolute(rt.gpa, rt.io, stored) catch |err| return rt.fail(.open, mapOpenError(err), null);
+        defer rt.gpa.free(path);
+        // An existing file (a good one or one with a mistake the user came to fix) is simply opened. The stat is only
+        // to tell "not there" from "there": a folder, or no permission, is reported by `openFile`/`read` as for any file.
+        if (rt.statOf(path)) |_| {
+            _ = try rt.openFile(path);
+            return;
+        } else |err| switch (err) {
+            error.NotFound => {},
+            else => return rt.fail(.open, err, null),
+        }
+
+        // The folder first, every missing level. A file where a folder should be is an error from here: nothing is opened.
+        if (std.fs.path.dirname(path)) |folder| {
+            std.Io.Dir.cwd().createDirPath(rt.io, folder) catch |err| return rt.fail(.open, mapOpenError(err), null);
+        }
+
+        // Exclusive: a file that appeared since the stat is opened as it is, never overwritten. A failed write removes the
+        // file this call made, so a half a template never stays behind.
+        var file = std.Io.Dir.cwd().createFile(rt.io, path, .{ .exclusive = true }) catch |err| switch (err) {
+            error.PathAlreadyExists => {
+                _ = try rt.openFile(path);
+                return;
+            },
+            else => |e| return rt.fail(.open, mapOpenError(e), null),
+        };
+        const written = writeTemplate(rt.io, file);
+        file.close(rt.io);
+        written catch |err| {
+            std.Io.Dir.cwd().deleteFile(rt.io, path) catch {};
+            return rt.fail(.open, mapOpenError(err), null);
+        };
+
+        _ = try rt.openFile(path);
     }
 
     /// The settings are the defaults and no file's strings are kept alive any more.
@@ -897,6 +943,12 @@ pub const Runtime = struct {
     const serviceVcs = runtime_vcs.serviceVcs;
     const vcsFileChanged = runtime_vcs.vcsFileChanged;
 };
+
+/// Writes the template a new settings file holds, and flushes it so the file the caller opens is complete on disk.
+fn writeTemplate(io: std.Io, file: std.Io.File) !void {
+    try file.writeStreamingAll(io, settings_mod.template);
+    try file.sync(io);
+}
 
 fn mapOpenError(err: anyerror) Runtime.IoError {
     return switch (err) {

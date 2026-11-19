@@ -131,6 +131,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K f o` | Save over changes on disk | Write the current buffer even though the file changed on disk. | editor |
 | `Alt+K f r` | Reload from disk | Read the file again, if the buffer has no unsaved changes. | editor |
 | `Alt+K f v` | Discard changes and reload | Read the file again, throwing away unsaved changes. | editor |
+| `Alt+K f c` | Open settings file | Open `settings.zon`, creating it with every setting as a commented example if it is not there. | editor |
 | `Alt+K f d` | Change root directory... | Ask for a new root directory. | shell |
 | `Alt+K b l` | List buffers | Show the open buffers in a picker. | shell |
 | `Alt+K b n` | Next buffer | Switch to the next buffer, in the order they were opened. | editor |
@@ -547,6 +548,8 @@ When none of those variables is set there is no settings file. The file is a Zig
 ```
 
 The fields are `tab_width`, `syntax` and `auto_close`. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works.
+
+`Alt+K f c`, or the palette entry "Open settings file", opens `settings.zon`. When it is not there, the editor creates the folder and the file, holding every setting as a commented example; an existing file is opened as it is, never overwritten. Changes apply after a restart: the file is read once at startup.
 
 The file is applied whole or not at all: a syntax error, an unknown field or a value of the wrong type leaves every setting at its default, and the editor names the first problem in one line as its startup message (`settings.zon:3:5: ...`). `fugon --embed` does not read the file: an embedded host is deterministic and supplies everything itself.
 

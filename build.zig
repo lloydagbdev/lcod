@@ -218,7 +218,7 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run the terminal editor").dependOn(&run_tui.step);
 
     // `zig build install` (or just `zig build`): the programs, a desktop entry, the documents and the version.
-    if (with_desktop) b.installFile("packaging/linux/fugon-desktop.desktop", "share/applications/fugon-desktop.desktop");
+    if (with_desktop and target.result.os.tag != .windows) b.installFile("packaging/linux/fugon-desktop.desktop", "share/applications/fugon-desktop.desktop");
     installDoc(b, "README.md");
     installDoc(b, "LICENSE");
     installDoc(b, "THIRD_PARTY_NOTICES.md");

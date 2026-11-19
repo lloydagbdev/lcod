@@ -29,6 +29,16 @@ scripts/install.sh --uninstall     # removes exactly what it installed
 
 Make sure `~/.local/bin` is on your `PATH`. `scripts/package-linux.sh` builds the tarball into `dist/`.
 
+**Windows** (PowerShell; no administrator needed). From a release zip (`fugon-0.0.1a-windows-x86_64.zip`, with `SHA256SUMS`), or from a checkout:
+
+```
+powershell -ExecutionPolicy Bypass -File .\install.ps1     # in the unpacked zip: into %LOCALAPPDATA%\Programs\Fugon, on your user PATH, with a Start Menu shortcut
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1   # removes exactly what it installed
+scripts\install.ps1                                        # from a checkout (builds first); -Prefix DIR, -NoDesktop, -NoPath, -NoShortcut, -Zig PATH
+scripts\package-windows.ps1                                # builds the zip into dist\ 
+```
+
+
 **Requirements.** The terminal editor needs only glibc. The window editor needs the GL/EGL, X11 or Wayland, xkbcommon, FreeType, Fontconfig and HarfBuzz runtime libraries (the tarball's `README.txt` has the list, checked with `ldd`, with Fedora and Debian/Ubuntu package names). Optional, found on `PATH`: `zls` (Zig), `clangd` (C), `lldb-dap` (debugging), `git`. Without one of them that feature is off and the editor works. Building needs Zig 0.17.1 (and, for the window editor, `wayland-scanner`, wayland-protocols and the development headers of that stack).
 
 ## Using it

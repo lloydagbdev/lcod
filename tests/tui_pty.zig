@@ -1850,3 +1850,32 @@ test "with version control off there is no branch in the status and no change ba
     try std.testing.expect(!try s.screenHas("(main)"));
     try std.testing.expect(!try s.screenHas("▎"));
 }
+
+test "Alt+K l n asks for the new name, starting with the old one, and renames everywhere in the file" {
+    var d = try Dir.init(&.{.{ "a.zig", "foo foo\nbar\n" }});
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+
+    // wait for the server (see the references test)
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("no definition found")) {
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.ServerNotUp;
+        }
+        try s.send(key.f12);
+        _ = try s.pump(300);
+    }
+    try s.send(key.home); // on `foo`
+    try s.send(key.leader ++ "ln");
+    try s.waitForText("Rename to"); // the prompt, with the old name in it
+    try s.waitForText("Rename to foo");
+    try s.send("\x15"); // Ctrl+U clears the line
+    try s.send("quux");
+    try s.send(key_enter);
+    try s.waitForText("quux quux"); // both on the first line
+    try s.waitForText("renamed 2 places");
+}

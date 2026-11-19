@@ -27,6 +27,8 @@ pub const Prompt = struct {
         goto_line,
         /// The text to search the project's files for; Enter lists the matching lines.
         project_search,
+        /// The new name of the name under the caret; Enter renames it (`Command.rename`).
+        rename,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -39,6 +41,7 @@ pub const Prompt = struct {
             .replace_all => "Replace all with",
             .goto_line => "Go to line",
             .project_search => "Search in files",
+            .rename => "Rename to",
         };
     }
 

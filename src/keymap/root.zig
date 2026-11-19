@@ -81,6 +81,8 @@ pub const Shell = enum {
     goto_line,
     /// A prompt for a text to search the project's files for; Enter lists the matching lines.
     project_search,
+    /// A prompt for the new name of the name under the caret (it starts with the old one); Enter asks the language server to rename it.
+    rename,
     /// Syntax colours of the terminal editor: the next density (quiet, rich, none) and the next variant (the hues). The window editor has none.
     syntax_next_density,
     syntax_next_variant,
@@ -180,6 +182,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'b', .node = .{ .run = .{ .editor = "lsp.back" } } },
         .{ .key = 'f', .node = .{ .run = .{ .editor = "lsp.format" } } },
         .{ .key = 'r', .node = .{ .run = .{ .editor = "lsp.references" } } },
+        .{ .key = 'n', .label = "rename symbol...", .node = .{ .run = .{ .shell = .rename } } },
         .{ .key = 'a', .node = .{ .run = .{ .editor = "lsp.auto_complete" } } },
         .{ .key = 's', .label = "syntax colours...", .node = .{ .run = .{ .shell = .syntax_pick } } },
     } } },
@@ -234,6 +237,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .quick_open => "Quick open...",
         .goto_line => "Go to line...",
         .project_search => "Search in files...",
+        .rename => "Rename symbol...",
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
         .syntax_pick => "Syntax colours...",
@@ -262,6 +266,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .quick_open => "List the project's files.",
         .goto_line => "Ask for a line and column.",
         .project_search => "Ask for text to find in the project's files.",
+        .rename => "Ask for a new name for the name under the caret and rename it everywhere, as the language server does.",
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
         .syntax_pick => "Pick how much the terminal editor colours and which hues, from a list that says what each colours.",
@@ -694,6 +699,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "ld", .runs = "lsp.definition" },
     .{ .chord = "lf", .runs = "lsp.format" },
     .{ .chord = "lr", .runs = "lsp.references" },
+    .{ .chord = "ln", .runs = "shell:rename" },
     .{ .chord = "lb", .runs = "lsp.back" },
     .{ .chord = "la", .runs = "lsp.auto_complete" },
     .{ .chord = "db", .runs = "debug.breakpoint" },

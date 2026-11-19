@@ -243,6 +243,7 @@ pub const Ui = struct {
                         pr.hide(gpa);
                     }
                 },
+                .rename => pr.hide(gpa), // TODO: run the rename
                 .project_search => {
                     const text = try gpa.dupe(u8, pr.text());
                     defer gpa.free(text);
@@ -528,6 +529,7 @@ pub const Ui = struct {
                 .quick_open => try ui.openQuickOpen(gpa, rt),
                 .goto_line => try ui.prompt.show(gpa, .goto_line, ""),
                 .project_search => try ui.prompt.show(gpa, .project_search, ""),
+                .rename => {}, // TODO: the prompt, started with the name under the caret
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
@@ -1841,4 +1843,46 @@ test "a references list that arrives while a prompt is open is dropped with a wo
     try std.testing.expect(ui.finder.open);
     try std.testing.expectEqualStrings("References", ui.finder.title);
     try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
+}
+
+test "Alt+K l n is the rename chord, and the prompt for it is titled Rename to" {
+    var c: keymap.Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('l'));
+    try std.testing.expectEqual(keymap.Shell.rename, c.press('n').run.shell);
+    var p: keymap.Prompt = .{};
+    defer p.hide(std.testing.allocator);
+    try p.show(std.testing.allocator, .rename, "old");
+    try std.testing.expectEqualStrings("Rename to", p.title());
+}
+
+test "rename without a language server says so and opens no prompt" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "foo bar" });
+    try rt.run(.{ .move = .{ .to = 1 } });
+    try ui.runBinding(gpa, &rt, .{ .shell = .rename });
+    try std.testing.expect(!ui.prompt.open);
+    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "language server") != null);
+}
+
+test "Enter in the rename prompt closes it, and an empty name does nothing; the text of the buffer is not touched by the host" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "foo bar" });
+    try ui.prompt.show(gpa, .rename, "foo");
+    _ = try ui.modalKey(gpa, &rt, .enter); // no server: the runtime ignores the command; the prompt is closed all the same
+    try std.testing.expect(!ui.prompt.open);
+    try ui.prompt.show(gpa, .rename, "");
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.prompt.open);
+    const text = try rt.documentText(gpa);
+    defer gpa.free(text);
+    try std.testing.expectEqualStrings("foo bar", text);
 }

@@ -92,6 +92,19 @@ test "the branch is in the snapshot, and nothing is marked in a file that is as 
     try testing.expectEqualStrings("main", fx.rt.vcsBranch());
 }
 
+test "a crlf file as committed has no marks: the base is compared without its carriage returns" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.put("b.txt", "one\r\ntwo\r\n");
+    try fx.commit("crlf");
+    _ = try fx.rt.open("b.txt");
+    try fx.waitUntil("the branch", branchIsMain);
+    _ = try fx.rt.snapshot(&fx.snap, 20, 0);
+    try testing.expect(fx.snap.crlf);
+    for (0..2) |line| try testing.expectEqual(core.ChangeMark.none, fx.changeOf(line));
+}
+
 fn line1Modified(fx: *Fx) bool {
     return fx.changeOf(1) == .modified;
 }

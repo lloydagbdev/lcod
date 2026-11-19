@@ -8,14 +8,30 @@ pub const Eol = enum { lf, crlf };
 
 /// `crlf` when `bytes` has at least one `\n` and every `\n` is right after a `\r`; otherwise `lf`.
 pub fn detect(bytes: []const u8) Eol {
-    _ = bytes;
-    return .lf;
+    var any = false;
+    for (bytes, 0..) |c, i| {
+        if (c != '\n') continue;
+        if (i == 0 or bytes[i - 1] != '\r') return .lf;
+        any = true;
+    }
+    return if (any) .crlf else .lf;
 }
 
 /// `bytes` without the `\r` of each `\r\n` (the caller frees the result). Only meant for text `detect` says is `crlf`: a lone
 /// `\r` (not before a `\n`) is kept, and in `\r\r\n` only the last `\r` goes.
 pub fn toLf(gpa: std.mem.Allocator, bytes: []const u8) std.mem.Allocator.Error![]u8 {
-    return gpa.dupe(u8, bytes);
+    var drops: usize = 0;
+    for (bytes, 0..) |c, i| {
+        if (c == '\r' and i + 1 < bytes.len and bytes[i + 1] == '\n') drops += 1;
+    }
+    const out = try gpa.alloc(u8, bytes.len - drops);
+    var n: usize = 0;
+    for (bytes, 0..) |c, i| {
+        if (c == '\r' and i + 1 < bytes.len and bytes[i + 1] == '\n') continue;
+        out[n] = c;
+        n += 1;
+    }
+    return out;
 }
 
 /// Wraps a source of text pieces (anything with `next() !?[]const u8`) and gives the same text with every `\n` as `\r\n`, in
@@ -31,7 +47,24 @@ pub fn CrlfSource(comptime Inner: type) type {
         }
 
         pub fn next(s: *@This()) anyerror!?[]const u8 {
-            return s.inner.next();
+            while (true) {
+                if (s.rest.len == 0) {
+                    s.rest = (try s.inner.next()) orelse return null;
+                    if (s.rest.len == 0) continue; // an empty piece would be taken for the end
+                }
+                if (std.mem.indexOfScalar(u8, s.rest, '\n')) |i| {
+                    if (i == 0) {
+                        s.rest = s.rest[1..];
+                        return "\r\n";
+                    }
+                    const before = s.rest[0..i];
+                    s.rest = s.rest[i..]; // the `\n` stays for the next call
+                    return before;
+                }
+                const all = s.rest;
+                s.rest = "";
+                return all;
+            }
         }
     };
 }

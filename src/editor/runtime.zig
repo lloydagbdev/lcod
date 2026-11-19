@@ -43,6 +43,7 @@ const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const atomic_write = @import("atomic_write.zig");
+const eol = @import("eol.zig");
 
 /// What happened that a host may want to show. Ids, not pointers: the buffer may be gone by the time it is read.
 pub const Event = union(enum) {
@@ -304,6 +305,7 @@ pub const Runtime = struct {
             .path = rt.ws.pathOf(id),
             .dirty = ed.isDirty(),
             .conflict = rt.ws.conflictOf(id),
+            .crlf = rt.ws.eolOf(id) == .crlf,
             .index = rt.ws.currentIndex(),
             .count = rt.ws.count(),
         });
@@ -495,12 +497,20 @@ pub const Runtime = struct {
         var disk: ?Disk = null;
         var bytes: []u8 = &.{};
         defer if (disk != null) rt.gpa.free(bytes);
+        var eol_kind: eol.Eol = .lf;
         if (rt.read(abs)) |r| {
             bytes = r.bytes;
             disk = r.disk;
+            eol_kind = eol.detect(bytes);
+            if (eol_kind == .crlf) {
+                // the text holds no `\r`; the entry remembers that a save writes them back
+                const lf = try eol.toLf(rt.gpa, bytes);
+                rt.gpa.free(bytes);
+                bytes = lf;
+            }
         } else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.NotFound => {}, // a new file
+            error.NotFound => {}, // a new file: lf
             else => |e| {
                 try rt.fail(.open, e, null);
                 return null;
@@ -513,12 +523,14 @@ pub const Runtime = struct {
             const id = rt.ws.currentId();
             try rt.ws.setFile(id, abs, name, disk);
             try rt.ws.current().load(bytes);
+            rt.ws.setEol(id, eol_kind);
             try rt.vcsFileChanged(id);
             return id;
         }
         const id = try rt.ws.open(name, bytes);
         errdefer rt.ws.run(.{ .buffer = .close }) catch {};
         try rt.ws.setFile(id, abs, name, disk);
+        rt.ws.setEol(id, eol_kind);
         try rt.vcsFileChanged(id);
         return id;
     }
@@ -608,7 +620,12 @@ pub const Runtime = struct {
             }
         };
         var source: Source = .{ .parts = parts };
-        atomic_write.write(rt.io, rt.gpa, path, &source) catch |err| return rt.fail(op, mapWriteError(err), id);
+        if (rt.ws.eolOf(id) == .crlf) {
+            var crlf = eol.CrlfSource(Source).init(source);
+            atomic_write.write(rt.io, rt.gpa, path, &crlf) catch |err| return rt.fail(op, mapWriteError(err), id);
+        } else {
+            atomic_write.write(rt.io, rt.gpa, path, &source) catch |err| return rt.fail(op, mapWriteError(err), id);
+        }
         const disk = rt.statOf(path) catch null; // written, so a failed stat only means the next poll sees a change
         if (new_path) |p| {
             try rt.ws.setFile(id, p, rt.nameFor(p), disk);
@@ -643,7 +660,11 @@ pub const Runtime = struct {
             else => |e| return rt.fail(op, e, id),
         };
         defer rt.gpa.free(r.bytes);
-        try ed.load(r.bytes);
+        const eol_kind = eol.detect(r.bytes);
+        const text = if (eol_kind == .crlf) try eol.toLf(rt.gpa, r.bytes) else r.bytes;
+        defer if (eol_kind == .crlf) rt.gpa.free(text);
+        try ed.load(text);
+        rt.ws.setEol(id, eol_kind);
         rt.ws.setDisk(id, r.disk);
         rt.ws.setConflict(id, false);
         try rt.push(.{ .reloaded = id });

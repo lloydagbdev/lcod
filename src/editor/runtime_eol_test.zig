@@ -70,6 +70,8 @@ test "typing in a crlf file, Enter included, saves with crlf" {
     try fx.write("a.txt", "one\r\ntwo");
     _ = try fx.rt.open("a.txt");
     try fx.rt.run(.{ .insert = "X" });
+    // the insert leaves the caret after the X; the line break the test wants is at the end of "Xone"
+    try fx.rt.run(.{ .move = .{ .to_line_col = .{ .line = 0, .col = 4 } } });
     try fx.rt.run(.newline);
     try fx.rt.run(.{ .insert = "new" });
     try fx.rt.run(.{ .file = .save });

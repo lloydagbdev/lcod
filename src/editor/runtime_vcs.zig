@@ -4,6 +4,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 const vcs = @import("vcs");
+const eol = @import("eol.zig");
 const Runtime = @import("runtime.zig").Runtime;
 
 /// One open file that is compared with its committed text.
@@ -243,9 +244,26 @@ fn loadBase(rt: *Runtime, e: *Entry, rel: []const u8) Runtime.Error!void {
         old.deinit(rt.gpa);
         return;
     };
-    const base = try vcs.git.headBase(rt.gpa, rt.io, repo, rel);
+    const base = try lfBase(rt, try vcs.git.headBase(rt.gpa, rt.io, repo, rel));
     e.base.deinit(rt.gpa);
     e.base = base;
+}
+
+/// The committed text with the `\r` of a crlf file taken off: the buffer's text is always lf (see `eol.zig`), so a base that
+/// kept its `\r` would show every line as changed. A mixed or lf base is left as it is (and so is a mixed file's text).
+fn lfBase(rt: *Runtime, base: vcs.git.Base) Runtime.Error!vcs.git.Base {
+    switch (base) {
+        .text => |t| {
+            if (eol.detect(t) != .crlf) return base;
+            const lf = eol.toLf(rt.gpa, t) catch |err| {
+                rt.gpa.free(t); // the base never reached the entry: free what was read
+                return err;
+            };
+            rt.gpa.free(t);
+            return .{ .text = lf };
+        },
+        else => return base,
+    }
 }
 
 /// Loads every entry's base again (after `HEAD` changed) and makes its marks.

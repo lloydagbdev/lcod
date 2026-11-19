@@ -33,6 +33,8 @@ The root directory is the directory you started the editor in. Relative paths in
 
 Type to insert at every caret. `Tab` inserts a tab's width of spaces (four by default; see section 12), or indents the lines a multi-line selection touches; `Enter` breaks the line at every caret. Files are UTF-8 text; a file that is not valid UTF-8, a directory, or a file over 256 MiB is refused with a message and does not open.
 
+A file whose lines all end in `\r\n` (a Windows file: CRLF) is read with the carriage returns taken off, so the text shows ordinary line breaks; the status bar says `CRLF`, and saving writes the `\r\n` back. Opening and saving such a file changes nothing, and `Enter` in it continues the file's convention. A file that mixes the two kinds of line ending is left exactly as it is: its `\r` stay characters of the text. There is no command that converts a file between LF and CRLF yet.
+
 `Ctrl+S` saves the current buffer. A buffer with no file has nowhere to save: use `Alt+K f a` (Save as) to name it. Save as refuses a name that already exists. `Alt+K f l` saves every buffer that has a file and unsaved changes, in tab order; the current buffer stays current, and a buffer whose file changed on disk is reported and left alone while the others are still written.
 
 A save writes the text to a new file next to the old one, flushes it to disk and only then replaces the old file with it in one step. A crash, a full disk or a kill in the middle of a save therefore leaves either the old file or the whole new one, never half a file. The file keeps its permissions (an executable script stays executable); its owner, its other hard links and its extended attributes are not kept, because the saved file is a new file. A symbolic link is followed: the link stays a link and the file it points to is replaced. A file that nobody may write (mode `444`) is not replaced: the save fails with a permission error, as it always did. A target that does not exist yet is created. In a folder where no new file can be made (it is not writable, or the file system is read-only) but the file itself can be written, the text goes into the existing file in place, as before, so a save that worked keeps working; only then can a crash leave half a file.
@@ -84,6 +86,7 @@ The terminal editor takes its chrome colours — the caret's line, the status ba
 | Name | The buffer's name, relative to the root |
 | `*` | The buffer has unsaved changes |
 | `[CHANGED ON DISK]` | The file changed on disk while the buffer had unsaved changes |
+| `CRLF` | The file's lines end in `\r\n`; a save writes them back |
 | `[2/3]` | This is buffer 2 of 3 |
 | `Ln 12, Col 5` | Line and character column, both 1-based; the column counts characters, not display cells |
 | `6 lines` | Number of lines in the buffer |
@@ -620,7 +623,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Regular expression flags beyond case, lookaround and backreferences (patterns never backtrack), and non-ASCII case folding.
 - Code actions and format selection in the language-server client.
 - A language server for JSON.
-- CRLF files and files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
+- Files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.
 - In the terminal: `Ctrl+Backspace` and `Ctrl+Shift` plus a letter need a terminal that reports them (section 5); `Ctrl+/` depends on the terminal sending it; the system clipboard needs a terminal that allows OSC 52; and the leader needs Alt to arrive as Alt.
 

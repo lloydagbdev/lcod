@@ -487,7 +487,7 @@ pub const Snapshot = struct {
         const same_path = (m.path == null and path_now == null) or
             (m.path != null and path_now != null and std.mem.eql(u8, m.path.?, path_now.?));
         if (same_path and std.mem.eql(u8, m.name, s.name) and m.dirty == s.dirty and m.conflict == s.conflict and
-            m.index == s.buffer_index and m.count == s.buffer_count) return false;
+            m.crlf == s.crlf and m.index == s.buffer_index and m.count == s.buffer_count) return false;
         var fresh: std.ArrayList(u8) = .empty;
         errdefer fresh.deinit(s.gpa);
         try fresh.ensureTotalCapacity(s.gpa, m.name.len + (if (m.path) |p| p.len else 0));
@@ -501,6 +501,7 @@ pub const Snapshot = struct {
         s.path = if (s.has_path) s.meta_pool.items[s.name_len..] else null;
         s.dirty = m.dirty;
         s.conflict = m.conflict;
+        s.crlf = m.crlf;
         s.buffer_index = m.index;
         s.buffer_count = m.count;
         return true;

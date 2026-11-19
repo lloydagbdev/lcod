@@ -77,6 +77,7 @@ pub fn build(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []
     if (snap.branch.len > 0) try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, " ({s})", .{snap.branch}), .tone = .dim });
     if (snap.dirty) try parts.append(frame, .{ .text = "*", .tone = .notice });
     if (snap.conflict) try parts.append(frame, .{ .text = " [CHANGED ON DISK]", .tone = .bad });
+    if (snap.crlf) try parts.append(frame, .{ .text = " CRLF", .tone = .dim });
     if (snap.buffer_count > 1) {
         try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }), .tone = .dim });
     }
@@ -188,6 +189,27 @@ test "a message replaces the place and the states; a diagnostic is toned by how 
     try std.testing.expect(hasTone(try build(a, &snap, "", false), .warn, "warning: expected ';'"));
     snap.diagnostic_kind = .diagnostic_hint;
     try std.testing.expect(hasTone(try build(a, &snap, "", false), .info, "hint: expected ';'"));
+}
+
+test "a crlf file says CRLF after the marks and before the buffer count" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    snap.name = "a.txt";
+    snap.dirty = true;
+    snap.crlf = true;
+    snap.buffer_count = 3;
+    snap.buffer_index = 1;
+
+    const parts = try build(a, &snap, "", false);
+    try std.testing.expectEqualStrings(" a.txt* CRLF  [2/3]  Ln 1, Col 1    0 lines", try joined(a, parts));
+    try std.testing.expect(hasTone(parts, .dim, " CRLF"));
+
+    snap.crlf = false;
+    const lf = try build(a, &snap, "", false);
+    try std.testing.expectEqualStrings(" a.txt*  [2/3]  Ln 1, Col 1    0 lines", try joined(a, lf));
 }
 
 test "a gutter mark for a line with a diagnostic: the strongest one" {

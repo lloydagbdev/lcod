@@ -12,6 +12,7 @@
 //! never pointers, across commands.
 const std = @import("std");
 const core = @import("root.zig");
+const Eol = @import("eol.zig").Eol;
 
 /// What a host needs to list one buffer (in a picker or a tab bar).
 pub const Info = struct {
@@ -50,6 +51,8 @@ pub const Workspace = struct {
         /// What the file looked like when it was read or written; null for a file that does not exist yet.
         disk: ?Disk = null,
         conflict: bool = false,
+        /// The line endings of the buffer's text as the file has them (`eol.zig`): a save writes them back this way.
+        eol: Eol = .lf,
     };
 
     /// A workspace with one buffer, holding `contents`.
@@ -180,6 +183,10 @@ pub const Workspace = struct {
         return if (ws.entryOf(id)) |e| e.conflict else false;
     }
 
+    pub fn eolOf(ws: *const Workspace, id: core.BufferId) Eol {
+        return if (ws.entryOf(id)) |e| e.eol else .lf;
+    }
+
     /// Gives a buffer its file and name. On failure nothing has changed.
     pub fn setFile(ws: *Workspace, id: core.BufferId, path: []const u8, name: []const u8, disk: ?Disk) !void {
         const e = ws.entryOf(id) orelse return;
@@ -203,6 +210,10 @@ pub const Workspace = struct {
 
     pub fn setDisk(ws: *Workspace, id: core.BufferId, disk: ?Disk) void {
         if (ws.entryOf(id)) |e| e.disk = disk;
+    }
+
+    pub fn setEol(ws: *Workspace, id: core.BufferId, value: Eol) void {
+        if (ws.entryOf(id)) |e| e.eol = value;
     }
 
     pub fn setConflict(ws: *Workspace, id: core.BufferId, conflict: bool) void {

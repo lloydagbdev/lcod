@@ -52,6 +52,18 @@ test "the matching lines of every file: relative paths, 0-based line and column,
     try testing.expectEqualStrings("last needle", hits.items[2].text);
 }
 
+test "a crlf file's hit text has no carriage return" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.put("crlf.txt", "one\r\ntwo needle\r\n");
+    const hits = try fx.rt.searchProject(testing.allocator, .{ .query = "needle" });
+    defer core.Runtime.freeHits(testing.allocator, hits);
+    try testing.expectEqual(@as(usize, 1), hits.items.len);
+    try testing.expectEqual(@as(usize, 1), hits.items[0].line);
+    try testing.expectEqualStrings("two needle", hits.items[0].text);
+}
+
 test "smart case: a capital in the query makes it case sensitive; the options of the search spec apply" {
     var fx: Fixture = undefined;
     try fx.init();

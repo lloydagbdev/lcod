@@ -19,6 +19,7 @@ const editor = @import("editor");
 const keymap = @import("keymap");
 const chrome = @import("chrome.zig");
 const syntax_style = @import("syntax_style.zig");
+const builtin = @import("builtin");
 
 test {
     _ = embed;
@@ -639,6 +640,71 @@ test "the terminal hands its shortcuts to the Ui" {
     try std.testing.expect(ui.shortcuts.len == shortcuts.len);
 }
 
+/// The terminal's own foreground and background, when it has said both.
+const TermColours = struct { fg: chrome.Rgb, bg: chrome.Rgb };
+
+/// How far the text of a dim reverse-video cell is faded toward the bar it is on, in percent (what xterm's dim looks like on a bar).
+const dim_fade_percent = 45;
+
+/// What `color` shows as when it is the colour of a reverse-video cell: the terminal's own when it is the default, its value when it is an
+/// RGB one, and null for a palette index (the terminal alone knows that colour).
+fn resolveColour(color: vaxis.Cell.Color, terminal: chrome.Rgb) ?chrome.Rgb {
+    return switch (color) {
+        .default => terminal,
+        .rgb => |c| .{ .r = c[0], .g = c[1], .b = c[2] },
+        .index => null,
+    };
+}
+
+/// Makes the dim of a reverse-video cell the same on every terminal. The two attributes together mean different things: xterm and the
+/// terminals that follow it dim the text on the bar, Windows Terminal dims the colour that reverse makes the background, so a dim part of the
+/// status bar or of a selected menu row came out as a darker block with the text unchanged. Where the terminal's colours are known the cell is
+/// drawn without either attribute, with the bar's colour as its background and the text faded toward it (what the first kind of terminal
+/// shows); otherwise, or for a palette colour, the dim is dropped and the part keeps the bar's colour and the text's. Only called on
+/// Windows: the terminals that dim the text are left as they were.
+fn dimOnReverse(cells: []vaxis.Cell, terminal: ?TermColours) void {
+    for (cells) |*c| if (c.style.dim and c.style.reverse) {
+        c.style.dim = false;
+        const t = terminal orelse continue;
+        // reverse swaps the two: the cell's foreground is the bar, its background is what the text is drawn in
+        const bar = resolveColour(c.style.fg, t.fg) orelse continue;
+        const text = resolveColour(c.style.bg, t.bg) orelse continue;
+        c.style.reverse = false;
+        c.style.bg = rgbOf(bar);
+        c.style.fg = rgbOf(chrome.blend(text, bar, dim_fade_percent));
+    };
+}
+
+test "dim on reverse video becomes faded text on the bar when the colours are known, anything else keeps its style" {
+    const term: TermColours = .{ .fg = .{ .r = 200, .g = 200, .b = 200 }, .bg = .{ .r = 20, .g = 20, .b = 20 } };
+    var cells = [_]vaxis.Cell{
+        .{ .char = .{ .grapheme = "a" }, .style = .{ .reverse = true, .dim = true } },
+        .{ .char = .{ .grapheme = "b" }, .style = .{ .dim = true } },
+        .{ .char = .{ .grapheme = "c" }, .style = .{ .reverse = true } },
+        .{ .char = .{ .grapheme = "d" }, .style = .{ .reverse = true, .dim = true, .bold = true } },
+        .{ .char = .{ .grapheme = "e" }, .style = .{ .reverse = true, .dim = true, .fg = .{ .index = 3 } } },
+    };
+    dimOnReverse(&cells, term);
+    // the bar is the terminal's foreground, the text between its background and the bar: no reverse, no dim
+    try std.testing.expect(!cells[0].style.reverse and !cells[0].style.dim);
+    try std.testing.expectEqual(rgbOf(term.fg), cells[0].style.bg);
+    try std.testing.expectEqual(rgbOf(chrome.blend(term.bg, term.fg, dim_fade_percent)), cells[0].style.fg);
+    try std.testing.expect(cells[1].style.dim and !cells[1].style.reverse); // dim text on the terminal's own background stays dim
+    try std.testing.expect(cells[2].style.reverse and !cells[2].style.dim);
+    try std.testing.expect(!cells[3].style.reverse and cells[3].style.bold and !cells[3].style.dim);
+    // a palette colour cannot be faded: the dim is dropped and the cell stays reverse video
+    try std.testing.expect(cells[4].style.reverse and !cells[4].style.dim);
+}
+
+test "dim on reverse video loses the dim when the terminal's colours are not known" {
+    var cells = [_]vaxis.Cell{
+        .{ .char = .{ .grapheme = "a" }, .style = .{ .reverse = true, .dim = true } },
+    };
+    dimOnReverse(&cells, null);
+    try std.testing.expect(cells[0].style.reverse and !cells[0].style.dim);
+    try std.testing.expectEqual(vaxis.Cell.Color.default, cells[0].style.fg);
+}
+
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
 /// is allocated from `frame`, which is reset after the render.
 pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
@@ -1072,6 +1138,14 @@ pub const State = struct {
         return .{ .mono = mono, .syntax = st.ui.syntax_style };
     }
 
+    /// The terminal's own colours, once it has said both; null when it has not or when `mono` (NO_COLOR) says no colour may be sent.
+    fn terminalColours(st: *const State) ?TermColours {
+        if (st.vx.caps.no_color) return null;
+        const bg = st.bg orelse return null;
+        const fg = st.fg orelse return null;
+        return .{ .fg = fg, .bg = bg };
+    }
+
     /// Remembers a colour the terminal reported. Only its own foreground and background matter; a report for anything else is ignored.
     pub fn remember(st: *State, report: vaxis.Color.Report) void {
         const rgb: chrome.Rgb = .{ .r = report.value[0], .g = report.value[1], .b = report.value[2] };
@@ -1368,6 +1442,7 @@ pub fn main(init: std.process.Init) !void {
                 const began = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
                 _ = frame_arena.reset(.retain_capacity);
                 try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), state.look());
+                if (builtin.os.tag == .windows) dimOnReverse(vx.screen.buf, state.terminalColours());
                 try vx.render(tty.writer());
                 draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));
                 first_frame = true;

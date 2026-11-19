@@ -2,15 +2,17 @@
 //! diagnostics become. This holds that concern's state (`Runtime.lsp`) and its functions; `runtime.zig` keeps an alias for
 //! each one it still calls, along with the note (`takeNote`/`setNote`), which is the runtime's own.
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("root.zig");
 const Runtime = @import("runtime.zig").Runtime;
 const syntax = @import("syntax");
 const lsp = @import("lsp");
 const completion = @import("completion.zig");
+const runtime_search = @import("runtime_search.zig");
 
 /// A completion request that has gone to the server and not come back: which buffer, the id it got, the change-log number the text had
 /// when it was asked, and where the word being completed starts (a byte offset in the text at that time).
-/// A hover or definition request in flight.
+/// A hover, definition, formatting or references request in flight.
 const PendingNav = struct {
     doc: core.BufferId,
     /// The document's language, which says which server's session the id belongs to (for a cancellation).
@@ -100,6 +102,7 @@ pub const State = struct {
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         gpa.free(self.hover_text);
+        if (self.references_ready) |h| runtime_search.freeHits(gpa, h);
         self.jumps.deinit(gpa);
         for (self.docs.items) |*d| freeDoc(gpa, d);
         self.docs.deinit(gpa);
@@ -156,12 +159,13 @@ fn cancelCompletionRequest(rt: *Runtime, pending: PendingCompletion) void {
     client.session.cancelCompletion(pending.id);
 }
 
-/// Forgets a hover or definition request that was superseded or given up on, in the session of the server it went to.
-fn cancelNavRequest(rt: *Runtime, pending: PendingNav, comptime kind: enum { hover, definition }) void {
+/// Forgets a hover, definition or references request that was superseded or given up on, in the session of the server it went to.
+fn cancelNavRequest(rt: *Runtime, pending: PendingNav, comptime kind: enum { hover, definition, references }) void {
     const client = serverClient(rt, pending.lang) orelse return;
     switch (kind) {
         .hover => client.session.cancelHover(pending.id),
         .definition => client.session.cancelDefinition(pending.id),
+        .references => client.session.cancelDefinition(pending.id),
     }
 }
 
@@ -260,6 +264,7 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         try takeCompletionReply(rt, d, ed, client);
         try takeNavigationReplies(rt, d, ed, client);
         try takeFormatReply(rt, d, ed, client);
+        try takeReferencesReply(rt, d, ed, client);
         if (client.session.takePublished(d.uri)) |taken| {
             var p = taken;
             defer p.deinit(rt.gpa);
@@ -702,15 +707,172 @@ pub fn requestFormat(rt: *Runtime) Runtime.Error!void {
     client.update(); // the request goes out now, not at the next poll
 }
 
-/// `.references`: asks the document's server (`Session.requestReferences`, at the caret), recorded in `lsp.references`; the server loop turns the answer into
-/// `lsp.references_ready` (see `takeReferences`). TODO.
+/// `.references`: asks the document's server (`Session.requestReferences`, at the caret), recorded in `lsp.references`; the server loop turns the
+/// answer into `lsp.references_ready` (see `takeReferencesReply`). A newer request replaces one in flight, and a list that came and was not read is
+/// freed.
 pub fn requestReferences(rt: *Runtime) Runtime.Error!void {
-    _ = rt;
-    @panic("TODO");
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    // the server must have the text the caret is in: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const line = text.lineOf(caret);
+    const line_start = text.lineStart(line);
+    const col = switch (client.session.encoding) {
+        .utf8 => caret - line_start,
+        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+    };
+    const id = try client.session.requestReferences(doc.uri, line, col);
+    if (rt.lsp.references) |old| cancelNavRequest(rt, old, .references); // a newer request replaces it
+    if (rt.lsp.references_ready) |old| { // a list nobody read goes: this request's answer replaces it
+        runtime_search.freeHits(rt.gpa, old);
+        rt.lsp.references_ready = null;
+    }
+    rt.lsp.references = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = id,
+        .seq = seq,
+        .caret = caret,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
 }
 
-/// See `Runtime.takeReferences`. TODO.
+/// The line `n` of `bytes` without its line ending, and its 0-based number: the last line when `n` is past the end.
+const LineInBytes = struct { line: usize, text: []const u8 };
+
+fn lineInBytes(bytes: []const u8, n: usize) LineInBytes {
+    var line: usize = 0;
+    var start: usize = 0;
+    while (line < n) {
+        const nl = std.mem.indexOfScalarPos(u8, bytes, start, '\n') orelse break;
+        start = nl + 1;
+        line += 1;
+    }
+    var end = std.mem.indexOfScalarPos(u8, bytes, start, '\n') orelse bytes.len;
+    if (end > start and bytes[end - 1] == '\r') end -= 1;
+    return .{ .line = line, .text = bytes[start..end] };
+}
+
+/// The path to show for a hit: relative to the root (with `/`) when it is under it, as search in files shows its hits, else absolute; owned.
+fn displayPath(rt: *const Runtime, abs: []const u8) Runtime.Error![]u8 {
+    const under = abs.len > rt.root.len and std.mem.startsWith(u8, abs, rt.root) and std.fs.path.isSep(abs[rt.root.len]);
+    if (!under) return rt.gpa.dupe(u8, abs);
+    const rel = try rt.gpa.dupe(u8, abs[rt.root.len + 1 ..]);
+    if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, rel, '\\', '/');
+    return rel;
+}
+
+/// One place as a search hit: the path (see `displayPath`), the 0-based line, the 0-based codepoint column, and the line's text trimmed as in
+/// search in files; everything owned. The position is clamped to the file. Null when the place names no file (not a `file://` URI), a file that
+/// cannot be read or is not text, or a file that is not open and cannot be read. The text comes from the open buffer when there is one, else from
+/// disk, with the limits of search in files (`runtime_search.readProjectFile`).
+fn referenceHit(rt: *Runtime, encoding: lsp.Encoding, place: lsp.Place) Runtime.Error!?runtime_search.Hit {
+    const path = (try lsp.proto.uriToPath(rt.gpa, place.uri)) orelse return null;
+    defer rt.gpa.free(path);
+    const abs = try rt.resolve(path);
+    defer rt.gpa.free(abs);
+
+    const shown = try displayPath(rt, abs);
+    errdefer rt.gpa.free(shown);
+
+    var line: usize = 0;
+    var col: usize = 0;
+    var text: []u8 = undefined;
+    if (rt.ws.findByPath(abs)) |id| {
+        const ed = rt.ws.bufferOf(id) orelse {
+            rt.gpa.free(shown); // not possible: findByPath found the buffer
+            return null;
+        };
+        const body = ed.text();
+        line = @min(place.line, body.lineCount() - 1);
+        const start = body.lineStart(line);
+        var l = body.line(line);
+        if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1]; // the line ending is not part of the line
+        const off = lspOffset(body, encoding, line, place.col);
+        const within = if (off > start) @min(off - start, l.len) else 0;
+        col = std.unicode.utf8CountCodepoints(l[0..within]) catch within;
+        text = try runtime_search.hitText(rt.gpa, l);
+    } else {
+        const bytes = (try runtime_search.readProjectFile(rt, abs)) orelse {
+            rt.gpa.free(shown);
+            return null;
+        };
+        defer rt.gpa.free(bytes);
+        const found = lineInBytes(bytes, place.line);
+        line = found.line;
+        const within = switch (encoding) {
+            .utf8 => @min(place.col, found.text.len),
+            .utf16 => lsp.proto.byteOff(found.text, place.col),
+        };
+        col = std.unicode.utf8CountCodepoints(found.text[0..within]) catch within;
+        text = try runtime_search.hitText(rt.gpa, found.text);
+    }
+    return .{ .path = shown, .line = line, .col = col, .text = text };
+}
+
+/// Called for each document in the server loop, after `takeFormatReply`. When the answer to the references request in flight is in
+/// (`client.session.takeDefinition`) and the request is for this document: one more than 5 seconds old is dropped; an answer for a text that has
+/// changed since it was asked is dropped silently; no places sets the note "no references found"; otherwise each place becomes a search hit
+/// (`referenceHit`), at most `hits_max` of them (`truncated` says the rest are not listed), stored in `lsp.references_ready`, which `takeReferences`
+/// hands out once. A list that came and was not read is freed here when a newer one replaces it, and at `deinit`.
+fn takeReferencesReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    const pending = rt.lsp.references orelse return;
+    if (pending.doc != d.id) return; // left for that document's turn
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `references` can ask again
+        cancelNavRequest(rt, pending, .references);
+        rt.lsp.references = null;
+        return;
+    }
+    var answer = client.session.takeDefinition(pending.id) orelse return;
+    defer answer.deinit(rt.gpa);
+    rt.lsp.references = null;
+
+    if (ed.changeSeq() != pending.seq) return; // dropped, and nothing said
+    if (answer.places.len == 0) return rt.setNote("no references found", .{});
+
+    var hits: std.ArrayList(runtime_search.Hit) = .empty;
+    errdefer {
+        for (hits.items) |h| {
+            rt.gpa.free(h.path);
+            rt.gpa.free(h.text);
+        }
+        hits.deinit(rt.gpa);
+    }
+    var truncated = false;
+    for (answer.places) |place| {
+        const hit = (try referenceHit(rt, client.session.encoding, place)) orelse continue;
+        if (hits.items.len >= runtime_search.hits_max) {
+            truncated = true;
+            rt.gpa.free(hit.path);
+            rt.gpa.free(hit.text);
+            break;
+        }
+        errdefer {
+            rt.gpa.free(hit.path);
+            rt.gpa.free(hit.text);
+        }
+        try hits.append(rt.gpa, hit);
+    }
+
+    const items = try hits.toOwnedSlice(rt.gpa);
+    if (rt.lsp.references_ready) |old| runtime_search.freeHits(rt.gpa, old);
+    rt.lsp.references_ready = .{ .items = items, .truncated = truncated };
+    rt.redraw = true;
+}
+
+/// See `Runtime.takeReferences`.
 pub fn takeReferences(rt: *Runtime) ?core.SearchHits {
-    _ = rt;
-    @panic("TODO");
+    const hits = rt.lsp.references_ready orelse return null;
+    rt.lsp.references_ready = null;
+    return hits;
 }

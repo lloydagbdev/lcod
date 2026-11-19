@@ -176,6 +176,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K l h` | Hover | Show what the language server says about the place under the caret. | editor |
 | `Alt+K l d` | Go to definition | Open where the name under the caret is defined. | editor |
 | `Alt+K l f` | Format document | Format the whole file as the language server does; one undo step. | editor |
+| `Alt+K l r` | Find references | List every place the name under the caret is used, and open one. | editor |
 | `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
 | `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
 | `Alt+K l s` | Syntax colours... | Pick how much the terminal editor colours and which hues, from a list that says what each colours. | shell |
@@ -438,6 +439,8 @@ Completion is asked for with `Ctrl+Space` or `Alt+K l c`, at one caret. (In a te
 Hover is `Alt+K l h`. The server's answer appears in a box beside the caret, up to 80 cells wide and 12 lines high. `Ctrl+Up` and `Ctrl+Down` scroll it a line, `Ctrl+PageUp` and `Ctrl+PageDown` a boxful, the wheel scrolls it when the pointer is over it, and `Esc` closes it. Moving the caret or changing the text forgets the answer; ask again. With nothing to say, the status bar says `nothing to say here`.
 
 Go to definition is `F12` or `Alt+K l d`. The first definition the server returns is opened, the caret goes to it, and the place you came from is remembered. `Alt+Left` or `Alt+K l b` goes back; with nothing remembered it says `nowhere to go back to`. No definition gives `no definition found`.
+
+Find references is `Alt+K l r`. The places the server returns for the name under the caret are listed like search in files: each line has the file (relative to the root when it is under it), the line and column, and the line's text. Up and Down move, Enter opens the place the selected line names with the caret on the name, and Esc closes the list. A name with no places says `no references found`. The list is what the server answered for the text it was told about: if the text changes before the answer comes, the answer is dropped.
 
 Format document is `Alt+K l f`. The server's edits for the whole file are applied as one undo step, so `undo` puts the text back in one move; the carets stay with the text they were on. A server without formatting answers with an error, and the status bar says `formatting failed: ...` with its message, leaving the text as it was. If the text is already formatted nothing changes and the status bar says `already formatted`. If you type between asking and the answer, the answer is not applied (`text changed while formatting: not formatted`): its positions would cut the wrong bytes.
 

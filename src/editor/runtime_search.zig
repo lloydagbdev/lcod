@@ -97,7 +97,7 @@ pub fn patternValid(rt: *const Runtime, spec: core.SearchSpec) Runtime.Error!boo
 }
 
 /// The line without its leading blanks, cut to `hit_text_max` bytes on a codepoint boundary.
-fn hitText(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
+pub fn hitText(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
     var start: usize = 0;
     while (start < raw.len and (raw[start] == ' ' or raw[start] == '\t')) start += 1;
     var len = raw.len - start;
@@ -111,7 +111,7 @@ fn hitText(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
 /// The file's bytes, or null when it is not searched: over `file_size_max`, binary (a NUL in the first `binary_probe` bytes), or
 /// unreadable (which includes text the runtime refuses, such as invalid UTF-8). The bytes are owned by the caller, and are freed
 /// with the runtime's allocator. Only memory running out is an error.
-fn readProjectFile(rt: *Runtime, abs: []const u8) error{OutOfMemory}!?[]u8 {
+pub fn readProjectFile(rt: *Runtime, abs: []const u8) error{OutOfMemory}!?[]u8 {
     const disk = rt.statOf(abs) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,

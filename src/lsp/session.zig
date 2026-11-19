@@ -4,9 +4,10 @@
 //! a server.
 //!
 //! What it speaks, for now: the handshake (`initialize`, `initialized`), the document lifecycle with full-text sync (`didOpen`,
-//! `didChange`, `didSave`, `didClose`), diagnostics (`publishDiagnostics`), and `shutdown` and `exit`. It answers the server's own
-//! requests with an empty result, so a server that asks for configuration or to create a progress token does not wait for us.
-//! Code actions, references and rename are later steps: each needs a place in the snapshot to be shown.
+//! `didChange`, `didSave`, `didClose`), diagnostics (`publishDiagnostics`), completion, hover, definition, references, formatting,
+//! and `shutdown` and `exit`. It answers the server's own requests with an empty result, so a server that asks for configuration
+//! or to create a progress token does not wait for us. Code actions and rename are later steps: each needs a place in the
+//! snapshot to be shown.
 const std = @import("std");
 const proto = @import("proto.zig");
 
@@ -221,8 +222,16 @@ pub const Session = struct {
     /// Queues a `textDocument/references` request (position as for hover; the declaration is included) and returns its id. The answer is a list of places, the shape
     /// of a definition's: take it with `takeDefinition(id)`, cancel it with `cancelDefinition(id)`.
     pub fn requestReferences(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
-        _ = .{ s, uri, line, col };
-        @panic("TODO");
+        const id = s.next_id;
+        s.next_id += 1;
+        try s.pending_definitions.append(s.gpa, id);
+        errdefer _ = s.pending_definitions.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/references", .{
+            .textDocument = .{ .uri = uri },
+            .position = .{ .line = line, .character = col },
+            .context = .{ .includeDeclaration = true },
+        }));
+        return id;
     }
 
     /// The answer to the edit request `id`, removed from the session; the caller deinits it. Null while it has not come. A formatting answer is a

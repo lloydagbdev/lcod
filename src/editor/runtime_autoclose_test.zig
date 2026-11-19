@@ -288,3 +288,45 @@ test "typing a pair and Backspace are undone one step each" {
     try fx.rt.run(.undo);
     try fx.expect("x = ", 4);
 }
+
+test "in a Rust file a single quote after < or & is a lifetime and does not pair; elsewhere it is a char literal and pairs as always" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.rs", "fn f<", 5);
+    try fx.type_("'");
+    try fx.expect("fn f<'", 6);
+    try fx.open("a.rs", "fn g(x: &", 9);
+    try fx.type_("'");
+    try fx.expect("fn g(x: &'", 10);
+    // a char literal pairs, and typing over it works
+    try fx.open("a.rs", "let c = ", 8);
+    try fx.type_("'");
+    try fx.expect("let c = ''", 9);
+    try fx.type_("x");
+    try fx.type_("'");
+    try fx.expect("let c = 'x'", 11);
+    // a comparison before a char literal is the one case that costs a keystroke, and it is the plain insert too
+    try fx.open("a.rs", "if a <", 6);
+    try fx.type_("'");
+    try fx.expect("if a <'", 7);
+    // the other quotes and brackets are not touched
+    try fx.open("a.rs", "fn f<", 5);
+    try fx.type_("\"");
+    try fx.expect("fn f<\"\"", 6);
+    try fx.open("a.rs", "x = ", 4);
+    try fx.type_("(");
+    try fx.expect("x = ()", 5);
+}
+
+test "the lifetime rule is for Rust files only" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.zig", "x <", 3);
+    try fx.type_("'");
+    try fx.expect("x <''", 4);
+    try fx.open("b.txt", "a&", 2);
+    try fx.type_("'");
+    try fx.expect("a&''", 3);
+}

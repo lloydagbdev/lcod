@@ -65,6 +65,7 @@ const text_mod = @import("text.zig");
 pub const words = @import("words.zig");
 const width = @import("width.zig");
 pub const search = @import("search.zig");
+pub const regex = @import("regex.zig");
 pub const completion = @import("completion.zig");
 /// A completion as the runtime offers it to a buffer (see `Buffer.offerCompletion`).
 pub const CompletionOffer = completion.Offer;
@@ -1854,5 +1855,6 @@ test {
     _ = @import("atomic_write.zig");
     _ = @import("width.zig");
     _ = @import("search.zig");
+    _ = @import("regex.zig");
     _ = @import("fuzz_test.zig");
 }

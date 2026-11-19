@@ -615,3 +615,10 @@ pub fn autoCompleteAfter(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
     if (ed.completionOpen()) return; // it narrows by itself
     try requestCompletion(rt, null);
 }
+
+/// `.format`: asks the document's server to format it (`Session.requestFormatting`, with the buffer's tab width and spaces), recorded in `lsp.format`; the answer is
+/// applied by the server loop (see `takeFormatReply`). TODO.
+pub fn requestFormat(rt: *Runtime) Runtime.Error!void {
+    _ = rt;
+    @panic("TODO");
+}

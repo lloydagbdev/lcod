@@ -119,6 +119,39 @@ pub const Definition = struct {
     }
 };
 
+/// One edit of a document: replace the range with `new_text`. Positions are 0-based lines and columns in the session's encoding.
+pub const TextEdit = struct {
+    start_line: usize,
+    start_col: usize,
+    end_line: usize,
+    end_col: usize,
+    new_text: []u8,
+};
+
+/// The edits for one document.
+pub const FileEdits = struct {
+    uri: []u8,
+    edits: []TextEdit,
+};
+
+/// The answer to a request that edits documents (formatting). `files` is empty for a `null` result, an empty list, or an error; for an error `message` is the
+/// server's message (owned), else it is empty.
+pub const EditReply = struct {
+    id: i64,
+    files: []FileEdits,
+    message: []u8,
+
+    pub fn deinit(r: *EditReply, gpa: std.mem.Allocator) void {
+        for (r.files) |f| {
+            gpa.free(f.uri);
+            for (f.edits) |e| gpa.free(e.new_text);
+            gpa.free(f.edits);
+        }
+        gpa.free(r.files);
+        gpa.free(r.message);
+    }
+};
+
 pub const Session = struct {
     gpa: std.mem.Allocator,
     state: State = .starting,
@@ -139,6 +172,11 @@ pub const Session = struct {
     hovers: std.ArrayList(Hover) = .empty,
     pending_definitions: std.ArrayList(i64) = .empty,
     definitions: std.ArrayList(Definition) = .empty,
+    /// Requests that answer with edits (formatting): the id and the document it was asked for (a formatting answer does not name it); the answers not taken yet.
+    pending_edits: std.ArrayList(PendingEdit) = .empty,
+    edit_replies: std.ArrayList(EditReply) = .empty,
+
+    const PendingEdit = struct { id: i64, uri: []u8 };
 
     pub fn init(gpa: std.mem.Allocator) Session {
         return .{ .gpa = gpa };
@@ -158,6 +196,27 @@ pub const Session = struct {
         s.pending_definitions.deinit(s.gpa);
         for (s.definitions.items) |*d| d.deinit(s.gpa);
         s.definitions.deinit(s.gpa);
+    }
+
+    /// Queues a `textDocument/formatting` request for the whole document and returns its id. `tab_size` and `insert_spaces` are the formatting options
+    /// the server is told.
+    pub fn requestFormatting(s: *Session, uri: []const u8, tab_size: u8, insert_spaces: bool) !i64 {
+        _ = .{ s, uri, tab_size, insert_spaces };
+        @panic("TODO");
+    }
+
+    /// The answer to the edit request `id`, removed from the session; the caller deinits it. Null while it has not come. A formatting answer is a
+    /// `FileEdits` for the document asked about (its uri as asked), whose edits are in the order sent; `null`, an empty list and an `error` have no files.
+    /// Entries that are not edits (no range, no text) are skipped.
+    pub fn takeEdits(s: *Session, id: i64) ?EditReply {
+        _ = .{ s, id };
+        @panic("TODO");
+    }
+
+    /// Forgets edit request `id` (superseded or given up on): an answer that comes later is ignored, and one already stored is freed.
+    pub fn cancelEdits(s: *Session, id: i64) void {
+        _ = .{ s, id };
+        @panic("TODO");
     }
 
     fn queue(s: *Session, body: []u8) !void {

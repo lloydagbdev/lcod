@@ -23,4 +23,5 @@ test {
     _ = @import("session.zig");
     _ = @import("session_completion_test.zig");
     _ = @import("session_navigation_test.zig");
+    _ = @import("session_edits_test.zig");
 }

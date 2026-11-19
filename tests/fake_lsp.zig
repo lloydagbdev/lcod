@@ -79,6 +79,11 @@ pub fn main(init: std.process.Init) !void {
                 const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
                 const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
                 try navigationReply(gpa, out, id.?, std.mem.eql(u8, method, "textDocument/hover"), uri, texts.get(uri) orelse "", line, col);
+            } else if (std.mem.eql(u8, method, "textDocument/formatting")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                try formattingReply(gpa, out, id.?, texts.get(uri) orelse "", utf16);
             } else if (id) |i| {
                 const reply = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = i, .result = null }, .{});
                 defer gpa.free(reply);
@@ -229,6 +234,42 @@ fn navigationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
         .uri = target,
         .range = .{ .start = .{ .line = 2, .character = 4 }, .end = .{ .line = 2, .character = 10 } },
     } }, .{});
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+/// Answers a formatting request the way a trivial formatter would: one edit per line that ends in blanks, deleting them (columns in UTF-16 units unless the
+/// server offered UTF-8), and a late `ERROR` word does not matter. A text that holds the word `NOFORMAT` is answered with an error ("formatting is not
+/// supported"), so a test can see how a failing server is shown. An already formatted text is answered with an empty list.
+fn formattingReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, text: []const u8, utf16: bool) !void {
+    if (std.mem.indexOf(u8, text, "NOFORMAT") != null) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = "formatting is not supported" } }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(gpa);
+    try list.append(gpa, '[');
+    var first = true;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |l| : (n += 1) {
+        const kept = std.mem.trimEnd(u8, l, " \t");
+        if (kept.len == l.len) continue;
+        var from = kept.len;
+        var to = l.len;
+        if (utf16) {
+            from = lsp.proto.utf16Col(l, kept.len);
+            to = lsp.proto.utf16Col(l, l.len);
+        }
+        if (!first) try list.append(gpa, ',');
+        first = false;
+        const item = try std.fmt.allocPrint(gpa, "{{\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}},\"newText\":\"\"}}", .{ n, from, n, to });
+        defer gpa.free(item);
+        try list.appendSlice(gpa, item);
+    }
+    try list.append(gpa, ']');
+    const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(id, .{}), list.items });
     defer gpa.free(body);
     try send(gpa, out, body);
 }

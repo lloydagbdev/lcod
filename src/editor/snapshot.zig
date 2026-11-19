@@ -150,6 +150,8 @@ pub const Meta = struct {
     /// Which of how many buffers this is (0-based, in tab order).
     index: usize,
     count: usize,
+    /// The file uses `\r\n` line endings (`eol.zig`): the text has none of the `\r`, and a save writes them back.
+    crlf: bool = false,
 };
 
 pub const Snapshot = struct {
@@ -214,6 +216,8 @@ pub const Snapshot = struct {
     name: []const u8 = "",
     path: ?[]const u8 = null,
     dirty: bool = false,
+    /// The buffer's file uses `\r\n` line endings (`Meta.crlf`).
+    crlf: bool = false,
     conflict: bool = false,
     buffer_index: usize = 0,
     buffer_count: usize = 1,

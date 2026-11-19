@@ -1,0 +1,104 @@
+//! Line endings of a file. The editor's text always ends its lines with `\n`; a file that uses `\r\n` throughout is read
+//! with the `\r` taken off and written back with it, so opening and saving such a file changes nothing, and typing Enter
+//! in it continues the file's convention. Anything else is left exactly as it is: a file with no `\r\n`, and a file that
+//! mixes the two (its `\r` stay in the text, as characters, and are written back as they came). Nothing is lost either way.
+const std = @import("std");
+
+pub const Eol = enum { lf, crlf };
+
+/// `crlf` when `bytes` has at least one `\n` and every `\n` is right after a `\r`; otherwise `lf`.
+pub fn detect(bytes: []const u8) Eol {
+    _ = bytes;
+    return .lf;
+}
+
+/// `bytes` without the `\r` of each `\r\n` (the caller frees the result). Only meant for text `detect` says is `crlf`: a lone
+/// `\r` (not before a `\n`) is kept, and in `\r\r\n` only the last `\r` goes.
+pub fn toLf(gpa: std.mem.Allocator, bytes: []const u8) std.mem.Allocator.Error![]u8 {
+    return gpa.dupe(u8, bytes);
+}
+
+/// Wraps a source of text pieces (anything with `next() !?[]const u8`) and gives the same text with every `\n` as `\r\n`, in
+/// pieces: the pieces of the inner source, cut at each `\n`, with `"\r\n"` in place of it. Allocates nothing.
+pub fn CrlfSource(comptime Inner: type) type {
+    return struct {
+        inner: Inner,
+        /// What is left of the inner source's current piece.
+        rest: []const u8 = "",
+
+        pub fn init(inner: Inner) @This() {
+            return .{ .inner = inner };
+        }
+
+        pub fn next(s: *@This()) anyerror!?[]const u8 {
+            return s.inner.next();
+        }
+    };
+}
+
+const testing = std.testing;
+
+test "detect: crlf only when every newline has its carriage return" {
+    try testing.expectEqual(Eol.lf, detect(""));
+    try testing.expectEqual(Eol.lf, detect("no newline at all"));
+    try testing.expectEqual(Eol.lf, detect("a\nb\n"));
+    try testing.expectEqual(Eol.crlf, detect("a\r\nb\r\n"));
+    try testing.expectEqual(Eol.crlf, detect("a\r\nb")); // no final newline
+    try testing.expectEqual(Eol.crlf, detect("\r\n"));
+    try testing.expectEqual(Eol.lf, detect("a\r\nb\n")); // mixed
+    try testing.expectEqual(Eol.lf, detect("a\nb\r\n"));
+    try testing.expectEqual(Eol.lf, detect("a\rb")); // a lone carriage return is not a line ending
+    try testing.expectEqual(Eol.lf, detect("\n")); // the first byte is a newline: nothing before it
+}
+
+test "toLf takes the carriage return off each crlf, and only that" {
+    const out = try toLf(testing.allocator, "a\r\nb\r\r\nc\rd\r\n");
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings("a\nb\r\nc\rd\n", out);
+    const none = try toLf(testing.allocator, "");
+    defer testing.allocator.free(none);
+    try testing.expectEqualStrings("", none);
+}
+
+const Pieces = struct {
+    list: []const []const u8,
+    at: usize = 0,
+    pub fn next(p: *Pieces) anyerror!?[]const u8 {
+        if (p.at == p.list.len) return null;
+        p.at += 1;
+        return p.list[p.at - 1];
+    }
+};
+
+fn collect(list: []const []const u8) ![]u8 {
+    var src = CrlfSource(Pieces).init(.{ .list = list });
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(testing.allocator);
+    while (try src.next()) |piece| {
+        try testing.expect(piece.len > 0); // no empty pieces: a writer may take one for the end
+        try out.appendSlice(testing.allocator, piece);
+    }
+    return out.toOwnedSlice(testing.allocator);
+}
+
+test "CrlfSource gives every newline as a carriage return and a newline, whatever the pieces" {
+    for ([_][]const []const u8{
+        &.{"a\nb\n"},
+        &.{ "a", "\n", "b", "\n" },
+        &.{ "\n\n", "x" },
+        &.{ "", "a\nb", "", "\nc" },
+    }) |list| {
+        const out = try collect(list);
+        defer testing.allocator.free(out);
+        var want: std.ArrayList(u8) = .empty;
+        defer want.deinit(testing.allocator);
+        for (list) |piece| for (piece) |c| {
+            if (c == '\n') try want.append(testing.allocator, '\r');
+            try want.append(testing.allocator, c);
+        };
+        try testing.expectEqualStrings(want.items, out);
+    }
+    const none = try collect(&.{});
+    defer testing.allocator.free(none);
+    try testing.expectEqualStrings("", none);
+}

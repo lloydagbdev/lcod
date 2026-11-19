@@ -1884,6 +1884,8 @@ test {
     _ = @import("lines_test.zig");
     _ = @import("runtime_files_test.zig");
     _ = @import("runtime_save_test.zig");
+    _ = @import("runtime_eol_test.zig");
+    _ = @import("eol.zig");
     _ = @import("runtime_settings_test.zig");
     _ = @import("settings.zig");
     _ = @import("atomic_write.zig");

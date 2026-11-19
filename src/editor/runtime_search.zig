@@ -132,6 +132,33 @@ fn isBinary(bytes: []const u8) bool {
     return std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, binary_probe)], 0) != null;
 }
 
+/// What `Runtime.replaceInProject` did.
+pub const ReplaceReport = struct {
+    /// How many matches were replaced, in how many files.
+    matches: usize = 0,
+    files: usize = 0,
+    /// Files that were not touched: unreadable, binary, too big, not UTF-8 (the files search in files does not search), or a buffer that could not be edited.
+    skipped: usize = 0,
+    /// The pattern is not valid: nothing was done.
+    invalid: bool = false,
+    /// More than `replace_files_max` files have matches: nothing was done, the search has to be narrowed.
+    too_many: bool = false,
+};
+
+/// The most files one replace in files touches: each becomes a buffer, so this keeps a careless pattern from opening the whole project.
+pub const replace_files_max = 100;
+
+/// Replaces the matches of `spec` (a literal or a pattern, as search in files reads it: one line at a time, `with` may use `$1` for a pattern) by `with` in
+/// every file of the project that search in files would list (`projectFiles`), skipping what search skips. A file that is open in a buffer is edited in its
+/// buffer, on the text the buffer has; any other file with matches is opened as a buffer and edited. Every file is ONE undo step, and nothing is written
+/// to disk: the buffers are left unsaved (`file.save_all` writes them). The buffer that was current is current when it returns. Before anything is
+/// touched the files with matches are counted: more than `replace_files_max` is `too_many` and nothing is done; an invalid pattern is `invalid`.
+/// Only memory running out is an error. TODO.
+pub fn replaceInProject(rt: *Runtime, gpa: std.mem.Allocator, spec: core.SearchSpec, with: []const u8) Runtime.Error!ReplaceReport {
+    _ = .{ rt, gpa, spec, with };
+    @panic("TODO");
+}
+
 pub fn freeHits(gpa: std.mem.Allocator, hits: Hits) void {
     for (hits.items) |hit| {
         gpa.free(hit.path);

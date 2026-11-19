@@ -30,6 +30,7 @@ pub const Event = @import("runtime.zig").Event;
 pub const DirEntry = @import("runtime.zig").DirEntry;
 pub const SearchHit = @import("runtime_search.zig").Hit;
 pub const SearchHits = @import("runtime_search.zig").Hits;
+pub const ReplaceReport = @import("runtime_search.zig").ReplaceReport;
 /// The catalog of named actions a host can bind or list: ids, labels, descriptions.
 pub const actions = @import("actions.zig");
 /// Everything a host needs to paint one frame, in one reusable value that owns what is in it.
@@ -259,6 +260,9 @@ pub const FileCommand = union(enum) {
     /// `no_path` when the environment names no place for the file (no `HOME`, `XDG_CONFIG_HOME` or `FUGON_CONFIG`), and when the host did not call
     /// `Runtime.loadSettings` (`--embed`).
     open_settings,
+    /// Writes every buffer that has a file and unsaved changes, as `save` does for the current one (a file that changed on disk is not overwritten: it is
+    /// left in conflict and reported, as a save does). The runtime's.
+    save_all,
 };
 
 /// What the editor can be told to do. Data, so a keymap, a menu or a macro is a table or a list of them. After every
@@ -1861,6 +1865,7 @@ test {
     _ = @import("runtime_format_test.zig");
     _ = @import("runtime_references_test.zig");
     _ = @import("runtime_rename_test.zig");
+    _ = @import("runtime_replace_test.zig");
     _ = @import("words.zig");
     _ = @import("words_test.zig");
     _ = @import("mouse_test.zig");

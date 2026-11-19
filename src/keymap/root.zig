@@ -116,6 +116,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'r', .node = .{ .run = .{ .editor = "file.reload" } } },
         .{ .key = 'v', .node = .{ .run = .{ .editor = "file.revert" } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "file.open_settings" } } },
+        .{ .key = 'l', .node = .{ .run = .{ .editor = "file.save_all" } } },
         .{ .key = 'd', .label = "change root directory...", .node = .{ .run = .{ .shell = .file_set_root } } },
     } } },
     .{ .key = 'b', .label = "buffers", .node = .{ .menu = &.{
@@ -649,6 +650,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "fr", .runs = "file.reload" },
     .{ .chord = "fv", .runs = "file.revert" },
     .{ .chord = "fc", .runs = "file.open_settings" },
+    .{ .chord = "fl", .runs = "file.save_all" },
     .{ .chord = "fd", .runs = "shell:file_set_root" },
     .{ .chord = "bl", .runs = "shell:buffer_list" },
     .{ .chord = "bn", .runs = "buffer.next" },

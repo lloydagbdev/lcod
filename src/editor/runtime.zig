@@ -414,6 +414,7 @@ pub const Runtime = struct {
                 .revert => try rt.reload(true),
                 .set_root => |p| try rt.setRoot(p),
                 .open_settings => try rt.openSettings(),
+                .save_all => try rt.saveAll(),
             },
             .goto_pair => try runtime_pairs.gotoPair(rt),
             .select_pair => try runtime_pairs.selectPair(rt),
@@ -445,6 +446,7 @@ pub const Runtime = struct {
                 const conflict = rt.ws.conflictOf(id);
                 return switch (f) {
                     .open, .save_as, .set_root, .open_settings => true,
+                    .save_all => rt.hasUnsavedFiles(),
                     .save => has_path,
                     .save_overwrite => has_path and conflict,
                     .reload => has_path and !dirty,
@@ -523,6 +525,19 @@ pub const Runtime = struct {
         if (rt.lsp.save_after_format == id) return; // that save is already waiting for its formatting
         if (try rt.formatThenSave()) return;
         try rt.save(false);
+    }
+
+    /// `file.save_all`: every buffer with a file and unsaved changes is written, as `save` writes the current one (one `saved` event each, a `failed` event for
+    /// each that could not be). The current buffer stays current. TODO.
+    fn saveAll(rt: *Runtime) Error!void {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// Whether some buffer with a file has unsaved changes (`save_all` has something to do). TODO.
+    fn hasUnsavedFiles(rt: *const Runtime) bool {
+        _ = rt;
+        return false; // TODO
     }
 
     fn save(rt: *Runtime, overwrite: bool) Error!void {
@@ -966,6 +981,8 @@ pub const Runtime = struct {
 
     /// Search in files (see `runtime_search.zig`); free the result with `freeHits`.
     pub const searchProject = runtime_search.searchProject;
+    pub const replaceInProject = runtime_search.replaceInProject;
+    pub const replace_files_max = runtime_search.replace_files_max;
     /// Whether `spec`'s query can be searched at all (see `runtime_search.zig`): a literal always can, a pattern when it compiles.
     pub const patternValid = runtime_search.patternValid;
     pub const freeHits = runtime_search.freeHits;

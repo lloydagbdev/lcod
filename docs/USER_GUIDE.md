@@ -33,7 +33,7 @@ The root directory is the directory you started the editor in. Relative paths in
 
 Type to insert at every caret. `Tab` inserts a tab's width of spaces (four by default; see section 12), or indents the lines a multi-line selection touches; `Enter` breaks the line at every caret. Files are UTF-8 text; a file that is not valid UTF-8, a directory, or a file over 256 MiB is refused with a message and does not open.
 
-`Ctrl+S` saves the current buffer. A buffer with no file has nowhere to save: use `Alt+K f a` (Save as) to name it. Save as refuses a name that already exists.
+`Ctrl+S` saves the current buffer. A buffer with no file has nowhere to save: use `Alt+K f a` (Save as) to name it. Save as refuses a name that already exists. `Alt+K f l` saves every buffer that has a file and unsaved changes, in tab order; the current buffer stays current, and a buffer whose file changed on disk is reported and left alone while the others are still written.
 
 A save writes the text to a new file next to the old one, flushes it to disk and only then replaces the old file with it in one step. A crash, a full disk or a kill in the middle of a save therefore leaves either the old file or the whole new one, never half a file. The file keeps its permissions (an executable script stays executable); its owner, its other hard links and its extended attributes are not kept, because the saved file is a new file. A symbolic link is followed: the link stays a link and the file it points to is replaced. A file that nobody may write (mode `444`) is not replaced: the save fails with a permission error, as it always did. A target that does not exist yet is created. In a folder where no new file can be made (it is not writable, or the file system is read-only) but the file itself can be written, the text goes into the existing file in place, as before, so a save that worked keeps working; only then can a crash leave half a file.
 
@@ -132,6 +132,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K f r` | Reload from disk | Read the file again, if the buffer has no unsaved changes. | editor |
 | `Alt+K f v` | Discard changes and reload | Read the file again, throwing away unsaved changes. | editor |
 | `Alt+K f c` | Open settings file | Open `settings.zon`, creating it with every setting as a commented example if it is not there. | editor |
+| `Alt+K f l` | Save all | Write every buffer that has a file and unsaved changes. | editor |
 | `Alt+K f d` | Change root directory... | Ask for a new root directory. | shell |
 | `Alt+K b l` | List buffers | Show the open buffers in a picker. | shell |
 | `Alt+K b n` | Next buffer | Switch to the next buffer, in the order they were opened. | editor |
@@ -533,7 +534,7 @@ Not in this version: staging or committing (use your terminal for that), blame, 
 
 The find bar's options apply here too: `Alt+C` for match case, `Alt+W` for whole words and `Alt+R` for a regular expression; the title shows them in the same order. A pattern runs on one line at a time, so `^` and `$` are the line and a match cannot cross a line break. An invalid pattern says `invalid pattern: ...` and opens no list.
 
-The walk covers the files under the root, skipping hidden directories and `zig-out`, `zig-pkg`, `node_modules` and `target`, and does not follow links. Files over 2 MiB and binary files are skipped. Only the files on disk are searched: unsaved buffer text is not. There is at most one hit per line, at most 500 hits are listed (the title then says `Search (first 500)`), and no match gives `no matches for "..."`. This is a search, not a project-wide replace.
+The walk covers the files under the root, skipping hidden directories and `zig-out`, `zig-pkg`, `node_modules` and `target`, and does not follow links. Files over 2 MiB and binary files are skipped. Only the files on disk are searched: unsaved buffer text is not. There is at most one hit per line, at most 500 hits are listed (the title then says `Search (first 500)`), and no match gives `no matches for "..."`. `Alt+K s e` asks for the text and the replacement, edits every file with a match in a buffer, unsaved, one undo step per file, and `Alt+K f l` saves them all.
 
 ### Quick open
 
@@ -606,7 +607,6 @@ The window editor does not read `NO_COLOR`; its colours are fixed.
 These are known gaps in 0.0.1a, and nothing in this guide should be read as promising them.
 
 - Editor tabs, splits and a file tree.
-- Project-wide replace. Search in files lists matches and opens them; it does not replace.
 - Soft wrap.
 - Themes, and settings beyond the syntax style, auto-close, tab width and format on save. Each host's colours are fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.

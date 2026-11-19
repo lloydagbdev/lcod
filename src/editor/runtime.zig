@@ -527,17 +527,37 @@ pub const Runtime = struct {
         try rt.save(false);
     }
 
-    /// `file.save_all`: every buffer with a file and unsaved changes is written, as `save` writes the current one (one `saved` event each, a `failed` event for
-    /// each that could not be). The current buffer stays current. TODO.
-    fn saveAll(rt: *Runtime) Error!void {
-        _ = rt;
-        @panic("TODO");
+    /// After editing buffers outside `run` (replace in files): the same follow-up `run` does, so a buffer opened for the command has
+    /// its comment prefix and settings, and the parser sees the new text.
+    pub fn afterEdit(rt: *Runtime) Error!void {
+        rt.syncBuffers();
+        try rt.serviceSyntax();
     }
 
-    /// Whether some buffer with a file has unsaved changes (`save_all` has something to do). TODO.
+    /// `file.save_all`: every buffer with a file and unsaved changes is written, as `save` writes the current one (one `saved` event each, a `failed` event for
+    /// each that could not be). The current buffer stays current.
+    fn saveAll(rt: *Runtime) Error!void {
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) {
+            const id = rt.ws.idAt(i);
+            if (rt.ws.pathOf(id) == null) continue; // a scratch buffer has nowhere to go
+            const ed = rt.ws.bufferOf(id) orelse continue;
+            if (!ed.isDirty()) continue;
+            // Never switches buffers: a conflict is this buffer's `failed` event and the loop goes on.
+            try rt.saveBuffer(id, false);
+        }
+    }
+
+    /// Whether some buffer with a file has unsaved changes (`save_all` has something to do).
     fn hasUnsavedFiles(rt: *const Runtime) bool {
-        _ = rt;
-        return false; // TODO
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) {
+            const id = rt.ws.idAt(i);
+            if (rt.ws.pathOf(id) == null) continue;
+            const ed = rt.ws.bufferOf(id) orelse continue;
+            if (ed.isDirty()) return true;
+        }
+        return false;
     }
 
     fn save(rt: *Runtime, overwrite: bool) Error!void {

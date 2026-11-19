@@ -153,10 +153,135 @@ pub const replace_files_max = 100;
 /// buffer, on the text the buffer has; any other file with matches is opened as a buffer and edited. Every file is ONE undo step, and nothing is written
 /// to disk: the buffers are left unsaved (`file.save_all` writes them). The buffer that was current is current when it returns. Before anything is
 /// touched the files with matches are counted: more than `replace_files_max` is `too_many` and nothing is done; an invalid pattern is `invalid`.
-/// Only memory running out is an error. TODO.
+/// Only memory running out is an error.
 pub fn replaceInProject(rt: *Runtime, gpa: std.mem.Allocator, spec: core.SearchSpec, with: []const u8) Runtime.Error!ReplaceReport {
-    _ = .{ rt, gpa, spec, with };
-    @panic("TODO");
+    if (spec.query.len == 0) return .{};
+    // An invalid pattern says so and touches nothing: there would be no match to replace.
+    if (!try search.isValid(gpa, spec)) return .{ .invalid = true };
+
+    const paths = try rt.projectFiles(gpa);
+    defer Runtime.freeFiles(gpa, paths);
+
+    // Compiled once for every file, the literal case included.
+    var replacer = search.Replacer.init(gpa, spec) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // `isValid` said the same pattern compiles; a second answer cannot leave the project half edited.
+        error.InvalidPattern => return .{ .invalid = true },
+    };
+    defer replacer.deinit(gpa);
+
+    // Pass 1, no edits: the paths with matches, and the files search in files would not read.
+    var plan: std.ArrayList(usize) = .empty;
+    defer plan.deinit(gpa);
+    var skipped: usize = 0;
+    var matches: std.ArrayList(search.Match) = .empty;
+    defer matches.deinit(gpa);
+    for (paths, 0..) |path, i| {
+        const abs = try rt.resolve(path);
+        defer gpa.free(abs);
+        var text = (try fileText(rt, gpa, abs)) orelse {
+            skipped += 1;
+            continue;
+        };
+        defer text.deinit();
+        if (try hasMatch(gpa, text.bytes, spec, &matches)) try plan.append(gpa, i);
+    }
+    if (plan.items.len > replace_files_max) return .{ .too_many = true };
+
+    // Pass 2: one transaction per buffer, so one undo step per file.
+    var report: ReplaceReport = .{ .skipped = skipped };
+    const original = rt.ws.currentId();
+    defer rt.ws.run(.{ .buffer = .{ .switch_to = original } }) catch {};
+
+    for (plan.items) |i| {
+        const abs = try rt.resolve(paths[i]);
+        defer gpa.free(abs);
+        var id = rt.ws.findByPath(abs);
+        if (id == null) id = try rt.openFile(abs);
+        if (id == null) {
+            report.skipped += 1; // it could not be opened (the event says why)
+            continue;
+        }
+        const ed = rt.ws.bufferOf(id.?) orelse {
+            report.skipped += 1;
+            continue;
+        };
+        const hay = try ed.text().toOwned(gpa);
+        defer gpa.free(hay);
+
+        // The expanded texts live until the transaction has copied them.
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const expanded = arena.allocator();
+        var edits: std.ArrayList(core.Edit) = .empty;
+        defer edits.deinit(gpa);
+
+        var line_start: usize = 0;
+        var rest = hay;
+        while (true) {
+            const nl = std.mem.indexOfScalar(u8, rest, '\n');
+            const all = if (nl) |j| rest[0..j] else rest;
+            // the line ending is not part of the line: a `\r` before the `\n` goes too (and stays in the text)
+            const raw = if (all.len > 0 and all[all.len - 1] == '\r') all[0 .. all.len - 1] else all;
+
+            matches.clearRetainingCapacity();
+            _ = try search.findAll(gpa, raw, spec, &matches);
+            for (matches.items) |m| {
+                var text: std.ArrayList(u8) = .empty;
+                try replacer.expand(expanded, raw, m, with, &text);
+                try edits.append(gpa, .{ .start = line_start + m.start, .end = line_start + m.end, .text = text.items });
+            }
+
+            if (nl == null) break;
+            line_start += nl.? + 1;
+            rest = rest[nl.? + 1 ..];
+            if (rest.len == 0) break; // a trailing newline does not start another line
+        }
+        if (edits.items.len == 0) continue; // the text changed under the plan: nothing to do here
+        try ed.transact(edits.items, .keep);
+        report.matches += edits.items.len;
+        report.files += 1;
+    }
+
+    try rt.afterEdit(); // the same follow-up `run` does: comment prefixes, settings and the parser
+    return report;
+}
+
+/// The bytes a file has for replace in files: its buffer's text when one has it open (unsaved changes included), else the disk's,
+/// as search in files reads it (null for a file it would not search). The bytes are freed with the allocator recorded.
+const FileText = struct {
+    bytes: []u8,
+    gpa: std.mem.Allocator,
+
+    fn deinit(t: *FileText) void {
+        t.gpa.free(t.bytes);
+    }
+};
+
+fn fileText(rt: *Runtime, gpa: std.mem.Allocator, abs: []const u8) Runtime.Error!?FileText {
+    if (rt.ws.findByPath(abs)) |id| {
+        const ed = rt.ws.bufferOf(id) orelse return null;
+        return .{ .bytes = try ed.text().toOwned(gpa), .gpa = gpa };
+    }
+    const bytes = (try readProjectFile(rt, abs)) orelse return null;
+    return .{ .bytes = bytes, .gpa = rt.gpa };
+}
+
+/// Whether `bytes` has a match of `spec`, one line at a time as `searchProject` reads them; `matches` is scratch space.
+fn hasMatch(gpa: std.mem.Allocator, bytes: []const u8, spec: core.SearchSpec, matches: *std.ArrayList(search.Match)) Runtime.Error!bool {
+    var rest = bytes;
+    while (true) {
+        const nl = std.mem.indexOfScalar(u8, rest, '\n');
+        const all = if (nl) |i| rest[0..i] else rest;
+        const raw = if (all.len > 0 and all[all.len - 1] == '\r') all[0 .. all.len - 1] else all;
+        matches.clearRetainingCapacity();
+        _ = try search.findAll(gpa, raw, spec, matches);
+        if (matches.items.len > 0) return true;
+        if (nl == null) break;
+        rest = rest[nl.? + 1 ..];
+        if (rest.len == 0) break;
+    }
+    return false;
 }
 
 pub fn freeHits(gpa: std.mem.Allocator, hits: Hits) void {

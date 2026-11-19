@@ -27,6 +27,10 @@ pub const Prompt = struct {
         goto_line,
         /// The text to search the project's files for; Enter lists the matching lines.
         project_search,
+        /// Replace in files, step one: the text to find (the find bar's options apply). Enter asks for the replacement.
+        project_replace,
+        /// Replace in files, step two: what to replace it with (it may be empty). Enter does it.
+        project_replace_with,
         /// The new name of the name under the caret; Enter renames it (`Command.rename`).
         rename,
     };
@@ -41,6 +45,8 @@ pub const Prompt = struct {
             .replace_all => "Replace all with",
             .goto_line => "Go to line",
             .project_search => "Search in files",
+            .project_replace => "Replace in files",
+            .project_replace_with => "Replace with",
             .rename => "Rename to",
         };
     }

@@ -243,6 +243,7 @@ pub const Ui = struct {
                         pr.hide(gpa);
                     }
                 },
+                .project_replace, .project_replace_with => pr.hide(gpa), // TODO: the two steps
                 .rename => {
                     const text = try gpa.dupe(u8, pr.text());
                     defer gpa.free(text);
@@ -540,6 +541,7 @@ pub const Ui = struct {
                 .quick_open => try ui.openQuickOpen(gpa, rt),
                 .goto_line => try ui.prompt.show(gpa, .goto_line, ""),
                 .project_search => try ui.prompt.show(gpa, .project_search, ""),
+                .project_replace => {}, // TODO: the first prompt
                 .rename => {
                     if (!rt.available(.{ .rename = "x" }))
                         return ui.say(gpa, "no rename here: no language server for this file", .{});
@@ -1915,4 +1917,164 @@ test "the prompt's title is followed by a colon, but the rename sentence by a sp
     ui.prompt.hide(gpa);
     try ui.prompt.show(gpa, .rename, "old");
     try std.testing.expectEqualStrings(" ", ui.promptGap());
+}
+
+/// A project with `a.txt` ("foo" on two lines), `sub/b.txt` ("x foo") and `c.txt` (no match), and a runtime on it.
+const ReplaceFx = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    rt: editor.Runtime,
+    ui: Ui = .{},
+
+    fn init(fx: *ReplaceFx) !void {
+        const gpa = std.testing.allocator;
+        fx.tmp = std.testing.tmpDir(.{ .iterate = true });
+        errdefer fx.tmp.cleanup();
+        try fx.tmp.dir.createDirPath(std.testing.io, "sub");
+        try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "foo\nfoo\n" });
+        try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sub/b.txt", .data = "x foo" });
+        try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "c.txt", .data = "nothing\n" });
+        fx.root = try fx.tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+        errdefer gpa.free(fx.root);
+        fx.rt = try editor.Runtime.init(gpa, std.testing.io, fx.root, "t", "");
+        fx.ui = .{};
+    }
+
+    fn deinit(fx: *ReplaceFx) void {
+        fx.ui.deinit(std.testing.allocator);
+        fx.rt.deinit();
+        std.testing.allocator.free(fx.root);
+        fx.tmp.cleanup();
+    }
+
+    /// The two prompts: the text to find, then the replacement.
+    fn ask(fx: *ReplaceFx, find: []const u8, with: []const u8) !void {
+        const gpa = std.testing.allocator;
+        try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .project_replace });
+        try std.testing.expect(fx.ui.prompt.open);
+        try std.testing.expectEqual(keymap.Prompt.Kind.project_replace, fx.ui.prompt.kind);
+        try typeInto(&fx.ui, &fx.rt, find);
+        _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+        try std.testing.expect(fx.ui.prompt.open);
+        try std.testing.expectEqual(keymap.Prompt.Kind.project_replace_with, fx.ui.prompt.kind);
+        try typeInto(&fx.ui, &fx.rt, with);
+        _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+        try std.testing.expect(!fx.ui.prompt.open);
+    }
+
+    /// How many buffers have unsaved changes.
+    fn dirtyCount(fx: *ReplaceFx) !usize {
+        const infos = try fx.rt.buffers(std.testing.allocator);
+        defer std.testing.allocator.free(infos);
+        var n: usize = 0;
+        for (infos) |info| {
+            if (info.dirty) n += 1;
+        }
+        return n;
+    }
+
+    fn expectBuffer(fx: *ReplaceFx, path: []const u8, want: []const u8) !void {
+        _ = try fx.rt.open(path);
+        const got = try fx.rt.documentText(std.testing.allocator);
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(want, got);
+    }
+};
+
+test "Alt+K s e is the replace in files chord" {
+    var c: keymap.Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('s'));
+    try std.testing.expectEqual(keymap.Shell.project_replace, c.press('e').run.shell);
+}
+
+test "replace in files: two prompts, the files with matches are edited in buffers and the message says how many" {
+    var fx: ReplaceFx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.ask("foo", "bar");
+    try std.testing.expectEqualStrings("replaced 3 matches in 2 files (unsaved: Alt+K f l saves them all)", fx.ui.message.items);
+    try fx.expectBuffer("a.txt", "bar\nbar\n");
+    try std.testing.expectEqual(@as(usize, 2), try fx.dirtyCount()); // a.txt and sub/b.txt, not c.txt
+    try fx.expectBuffer("sub/b.txt", "x bar");
+    try fx.expectBuffer("c.txt", "nothing\n");
+    const disk = try fx.tmp.dir.readFileAlloc(std.testing.io, "a.txt", std.testing.allocator, .limited(1 << 12));
+    defer std.testing.allocator.free(disk);
+    try std.testing.expectEqualStrings("foo\nfoo\n", disk); // nothing written yet
+    try fx.rt.run(.{ .file = .save_all });
+    const after = try fx.tmp.dir.readFileAlloc(std.testing.io, "a.txt", std.testing.allocator, .limited(1 << 12));
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings("bar\nbar\n", after);
+}
+
+test "replace in files uses the bar's options: a pattern with groups, and the title shows them" {
+    var fx: ReplaceFx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const gpa = std.testing.allocator;
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .project_replace });
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .toggle_regex);
+    var buf: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("Replace in files .*", fx.ui.promptTitle(fx.rt.searchStatus(), &buf));
+    try typeInto(&fx.ui, &fx.rt, "(f)oo");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try typeInto(&fx.ui, &fx.rt, "$1x");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try fx.expectBuffer("a.txt", "fx\nfx\n");
+}
+
+test "replace in files with an empty replacement deletes, and says nothing found or invalid in a message" {
+    var fx: ReplaceFx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.ask("foo", "");
+    try fx.expectBuffer("sub/b.txt", "x ");
+
+    const gpa = std.testing.allocator;
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .project_replace });
+    try typeInto(&fx.ui, &fx.rt, "zzzz");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try std.testing.expect(!fx.ui.prompt.open); // no second prompt for a text that is nowhere
+    try std.testing.expectEqualStrings("no matches for \"zzzz\"", fx.ui.message.items);
+
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .project_replace });
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .toggle_regex);
+    try typeInto(&fx.ui, &fx.rt, "f(");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try std.testing.expect(!fx.ui.prompt.open);
+    try std.testing.expect(std.mem.indexOf(u8, fx.ui.message.items, "invalid pattern") != null);
+}
+
+test "Esc in either prompt cancels, and an empty find text does nothing" {
+    var fx: ReplaceFx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const gpa = std.testing.allocator;
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .project_replace });
+    try typeInto(&fx.ui, &fx.rt, "foo");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try typeInto(&fx.ui, &fx.rt, "bar");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .escape); // the second prompt: nothing is replaced (the query is freed: the testing allocator checks)
+    try std.testing.expect(!fx.ui.prompt.open);
+    try fx.expectBuffer("a.txt", "foo\nfoo\n");
+    try std.testing.expectEqual(@as(usize, 0), try fx.dirtyCount());
+
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .project_replace });
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter); // empty
+    try std.testing.expect(!fx.ui.prompt.open);
+}
+
+test "replace in files over more files than the limit says so and changes nothing" {
+    var fx: ReplaceFx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    for (0..editor.Runtime.replace_files_max + 1) |i| {
+        var name: [16]u8 = undefined;
+        try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = try std.fmt.bufPrint(&name, "m{d}.txt", .{i}), .data = "needle\n" });
+    }
+    try fx.ask("needle", "x");
+    var want: [96]u8 = undefined;
+    const expected = try std.fmt.bufPrint(&want, "more than {d} files have matches: narrow the search", .{editor.Runtime.replace_files_max});
+    try std.testing.expectEqualStrings(expected, fx.ui.message.items);
+    try fx.expectBuffer("m0.txt", "needle\n");
 }

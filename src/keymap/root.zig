@@ -81,6 +81,9 @@ pub const Shell = enum {
     goto_line,
     /// A prompt for a text to search the project's files for; Enter lists the matching lines.
     project_search,
+    /// Replace in files: a prompt for the text to find (with the find bar's options: case, whole word, regex), then one for what to replace it with; the files with
+    /// matches are edited in buffers, unsaved (`Runtime.replaceInProject`).
+    project_replace,
     /// A prompt for the new name of the name under the caret (it starts with the old one); Enter asks the language server to rename it.
     rename,
     /// Syntax colours of the terminal editor: the next density (quiet, rich, none) and the next variant (the hues). The window editor has none.
@@ -174,6 +177,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'a', .label = "replace all...", .node = .{ .run = .{ .shell = .replace_all } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "search.clear" } } },
         .{ .key = 's', .label = "search in files...", .node = .{ .run = .{ .shell = .project_search } } },
+        .{ .key = 'e', .label = "replace in files...", .node = .{ .run = .{ .shell = .project_replace } } },
     } } },
     .{ .key = 'g', .label = "go to line...", .node = .{ .run = .{ .shell = .goto_line } } },
     .{ .key = 'l', .label = "language", .node = .{ .menu = &.{
@@ -239,6 +243,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .goto_line => "Go to line...",
         .project_search => "Search in files...",
         .rename => "Rename symbol...",
+        .project_replace => "Replace in files...",
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
         .syntax_pick => "Syntax colours...",
@@ -267,6 +272,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .quick_open => "List the project's files.",
         .goto_line => "Ask for a line and column.",
         .project_search => "Ask for text to find in the project's files.",
+        .project_replace => "Ask for a text and its replacement, and replace it in every file of the project (in buffers, unsaved).",
         .rename => "Ask for a new name for the name under the caret and rename it everywhere, as the language server does.",
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
@@ -702,6 +708,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "lf", .runs = "lsp.format" },
     .{ .chord = "lr", .runs = "lsp.references" },
     .{ .chord = "ln", .runs = "shell:rename" },
+    .{ .chord = "se", .runs = "shell:project_replace" },
     .{ .chord = "lb", .runs = "lsp.back" },
     .{ .chord = "la", .runs = "lsp.auto_complete" },
     .{ .chord = "db", .runs = "debug.breakpoint" },

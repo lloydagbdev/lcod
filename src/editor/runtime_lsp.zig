@@ -88,6 +88,9 @@ pub const State = struct {
     definition: ?PendingNav = null,
     /// The formatting request in flight, if any (a newer one replaces it).
     format: ?PendingNav = null,
+    /// The buffer whose `file.save` waits for the formatting request in flight: the write is made when the answer is in, and not
+    /// before (`formatThenSave`, `takeFormatReply`). One save waits at a time: the format request it waits for is one too.
+    save_after_format: ?core.BufferId = null,
     /// The references request in flight, and the answer that has come and has not been taken (`takeReferences`).
     references: ?PendingNav = null,
     references_ready: ?core.SearchHits = null,
@@ -213,8 +216,18 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
             if (serverClient(rt, d.lang)) |c| c.session.didClose(d.uri) catch {};
         }
         if (rt.ws.bufferOf(d.id)) |ed| ed.setDecorations(.diagnostics, &.{}) catch {};
+        const gone = d.id;
+        // An answer for this document will not come: a request that waited for it is cancelled, and a save that waited for the
+        // request is made plainly (when the buffer is still there).
+        if (rt.lsp.format) |pending| {
+            if (pending.doc == gone) {
+                cancelFormatRequest(rt, pending);
+                rt.lsp.format = null;
+            }
+        }
         freeDoc(rt.gpa, d);
         _ = rt.lsp.docs.orderedRemove(k);
+        if (rt.lsp.save_after_format == gone) try saveWithoutFormat(rt, gone);
     }
     // a buffer with a language that has a server gets a document
     var i: usize = 0;
@@ -242,6 +255,16 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
                 if (o.lang == d.lang) {
                     o.opened = false;
                     if (rt.ws.bufferOf(o.id)) |ed| ed.setDecorations(.diagnostics, &.{}) catch {};
+                }
+            }
+            // An answer will not come: the formatting request for this language is forgotten, and a save that waited for it is
+            // made now, unformatted.
+            if (rt.lsp.format) |pending| {
+                if (pending.lang == d.lang) rt.lsp.format = null;
+            }
+            if (rt.lsp.save_after_format) |waiting| {
+                if (docOf(rt, waiting)) |o| {
+                    if (o.lang == d.lang) try saveWithoutFormat(rt, waiting);
                 }
             }
             continue;
@@ -598,22 +621,43 @@ fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *ls
 /// formatting: not formatted" and nothing is applied; no edits sets "already formatted"; otherwise each edit's positions are
 /// converted with `lspOffset` (the session's encoding), the edits are sorted by start and one that overlaps the previous is skipped,
 /// and all the rest are applied in one transaction (one undo step, carets kept in the text).
+/// A save that waited for this answer (`lsp.save_after_format`) is made after the usual handling: the buffer is written as it is
+/// then (formatted, or as it was for a server error or "already formatted"), so the note stays. A text that changed while the
+/// request was out is not saved ("text changed while formatting: not saved"), and a request more than 5 seconds old is saved
+/// unformatted ("formatting took too long: saved without it"): a dead server never makes a save do nothing.
 fn takeFormatReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
     const pending = rt.lsp.format orelse return;
     if (pending.doc != d.id) return; // left for that document's turn
+    const saving = rt.lsp.save_after_format == pending.doc;
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
     if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `format` can ask again
         cancelFormatRequest(rt, pending);
         rt.lsp.format = null;
+        if (saving) {
+            try rt.setNote("formatting took too long: saved without it", .{});
+            try saveWithoutFormat(rt, pending.doc);
+        }
         return;
     }
     var r = client.session.takeEdits(pending.id) orelse return;
     defer r.deinit(rt.gpa);
     rt.lsp.format = null;
 
-    if (ed.changeSeq() != pending.seq) return rt.setNote("text changed while formatting: not formatted", .{});
-    if (r.message.len > 0) return rt.setNote("formatting failed: {s}", .{r.message});
-    if (r.files.len == 0 or r.files[0].edits.len == 0) return rt.setNote("already formatted", .{});
+    if (ed.changeSeq() != pending.seq) {
+        if (!saving) return rt.setNote("text changed while formatting: not formatted", .{});
+        rt.lsp.save_after_format = null;
+        return rt.setNote("text changed while formatting: not saved", .{});
+    }
+    if (r.message.len > 0) {
+        try rt.setNote("formatting failed: {s}", .{r.message});
+        if (saving) try saveWithoutFormat(rt, pending.doc);
+        return;
+    }
+    if (r.files.len == 0 or r.files[0].edits.len == 0) {
+        try rt.setNote("already formatted", .{});
+        if (saving) try saveWithoutFormat(rt, pending.doc);
+        return;
+    }
 
     const text = ed.text();
     const reply_edits = r.files[0].edits;
@@ -636,9 +680,14 @@ fn takeFormatReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Clie
         edits[keep] = e;
         keep += 1;
     }
-    if (keep == 0) return rt.setNote("already formatted", .{});
+    if (keep == 0) {
+        try rt.setNote("already formatted", .{});
+        if (saving) try saveWithoutFormat(rt, pending.doc);
+        return;
+    }
     try ed.transact(edits[0..keep], .keep);
     rt.redraw = true;
+    if (saving) try saveWithoutFormat(rt, pending.doc);
 }
 
 /// `.definition_back`: pops `lsp.jumps` until one whose buffer is still open, switches to it and puts the caret at the offset (clamped to the
@@ -694,26 +743,66 @@ pub fn autoCompleteAfter(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
 /// `.format`: asks the document's server to format it (`Session.requestFormatting`, with the buffer's tab width and spaces), recorded in `lsp.format`; the answer is
 /// applied by the server loop (see `takeFormatReply`).
 pub fn requestFormat(rt: *Runtime) Runtime.Error!void {
-    if (!completionReady(rt)) return;
-    const ed = rt.ws.current();
-    const doc = docOf(rt, rt.ws.currentId()) orelse return;
-    const client = serverClient(rt, doc.lang) orelse return;
+    _ = try requestFormatFor(rt, rt.ws.currentId());
+}
+
+/// Asks the server of the document `id` to format it, recording the request in `lsp.format`. False, with nothing asked, when there
+/// is no document, the server has not been told about it, or the server is not ready (the test `.format` uses). A save that waited
+/// for another buffer's formatting is made before its request is replaced, so no save is lost.
+fn requestFormatFor(rt: *Runtime, id: core.BufferId) Runtime.Error!bool {
+    if (!rt.lsp.enabled) return false;
+    const doc = docOf(rt, id) orelse return false;
+    if (!doc.opened) return false;
+    const client = serverClient(rt, doc.lang) orelse return false;
+    if (client.session.state != .ready) return false;
+    const ed = rt.ws.bufferOf(id) orelse return false;
+    if (rt.lsp.save_after_format) |waiting| {
+        if (waiting != id) try saveWithoutFormat(rt, waiting);
+    }
 
     // the server must format the text as it is now: the debounce does not stand in the way here
     const seq = ed.changeSeq();
     if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
 
-    const id = try client.session.requestFormatting(doc.uri, ed.tab_width, true);
+    const fid = try client.session.requestFormatting(doc.uri, ed.tab_width, true);
     if (rt.lsp.format) |old| cancelFormatRequest(rt, old); // a newer request replaces it
     rt.lsp.format = .{
         .doc = doc.id,
         .lang = doc.lang,
-        .id = id,
+        .id = fid,
         .seq = seq,
         .caret = 0,
         .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
     };
     client.update(); // the request goes out now, not at the next poll
+    return true;
+}
+
+/// `file.save` with `settings.format_on_save`: when the current buffer has a file and its server is ready (the test `.format` uses),
+/// asks for the formatting and remembers that this buffer's save waits for the answer (`lsp.save_after_format`). The write itself
+/// is made by the server loop when the answer is in (`takeFormatReply`), or when it can no longer come. False, with the save still
+/// to be made plainly, when the formatting cannot be asked for.
+pub fn formatThenSave(rt: *Runtime) Runtime.Error!bool {
+    const id = rt.ws.currentId();
+    if (rt.lsp.save_after_format == id) return false; // a save for this buffer already waits
+    if (rt.ws.pathOf(id) == null) return false;
+    if (!completionReady(rt)) return false;
+    if (rt.lsp.save_after_format) |waiting| try saveWithoutFormat(rt, waiting); // its request is about to be replaced
+    rt.lsp.save_after_format = id;
+    errdefer rt.lsp.save_after_format = null;
+    if (!(try requestFormatFor(rt, id))) {
+        rt.lsp.save_after_format = null;
+        return false;
+    }
+    return true;
+}
+
+/// Makes a save that waited for the formatting of `id` now, without the formatting: the answer cannot come, or another request
+/// replaces it. A save the user asked for is made however the server behaves. A buffer that is gone has no text to write.
+fn saveWithoutFormat(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
+    if (rt.lsp.save_after_format == id) rt.lsp.save_after_format = null;
+    if (rt.ws.bufferOf(id) == null) return;
+    try rt.saveBuffer(id, false);
 }
 
 /// `.references`: asks the document's server (`Session.requestReferences`, at the caret), recorded in `lsp.references`; the server loop turns the

@@ -515,13 +515,23 @@ pub const Runtime = struct {
     }
 
     /// `file.save`: with `settings.format_on_save` and a ready server for the file, asks for the formatting and writes the file when it is in (see
-    /// `runtime_lsp.formatThenSave`); otherwise the plain save. TODO.
+    /// `runtime_lsp.formatThenSave`); otherwise the plain save. The write is not here but in the server loop (`takeFormatReply`), once the
+    /// formatted text is in the buffer; a save for the same buffer that already waits does nothing more.
     fn saveFormatted(rt: *Runtime) Error!void {
-        try rt.save(false); // TODO
+        const id = rt.ws.currentId();
+        if (!rt.settings.format_on_save or rt.ws.pathOf(id) == null) return rt.save(false);
+        if (rt.lsp.save_after_format == id) return; // that save is already waiting for its formatting
+        if (try rt.formatThenSave()) return;
+        try rt.save(false);
     }
 
     fn save(rt: *Runtime, overwrite: bool) Error!void {
-        const id = rt.ws.currentId();
+        return rt.saveBuffer(rt.ws.currentId(), overwrite);
+    }
+
+    /// `save` of the buffer `id`, whether it is the current one or not: the `saved` event and a failure name it. The server loop writes a
+    /// buffer that was formatted for a save after the user has switched away from it.
+    pub fn saveBuffer(rt: *Runtime, id: core.BufferId, overwrite: bool) Error!void {
         const path = rt.ws.pathOf(id) orelse return rt.failReason(.save, .no_path, id);
         if (!overwrite and (rt.ws.conflictOf(id) or rt.changedOnDisk(path, rt.ws.diskOf(id)))) {
             rt.ws.setConflict(id, true);
@@ -936,6 +946,7 @@ pub const Runtime = struct {
     const requestHover = runtime_lsp.requestHover;
     const requestDefinition = runtime_lsp.requestDefinition;
     const requestFormat = runtime_lsp.requestFormat;
+    const formatThenSave = runtime_lsp.formatThenSave;
     const requestReferences = runtime_lsp.requestReferences;
     const requestRename = runtime_lsp.requestRename;
     /// The name under the caret (letters, digits, `_` and non-ASCII bytes around it, also when the caret is right after it), owned by the caller; null when the caret

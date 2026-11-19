@@ -18,9 +18,6 @@ const embed_core = @import("embed_core.zig");
 
 const mp = protocol.msgpack;
 
-/// The sample buffer, as `main` starts it when no file is given.
-const sample = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n";
-
 /// The keys `terminal`'s payload may hold: `fg` and `bg` today. A reader skips a key it does not know (so a later field is harmless); a bound
 /// keeps a hostile map from being walked, and every entry costs at least two bytes, so this is a limit on nonsense, not on real payloads.
 const max_terminal_fields: usize = 16;
@@ -85,11 +82,8 @@ pub const Service = struct {
         self.rows = 0;
         self.cols = 0;
 
-        // As `main`: with files the first buffer is empty and gives way to the first file; with none, the sample.
-        self.rt = if (files.len > 0)
-            try editor.Runtime.init(gpa, io, root, "untitled", "")
-        else
-            try editor.Runtime.init(gpa, io, root, "sample.zig", sample);
+        // As `main`: the first buffer is an empty untitled one; the first file replaces it.
+        self.rt = try editor.Runtime.init(gpa, io, root, "untitled", "");
         errdefer self.rt.deinit();
         for (files) |path| _ = try self.rt.open(path);
 

@@ -7,7 +7,7 @@ const builtin = @import("builtin");
 
 /// What the command line asks for.
 pub const Parsed = union(enum) {
-    /// Open these files, in order; none means start with the sample buffer.
+    /// Open these files, in order; none means start with an empty untitled buffer.
     run: []const []const u8,
     /// The terminal editor with no terminal (`--embed`): speak the protocol on stdin and stdout, with these files opened. The desktop editor
     /// has no such mode and reports the option as unknown.
@@ -73,7 +73,7 @@ pub fn writeUsage(w: *std.Io.Writer, program: []const u8, env: []const []const u
         \\  --embed          run with no terminal: speak the protocol on stdin and stdout
         \\  --               end the options; the arguments after it are files, even if they start with -
         \\
-        \\Files are opened in the editor; with none, it starts with a sample buffer.
+        \\Files are opened in the editor; with none, it starts with an empty untitled buffer.
         \\
     );
     if (env.len > 0) {
@@ -116,7 +116,7 @@ test "the command line: files, help, version, an unknown option, and --" {
     defer gpa.free(mixed.run);
     try std.testing.expectEqual(@as(usize, 2), mixed.run.len);
 
-    // no argument at all: no files, and the editor starts its sample buffer
+    // no argument at all: no files, and the editor starts an empty untitled buffer
     const none = try parse(gpa, &.{"fugon"});
     defer gpa.free(none.run);
     try std.testing.expectEqual(@as(usize, 0), none.run.len);

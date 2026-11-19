@@ -167,6 +167,10 @@ const Screen = struct {
 
 // ---- a session: the editor in a pty ----
 
+/// The text the sample buffer used to hold, as `main` started it when no file was given. A test that works on that text
+/// and names no file of its own gets a real `sample.zig` with it (the editor now starts with an empty untitled buffer).
+const sample_text = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n";
+
 const Session = struct {
     gpa: std.mem.Allocator,
     pid: std.c.pid_t,
@@ -178,6 +182,11 @@ const Session = struct {
     /// How many frames the editor has drawn: each is wrapped in the terminal's synchronized-output pair.
     frames: usize = 0,
     scanned: usize = 0,
+    /// The temporary directory made for `sample.zig`, when the start gives no file and no `dir` either. The editor runs in
+    /// it, so the buffer is named `sample.zig` (a start that names a `dir` gets the file there instead, by a relative name).
+    /// Freed and removed in `deinit`.
+    sample_tmp: ?std.testing.TmpDir = null,
+    sample_root: ?[:0]u8 = null,
 
     fn start(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
         return startIn(gpa, rows, cols, null, &.{});
@@ -186,33 +195,63 @@ const Session = struct {
     /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
     /// The editor started with no file and nothing else: what a user gets from `fugon` alone (the other starts give the tests a sample file to work on).
     fn startBare(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
-        return startFull(gpa, rows, cols, null, &.{}, "Ln 1, Col 1", null, false, null);
+        return startFull(gpa, rows, cols, null, &.{}, "Ln 1, Col 1", null, false, null, false);
     }
 
     fn startIn(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, false, null);
+        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, false, null, true);
+    }
+
+    /// Like `startIn`, but with no file at all: an empty `untitled` buffer, as the editor now starts. For a test that needs
+    /// its own `dir` (a save lands there) and a buffer with no file.
+    fn startInUntitled(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8) !Session {
+        return startFull(gpa, rows, cols, dir, &.{}, "Ln 1, Col 1", null, false, null, false);
     }
 
     /// Like `startIn`, with version control on (the tests that are not about it keep it off).
     fn startInVcs(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, true, null);
+        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, true, null, true);
     }
 
     /// Like `startIn`, waiting for `ready` on the screen (a message takes the place of the position in the status bar).
     /// The language servers are off in every session (the editor would start a real `zls` for any .zig file), except when
     /// `lsp_server` is given: then it is the command the editor runs for Zig.
     fn startExpecting(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, null);
+        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, null, true);
     }
 
     /// Like `startExpecting`, with one more environment variable for the editor.
     fn startWithEnv(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, env: ?[2][*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, env);
+        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, env, true);
     }
 
     /// Every other start goes through this one: `vcs` turns version control on (off by default: the tests that are not about it must not run git), `env`
-    /// is one more environment variable for the editor.
-    fn startFull(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, vcs: bool, env: ?[2][*:0]const u8) !Session {
+    /// is one more environment variable for the editor. `sample` gives a start with no file the old sample text in a real file
+    /// (see `sample_tmp`); `false` is the editor's own start, an empty untitled buffer.
+    fn startFull(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, vcs: bool, env: ?[2][*:0]const u8, sample: bool) !Session {
+        var sample_tmp: ?std.testing.TmpDir = null;
+        errdefer if (sample_tmp) |*t| t.cleanup();
+        var sample_root: ?[:0]u8 = null;
+        errdefer if (sample_root) |r| gpa.free(r);
+        var effective_dir = dir;
+        var sample_arg: ?[*:0]const u8 = null;
+        if (sample and args.len == 0) {
+            if (dir) |d| {
+                // in the test's own root, with a relative name: the status line stays short, and the two tests that give a
+                // `dir` here and no file do not mind the extra `sample.zig` (they check other files, and search for other text)
+                var the_dir = try std.Io.Dir.cwd().openDir(std.testing.io, std.mem.span(d), .{});
+                defer the_dir.close(std.testing.io);
+                try the_dir.writeFile(std.testing.io, .{ .sub_path = "sample.zig", .data = sample_text });
+                sample_arg = "sample.zig";
+            } else {
+                // a directory of its own, which the child runs in, so the buffer's name is `sample.zig`
+                sample_tmp = std.testing.tmpDir(.{});
+                sample_root = try sample_tmp.?.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+                try sample_tmp.?.dir.writeFile(std.testing.io, .{ .sub_path = "sample.zig", .data = sample_text });
+                effective_dir = sample_root.?.ptr;
+                sample_arg = "sample.zig";
+            }
+        }
         var master: c_int = -1;
         // the editor's path may be relative to here, and the child changes directory before it runs it
         const cwd = try std.process.currentPathAlloc(std.testing.io, gpa);
@@ -239,13 +278,28 @@ const Session = struct {
                 _ = setenv("FUGON_LSP_ZIG", path, 1);
             }
             if (env) |pair| _ = setenv(pair[0], pair[1], 1);
-            if (dir) |d| if (chdir(d) != 0) std.c._exit(126);
+            if (effective_dir) |d| if (chdir(d) != 0) std.c._exit(126);
             var argv = [_:null]?[*:0]const u8{ exe_z, null, null, null, null };
-            for (args, 1..) |a, i| argv[i] = a;
+            var arg_count: usize = 1;
+            if (sample_arg) |a| {
+                argv[arg_count] = a;
+                arg_count += 1;
+            }
+            for (args, arg_count..) |a, i| argv[i] = a;
             _ = std.c.execve(exe_z, &argv, std.c.environ);
             std.c._exit(127);
         }
-        var s: Session = .{ .gpa = gpa, .pid = pid, .master = master, .rows = rows, .cols = cols };
+        var s: Session = .{
+            .gpa = gpa,
+            .pid = pid,
+            .master = master,
+            .rows = rows,
+            .cols = cols,
+            .sample_tmp = sample_tmp,
+            .sample_root = sample_root,
+        };
+        sample_tmp = null;
+        sample_root = null;
         errdefer s.deinit();
         try s.waitForText(ready);
         return s;
@@ -259,6 +313,9 @@ const Session = struct {
         }
         _ = close(s.master);
         s.out.deinit(s.gpa);
+        // the child is gone: its directory (the sample file, and the working directory of a bare-dir start) can go
+        if (s.sample_root) |r| s.gpa.free(r);
+        if (s.sample_tmp) |*t| t.cleanup();
     }
 
     fn nowMs() i64 {
@@ -1067,10 +1124,11 @@ test "a change on disk under unsaved edits is a conflict: save refuses, save ove
 test "Save as asks for a name in a prompt, and the buffer becomes that file" {
     var d = try Dir.init(&.{});
     defer d.deinit();
-    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{});
+    // the startup buffer is empty and has no file: Ctrl+S has nowhere to write until Save as names it
+    var s = try Session.startInUntitled(std.testing.allocator, 24, 80, d.path);
     defer s.deinit();
     try s.send("text");
-    try s.send(key_ctrl_s); // sample.zig has no file: nowhere to write
+    try s.send(key_ctrl_s); // the buffer has no file: nowhere to write
     try s.waitForText("the buffer has no file");
     try s.send(key.leader ++ "fa");
     try s.waitForText("Save as:");
@@ -1078,7 +1136,7 @@ test "Save as asks for a name in a prompt, and the buffer becomes that file" {
     try s.waitForText("Save as: notes.txt");
     try s.send(key_enter);
     try s.waitForText("saved notes.txt");
-    try d.expectFile("notes.txt", "textconst std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n");
+    try d.expectFile("notes.txt", "text");
 }
 
 test "quitting with unsaved changes asks twice" {
@@ -1215,7 +1273,7 @@ fn waitForOutput(s: *Session, needle: []const u8, ms: usize) !bool {
 }
 
 test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none sends no hue for the code" {
-    // `const` is a keyword (red in variant 1), the string is green. (A file: the built-in sample has no path, so it is not parsed.)
+    // `const` is a keyword (red in variant 1), the string is green. (A real .zig file: only a named file is parsed for syntax.)
     var d = try Dir.init(&.{.{ "a.zig", "const x = \"s\";\n" }});
     defer d.deinit();
 

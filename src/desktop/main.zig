@@ -850,11 +850,8 @@ pub fn main(init: std.process.Init) !void {
     defer fonts.deinit();
     const font = try fonts.load(.{ .family = "monospace", .size = 13 });
 
-    // with files on the command line the first buffer is empty and gives way to the first file; with none, the sample
-    var rt = if (files.len > 0)
-        try editor.Runtime.init(gpa, init.io, ".", "untitled", "")
-    else
-        try editor.Runtime.init(gpa, init.io, ".", "sample.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, gris\\n\", .{});\n}\n");
+    // with no file the first buffer is an empty untitled one; the first file on the command line replaces it
+    var rt = try editor.Runtime.init(gpa, init.io, ".", "untitled", "");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
     const settings_problem = try rt.loadSettings(init.environ_map);

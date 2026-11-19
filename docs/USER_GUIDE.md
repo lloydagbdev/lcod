@@ -21,7 +21,7 @@ fugon
 fugon-desktop
 ```
 
-Each program takes any number of files and opens them as buffers; the first file replaces the empty startup buffer. With no file, the editor opens a sample buffer named `sample.zig` containing a short Zig program.
+Each program takes any number of files and opens them as buffers; the first file replaces the empty startup buffer. With no file, the editor starts with an empty buffer named `untitled`.
 
 The root directory is the directory you started the editor in. Relative paths in prompts and pickers are resolved against it, and a file inside it is shown by its path relative to it.
 

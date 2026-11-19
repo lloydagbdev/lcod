@@ -102,8 +102,6 @@ fn ticker(io: std.Io, loop: *vaxis.Loop(Event), stop: *std.atomic.Value(bool)) v
     }
 }
 
-const sample = "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"héllo, tui\\n\", .{});\n}\n";
-
 /// The direct bindings: the editor core's command for a libvaxis key. The interface owns them (and the shortcuts, like
 /// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and
 /// Alt+Down add a caret. Everything else is behind the leader (`keymap.zig`).
@@ -1276,11 +1274,8 @@ pub fn main(init: std.process.Init) !void {
     try vx.setMouseMode(tty.writer(), true);
     try vx.setBracketedPaste(tty.writer(), true);
 
-    // with files on the command line the first buffer is empty and gives way to the first file; with none, the sample
-    var rt = if (files.len > 0)
-        try editor.Runtime.init(gpa, io, ".", "untitled", "")
-    else
-        try editor.Runtime.init(gpa, io, ".", "sample.zig", sample);
+    // with no file the first buffer is an empty untitled one; the first file on the command line replaces it
+    var rt = try editor.Runtime.init(gpa, io, ".", "untitled", "");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
     var settings_problem = try rt.loadSettings(init.environ_map);

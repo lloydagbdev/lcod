@@ -457,6 +457,9 @@ pub const SearchState = struct {
     query: []u8,
     case: CaseMode,
     whole_word: bool,
+    regex: bool = false,
+    /// The query is a regex that is not valid (`search.isValid`): no matches because of it.
+    invalid: bool = false,
     matches: std.ArrayList(search.Match) = .empty,
     current: ?usize = null,
     for_version: u64 = 0,
@@ -891,7 +894,7 @@ pub fn BufferOf(comptime Store: type) type {
             switch (cmd) {
                 .insert => |typed| owned = .{ .insert = try ed.macro_arena.allocator().dupe(u8, typed) },
                 .paste => |pasted| owned = .{ .paste = try ed.macro_arena.allocator().dupe(u8, pasted) },
-                .search => |spec| owned = .{ .search = .{ .query = try ed.macro_arena.allocator().dupe(u8, spec.query), .case = spec.case, .whole_word = spec.whole_word } },
+                .search => |spec| owned = .{ .search = .{ .query = try ed.macro_arena.allocator().dupe(u8, spec.query), .case = spec.case, .whole_word = spec.whole_word, .regex = spec.regex } },
                 .replace_current => |with| owned = .{ .replace_current = try ed.macro_arena.allocator().dupe(u8, with) },
                 .replace_all => |with| owned = .{ .replace_all = try ed.macro_arena.allocator().dupe(u8, with) },
                 else => {},
@@ -1856,5 +1859,6 @@ test {
     _ = @import("width.zig");
     _ = @import("search.zig");
     _ = @import("regex.zig");
+    _ = @import("runtime_regex_test.zig");
     _ = @import("fuzz_test.zig");
 }

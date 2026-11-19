@@ -37,6 +37,25 @@ pub const tab_width_max: u8 = 16;
 /// What the file is called inside the configuration folder.
 pub const file_name = "settings.zon";
 
+/// What a new settings file holds: every setting as a comment with its default, so the file parses to the defaults until a line is uncommented.
+/// `FileCommand.open_settings` writes it when there is no file. Keep it in step with `Settings` (a test parses it, and parses it with every
+/// example line uncommented).
+pub const template =
+    \\// fugon settings. Uncomment a line to change a setting; the file is read when the editor starts.
+    \\.{
+    \\    // How wide a tab is, in columns: 1 to 16.
+    \\    // .tab_width = 4,
+    \\
+    \\    // The terminal editor's syntax colours: "quiet", "rich", "none", or a variant: "quiet:1" to "quiet:6", "rich:1" to "rich:6".
+    \\    // The FUGON_SYNTAX environment variable wins over this.
+    \\    // .syntax = "quiet:1",
+    \\
+    \\    // Typing an opening bracket or quote also types the closing one.
+    \\    // .auto_close = true,
+    \\}
+    \\
+;
+
 /// A parsed file. The strings of `settings` live in `arena`.
 pub const Parsed = struct {
     arena: std.heap.ArenaAllocator,
@@ -282,4 +301,51 @@ test "the file is where FUGON_CONFIG says, else under XDG_CONFIG_HOME, else unde
     // empty values count as not set
     try expectPath(&.{ .{ "FUGON_CONFIG", "" }, .{ "XDG_CONFIG_HOME", "" }, .{ "HOME", "/home/u" } }, "/home/u/.config/fugon/settings.zon");
     try expectPath(&.{ .{ "XDG_CONFIG_HOME", "" }, .{ "HOME", "" } }, null);
+}
+
+test "the template parses to the defaults" {
+    const out = try parse(std.testing.allocator, template);
+    var parsed = switch (out) {
+        .ok => |p| p,
+        .bad => |m| {
+            defer std.testing.allocator.free(m);
+            std.debug.print("{s}\n", .{m});
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer parsed.deinit();
+    const d: Settings = .{};
+    try std.testing.expectEqual(d.tab_width, parsed.settings.tab_width);
+    try std.testing.expectEqualStrings(d.syntax, parsed.settings.syntax);
+    try std.testing.expectEqual(d.auto_close, parsed.settings.auto_close);
+}
+
+test "the template's examples are real settings: uncommented, each parses, and every field of Settings has one" {
+    var uncommented: std.ArrayList(u8) = .empty;
+    defer uncommented.deinit(std.testing.allocator);
+    var it = std.mem.splitScalar(u8, template, '\n');
+    while (it.next()) |line| {
+        const marker = "    // .";
+        if (std.mem.startsWith(u8, line, marker)) {
+            try uncommented.appendSlice(std.testing.allocator, "    .");
+            try uncommented.appendSlice(std.testing.allocator, line[marker.len..]);
+        } else try uncommented.appendSlice(std.testing.allocator, line);
+        try uncommented.append(std.testing.allocator, '\n');
+    }
+    const out = try parse(std.testing.allocator, uncommented.items);
+    var parsed = switch (out) {
+        .ok => |p| p,
+        .bad => |m| {
+            defer std.testing.allocator.free(m);
+            std.debug.print("{s}\n", .{m});
+            return error.TestUnexpectedResult;
+        },
+    };
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(u8, 4), parsed.settings.tab_width);
+    try std.testing.expectEqualStrings("quiet:1", parsed.settings.syntax);
+    try std.testing.expect(parsed.settings.auto_close);
+    inline for (@typeInfo(Settings).@"struct".field_names) |name| {
+        try std.testing.expect(std.mem.indexOf(u8, template, "// ." ++ name ++ " =") != null);
+    }
 }

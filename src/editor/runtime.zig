@@ -182,6 +182,13 @@ pub const Runtime = struct {
         }
     }
 
+    /// `FileCommand.open_settings`: opens the settings file, creating it (and its folder) from `settings.template` when it is not there. Never overwrites an
+    /// existing file. TODO: the path is `settings_path`, found by `loadSettings`.
+    fn openSettings(rt: *Runtime) Error!void {
+        _ = rt;
+        @panic("TODO");
+    }
+
     /// The settings are the defaults and no file's strings are kept alive any more.
     fn defaultSettings(rt: *Runtime) void {
         rt.settings = .{}; // before the arena goes: nothing in it points into the arena now
@@ -360,6 +367,7 @@ pub const Runtime = struct {
                 .reload => try rt.reload(false),
                 .revert => try rt.reload(true),
                 .set_root => |p| try rt.setRoot(p),
+                .open_settings => try rt.openSettings(),
             },
             .goto_pair => try runtime_pairs.gotoPair(rt),
             .select_pair => try runtime_pairs.selectPair(rt),
@@ -387,7 +395,7 @@ pub const Runtime = struct {
                 const dirty = rt.ws.current().isDirty();
                 const conflict = rt.ws.conflictOf(id);
                 return switch (f) {
-                    .open, .save_as, .set_root => true,
+                    .open, .save_as, .set_root, .open_settings => true,
                     .save => has_path,
                     .save_overwrite => has_path and conflict,
                     .reload => has_path and !dirty,

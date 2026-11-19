@@ -107,6 +107,7 @@ pub const catalog = [_]Action{
     .{ .id = "file.save", .group = .file, .label = "Save", .description = "Write the current buffer to its file; refuses if the file changed on disk.", .command = .{ .file = .save } },
     .{ .id = "file.save_overwrite", .group = .file, .label = "Save over changes on disk", .description = "Write the current buffer even though the file changed on disk.", .command = .{ .file = .save_overwrite } },
     .{ .id = "file.reload", .group = .file, .label = "Reload from disk", .description = "Read the file again, if the buffer has no unsaved changes.", .command = .{ .file = .reload } },
+    .{ .id = "file.open_settings", .group = .file, .label = "Open settings file", .description = "Open settings.zon, creating it with every setting as a commented example if it is not there; changes apply after a restart.", .command = .{ .file = .open_settings } },
     .{ .id = "file.revert", .group = .file, .label = "Discard changes and reload", .description = "Read the file again, throwing away unsaved changes.", .command = .{ .file = .revert } },
 
     // search (the query and the replacement text come from the moment, so they are not here)

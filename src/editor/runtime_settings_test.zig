@@ -167,3 +167,93 @@ test "a load that fails keeps the tab width the earlier one set" {
     defer testing.allocator.free(msg);
     try testing.expectEqual(@as(u8, 3), fx.rt.settings.tab_width);
 }
+
+fn openedSettingsText(fx: *Fixture) ![]u8 {
+    return fx.rt.documentText(testing.allocator);
+}
+
+test "open settings file: no file yet creates it, folder included, from the template, and opens it" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const path = try std.fs.path.join(testing.allocator, &.{ fx.root, "conf", "deeper", "settings.zon" });
+    defer testing.allocator.free(path);
+    try fx.env.put("FUGON_CONFIG", path);
+    try testing.expect((try fx.rt.loadSettings(&fx.env)) == null); // no file: the defaults, and the place is remembered
+    try fx.rt.run(.{ .file = .open_settings });
+    // the file is on disk, with the template
+    const on_disk = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(on_disk);
+    try testing.expectEqualStrings(core.settings.template, on_disk);
+    // and it is the current buffer
+    const text = try openedSettingsText(&fx);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(core.settings.template, text);
+    try testing.expectEqualStrings(path, fx.rt.currentPath().?);
+    // the created file loads as the defaults
+    try testing.expect((try fx.rt.loadSettings(&fx.env)) == null);
+    try testing.expectEqual(@as(u8, 4), fx.rt.settings.tab_width);
+}
+
+test "open settings file: an existing file is opened as it is, never overwritten" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.config(".{ .tab_width = 8 }");
+    try testing.expect((try fx.rt.loadSettings(&fx.env)) == null);
+    try fx.rt.run(.{ .file = .open_settings });
+    const text = try openedSettingsText(&fx);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(".{ .tab_width = 8 }", text);
+    const on_disk = try fx.tmp.dir.readFileAlloc(testing.io, "settings.zon", testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(on_disk);
+    try testing.expectEqualStrings(".{ .tab_width = 8 }", on_disk);
+}
+
+test "open settings file: a file with a mistake is still opened (it is what the user came to fix), and the settings stay the defaults" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.config(".{ .tab_width = 99 }");
+    const msg = (try fx.rt.loadSettings(&fx.env)) orelse return error.TestExpectedMessage;
+    defer testing.allocator.free(msg);
+    try fx.rt.run(.{ .file = .open_settings });
+    const text = try openedSettingsText(&fx);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(".{ .tab_width = 99 }", text);
+}
+
+test "open settings file: the environment names no place (or the host never loaded settings): it fails with no_path and creates nothing" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.rt.run(.{ .file = .open_settings }); // loadSettings was never called
+    const ev = fx.rt.events();
+    try testing.expect(ev.len > 0);
+    switch (ev[ev.len - 1]) {
+        .failed => |f| try testing.expectEqual(core.Event.Reason.no_path, f.reason),
+        else => return error.TestExpectedFailure,
+    }
+    fx.rt.clearEvents();
+    try testing.expect((try fx.rt.loadSettings(&fx.env)) == null); // the environment is empty: no place
+    try fx.rt.run(.{ .file = .open_settings });
+    try testing.expect(fx.rt.events().len > 0);
+    var it = fx.tmp.dir.iterate();
+    try testing.expect((try it.next(testing.io)) == null); // nothing was created
+}
+
+test "open settings file: a folder in the way is a failure, not a crash" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "blocker", .data = "a file where a folder should be" });
+    const path = try std.fs.path.join(testing.allocator, &.{ fx.root, "blocker", "settings.zon" });
+    defer testing.allocator.free(path);
+    try fx.env.put("FUGON_CONFIG", path);
+    try testing.expect((try fx.rt.loadSettings(&fx.env)) == null);
+    try fx.rt.run(.{ .file = .open_settings });
+    const ev = fx.rt.events();
+    try testing.expect(ev.len > 0);
+    try testing.expect(ev[ev.len - 1] == .failed);
+}

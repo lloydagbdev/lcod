@@ -253,6 +253,11 @@ pub const FileCommand = union(enum) {
     revert,
     /// Changes the root directory. Open buffers keep their files; their names are recomputed.
     set_root: []const u8,
+    /// Opens the user's settings file (`settings.zig`) in a buffer. A file that is not there yet is created first, holding `settings.template` (every setting
+    /// as a comment with its default), so the user has something to edit. The settings are read at startup: a change applies after a restart. Fails with
+    /// `no_path` when the environment names no place for the file (no `HOME`, `XDG_CONFIG_HOME` or `FUGON_CONFIG`), and when the host did not call
+    /// `Runtime.loadSettings` (`--embed`).
+    open_settings,
 };
 
 /// What the editor can be told to do. Data, so a keymap, a menu or a macro is a table or a list of them. After every

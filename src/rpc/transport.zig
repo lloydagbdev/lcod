@@ -28,6 +28,16 @@ const win = struct {
         total_avail: ?*u32,
         left_this_message: ?*u32,
     ) callconv(.winapi) i32;
+
+    /// How many bytes the pipe behind `handle` takes right now without blocking the writer (the Windows answer to POLLOUT),
+    /// or null when the system cannot say (then the caller writes a small chunk as before).
+    fn writeRoom(handle: std.os.windows.HANDLE) ?usize {
+        var iosb: std.os.windows.IO_STATUS_BLOCK = undefined;
+        var info: std.os.windows.FILE.PIPE.LOCAL_INFORMATION = undefined;
+        const rc = std.os.windows.ntdll.NtQueryInformationFile(handle, &iosb, &info, @sizeOf(@TypeOf(info)), .PipeLocal);
+        if (rc != .SUCCESS) return null;
+        return info.WriteQuotaAvailable;
+    }
 };
 
 pub const Transport = struct {
@@ -43,6 +53,8 @@ pub const Transport = struct {
 
     /// Writes of at most this many bytes are atomic and cannot block after POLLOUT.
     const write_chunk = 4096;
+    /// What is written to a Windows pipe that reports no room while the server has nothing waiting for us.
+    const small_write = 512;
 
     /// Spawns `argv` in `cwd` with pipes on stdin and stdout (stderr is dropped).
     /// `environ` is the environment snapshot taken at process start (see
@@ -157,14 +169,27 @@ pub const Transport = struct {
             }
             if (self.sending()) {
                 const rest = self.out.items[self.out_off..];
-                const chunk = rest[0..@min(rest.len, write_chunk)];
-                in_f.writeStreamingAll(self.io, chunk) catch return self.fail();
-                self.out_off += chunk.len;
-                if (self.out_off == self.out.items.len) {
-                    self.out.clearRetainingCapacity();
-                    self.out_off = 0;
+                // A write into a full pipe blocks until the server reads, and a server stuck writing its own full pipe to us
+                // never does: both would wait on each other. The pipe's free room is the answer when it says there is some. It
+                // also says 0 for a pipe nobody has filled (the quota is not given back), so then the other side decides: a
+                // server with nothing waiting for us is not stuck writing, so it will read what we write; one with output
+                // waiting may be, and we read that first.
+                var room = win.writeRoom(in_f.handle) orelse write_chunk;
+                if (room == 0) {
+                    var waiting: u32 = 0;
+                    if (win.PeekNamedPipe(out_f.handle, null, 0, null, &waiting, null) == 0) return self.fail();
+                    room = if (waiting == 0) small_write else 0;
                 }
-                progressed = true;
+                const chunk = rest[0..@min(rest.len, @min(room, write_chunk))];
+                if (chunk.len > 0) {
+                    in_f.writeStreamingAll(self.io, chunk) catch return self.fail();
+                    self.out_off += chunk.len;
+                    if (self.out_off == self.out.items.len) {
+                        self.out.clearRetainingCapacity();
+                        self.out_off = 0;
+                    }
+                    progressed = true;
+                }
             }
             if (!progressed) return;
         }

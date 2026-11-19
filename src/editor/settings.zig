@@ -12,6 +12,8 @@
 //!     .syntax = "rich:1",
 //!     // typing an opening bracket or quote also types the closing one (default: true)
 //!     .auto_close = true,
+//!     // a save first asks the language server to format the file (default: false)
+//!     .format_on_save = false,
 //! }
 //! ```
 //!
@@ -28,6 +30,8 @@ pub const Settings = struct {
     syntax: []const u8 = "",
     /// Typing an opening bracket or quote types the closing one too (`runtime_autoclose.zig`).
     auto_close: bool = true,
+    /// Saving a file with a language server first formats it (`Command.format`), and writes the file when the formatted text is in (`runtime_lsp.zig`).
+    format_on_save: bool = false,
 };
 
 pub const tab_width_min: u8 = 1;
@@ -52,6 +56,9 @@ pub const template =
     \\
     \\    // Typing an opening bracket or quote also types the closing one.
     \\    // .auto_close = true,
+    \\
+    \\    // Saving a file first formats it with the language server (when there is one for the file).
+    \\    // .format_on_save = false,
     \\}
     \\
 ;
@@ -348,4 +355,13 @@ test "the template's examples are real settings: uncommented, each parses, and e
     inline for (@typeInfo(Settings).@"struct".field_names) |name| {
         try std.testing.expect(std.mem.indexOf(u8, template, "// ." ++ name ++ " =") != null);
     }
+}
+
+test "format_on_save is a setting that is off at first" {
+    var d = try expectOk(".{}");
+    defer d.deinit();
+    try testing.expect(!d.settings.format_on_save);
+    var p = try expectOk(".{ .format_on_save = true }");
+    defer p.deinit();
+    try testing.expect(p.settings.format_on_save);
 }

@@ -177,3 +177,142 @@ test "format records and replays in a macro like any command" {
     try fx.rt.run(.record_stop);
     try fx.waitDoc("a\n");
 }
+
+// ---- format on save ----
+
+fn readDisk(fx: *Fx, name: []const u8) ![]u8 {
+    return fx.tmp.dir.readFileAlloc(testing.io, name, testing.allocator, .limited(1 << 16));
+}
+
+/// Polls until the file on disk is `want`.
+fn waitDisk(fx: *Fx, name: []const u8, want: []const u8) !void {
+    var tries: usize = 0;
+    while (tries < 600) : (tries += 1) {
+        const got = try readDisk(fx, name);
+        defer testing.allocator.free(got);
+        if (std.mem.eql(u8, got, want)) return;
+        try fx.rt.poll();
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    const got = try readDisk(fx, name);
+    defer testing.allocator.free(got);
+    std.debug.print("the file is {any}, wanted {any}\n", .{ got, want });
+    return error.Timeout;
+}
+
+test "with format_on_save a save formats first and then writes the formatted text, and the buffer is clean" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.settings.format_on_save = true;
+    try fx.open("a.zig", "a  \nb \t\nc\n", 0);
+    try fx.rt.run(.{ .insert = "x" }); // dirty, so a save means something
+    fx.rt.clearEvents();
+    try fx.rt.run(.{ .file = .save });
+    // the file on disk is still the old one: the save waits for the formatting
+    const before = try readDisk(&fx, "a.zig");
+    defer testing.allocator.free(before);
+    try testing.expectEqualStrings("a  \nb \t\nc\n", before);
+    try waitDisk(&fx, "a.zig", "xa\nb\nc\n");
+    try testing.expect(!fx.rt.ws.current().isDirty());
+    var saved: usize = 0;
+    for (fx.rt.events()) |e| {
+        if (e == .saved) saved += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), saved);
+    try fx.rt.run(.undo); // the formatting is one step
+    const back = try fx.doc();
+    defer testing.allocator.free(back);
+    try testing.expectEqualStrings("xa  \nb \t\nc\n", back);
+}
+
+test "without format_on_save a save writes at once, as it always did" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.zig", "a  \n", 0);
+    try fx.rt.run(.{ .insert = "x" });
+    try fx.rt.run(.{ .file = .save });
+    const disk = try readDisk(&fx, "a.zig");
+    defer testing.allocator.free(disk);
+    try testing.expectEqualStrings("xa  \n", disk);
+}
+
+test "format_on_save without a server for the file saves at once" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.lsp.enabled = false;
+    fx.rt.settings.format_on_save = true;
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = "a  \n" });
+    _ = try fx.rt.open("a.zig");
+    try fx.rt.run(.{ .insert = "x" });
+    try fx.rt.run(.{ .file = .save });
+    const disk = try readDisk(&fx, "a.zig");
+    defer testing.allocator.free(disk);
+    try testing.expectEqualStrings("xa  \n", disk);
+    try testing.expect(!fx.rt.ws.current().isDirty());
+}
+
+test "a server that cannot format does not stop the save" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.settings.format_on_save = true;
+    try fx.open("a.zig", "NOFORMAT  \n", 0);
+    try fx.rt.run(.{ .insert = "x" });
+    try fx.rt.run(.{ .file = .save });
+    try waitDisk(&fx, "a.zig", "xNOFORMAT  \n");
+    try testing.expect(!fx.rt.ws.current().isDirty());
+    const note = try fx.waitNote();
+    try testing.expect(std.mem.indexOf(u8, note, "formatting is not supported") != null);
+}
+
+test "a text that is formatted is saved as it is" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.settings.format_on_save = true;
+    try fx.open("a.zig", "a\n", 0);
+    try fx.rt.run(.{ .insert = "x" });
+    try fx.rt.run(.{ .file = .save });
+    try waitDisk(&fx, "a.zig", "xa\n");
+    try testing.expect(!fx.rt.ws.current().isDirty());
+}
+
+test "typing between the save and the formatted text stops the save, and says so" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.settings.format_on_save = true;
+    try fx.open("a.zig", "a  \n", 0);
+    try fx.rt.run(.{ .insert = "x" });
+    try fx.rt.run(.{ .file = .save });
+    try fx.rt.run(.{ .insert = "y" }); // before the answer is looked at
+    try fx.listen();
+    const disk = try readDisk(&fx, "a.zig");
+    defer testing.allocator.free(disk);
+    try testing.expectEqualStrings("a  \n", disk); // nothing written
+    try testing.expect(fx.rt.ws.current().isDirty());
+    const note = fx.rt.takeNote() orelse return error.TestExpectedNote;
+    try testing.expect(std.mem.indexOf(u8, note, "not saved") != null);
+}
+
+test "a second save while one waits does not write twice" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.settings.format_on_save = true;
+    try fx.open("a.zig", "a  \n", 0);
+    try fx.rt.run(.{ .insert = "x" });
+    fx.rt.clearEvents();
+    try fx.rt.run(.{ .file = .save });
+    try fx.rt.run(.{ .file = .save });
+    try waitDisk(&fx, "a.zig", "xa\n");
+    try fx.listen();
+    var saved: usize = 0;
+    for (fx.rt.events()) |e| {
+        if (e == .saved) saved += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), saved);
+}

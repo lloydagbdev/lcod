@@ -407,7 +407,7 @@ pub const Runtime = struct {
         switch (cmd) {
             .file => |f| switch (f) {
                 .open => |p| _ = try rt.openFile(p),
-                .save => try rt.save(false),
+                .save => try rt.saveFormatted(),
                 .save_overwrite => try rt.save(true),
                 .save_as => |p| try rt.saveAs(p),
                 .reload => try rt.reload(false),
@@ -512,6 +512,12 @@ pub const Runtime = struct {
         try rt.ws.setFile(id, abs, name, disk);
         try rt.vcsFileChanged(id);
         return id;
+    }
+
+    /// `file.save`: with `settings.format_on_save` and a ready server for the file, asks for the formatting and writes the file when it is in (see
+    /// `runtime_lsp.formatThenSave`); otherwise the plain save. TODO.
+    fn saveFormatted(rt: *Runtime) Error!void {
+        try rt.save(false); // TODO
     }
 
     fn save(rt: *Runtime, overwrite: bool) Error!void {

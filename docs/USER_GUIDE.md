@@ -1,6 +1,6 @@
 # Fugon user guide
 
-Fugon 0.0.1a, an alpha for Linux.
+Fugon 0.0.1ab, an alpha.
 
 ## 1. What fugon is
 
@@ -612,7 +612,7 @@ The window editor does not read `NO_COLOR`; its colours are fixed.
 
 ## 13. Not yet
 
-These are known gaps in 0.0.1a, and nothing in this guide should be read as promising them.
+These are known gaps in 0.0.1ab, and nothing in this guide should be read as promising them.
 
 - Editor tabs, splits and a file tree.
 - Soft wrap.

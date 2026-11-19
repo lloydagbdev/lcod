@@ -24,7 +24,7 @@ function Die([string]$msg) {
 }
 
 # The manifest's .version, shown as build.zig's displayVersion does: a one-letter pre-release is written tight
-# ("0.0.1-a" is "0.0.1a"); any other version is shown as it is.
+# ("0.0.1-a" is "0.0.1a", "0.0.1-ab" is "0.0.1ab"); any other version is shown as it is.
 $m = Select-String -LiteralPath (Join-Path $repo 'build.zig.zon') -Pattern '^\s*\.version\s*=\s*"([^"]*)"' | Select-Object -First 1
 if (-not $m) { Die 'no .version in build.zig.zon' }
 $raw = $m.Matches[0].Groups[1].Value

@@ -2,7 +2,7 @@
 
 A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same behaviour in a terminal and in a window. It has tree-sitter colours, a terminal chrome (status bar, selection, matches, line numbers) that follows the terminal's own colours and theme, language-server support (diagnostics, completion, hover, go to definition, find references, rename), a debugger, and git awareness (change marks and the branch).
 
-**Status:** version 0.0.1a, an alpha for **Linux (x86_64) only**, written for its author's daily use. **Not open source: all rights reserved** (see `LICENSE`; the bundled third-party components keep their own licenses, in `THIRD_PARTY_NOTICES.md`).
+**Status:** version 0.0.1ab, an alpha for **Linux and Windows (x86_64)**, written for its author's daily use. **Not open source: all rights reserved** (see `LICENSE`; the bundled third-party components keep their own licenses, in `THIRD_PARTY_NOTICES.md`).
 
 Two programs over one editor core:
 
@@ -11,12 +11,12 @@ Two programs over one editor core:
 
 ## Install
 
-From a release tarball (`fugon-0.0.1a-linux-x86_64.tar.gz`, with `SHA256SUMS`; no compiler needed):
+From a release tarball (`fugon-0.0.1ab-linux-x86_64.tar.gz`, with `SHA256SUMS`; no compiler needed):
 
 ```sh
 sha256sum -c SHA256SUMS
-tar xf fugon-0.0.1a-linux-x86_64.tar.gz
-cd fugon-0.0.1a-linux-x86_64
+tar xf fugon-0.0.1ab-linux-x86_64.tar.gz
+cd fugon-0.0.1ab-linux-x86_64
 ./install.sh                       # into ~/.local; --prefix DIR for another place, --no-desktop to skip the window editor
 ```
 
@@ -29,7 +29,7 @@ scripts/install.sh --uninstall     # removes exactly what it installed
 
 Make sure `~/.local/bin` is on your `PATH`. `scripts/package-linux.sh` builds the tarball into `dist/`.
 
-**Windows** (PowerShell; no administrator needed). From a release zip (`fugon-0.0.1a-windows-x86_64.zip`, with `SHA256SUMS`), or from a checkout:
+**Windows** (PowerShell; no administrator needed). From a release zip (`fugon-0.0.1ab-windows-x86_64.zip`, with `SHA256SUMS`), or from a checkout:
 
 ```
 powershell -ExecutionPolicy Bypass -File .\install.ps1     # in the unpacked zip: into %LOCALAPPDATA%\Programs\Fugon, on your user PATH, with a Start Menu shortcut

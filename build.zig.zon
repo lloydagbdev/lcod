@@ -1,6 +1,6 @@
 .{
     .name = .fugon,
-    .version = "0.0.1-a",
+    .version = "0.0.1-ab",
     .fingerprint = 0x8946c3ccb883971b,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{

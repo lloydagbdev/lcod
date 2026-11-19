@@ -40,7 +40,7 @@ case ${1:-} in
 esac
 
 # The manifest's .version, turned into the displayed version exactly as build.zig's displayVersion does: a one-letter
-# pre-release is written tight ("0.0.1-a" is "0.0.1a"); any other version is shown as it is.
+# pre-release is written tight ("0.0.1-a" is "0.0.1a", "0.0.1-ab" is "0.0.1ab"); any other version is shown as it is.
 manifest_version() {
     sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$repo/build.zig.zon" | head -n 1
 }

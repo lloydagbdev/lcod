@@ -1,6 +1,6 @@
-# Fugon 0.0.1ab (draft)
+# Fugon 0.0.1ab
 
-Polish on 0.0.1a, found by using the editor every day, and a first set of the things a daily editor needs. Still an alpha for **Linux (x86_64) only**, made for its
+Polish on 0.0.1a, found by using the editor every day, and a first set of the things a daily editor needs. Still an alpha, for **Linux and Windows (x86_64)** (Windows packaging is new: a zip with an installer), made for its
 author's daily use; not open source (all rights reserved, see `LICENSE`). Everything below is in `docs/USER_GUIDE.md`.
 
 ## What is new since 0.0.1a

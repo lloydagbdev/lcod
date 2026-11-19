@@ -51,7 +51,7 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
     return if (embedded) .{ .embed = list } else .{ .run = list };
 }
 
-/// `fugon 0.0.1a` and, on the next line, the target the binary was built for (`linux x86_64`).
+/// `fugon 0.0.1ab` and, on the next line, the target the binary was built for (`linux x86_64`).
 pub fn writeVersion(w: *std.Io.Writer, program: []const u8, version: []const u8) std.Io.Writer.Error!void {
     try w.print("{s} {s}\n{s} {s}\n", .{
         program,
@@ -126,8 +126,8 @@ test "the version, usage and unknown-option text" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
-    try writeVersion(&out.writer, "fugon", "0.0.1a");
-    try std.testing.expect(std.mem.startsWith(u8, out.written(), "fugon 0.0.1a\n"));
+    try writeVersion(&out.writer, "fugon", "0.0.1ab");
+    try std.testing.expect(std.mem.startsWith(u8, out.written(), "fugon 0.0.1ab\n"));
     // the target line is the platform the test itself runs on
     var target_buf: [64]u8 = undefined;
     const target = try std.fmt.bufPrint(&target_buf, "{s} {s}\n", .{ @tagName(builtin.os.tag), @tagName(builtin.cpu.arch) });

@@ -6,12 +6,13 @@ const manifest = @import("build.zig.zon");
 /// The C flags the tree-sitter runtime and the grammars are built with.
 const c_flags: []const []const u8 = &.{ "-std=c11", "-D_DEFAULT_SOURCE", "-fno-sanitize=undefined" };
 
-/// The version the editors print and the release installs: a pre-release that is one letter is written tight
-/// ("0.0.1-a" is "0.0.1a"), so it reads as a release; any other version is shown as it is in the manifest.
+/// The version the editors print and the release installs: a pre-release of one or two letters is written tight
+/// ("0.0.1-a" is "0.0.1a", "0.0.1-ab" is "0.0.1ab"), so it reads as a release; any other version is shown as it is in the manifest.
 fn displayVersion(b: *std.Build, version: []const u8) []const u8 {
     const parsed = std.SemanticVersion.parse(version) catch return version;
     const pre = parsed.pre orelse return version;
-    if (pre.len != 1 or !std.ascii.isAlphabetic(pre[0]) or parsed.build != null) return version;
+    if (pre.len == 0 or pre.len > 2 or parsed.build != null) return version;
+    for (pre) |c| if (!std.ascii.isAlphabetic(c)) return version;
     return std.fmt.allocPrint(b.graph.arena, "{d}.{d}.{d}{s}", .{ parsed.major, parsed.minor, parsed.patch, pre }) catch @panic("OOM");
 }
 

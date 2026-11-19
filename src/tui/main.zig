@@ -723,7 +723,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
         // the prompt takes the status row; the caret is the terminal's cursor
         status.fill(.{ .style = reverse });
         var title_buf: [96]u8 = undefined;
-        const head = try std.fmt.allocPrint(frame, " {s}: ", .{ui.promptTitle(snap.search, &title_buf)});
+        const head = try std.fmt.allocPrint(frame, " {s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() });
         _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
         win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
     } else if (try ui.overlay(frame, rt)) |ov| {

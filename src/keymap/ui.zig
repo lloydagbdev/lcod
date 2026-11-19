@@ -243,7 +243,12 @@ pub const Ui = struct {
                         pr.hide(gpa);
                     }
                 },
-                .rename => pr.hide(gpa), // TODO: run the rename
+                .rename => {
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    if (text.len > 0) try rt.run(.{ .rename = text }); // the runtime says what happened
+                },
                 .project_search => {
                     const text = try gpa.dupe(u8, pr.text());
                     defer gpa.free(text);
@@ -359,6 +364,12 @@ pub const Ui = struct {
         else
             std.fmt.bufPrint(buf, "{s}{s}{s}{s} {d}/{d}{s}", .{ base, case, word, re, status.index, status.count, if (status.truncated) "+" else "" });
         return text catch base;
+    }
+
+    /// What a host draws between the prompt's title and the text typed into it. A form's title reads with a colon ("Save as:
+    /// notes.txt"); the rename prompt's title is a sentence, so it reads with a space ("Rename to notes.txt").
+    pub fn promptGap(ui: *const Ui) []const u8 {
+        return if (ui.prompt.kind == .rename) " " else ": ";
     }
 
     /// The file picker: type to filter, Up and Down move, Enter opens or goes into a directory, Backspace goes up.
@@ -529,7 +540,14 @@ pub const Ui = struct {
                 .quick_open => try ui.openQuickOpen(gpa, rt),
                 .goto_line => try ui.prompt.show(gpa, .goto_line, ""),
                 .project_search => try ui.prompt.show(gpa, .project_search, ""),
-                .rename => {}, // TODO: the prompt, started with the name under the caret
+                .rename => {
+                    if (!rt.available(.{ .rename = "x" }))
+                        return ui.say(gpa, "no rename here: no language server for this file", .{});
+                    const word = (try rt.wordAtCaret(gpa)) orelse
+                        return ui.say(gpa, "no name under the caret to rename", .{});
+                    defer gpa.free(word);
+                    try ui.prompt.show(gpa, .rename, word);
+                },
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
@@ -1885,4 +1903,16 @@ test "Enter in the rename prompt closes it, and an empty name does nothing; the 
     const text = try rt.documentText(gpa);
     defer gpa.free(text);
     try std.testing.expectEqualStrings("foo bar", text);
+}
+
+test "the prompt's title is followed by a colon, but the rename sentence by a space" {
+    const gpa = std.testing.allocator;
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.prompt.show(gpa, .save_as, "notes.txt");
+    try std.testing.expectEqualStrings(": ", ui.promptGap());
+    ui.prompt.hide(gpa);
+    try ui.prompt.show(gpa, .rename, "old");
+    try std.testing.expectEqualStrings(" ", ui.promptGap());
 }

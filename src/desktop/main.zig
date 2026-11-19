@@ -733,7 +733,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         // the prompt takes the status row; the caret is drawn in it
         var head_buf: [64]u8 = undefined;
         var title_buf: [96]u8 = undefined;
-        const head = std.fmt.bufPrint(&head_buf, "{s}: ", .{ui.promptTitle(snap.search, &title_buf)}) catch "";
+        const head = std.fmt.bufPrint(&head_buf, "{s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() }) catch "";
         drawText(canvas, font, head, row, false, colors.dim);
         const text_rect: gris.Rect = .{ .x = row.x + font.measure(head), .y = row.y, .w = row.w, .h = row.h };
         drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);

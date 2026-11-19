@@ -44,6 +44,14 @@ pub const Row = struct {
     /// The tab stop width of the buffer this row is from (`Buffer.tab_width`): `cell` and a host that expands tabs to draw use it, so what is drawn and what the
     /// carets count agree.
     tab_width: u8 = core.default_tab_width,
+    /// The first display cell the view shows (`Viewport.left`): what a host draws at its text area's first column. `cell` counts from
+    /// the start of the line; `col` counts from this.
+    left: usize = 0,
+
+    /// Where a byte of this row is drawn, in cells from the text area's left edge: `cell` less `left`, and 0 when it is left of the view.
+    pub fn col(row: Row, byte: usize) usize {
+        return row.cell(byte) -| row.left;
+    }
 
     /// The display cell a byte of this row lands on (tabs and wide characters counted): where to place a caret, a selection
     /// edge or a segment.
@@ -153,6 +161,8 @@ pub const Snapshot = struct {
     buffer: core.BufferId = @fromBackingInt(@intCast(0)),
     /// The first visible line and how many rows the view has.
     top: usize = 0,
+    /// The first display cell the view shows (`Viewport.left`); each `Row` carries it too.
+    left: usize = 0,
     visible: usize = 0,
     /// Lines in the whole text.
     total_lines: usize = 0,
@@ -731,4 +741,50 @@ test "a snapshot's rows carry the buffer's tab width, and a row's cell follows i
     _ = try snap.update(&ed, 4, 0);
     try std.testing.expectEqual(@as(u8, 2), snap.rows()[0].tab_width);
     try std.testing.expectEqual(@as(usize, 2), snap.rows()[0].cell(1));
+}
+
+test "scrolled sideways: the rows say where the view starts, and the caret, the completion and the columns follow" {
+    var ed = try make("0123456789012345678901234567890123456789\nab");
+    defer ed.deinit();
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+
+    // no width told: no sideways scroll
+    try ed.run(.{ .move = .line_end });
+    _ = try snap.update(&ed, 3, 0);
+    try std.testing.expectEqual(@as(usize, 0), snap.rows()[0].left);
+    try std.testing.expectEqual(@as(usize, 40), snap.rows()[0].col(40));
+
+    ed.setViewWidth(10); // margin 4: the caret at cell 40 puts the view's left at 40 + 4 + 1 - 10
+    try std.testing.expect(try snap.update(&ed, 3, 0)); // the view moved: a change
+    try std.testing.expectEqual(@as(usize, 35), snap.left);
+    const row = snap.rows()[0];
+    try std.testing.expectEqual(@as(usize, 35), row.left);
+    try std.testing.expectEqual(@as(usize, 40), row.cell(40)); // cells still count from the line's start
+    try std.testing.expectEqual(@as(usize, 5), row.col(40)); // columns from the view's
+    try std.testing.expectEqual(@as(usize, 0), row.col(10)); // left of the view: 0
+    try std.testing.expectEqual(@as(usize, 35), snap.rows()[1].left); // every row of the frame
+
+    try ed.run(.{ .insert = "x" }); // typing past the edge goes on following
+    _ = try snap.update(&ed, 3, 0);
+    try std.testing.expectEqual(@as(usize, 36), snap.left);
+
+    try ed.run(.{ .move = .line_start });
+    _ = try snap.update(&ed, 3, 0);
+    try std.testing.expectEqual(@as(usize, 0), snap.left);
+    try std.testing.expect(!try snap.update(&ed, 3, 0)); // nothing changed since
+}
+
+test "a completion list is placed relative to the view's left edge" {
+    var ed = try make("0123456789012345678901234567890123456789fo");
+    defer ed.deinit();
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    ed.setViewWidth(10);
+    try ed.run(.{ .move = .line_end });
+    _ = try snap.update(&ed, 3, 0);
+    try ed.offerCompletion(40, false, &.{.{ .label = "foo", .filter_text = "foo", .new_text = "foo" }}); // the word "fo" starts at byte 40, cell 40
+    _ = try snap.update(&ed, 3, 0);
+    try std.testing.expect(snap.completion_open);
+    try std.testing.expectEqual(@as(usize, 40 -| snap.left), snap.completion_cell);
 }

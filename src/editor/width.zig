@@ -117,6 +117,66 @@ pub fn expandTabs(text: []const u8, start: usize, tab: usize, gpa: std.mem.Alloc
     try out.appendSlice(gpa, text[from..]);
 }
 
+/// Appends to `out` what of `text` shows right of the first `left` cells of the line, given that `text` starts at cell `start`:
+/// tabs as spaces (as `expandTabs`), a character that is cut by the edge (a wide one, or a tab) as the spaces of its part that
+/// shows, a combining mark only when its base shows. Returns the cell the appended text starts at: `max(start, left)`, so the
+/// pieces of a line that follow one another stay contiguous. What a host draws when the view is scrolled sideways.
+pub fn dropCells(text: []const u8, start: usize, left: usize, tab: usize, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !usize {
+    _ = text;
+    _ = tab;
+    _ = gpa;
+    _ = out;
+    return @max(start, left);
+}
+
+test "dropCells keeps what is right of the left edge, one cell at a time" {
+    const t = std.testing;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+
+    out.clearRetainingCapacity();
+    try t.expectEqual(@as(usize, 2), try dropCells("abcdef", 0, 2, 4, t.allocator, &out));
+    try t.expectEqualStrings("cdef", out.items);
+
+    out.clearRetainingCapacity(); // the piece starts inside the view: all of it, at its own cell
+    try t.expectEqual(@as(usize, 5), try dropCells("xy", 5, 2, 4, t.allocator, &out));
+    try t.expectEqualStrings("xy", out.items);
+
+    out.clearRetainingCapacity(); // wholly left of the view: nothing, and it "starts" at the edge
+    try t.expectEqual(@as(usize, 5), try dropCells("ab", 0, 5, 4, t.allocator, &out));
+    try t.expectEqualStrings("", out.items);
+
+    out.clearRetainingCapacity(); // no scroll: the same as expandTabs
+    try t.expectEqual(@as(usize, 1), try dropCells("\tx", 1, 0, 4, t.allocator, &out));
+    try t.expectEqualStrings("   x", out.items); // the tab at cell 1 reaches cell 4
+}
+
+test "dropCells: a wide character or a tab cut by the edge leaves spaces, a mark goes with its base" {
+    const t = std.testing;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+
+    // a=0, 日=1..2, b=3: the edge at 2 cuts 日 in two
+    try t.expectEqual(@as(usize, 2), try dropCells("a日b", 0, 2, 4, t.allocator, &out));
+    try t.expectEqualStrings(" b", out.items);
+
+    out.clearRetainingCapacity(); // the tab covers cells 0..3: two of them show
+    try t.expectEqual(@as(usize, 2), try dropCells("\tx", 0, 2, 4, t.allocator, &out));
+    try t.expectEqualStrings("  x", out.items);
+
+    out.clearRetainingCapacity(); // e + combining acute at cell 0: both gone; x at cell 1 stays
+    try t.expectEqual(@as(usize, 1), try dropCells("e\u{301}x", 0, 1, 4, t.allocator, &out));
+    try t.expectEqualStrings("x", out.items);
+
+    out.clearRetainingCapacity(); // the base shows: its mark does too
+    try t.expectEqual(@as(usize, 0), try dropCells("e\u{301}x", 0, 0, 4, t.allocator, &out));
+    try t.expectEqualStrings("e\u{301}x", out.items);
+
+    out.clearRetainingCapacity(); // bytes that are not UTF-8 are one cell each
+    try t.expectEqual(@as(usize, 1), try dropCells("\xff\xfe", 0, 1, 4, t.allocator, &out));
+    try t.expectEqualStrings("\xfe", out.items);
+}
+
 test "narrow, wide and combining characters" {
     try std.testing.expectEqual(@as(u2, 1), cellWidth('a'));
     try std.testing.expectEqual(@as(u2, 1), cellWidth(0xE9)); // é

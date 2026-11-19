@@ -776,8 +776,15 @@ pub fn BufferOf(comptime Store: type) type {
             if (@max(rows, 1) == ed.view.visible and !ed.view.reveal_pending) return;
             const before_top = ed.view.top;
             const before_rows = ed.view.visible;
-            ed.view.update(rows, ed.store.lineOf(ed.sels.items[ed.primary].head), ed.store.lineCount());
+            ed.view.update(rows, ed.store.lineOf(ed.sels.items[ed.primary].head), ed.cellAt(ed.sels.items[ed.primary].head), ed.store.lineCount());
             if (ed.view.top != before_top or ed.view.visible != before_rows) ed.version_counter +%= 1;
+        }
+
+        /// Tells the editor how many display cells wide the text area is (call it when laying out a frame, with `setViewSize`).
+        /// Until a host does, the view never scrolls sideways. A change of width keeps the primary caret in view.
+        pub fn setViewWidth(ed: *Self, cols: usize) void {
+            _ = ed;
+            _ = cols;
         }
 
         /// Changes whenever anything a host shows may have changed (a command ran, the text was loaded, the view moved).

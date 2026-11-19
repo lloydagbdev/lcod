@@ -184,6 +184,11 @@ const Session = struct {
     }
 
     /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
+    /// The editor started with no file and nothing else: what a user gets from `fugon` alone (the other starts give the tests a sample file to work on).
+    fn startBare(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
+        return startFull(gpa, rows, cols, null, &.{}, "Ln 1, Col 1", null, false, null);
+    }
+
     fn startIn(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
         return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, false, null);
     }
@@ -426,6 +431,19 @@ test "it draws the text and the status, and Ctrl+Q ends it cleanly" {
 
     try s.send(key.ctrl_q);
     try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
+}
+
+test "with no file the editor starts with an empty untitled buffer, not a sample program" {
+    var s = try Session.startBare(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try expectRow(&s, status_row, "untitled");
+    try expectRow(&s, status_row, "Ln 1, Col 1    1 lines");
+    const row = try s.rowText(0);
+    defer s.gpa.free(row);
+    try std.testing.expect(std.mem.indexOf(u8, row, "const") == null);
+    try s.send("hi");
+    try s.waitForText("Ln 1, Col 3");
+    try expectRow(&s, 0, "1 hi");
 }
 
 test "typed text goes in, non-ASCII counts as one column, and backspace takes it back" {

@@ -1,11 +1,13 @@
-//! Which lines of a text a view shows. Pure state and arithmetic: part of the editor, which owns one (`Buffer.view`)
-//! and drives it, so no interface has to: `Buffer.run` reveals the cursor after a command, the `scroll_lines` command
-//! is the wheel, and `Buffer.setViewSize` is the layout. Logical lines only for now; soft wrap and display columns
-//! will grow here.
+//! Which lines of a text a view shows, and which cells of those lines: the view scrolls both ways. Pure state and
+//! arithmetic: part of the editor, which owns one (`Buffer.view`) and drives it, so no interface has to: `Buffer.run`
+//! reveals the cursor after a command, the `scroll_lines` command is the wheel, and `Buffer.setViewSize` and
+//! `Buffer.setViewWidth` are the layout. Logical lines only for now; soft wrap will grow here.
 //!
 //! A wheel scroll is not undone by the next frame: only `reveal` (or a change of size) brings the cursor back.
 const std = @import("std");
 
+/// The window onto the text: the first visible line (`top`) and the first visible display cell (`left`), the last set by
+/// `setCols` and kept up to date by `update`.
 pub const Viewport = struct {
     /// First visible line.
     top: usize = 0,
@@ -23,8 +25,9 @@ pub const Viewport = struct {
 
     /// The text area's width in cells, from the layout. A change brings the cursor into view at the next `update`.
     pub fn setCols(v: *Viewport, cols: usize) void {
-        _ = v;
-        _ = cols;
+        if (v.cols == cols) return;
+        v.cols = cols;
+        v.reveal_pending = true;
     }
 
     /// The cursor moved (after a command): show it at the next `update`.
@@ -38,15 +41,19 @@ pub const Viewport = struct {
     /// (`m = min(margin_cells, (cols - 1) / 2)`: `left` moves to `cell - m` when `cell < left + m`, and to `cell + m + 1 - cols`
     /// when `cell + m >= left + cols`). With `cols == 0` the view does not scroll sideways and `left` is 0.
     pub fn update(v: *Viewport, visible: usize, cursor_line: usize, cursor_cell: usize, line_count: usize) void {
-        _ = cursor_cell;
         const rows = @max(visible, 1);
         if (rows != v.visible) v.reveal_pending = true;
         v.visible = rows;
         v.top = @min(v.top, line_count -| 1); // the text may have got shorter
+        if (v.cols == 0) v.left = 0; // no width: the view cannot scroll sideways
         if (!v.reveal_pending) return;
         v.reveal_pending = false;
         if (cursor_line < v.top) v.top = cursor_line;
         if (cursor_line >= v.top + v.visible) v.top = cursor_line + 1 - v.visible;
+        if (v.cols == 0) return;
+        const m = @min(margin_cells, (v.cols - 1) / 2);
+        if (cursor_cell < v.left +| m) v.left = cursor_cell -| m;
+        if (cursor_cell +| m >= v.left +| v.cols) v.left = cursor_cell +| m +| 1 -| v.cols;
     }
 
     /// The wheel: `delta` lines, clamped to the text. The cursor is left where it is.

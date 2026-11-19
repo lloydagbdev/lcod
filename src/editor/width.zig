@@ -122,10 +122,29 @@ pub fn expandTabs(text: []const u8, start: usize, tab: usize, gpa: std.mem.Alloc
 /// shows, a combining mark only when its base shows. Returns the cell the appended text starts at: `max(start, left)`, so the
 /// pieces of a line that follow one another stay contiguous. What a host draws when the view is scrolled sideways.
 pub fn dropCells(text: []const u8, start: usize, left: usize, tab: usize, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !usize {
-    _ = text;
-    _ = tab;
-    _ = gpa;
-    _ = out;
+    var at = start;
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = charAt(text, i);
+        const after = advance(at, c, tab);
+        if (after <= left) { // wholly left of the view
+            at = after;
+            i += c.len;
+            continue;
+        }
+        if (at >= left) {
+            if (c.cp == '\t') {
+                try out.appendNTimes(gpa, ' ', after - at);
+            } else {
+                try out.appendSlice(gpa, text[i .. i + c.len]);
+            }
+        } else {
+            // cut by the edge: the cells of it that show, as spaces
+            try out.appendNTimes(gpa, ' ', after - left);
+        }
+        at = after;
+        i += c.len;
+    }
     return @max(start, left);
 }
 

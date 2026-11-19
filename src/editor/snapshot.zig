@@ -177,13 +177,15 @@ pub const Snapshot = struct {
     search: core.SearchStatus = .{},
 
     /// The completion list, when one is open: a window of at most `core.completion_rows_max` of the matches (owned here), which row of
-    /// the window is selected, how many match in all, and where the word being completed starts (a line and a display cell), so a host
-    /// can put the list under it.
+    /// the window is selected, how many match in all, and where the word being completed starts (a line and a display cell
+    /// from the view's left edge), so a host can put the list under it.
     completion_open: bool = false,
     completion_rows: []const CompletionRow = &.{},
     completion_selected: usize = 0,
     completion_total: usize = 0,
     completion_line: usize = 0,
+    /// The display cell where the completed word starts, counted from the view's left edge (`left`): the same cells a `Row`
+    /// draws in.
     completion_cell: usize = 0,
     completion_pool: std.ArrayList(u8) = .empty,
     completion_row_list: std.ArrayList(CompletionRow) = .empty,
@@ -331,6 +333,9 @@ pub const Snapshot = struct {
         // from here nothing fails
         s.rows_list.clearRetainingCapacity();
         s.tab_width = tab_width;
+        s.top = view.top;
+        s.left = view.left;
+        s.visible = view.visible;
         for (s.drafts.items) |d| s.rows_list.appendAssumeCapacity(.{
             .line = d.line,
             .text = s.text_pool.items[d.t0..d.t1],
@@ -342,9 +347,8 @@ pub const Snapshot = struct {
             .execution = d.ex,
             .change = if (d.line < s.line_changes.items.len) s.line_changes.items[d.line] else .none,
             .tab_width = s.tab_width,
+            .left = s.left,
         });
-        s.top = view.top;
-        s.visible = view.visible;
         s.total_lines = total;
         s.position = ed.position();
         s.selection_count = ed.selections().len;
@@ -404,7 +408,7 @@ pub const Snapshot = struct {
         s.completion_selected = w.selected - w.start;
         s.completion_total = w.total;
         s.completion_line = w.line;
-        s.completion_cell = w.cell;
+        s.completion_cell = w.cell -| s.left;
     }
 
     /// Sets the branch text ("" for none). True if it changed.

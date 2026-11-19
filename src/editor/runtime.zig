@@ -426,6 +426,7 @@ pub const Runtime = struct {
             .hover => try rt.requestHover(),
             .format => try rt.requestFormat(),
             .references => try rt.requestReferences(),
+            .rename => |name| try rt.requestRename(name),
             .definition => try rt.requestDefinition(),
             .definition_back => try rt.jumpBack(),
             .auto_complete => try rt.toggleAutoComplete(),
@@ -454,7 +455,7 @@ pub const Runtime = struct {
             .expand_selection => return runtime_expand.canExpand(rt),
             .shrink_selection => return runtime_expand.canShrink(rt),
             .complete => return rt.completionReady(),
-            .hover, .definition, .format, .references => return rt.completionReady(), // the same: a server that has the document and is ready
+            .hover, .definition, .format, .references, .rename => return rt.completionReady(), // the same: a server that has the document and is ready
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete => return true,
             .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
@@ -930,6 +931,10 @@ pub const Runtime = struct {
     const requestDefinition = runtime_lsp.requestDefinition;
     const requestFormat = runtime_lsp.requestFormat;
     const requestReferences = runtime_lsp.requestReferences;
+    const requestRename = runtime_lsp.requestRename;
+    /// The name under the caret (letters, digits, `_` and non-ASCII bytes around it, also when the caret is right after it), owned by the caller; null when the caret
+    /// is not on or next to one, or there is a selection or more than one caret. What a host offers as the old name in a rename prompt.
+    pub const wordAtCaret = runtime_lsp.wordAtCaret;
     /// The places the last `.references` found, once: null when there is no new answer. The hits are in the order the server sent them, one per place
     /// (`line` and `col` 0-based, `col` in codepoints, `text` the line trimmed as in search in files); free them with `freeHits`. An answer with no
     /// places is not a list: it is the note "no references found".

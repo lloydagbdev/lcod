@@ -378,6 +378,10 @@ pub const Command = union(enum) {
     /// Asks the language server for every place the name under the caret is used (`textDocument/references`); the answer is a list of places the
     /// runtime hands out once (`Runtime.takeReferences`), for a host to show and open. The runtime's, like `definition`.
     references,
+    /// Renames the name under the caret to this text, as the language server says (`textDocument/rename`): its edits, in this file and in others, are
+    /// applied when the answer comes (each file in one undo step; files that were not open are opened, and left unsaved), if the text has not changed
+    /// since it was asked. Takes its text from the moment (the prompt): not in the catalog. The runtime's, like `definition`.
+    rename: []const u8,
     debug_breakpoint,
     debug_start,
     debug_continue,
@@ -754,7 +758,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .references, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -884,7 +888,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .references, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -906,6 +910,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .search => |spec| owned = .{ .search = .{ .query = try ed.macro_arena.allocator().dupe(u8, spec.query), .case = spec.case, .whole_word = spec.whole_word, .regex = spec.regex } },
                 .replace_current => |with| owned = .{ .replace_current = try ed.macro_arena.allocator().dupe(u8, with) },
                 .replace_all => |with| owned = .{ .replace_all = try ed.macro_arena.allocator().dupe(u8, with) },
+                .rename => |name| owned = .{ .rename = try ed.macro_arena.allocator().dupe(u8, name) },
                 else => {},
             }
             try ed.macro.append(ed.store.gpa, owned);
@@ -1855,6 +1860,7 @@ test {
     _ = @import("runtime_navigation_test.zig");
     _ = @import("runtime_format_test.zig");
     _ = @import("runtime_references_test.zig");
+    _ = @import("runtime_rename_test.zig");
     _ = @import("words.zig");
     _ = @import("words_test.zig");
     _ = @import("mouse_test.zig");

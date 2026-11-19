@@ -91,6 +91,8 @@ pub const State = struct {
     /// The references request in flight, and the answer that has come and has not been taken (`takeReferences`).
     references: ?PendingNav = null,
     references_ready: ?core.SearchHits = null,
+    /// The rename request in flight, if any.
+    rename: ?PendingNav = null,
     /// What the server said about the place under the caret, shown until the text or the caret changes: the text (owned, empty for none) and
     /// where it was said (buffer, caret, change-log number).
     hover_text: []u8 = &.{},
@@ -875,4 +877,17 @@ pub fn takeReferences(rt: *Runtime) ?core.SearchHits {
     const hits = rt.lsp.references_ready orelse return null;
     rt.lsp.references_ready = null;
     return hits;
+}
+
+/// `.rename`: asks the server to rename the name under the caret (`Session.requestRename`), recorded in `lsp.rename`; the server loop applies the answer.
+/// TODO.
+pub fn requestRename(rt: *Runtime, new_name: []const u8) Runtime.Error!void {
+    _ = .{ rt, new_name };
+    @panic("TODO");
+}
+
+/// See `Runtime.wordAtCaret`. TODO.
+pub fn wordAtCaret(rt: *Runtime, gpa: std.mem.Allocator) Runtime.Error!?[]u8 {
+    _ = .{ rt, gpa };
+    @panic("TODO");
 }

@@ -87,6 +87,15 @@ pub fn main(init: std.process.Init) !void {
                 const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
                 const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
                 try referencesReply(gpa, out, id.?, uri, texts.get(uri) orelse "", line, col, utf16);
+            } else if (std.mem.eql(u8, method, "textDocument/rename")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                const pos = lsp.proto.get(params, "position") orelse continue;
+                const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
+                const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
+                const new_name = lsp.proto.getString(params, "newName") orelse "";
+                try renameReply(gpa, out, id.?, uri, texts.get(uri) orelse "", line, col, new_name, utf16);
             } else if (std.mem.eql(u8, method, "textDocument/formatting")) {
                 const params = lsp.proto.get(msg, "params") orelse continue;
                 const doc = lsp.proto.get(params, "textDocument") orelse continue;
@@ -333,6 +342,69 @@ fn referencesReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
     }
     try list.append(gpa, ']');
     const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(id, .{}), list.items });
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+/// Answers a rename request with a `WorkspaceEdit` (`changes`): every whole-word occurrence, in the document asked about, of the word at (`line`, `col`)
+/// becomes `new_name`. The word `shared` is also in `b.zig`, next to the document, at line 0, column 0 (the tests write it there): that file gets an edit too.
+/// A position that is not on a word is answered with null, and a new name that holds a space with the error "invalid name".
+fn renameReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, uri: []const u8, text: []const u8, line: usize, col: usize, new_name: []const u8, utf16: bool) !void {
+    if (std.mem.indexOfScalar(u8, new_name, ' ') != null) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32602, .message = "invalid name" } }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    var l: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |one| : (n += 1) {
+        if (n == line) {
+            l = one;
+            break;
+        }
+    }
+    var at: usize = 0;
+    if (utf16) {
+        while (at < l.len and lsp.proto.utf16Col(l, at) < col) at += 1;
+    } else at = @min(col, l.len);
+    var start = at;
+    while (start > 0 and isWord(l[start - 1])) start -= 1;
+    var end = at;
+    while (end < l.len and isWord(l[end])) end += 1;
+    const word = l[start..end];
+    if (word.len == 0) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = null }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(gpa);
+    var all = std.mem.splitScalar(u8, text, '\n');
+    var ln: usize = 0;
+    var first = true;
+    while (all.next()) |row| : (ln += 1) {
+        var i: usize = 0;
+        while (std.mem.indexOfPos(u8, row, i, word)) |hit| {
+            i = hit + word.len;
+            if (hit > 0 and isWord(row[hit - 1])) continue;
+            if (hit + word.len < row.len and isWord(row[hit + word.len])) continue;
+            const a = if (utf16) lsp.proto.utf16Col(row, hit) else hit;
+            const b = if (utf16) lsp.proto.utf16Col(row, hit + word.len) else hit + word.len;
+            if (!first) try list.append(gpa, ',');
+            first = false;
+            const item = try std.fmt.allocPrint(gpa, "{{\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}},\"newText\":\"{s}\"}}", .{ ln, a, ln, b, new_name });
+            defer gpa.free(item);
+            try list.appendSlice(gpa, item);
+        }
+    }
+    var other: []u8 = &.{};
+    defer gpa.free(other);
+    if (std.mem.eql(u8, word, "shared")) {
+        const slash = std.mem.lastIndexOfScalar(u8, uri, '/') orelse 0;
+        other = try std.fmt.allocPrint(gpa, ",\"{s}/b.zig\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":6}}}},\"newText\":\"{s}\"}}]", .{ uri[0..slash], new_name });
+    }
+    const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{{\"changes\":{{\"{s}\":[{s}]{s}}}}}}}", .{ std.json.fmt(id, .{}), uri, list.items, other });
     defer gpa.free(body);
     try send(gpa, out, body);
 }

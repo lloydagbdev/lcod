@@ -161,3 +161,96 @@ test "a references request can be cancelled like a definition, and null is no pl
     defer d.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 0), d.places.len);
 }
+
+test "a rename request names the document, the position and the new name" {
+    var s = try ready();
+    defer s.deinit();
+    _ = try s.requestRename("file:///proj/a.zig", 3, 7, "better");
+    try expectSent(&s, &.{ "\"method\":\"textDocument/rename\"", "\"uri\":\"file:///proj/a.zig\"", "\"line\":3", "\"character\":7", "\"newName\":\"better\"" });
+}
+
+fn firstEdit(f: session.FileEdits) session.TextEdit {
+    return f.edits[0];
+}
+
+test "a rename answer in the form of `changes`: the edits of every document, each under its own uri" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestRename("file:///proj/a.zig", 0, 0, "n");
+    try reply(&s, id, "{\"changes\":{" ++
+        "\"file:///proj/a.zig\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"n\"}," ++
+        "{\"range\":{\"start\":{\"line\":2,\"character\":4},\"end\":{\"line\":2,\"character\":7}},\"newText\":\"n\"}]," ++
+        "\"file:///proj/b.zig\":[{\"range\":{\"start\":{\"line\":5,\"character\":1},\"end\":{\"line\":5,\"character\":4}},\"newText\":\"n\"}]}}");
+    var r = s.takeEdits(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), r.message.len);
+    try testing.expectEqual(@as(usize, 2), r.files.len);
+    var total: usize = 0;
+    var saw_a = false;
+    var saw_b = false;
+    for (r.files) |f| {
+        total += f.edits.len;
+        if (std.mem.eql(u8, f.uri, "file:///proj/a.zig")) {
+            saw_a = true;
+            try testing.expectEqual(@as(usize, 2), f.edits.len);
+            try testing.expectEqual(@as(usize, 2), f.edits[1].start_line);
+        }
+        if (std.mem.eql(u8, f.uri, "file:///proj/b.zig")) {
+            saw_b = true;
+            try testing.expectEqual(@as(usize, 5), firstEdit(f).start_line);
+        }
+    }
+    try testing.expect(saw_a and saw_b);
+    try testing.expectEqual(@as(usize, 3), total);
+}
+
+test "a rename answer in the form of `documentChanges`: edits per document, file operations skipped" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestRename("file:///proj/a.zig", 0, 0, "n");
+    try reply(&s, id, "{\"documentChanges\":[" ++
+        "{\"kind\":\"rename\",\"oldUri\":\"file:///proj/x.zig\",\"newUri\":\"file:///proj/y.zig\"}," ++
+        "{\"textDocument\":{\"uri\":\"file:///proj/a.zig\",\"version\":3},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":1}},\"newText\":\"n\"}]}," ++
+        "{\"textDocument\":{\"uri\":\"file:///proj/b.zig\",\"version\":null},\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"n\",\"annotationId\":\"x\"}]}," ++
+        "{\"textDocument\":{\"version\":1},\"edits\":[]}]}");
+    var r = s.takeEdits(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), r.files.len);
+    try testing.expectEqualStrings("file:///proj/a.zig", r.files[0].uri);
+    try testing.expectEqualStrings("file:///proj/b.zig", r.files[1].uri);
+    try testing.expectEqualStrings("n", r.files[1].edits[0].new_text);
+}
+
+test "a rename that cannot be done: null has no message, an error has the server's" {
+    var s = try ready();
+    defer s.deinit();
+    const a = try s.requestRename("file:///proj/a.zig", 0, 0, "n");
+    const b = try s.requestRename("file:///proj/a.zig", 0, 0, "n");
+    try reply(&s, a, "null");
+    const err = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32602,\"message\":\"cannot rename this\"}}}}", .{b});
+    defer testing.allocator.free(err);
+    try s.receive(err);
+    var ra = s.takeEdits(a) orelse return error.NoAnswer;
+    defer ra.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), ra.files.len);
+    try testing.expectEqual(@as(usize, 0), ra.message.len);
+    var rb = s.takeEdits(b) orelse return error.NoAnswer;
+    defer rb.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), rb.files.len);
+    try testing.expectEqualStrings("cannot rename this", rb.message);
+}
+
+test "a rename answer with bad entries keeps the good ones, and one cancelled is freed" {
+    var s = try ready();
+    defer s.deinit();
+    const a = try s.requestRename("file:///proj/a.zig", 0, 0, "n");
+    try reply(&s, a, "{\"changes\":{\"file:///proj/a.zig\":[3,{\"newText\":\"no range\"},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"ok\"}],\"file:///proj/b.zig\":\"nope\",\"file:///proj/c.zig\":[]}}");
+    var r = s.takeEdits(a) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), r.files.len); // b: not a list, c: no edits
+    try testing.expectEqual(@as(usize, 1), r.files[0].edits.len);
+    const b = try s.requestRename("file:///proj/a.zig", 0, 0, "n");
+    try reply(&s, b, "{\"changes\":{\"file:///proj/a.zig\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"ok\"}]}}");
+    s.cancelEdits(b);
+    try testing.expect(s.takeEdits(b) == null);
+}

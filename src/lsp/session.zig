@@ -234,6 +234,14 @@ pub const Session = struct {
         return id;
     }
 
+    /// Queues a `textDocument/rename` request (position as for hover) and returns its id. The answer is an `EditReply` (`takeEdits`) with the edits of every
+    /// document the server changes, from a `WorkspaceEdit`: its `changes` (uri -> edits) and its `documentChanges` (a list of `{textDocument: {uri}, edits}`; entries
+    /// that are file operations - create, rename, delete - are skipped). An `error` has no files and its `message`; a `null` result no files and no message.
+    pub fn requestRename(s: *Session, uri: []const u8, line: usize, col: usize, new_name: []const u8) !i64 {
+        _ = .{ s, uri, line, col, new_name };
+        @panic("TODO");
+    }
+
     /// The answer to the edit request `id`, removed from the session; the caller deinits it. Null while it has not come. A formatting answer is a
     /// `FileEdits` for the document asked about (its uri as asked), whose edits are in the order sent; `null`, an empty list and an `error` have no files.
     /// Entries that are not edits (no range, no text) are skipped.

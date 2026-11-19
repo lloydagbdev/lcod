@@ -130,3 +130,34 @@ test "pending and stored edit requests are freed with the session" {
     try reply(&s, b, "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"z\"}]");
     s.deinit();
 }
+
+test "a references request names the document and the position, and its answer is a list of places like a definition's" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestReferences("file:///proj/a.zig", 3, 7);
+    try expectSent(&s, &.{ "\"method\":\"textDocument/references\"", "\"uri\":\"file:///proj/a.zig\"", "\"line\":3", "\"character\":7", "\"includeDeclaration\":true" });
+    try reply(&s, id, "[{\"uri\":\"file:///proj/a.zig\",\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":5}}}," ++
+        "{\"uri\":\"file:///proj/b.zig\",\"range\":{\"start\":{\"line\":9,\"character\":0},\"end\":{\"line\":9,\"character\":3}}}]");
+    var d = s.takeDefinition(id) orelse return error.NoAnswer;
+    defer d.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), d.places.len);
+    try testing.expectEqualStrings("file:///proj/a.zig", d.places[0].uri);
+    try testing.expectEqual(@as(usize, 1), d.places[0].line);
+    try testing.expectEqual(@as(usize, 2), d.places[0].col);
+    try testing.expectEqualStrings("file:///proj/b.zig", d.places[1].uri);
+    try testing.expectEqual(@as(usize, 9), d.places[1].line);
+}
+
+test "a references request can be cancelled like a definition, and null is no places" {
+    var s = try ready();
+    defer s.deinit();
+    const a = try s.requestReferences("file:///proj/a.zig", 0, 0);
+    const b = try s.requestReferences("file:///proj/a.zig", 0, 0);
+    s.cancelDefinition(a);
+    try reply(&s, a, "[]");
+    try testing.expect(s.takeDefinition(a) == null);
+    try reply(&s, b, "null");
+    var d = s.takeDefinition(b) orelse return error.NoAnswer;
+    defer d.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), d.places.len);
+}

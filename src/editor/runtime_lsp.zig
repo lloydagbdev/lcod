@@ -86,6 +86,9 @@ pub const State = struct {
     definition: ?PendingNav = null,
     /// The formatting request in flight, if any (a newer one replaces it).
     format: ?PendingNav = null,
+    /// The references request in flight, and the answer that has come and has not been taken (`takeReferences`).
+    references: ?PendingNav = null,
+    references_ready: ?core.SearchHits = null,
     /// What the server said about the place under the caret, shown until the text or the caret changes: the text (owned, empty for none) and
     /// where it was said (buffer, caret, change-log number).
     hover_text: []u8 = &.{},
@@ -697,4 +700,17 @@ pub fn requestFormat(rt: *Runtime) Runtime.Error!void {
         .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
     };
     client.update(); // the request goes out now, not at the next poll
+}
+
+/// `.references`: asks the document's server (`Session.requestReferences`, at the caret), recorded in `lsp.references`; the server loop turns the answer into
+/// `lsp.references_ready` (see `takeReferences`). TODO.
+pub fn requestReferences(rt: *Runtime) Runtime.Error!void {
+    _ = rt;
+    @panic("TODO");
+}
+
+/// See `Runtime.takeReferences`. TODO.
+pub fn takeReferences(rt: *Runtime) ?core.SearchHits {
+    _ = rt;
+    @panic("TODO");
 }

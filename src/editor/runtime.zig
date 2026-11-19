@@ -425,6 +425,7 @@ pub const Runtime = struct {
             .complete => try rt.requestCompletion(null),
             .hover => try rt.requestHover(),
             .format => try rt.requestFormat(),
+            .references => try rt.requestReferences(),
             .definition => try rt.requestDefinition(),
             .definition_back => try rt.jumpBack(),
             .auto_complete => try rt.toggleAutoComplete(),
@@ -453,7 +454,7 @@ pub const Runtime = struct {
             .expand_selection => return runtime_expand.canExpand(rt),
             .shrink_selection => return runtime_expand.canShrink(rt),
             .complete => return rt.completionReady(),
-            .hover, .definition, .format => return rt.completionReady(), // the same: a server that has the document and is ready
+            .hover, .definition, .format, .references => return rt.completionReady(), // the same: a server that has the document and is ready
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete => return true,
             .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
@@ -928,6 +929,11 @@ pub const Runtime = struct {
     const requestHover = runtime_lsp.requestHover;
     const requestDefinition = runtime_lsp.requestDefinition;
     const requestFormat = runtime_lsp.requestFormat;
+    const requestReferences = runtime_lsp.requestReferences;
+    /// The places the last `.references` found, once: null when there is no new answer. The hits are in the order the server sent them, one per place
+    /// (`line` and `col` 0-based, `col` in codepoints, `text` the line trimmed as in search in files); free them with `freeHits`. An answer with no
+    /// places is not a list: it is the note "no references found".
+    pub const takeReferences = runtime_lsp.takeReferences;
     const jumpBack = runtime_lsp.jumpBack;
     const toggleAutoComplete = runtime_lsp.toggleAutoComplete;
     const autoCompleteAfter = runtime_lsp.autoCompleteAfter;

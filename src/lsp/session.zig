@@ -218,6 +218,13 @@ pub const Session = struct {
         return id;
     }
 
+    /// Queues a `textDocument/references` request (position as for hover; the declaration is included) and returns its id. The answer is a list of places, the shape
+    /// of a definition's: take it with `takeDefinition(id)`, cancel it with `cancelDefinition(id)`.
+    pub fn requestReferences(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
+        _ = .{ s, uri, line, col };
+        @panic("TODO");
+    }
+
     /// The answer to the edit request `id`, removed from the session; the caller deinits it. Null while it has not come. A formatting answer is a
     /// `FileEdits` for the document asked about (its uri as asked), whose edits are in the order sent; `null`, an empty list and an `error` have no files.
     /// Entries that are not edits (no range, no text) are skipped.

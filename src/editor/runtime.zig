@@ -283,6 +283,13 @@ pub const Runtime = struct {
 
     // ---- reading ----
 
+    /// Tells the current buffer how many display cells wide the text area is (see `Buffer.setViewWidth`): do it before the
+    /// `snapshot` that paints the frame, so the view can follow the caret sideways. Until a host calls it, the view never
+    /// scrolls sideways.
+    pub fn setViewWidth(rt: *Runtime, cols: usize) void {
+        rt.ws.current().setViewWidth(cols);
+    }
+
     /// Brings `snap` up to date for a view of `visible` rows (and `extra` partly visible ones): the current buffer's rows,
     /// carets and modes, and its name, file and state. True if anything changed since the last call.
     pub fn snapshot(rt: *Runtime, snap: *core.Snapshot, visible: usize, extra: usize) !bool {

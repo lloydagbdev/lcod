@@ -157,8 +157,9 @@ fn cellX(font: gris.Font, r: gris.Rect, cell: usize) f32 {
 }
 
 /// A row's text, in the pieces where a syntax class or a mark starts or ends: colored by class, with a background for a
-/// search match and an underline for a diagnostic, each piece at its cell with the tabs drawn as spaces. (The selection is
-/// drawn behind, by the caller.)
+/// search match and an underline for a diagnostic, each piece at its cell with the tabs drawn as spaces. A piece that starts
+/// left of the view loses its hidden cells (`editor.dropCells`) and starts at the text area's edge. (The selection is drawn
+/// behind, by the caller.)
 fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.Rect) void {
     var scratch: [8192]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
@@ -171,8 +172,13 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
     if (segs.items.len == 0) return;
     const m = font.metrics();
     for (segs.items) |seg| {
-        const x0 = cellX(font, r, row.cell(seg.start));
-        const x1 = cellX(font, r, row.cell(seg.end));
+        const start_cell = row.cell(seg.start);
+        var shown: std.ArrayList(u8) = .empty;
+        const dropped = editor.dropCells(row.text[seg.start..seg.end], start_cell, row.left, row.tab_width, fixed.allocator(), &shown);
+        const begin = dropped catch start_cell;
+        if (shown.items.len == 0) continue; // wholly left of the view
+        const x0 = cellX(font, r, begin -| row.left);
+        const x1 = cellX(font, r, row.col(seg.end));
         // a selection is drawn behind and the match would cover it: where both apply the selection wins, as in the terminal
         if (seg.mark) |kind| if (!seg.selected) switch (kind) {
             .match => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = colors.match }),
@@ -180,9 +186,7 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
             else => {},
         };
         const color = if (seg.syntax) |class| colors.syntax(class) else colors.text;
-        var shown: std.ArrayList(u8) = .empty;
-        const piece = if (editor.expandTabs(row.text[seg.start..seg.end], row.cell(seg.start), row.tab_width, fixed.allocator(), &shown)) |_| shown.items else |_| row.text[seg.start..seg.end];
-        drawText(canvas, font, piece, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
+        drawText(canvas, font, shown.items, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
         if (seg.mark) |kind| switch (kind) {
             .diagnostic_error, .diagnostic_warning, .diagnostic_info, .diagnostic_hint => {
                 const c = switch (kind) {
@@ -201,9 +205,13 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
     }
 }
 
-/// A caret at byte `at` of the row, drawn on the row's rectangle `r`.
+/// A caret at byte `at` of the row, drawn on the row's rectangle `r`, at its column from the view's left edge. One left of
+/// the view or past the text area is not drawn.
 fn drawCaret(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.Rect, at: usize, color: gris.Color) void {
-    canvas.rect(.{ .x = cellX(font, r, row.cell(at)), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
+    if (row.cell(at) < row.left) return;
+    const col = row.col(at);
+    if (@as(f32, @floatFromInt(col)) * font.metrics().cell_width >= r.w) return;
+    canvas.rect(.{ .x = cellX(font, r, col), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
 }
 
 /// The window's direct keys, as the menus show them beside an action (`keymap.Shortcut`). Only keys that `handleKey` below does handle as the
@@ -664,11 +672,19 @@ fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, 
 }
 
 /// Lays the view out for this window and brings the snapshot up to date: the rows that fit, and one more that shows
-/// in part. The gutter's width depends on the number of lines, which the snapshot knows, so the rows are counted first.
+/// in part. The gutter's width depends on the number of lines, which the snapshot knows, so the rows are counted first;
+/// and the text area's width in cells is what lets the view follow the caret sideways, so the snapshot is built again
+/// once the layout is known (cheap when nothing else moved).
 fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: gris.Font, w: f32, h: f32) !Layout {
     const probe = Layout.compute(w, h, font, 1);
-    _ = try rt.snapshot(snap, @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h))), 1);
-    return Layout.compute(w, h, font, snap.total_lines);
+    const visible: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    _ = try rt.snapshot(snap, visible, 1);
+    const lay = Layout.compute(w, h, font, snap.total_lines);
+    const cw = font.metrics().cell_width;
+    const cols: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
+    rt.setViewWidth(cols);
+    _ = try rt.snapshot(snap, visible, 1);
+    return lay;
 }
 
 fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
@@ -691,8 +707,9 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text_bright else colors.dim);
         drawLineMarks(canvas, font, r, snap_row);
         for (snap_row.ranges) |range| {
-            const x0 = cellX(font, r, snap_row.cell(range.start));
-            const x1 = cellX(font, r, snap_row.cell(range.end));
+            if (snap_row.cell(range.end) <= snap_row.left) continue; // wholly left of the view
+            const x0 = cellX(font, r, snap_row.col(range.start));
+            const x1 = cellX(font, r, snap_row.col(range.end));
             canvas.rect(.{ .x = x0, .y = r.y, .w = @max(x1 - x0, 1), .h = r.h }, .{ .fill = colors.selection });
         }
         drawRowText(canvas, font, snap_row, r);
@@ -709,7 +726,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         var caret: ?struct { x: usize, y: usize } = null;
         for (snap.rows(), 0..) |snap_row, row| {
             if (snap_row.primary) |at| {
-                caret = .{ .x = snap_row.cell(at), .y = row };
+                caret = .{ .x = snap_row.col(at), .y = row };
                 break;
             }
         }
@@ -780,13 +797,14 @@ fn toneColor(tone: keymap.status.Tone) gris.Color {
 }
 
 /// The line and display cell a click at `(x, y)` lands on: the cell that covers the point (the editor decides which side of a
-/// wide character or a tab it is).
+/// wide character or a tab it is), counted from the line's start, so the view's left edge is added to the cell the pointer
+/// is over.
 fn hit(snap: *const editor.Snapshot, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, cell: usize } {
     const lay = Layout.compute(w, h, font, snap.total_lines);
     if (y >= lay.text.h or y < 0 or snap.rows().len == 0) return null;
     const row = snap.rows()[@min(@as(usize, @intFromFloat(y / lay.line_h)), snap.rows().len - 1)];
     const cell: usize = if (x <= lay.text.x) 0 else @intFromFloat(@floor((x - lay.text.x) / font.metrics().cell_width));
-    return .{ .line = row.line, .cell = cell };
+    return .{ .line = row.line, .cell = cell + snap.left };
 }
 
 // ---- the loop ----
@@ -1089,6 +1107,72 @@ test "a search match is drawn behind its text, from the editor's decorations (he
     const cw = font.metrics().cell_width;
     try expectPixel(&pixels, r.x + 3 * cw, r.y + 1, colors.match); // the middle of cells 2 and 3, "cd"
     try expectPixel(&pixels, r.x + 5 * cw + 1, r.y + 1, colors.current_line);
+}
+
+test "a click in a scrolled view counts from the line's start, not the view's (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 120);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var line: [200]u8 = undefined;
+    for (&line, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 26));
+    var app: App = undefined;
+    try app.init("t", &line);
+    defer app.deinit();
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    const lay = try refresh(&app.rt, &snap, font, 320, 120);
+    try app.rt.run(.{ .move = .line_end });
+    _ = try refresh(&app.rt, &snap, font, 320, 120);
+    try std.testing.expect(snap.left > 0); // the caret at the end scrolled the view
+
+    const cw = font.metrics().cell_width;
+    const here = hit(&snap, font, 320, 120, lay.text.x + 2 * cw + 1, lay.line_h / 2).?;
+    try std.testing.expectEqual(@as(usize, snap.left + 2), here.cell);
+}
+
+test "a scrolled row is drawn from the view's left edge (headless)" {
+    const gpa = std.testing.allocator;
+    var h = try headless(gpa, 320, 120);
+    defer h.window.deinit();
+    defer h.gpu.deinit();
+    defer h.fonts.deinit();
+    const font = h.font;
+
+    var line: [200]u8 = undefined;
+    for (&line, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 26));
+    var app: App = undefined;
+    try app.init("t", &line);
+    defer app.deinit();
+    const id = try app.rt.buffers(gpa);
+    const buffer = id[0].id;
+    gpa.free(id);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    const lay = try refresh(&app.rt, &snap, font, 320, 120);
+    try app.rt.run(.{ .move = .line_end });
+    _ = try refresh(&app.rt, &snap, font, 320, 120);
+    try std.testing.expect(snap.left > 2); // a few cells left of the view, and the match over some of them
+    // a match wholly right of the left edge, wherever the scroll landed
+    try app.rt.setDecorations(buffer, .search, &.{.{ .start = snap.left + 2, .end = snap.left + 6, .kind = .match }});
+
+    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
+    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
+    canvas.end();
+    var pixels: [320 * 120 * 4]u8 = undefined;
+    try h.gpu.readPixels(&h.window, &pixels);
+    const r = lay.lineRect(0);
+    const cw = font.metrics().cell_width;
+    // cells 2 to 5 of the view: the top edge of the row, where no glyph reaches
+    try expectPixel(&pixels, r.x + 4 * cw, r.y + 1, colors.match);
+    // and the cells left of the match are not painted by it
+    try expectPixel(&pixels, r.x + 1 * cw + 1, r.y + 1, colors.current_line);
 }
 
 test "the bracket pair next to the caret is a bar under each delimiter, from the editor's decorations (headless)" {

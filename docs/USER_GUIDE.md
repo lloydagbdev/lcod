@@ -345,6 +345,8 @@ Two clicks in the same place within 400 ms select the word (or the run of blanks
 
 The wheel scrolls the view three lines per turn without moving the carets, and stops at the ends of the text. Typing or running a command brings the primary caret back into view. When the pointer is over the hover box, the wheel scrolls the box instead of the text.
 
+A line longer than the text area scrolls sideways so the caret stays in view, with a few cells of margin kept between the caret and the edge; `Home` and `End` still go to the line's real ends, and a click lands on the display cell under the pointer. Soft wrap is not there yet.
+
 ## 7. Text tools
 
 Each text tool works on every selection or caret at once, and each change is one undo step.

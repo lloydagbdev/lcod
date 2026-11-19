@@ -22,6 +22,8 @@ author's daily use; not open source (all rights reserved, see `LICENSE`). Everyt
   symbol across files (`Alt+K l n`; other files are left unsaved). These are tested against the fake server and against the real `zls`.
 - **`fugon --embed`.** The editor core speaks the protocol on its standard streams, so a tool can drive it (`docs/EMBED.md`); `zig build screen` shows the terminal
   editor's screen without a terminal.
+- **Long lines.** A line longer than the text area scrolls sideways with the caret, keeping a few cells of margin, in both editors; a click lands on the display
+  cell under the pointer. Soft wrap is still to do.
 - **Fixes.** Search in files no longer crashes when its result list is open while a new search runs.
 
 ## Known gaps

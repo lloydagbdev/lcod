@@ -195,8 +195,18 @@ pub fn gutterWidth(total_lines: usize) u16 {
     return @intCast(digits + 2);
 }
 
-/// Brings the snapshot up to date for a terminal of this height: all rows but the status bar.
-pub fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_height: u16) !void {
+/// Brings the snapshot up to date for a terminal of this size: all rows but the status bar, and the text area as wide as
+/// the window less the gutter. The gutter's width depends on the number of lines, which the first snapshot of a frame may
+/// change (a file that grew past 999 lines, say): when the width does change, the snapshot is built once more, which is
+/// cheap when nothing else moved.
+pub fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_width: u16, win_height: u16) !void {
+    var gutter = gutterWidth(snap.total_lines);
+    rt.setViewWidth(win_width -| gutter);
+    if (!try rt.snapshot(snap, win_height -| 1, 0)) return;
+    const wider = gutterWidth(snap.total_lines);
+    if (wider == gutter) return;
+    gutter = wider;
+    rt.setViewWidth(win_width -| gutter);
     _ = try rt.snapshot(snap, win_height -| 1, 0);
 }
 
@@ -642,7 +652,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
     }
 
     const text_h: u16 = win.height - 1; // the last row is the status bar
-    try refresh(rt, snap, win.height);
+    try refresh(rt, snap, win.width, win.height);
     const pos = snap.position;
     const cur_line = pos.line;
     const gutter = gutterWidth(snap.total_lines);
@@ -662,25 +672,30 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
         const line = win.child(.{ .x_off = gutter, .y_off = row, .height = 1 });
         if (here) line.fill(.{ .style = onCurrentLine(.{}, look) });
         const content = snap_row.text;
-        // the line in pieces, where the selection, a syntax class or a mark starts or ends (`editor.segments`)
+        // the line in pieces, where the selection, a syntax class or a mark starts or ends (`editor.segments`), each drawn
+        // from the view's left edge: `dropCells` cuts the part left of it (a piece wholly left of the view shows nothing)
         var cuts: std.ArrayList(editor.Segment) = .empty;
         try editor.segments(snap_row, frame, &cuts);
         var pieces: std.ArrayList(vaxis.Segment) = .empty;
         for (cuts.items) |seg| {
-            // tabs are spaces on the screen: the editor's cells and the terminal's agree only if they are drawn as such
+            // tabs are spaces on the screen, and a piece that starts left of the view loses its hidden cells
             var shown: std.ArrayList(u8) = .empty;
-            try editor.expandTabs(content[seg.start..seg.end], snap_row.cell(seg.start), snap_row.tab_width, frame, &shown);
+            _ = try editor.dropCells(content[seg.start..seg.end], snap_row.cell(seg.start), snap_row.left, snap_row.tab_width, frame, &shown);
+            if (shown.items.len == 0) continue;
             const style = segmentStyle(seg, look);
             try pieces.append(frame, .{ .text = shown.items, .style = if (here) onCurrentLine(style, look) else style });
         }
-        if (pieces.items.len == 0) try pieces.append(frame, .{ .text = content, .style = if (here) onCurrentLine(.{}, look) else .{} });
-        _ = line.print(pieces.items, .{ .wrap = .none });
-        // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses)
+        if (pieces.items.len > 0) _ = line.print(pieces.items, .{ .wrap = .none });
+        // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses); one left
+        // of the view or past the text area is not drawn
         for (snap_row.carets) |caret| {
+            if (snap_row.cell(caret) < snap_row.left) continue;
+            const col = snap_row.col(caret);
+            if (col >= line.width) continue;
             const next = if (caret < content.len) nextBoundary(content, caret) else caret;
             const under: []const u8 = if (next > caret and content[caret] != '\t') content[caret..next] else " ";
             const cells: u8 = if (under.len == 1) 1 else @intCast(@max(1, snap_row.cell(next) - snap_row.cell(caret)));
-            line.writeCell(@intCast(snap_row.cell(caret)), 0, .{
+            line.writeCell(@intCast(col), 0, .{
                 .char = .{ .grapheme = under, .width = cells },
                 .style = .{ .bg = .{ .index = 3 }, .fg = .{ .index = 0 } },
             });
@@ -695,7 +710,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
         var caret: ?struct { x: usize, y: usize } = null;
         for (snap.rows(), 0..) |snap_row, row_i| {
             if (snap_row.primary) |at| {
-                caret = .{ .x = gutter + snap_row.cell(at), .y = row_i };
+                caret = .{ .x = gutter + snap_row.col(at), .y = row_i };
                 break;
             }
         }
@@ -731,7 +746,8 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
         win.hideCursor();
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
-            win.showCursor(gutter + @as(u16, @intCast(snap_row.cell(at))), @intCast(row_i));
+            const x = gutter + snap_row.col(at);
+            if (x < win.width) win.showCursor(@intCast(x), @intCast(row_i)) else win.hideCursor();
             break;
         }
     }
@@ -1138,13 +1154,13 @@ pub const State = struct {
                             const win = st.vx.window();
                             const row: usize = @intCast(mouse.row);
                             if (mouse.type != .motion) {
-                                try refresh(st.rt, st.snap, win.height); // the rows as they are now, after the keys in this batch
+                                try refresh(st.rt, st.snap, win.width, win.height); // the rows as they are now, after the keys in this batch
                                 // a drag below the text keeps extending to the last row, like a click there
                                 if (st.snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {
                                     const gutter = gutterWidth(st.snap.total_lines);
                                     const clicked = st.snap.rows()[@min(row, st.snap.rows().len - 1)];
                                     const x: u16 = @intCast(mouse.col);
-                                    const cell: usize = if (x >= gutter) x - gutter else 0;
+                                    const cell: usize = (if (x >= gutter) x - gutter else 0) + st.snap.left;
                                     const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(st.rt.io, .awake).nanoseconds, std.time.ns_per_ms));
                                     const cmd = if (mouse.type == .press) st.pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else st.pointer.drag(clicked.line, cell);
                                     if (cmd) |c| try st.rt.run(c);

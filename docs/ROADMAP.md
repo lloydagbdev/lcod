@@ -91,7 +91,7 @@ feature is placed by asking: *is this the editing and understanding of text, or 
 | DAP | the client: breakpoints, stepping, stack, variables, events, as data | the debug panels and gutter marks |
 | Find and replace in a buffer | search over text, matches as ranges, replacement as edits | the find bar, match highlighting |
 | Dirty state, load and save, reload, changed-on-disk, the root directory, directory listings | yes: the document's state (pure tier) and the operations (the runtime tier, `Runtime`), reported as events | the dialogs, the unsaved-work prompt, the file picker and tree that show the listings |
-| Viewport, scrolling, revealing the cursor, page size; later soft wrap, display columns, folding *display* | yes: the view layer, in rows and columns of text | pixels, fonts, the conversion from a mouse position to a row and column, painting |
+| Viewport, scrolling (down and sideways), revealing the cursor, page size; later soft wrap, display columns, folding *display* | yes: the view layer, in rows and columns of text | pixels, fonts, the conversion from a mouse position to a row and column, painting |
 | File tree, pickers, fuzzy finders, command palette, menus, prompts | no | yes |
 | Several documents: the registry with stable ids; open, close, switch, next, previous, list (as commands and catalog actions) | yes | the buffer picker, tabs, how the list is shown |
 | Splits, panes, layout and session restore | no | yes |
@@ -204,6 +204,8 @@ and `docs/RELEASE_0.0.1ab.md` lists what changed since 0.0.1a. Done on `dev-agen
 - Search: regular expressions (a small engine without backtracking, `regex.zig`) in the find bar, in replacements (`$1`..`$9`) and in search in files; replace
   in files (`Alt+K s e`: every file with a match is edited in a buffer, unsaved, one undo step per file).
 - Language servers: format the document (`Alt+K l f`) and format on save, find references (`Alt+K l r`), rename (`Alt+K l n`, across files).
+- Long lines: the view scrolls sideways with the caret, keeping a few cells of margin, in both editors; a click lands on the
+  display cell under the pointer, and what is left of the view is not drawn. Soft wrap is still to do.
 
 Still to do, in the order they are meant to be taken:
 

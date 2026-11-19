@@ -1011,6 +1011,7 @@ fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
     if (key.matches('u', .{ .ctrl = true })) return .kill_line;
     if (key.matches('c', .{ .alt = true })) return .toggle_case;
     if (key.matches('w', .{ .alt = true })) return .toggle_word;
+    if (key.matches('r', .{ .alt = true })) return .toggle_regex;
     if (typedText(key)) |t| return .{ .text = t };
     return null;
 }

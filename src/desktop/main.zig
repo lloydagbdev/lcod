@@ -447,6 +447,7 @@ fn nav(key: gris.Key, mods: gris.Mods) ?keymap.Ui.Nav {
     if (mods.alt) return switch (key) {
         .c => .toggle_case,
         .w => .toggle_word,
+        .r => .toggle_regex,
         else => null,
     };
     if (mods.ctrl) return switch (key) {

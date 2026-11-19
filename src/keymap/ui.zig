@@ -35,6 +35,7 @@ pub const Ui = struct {
     /// The find bar's options, and the last text searched for (what Ctrl+F offers again).
     match_case: bool = false,
     whole_word: bool = false,
+    regex: bool = false,
     last_query: std.ArrayList(u8) = .empty,
     /// Shown in the status bar in place of the position, until the next key.
     message: std.ArrayList(u8) = .empty,
@@ -64,6 +65,8 @@ pub const Ui = struct {
         /// In the find bar: match case or not (smart case otherwise), and whole words only or not.
         toggle_case,
         toggle_word,
+        /// In the find bar and the search in files bar: the query is a regular expression or a literal.
+        toggle_regex,
         /// Tab: accepts a completion when the list is open.
         tab,
         /// Printable text.
@@ -268,6 +271,7 @@ pub const Ui = struct {
             .text => |t| try pr.insert(gpa, t),
             .toggle_case => ui.match_case = !ui.match_case,
             .toggle_word => ui.whole_word = !ui.whole_word,
+            .toggle_regex => {}, // TODO
             .up, .down, .page_up, .page_down, .tab => {},
         }
         // the find bar searches as it is typed, and again when an option changes
@@ -365,7 +369,7 @@ pub const Ui = struct {
             },
             .backspace => try fp.backspace(gpa, rt),
             .text => |t| try fp.type_(gpa, t),
-            .left, .right, .home, .end, .delete, .kill_line, .toggle_case, .toggle_word, .tab => {},
+            .left, .right, .home, .end, .delete, .kill_line, .toggle_case, .toggle_word, .toggle_regex, .tab => {},
         }
     }
 
@@ -1604,4 +1608,110 @@ test "the hover box is wrapped to the window, and has no room in a window with n
     for (narrow.lines) |l| try std.testing.expect(l.len <= 28);
     try std.testing.expect(narrow.spot.w <= 30);
     try std.testing.expect((try ui.hoverView(a, text.items, 0, 0, 30, 1)) == null); // the caret's row is all there is
+}
+
+test "the find bar can take its query as a regular expression: Alt+R, the title says so, an invalid pattern says so, and the matches follow" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "cat dog Cat dog cat1 cat22" });
+    try rt.run(.{ .move = .{ .to = 0 } });
+    var buf: [96]u8 = undefined;
+
+    try ui.openFind(gpa, &rt);
+    try typeInto(&ui, &rt, "cat\\d+");
+    try std.testing.expectEqual(@as(usize, 0), rt.searchStatus().count); // a literal: the text has no backslash
+    _ = try ui.modalKey(gpa, &rt, .toggle_regex); // the search runs again with the new option
+    try std.testing.expectEqual(@as(usize, 2), rt.searchStatus().count);
+    try std.testing.expect(std.mem.startsWith(u8, ui.promptTitle(rt.searchStatus(), &buf), "Find .* 1/2"));
+    _ = try ui.modalKey(gpa, &rt, .toggle_case);
+    try std.testing.expect(std.mem.startsWith(u8, ui.promptTitle(rt.searchStatus(), &buf), "Find Aa .* 1/2")); // options in a fixed order: case, word, regex
+    _ = try ui.modalKey(gpa, &rt, .toggle_case);
+
+    // an unfinished pattern: no matches, and the bar says why instead of "no match"
+    _ = try ui.modalKey(gpa, &rt, .kill_line);
+    try typeInto(&ui, &rt, "cat(");
+    try std.testing.expect(rt.searchStatus().invalid);
+    const title = ui.promptTitle(rt.searchStatus(), &buf);
+    try std.testing.expect(std.mem.indexOf(u8, title, "invalid pattern") != null);
+    try std.testing.expect(std.mem.indexOf(u8, title, "no match") == null);
+    try typeInto(&ui, &rt, "\\d)");
+    try std.testing.expect(!rt.searchStatus().invalid);
+    try std.testing.expectEqual(@as(usize, 2), rt.searchStatus().count);
+
+    // off again: the same text is a literal and (being invalid as a pattern only) not invalid
+    _ = try ui.modalKey(gpa, &rt, .toggle_regex);
+    try std.testing.expect(!rt.searchStatus().invalid);
+    try std.testing.expect(std.mem.indexOf(u8, ui.promptTitle(rt.searchStatus(), &buf), ".*") == null);
+    try std.testing.expect(!ui.regex);
+}
+
+test "replace all with a regex search takes $1 from the groups, and says how many" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try rt.run(.{ .insert = "a-1 b-2" });
+    try rt.run(.{ .move = .{ .to = 0 } });
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try ui.openFind(gpa, &rt);
+    _ = try ui.modalKey(gpa, &rt, .toggle_regex);
+    try typeInto(&ui, &rt, "(\\w)-(\\d)");
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try ui.openReplace(gpa, &rt, true);
+    try typeInto(&ui, &rt, "$2$1");
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expectEqualStrings("replaced 2 matches", ui.message.items);
+    _ = try rt.snapshot(&snap, 2, 0);
+    try std.testing.expectEqualStrings("1a 2b", snap.rows()[0].text);
+}
+
+test "search in files follows the bar's options: regex, and an invalid pattern is a message, not a list" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "one\nfind   me\nFind me\n" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var buf: [96]u8 = undefined;
+
+    // a literal: the spaces count
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    try typeInto(&ui, &rt, "find\\s+me");
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+
+    // as a regex, with the option shown in the prompt's title; smart case: the lower case query finds both lines
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .toggle_regex);
+    try std.testing.expect(std.mem.indexOf(u8, ui.promptTitle(rt.searchStatus(), &buf), ".*") != null);
+    try typeInto(&ui, &rt, "find\\s+me");
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
+    ui.hideFinder(gpa);
+
+    // match case applies too
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .toggle_case);
+    try typeInto(&ui, &rt, "find\\s+me");
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    ui.hideFinder(gpa);
+
+    // an invalid pattern
+    try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
+    _ = try ui.modalKey(gpa, &rt, .kill_line);
+    try typeInto(&ui, &rt, "find(");
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "invalid pattern") != null);
 }

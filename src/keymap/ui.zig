@@ -271,7 +271,7 @@ pub const Ui = struct {
             .text => |t| try pr.insert(gpa, t),
             .toggle_case => ui.match_case = !ui.match_case,
             .toggle_word => ui.whole_word = !ui.whole_word,
-            .toggle_regex => {}, // TODO
+            .toggle_regex => ui.regex = !ui.regex,
             .up, .down, .page_up, .page_down, .tab => {},
         }
         // the find bar searches as it is typed, and again when an option changes
@@ -301,6 +301,7 @@ pub const Ui = struct {
             .query = text,
             .case = if (ui.match_case) .sensitive else .smart,
             .whole_word = ui.whole_word,
+            .regex = ui.regex,
         } });
     }
 
@@ -338,18 +339,24 @@ pub const Ui = struct {
         return true;
     }
 
-    /// What the prompt's title says now: for the find bar, its options and where the search stands ("Find Aa 3/12").
+    /// What the prompt's title says now: for the find bar, its options and where the search stands ("Find Aa .* 3/12"); for
+    /// search in files, the same options without a count ("Search in files .*"). The options always read case, word, regex.
     pub fn promptTitle(ui: *const Ui, status: editor.SearchStatus, buf: []u8) []const u8 {
         const base = ui.prompt.title();
-        if (ui.prompt.kind != .find) return base;
         const case = if (ui.match_case) " Aa" else "";
         const word = if (ui.whole_word) " word" else "";
+        const re = if (ui.regex) " .*" else "";
+        if (ui.prompt.kind == .project_search)
+            return std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{ base, case, word, re }) catch base;
+        if (ui.prompt.kind != .find) return base;
         const text = if (ui.prompt.text().len == 0)
-            std.fmt.bufPrint(buf, "{s}{s}{s}", .{ base, case, word })
+            std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{ base, case, word, re })
+        else if (status.invalid)
+            std.fmt.bufPrint(buf, "{s}{s}{s}{s} (invalid pattern)", .{ base, case, word, re })
         else if (status.count == 0)
-            std.fmt.bufPrint(buf, "{s}{s}{s} (no match)", .{ base, case, word })
+            std.fmt.bufPrint(buf, "{s}{s}{s}{s} (no match)", .{ base, case, word, re })
         else
-            std.fmt.bufPrint(buf, "{s}{s}{s} {d}/{d}{s}", .{ base, case, word, status.index, status.count, if (status.truncated) "+" else "" });
+            std.fmt.bufPrint(buf, "{s}{s}{s}{s} {d}/{d}{s}", .{ base, case, word, re, status.index, status.count, if (status.truncated) "+" else "" });
         return text catch base;
     }
 
@@ -651,9 +658,17 @@ pub const Ui = struct {
         try ui.finder.show(gpa, "Open", items.items);
     }
 
-    /// Searches the project's files and shows the matching lines in the fuzzy list. No match: a message and no list.
+    /// Searches the project's files and shows the matching lines in the fuzzy list. An invalid pattern: a message and no list.
+    /// No match: a message and no list.
     fn runProjectSearch(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, query: []const u8) !void {
-        const hits = try rt.searchProject(gpa, .{ .query = query });
+        const spec: editor.SearchSpec = .{
+            .query = query,
+            .case = if (ui.match_case) .sensitive else .smart,
+            .whole_word = ui.whole_word,
+            .regex = ui.regex,
+        };
+        if (!try rt.patternValid(spec)) return ui.say(gpa, "invalid pattern: {s}", .{query});
+        const hits = try rt.searchProject(gpa, spec);
         errdefer editor.Runtime.freeHits(gpa, hits);
 
         if (hits.items.len == 0) return ui.say(gpa, "no matches for \"{s}\"", .{query});

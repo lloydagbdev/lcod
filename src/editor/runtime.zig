@@ -936,6 +936,8 @@ pub const Runtime = struct {
 
     /// Search in files (see `runtime_search.zig`); free the result with `freeHits`.
     pub const searchProject = runtime_search.searchProject;
+    /// Whether `spec`'s query can be searched at all (see `runtime_search.zig`): a literal always can, a pattern when it compiles.
+    pub const patternValid = runtime_search.patternValid;
     pub const freeHits = runtime_search.freeHits;
 
     /// Version control (see `runtime_vcs.zig`): the branch for the status bar.

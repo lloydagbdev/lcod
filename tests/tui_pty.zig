@@ -1274,6 +1274,21 @@ test "Ctrl+F searches as it is typed, Enter and F3 step through the matches, and
     try s.waitForText("Ln 4"); // the caret was left on the last match
 }
 
+test "Alt+R makes the find bar a regular expression: \\d+ matches the numbers and the title says so" {
+    var d = try Dir.init(&.{.{ "a.txt", "one 1\nthree 333\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.waitForText("1 one 1");
+
+    try s.send(key_ctrl_f);
+    try s.waitForText("Find:");
+    try s.send("\x1br"); // Alt+R: the query is a pattern now
+    try s.waitForText("Find .*:");
+    try s.send("\\d+"); // a literal backslash; only a pattern makes it a digit run
+    try s.waitForText("Find .* 1/2"); // the two runs, "1" and "333"
+}
+
 test "replace and replace all take their text from a prompt" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

@@ -279,13 +279,30 @@ The comment prefix depends on the file name: `//` for `.zig`, `.zon`, `.c`, `.h`
 | `F3`, `Shift+F3` | Next or previous match, also with the bar closed |
 | `Alt+C` | In the bar: match case on or off |
 | `Alt+W` | In the bar: whole words only on or off |
+| `Alt+R` | In the bar: regular expression on or off (also in search in files) |
 | `Ctrl+R` | Ask what to replace the current match with |
 | `Alt+K s a` | Ask what to replace every match with |
 | `Alt+K s c` | Clear the search and its highlights |
 | `Esc` when no bar is open | Dismiss a hover box first, then end the search; a further `Esc` collapses the carets |
 | `Ctrl+U` | Clear the prompt line; `Ctrl+A` and `Ctrl+E` go to its start and end |
 
-Case is smart by default: case is ignored until the query contains an upper-case letter. Replace needs an active search; with none it says `nothing to replace: search first (Ctrl+F)`. A replacement may be empty, which deletes the match. Replace all is one undo step. The query is literal: there are no regular expressions, and case folding is ASCII only.
+Case is smart by default: case is ignored until the query contains an upper-case letter. Replace needs an active search; with none it says `nothing to replace: search first (Ctrl+F)`. A replacement may be empty, which deletes the match. Replace all is one undo step.
+
+`Alt+R` makes the query a regular expression, in the find bar and in search in files; the bar shows `.*` while it is on, and the options always read case (`Aa`), word (`word`), regex (`.*`). The syntax is small and does not backtrack:
+
+| Syntax | What it matches |
+|---|---|
+| `.` | any one character except a line break |
+| `[a-z]`, `[^x]` | one character in the set, or not in it |
+| `\d`, `\w`, `\s` | a digit; a letter, digit or `_`; a space, tab or line break (ASCII) |
+| `\b` | a word boundary |
+| `^`, `$` | the start or the end of a line |
+| `*`, `+`, `?`, `{n,m}` | repeat the previous item (greedy); also `{n}` and `{n,}` |
+| `*?`, `+?`, `??`, `{n,m}?` | the same repetitions, lazy |
+| `\|` | either side |
+| `(...)`, `(?:...)` | a capturing group, and a group that does not capture |
+
+Matching is leftmost, and greedy before lazy and left before right at the same place. Case folding is ASCII only, and there are no lookaround and no backreferences. An invalid pattern says `(invalid pattern)` in the bar and finds nothing. An empty match is not shown, so `a*` finds the runs of `a`, not the gaps between them. With a pattern, a replacement may use `$1`..`$9` for its groups, `$0` for the whole match and `$$` for a dollar sign; without one the replacement is literal. Whole words still apply to a pattern.
 
 ### Multiple carets
 
@@ -502,6 +519,8 @@ Not in this version: staging or committing (use your terminal for that), blame, 
 ### Search in files
 
 `Alt+K s s` asks for a text to search the project's files for. Enter lists the matching lines, each as `path:line` with the line's text beside it. Choose one with Up and Down, and Enter opens that file with the caret on the match. Esc closes the list.
+
+The find bar's options apply here too: `Alt+C` for match case, `Alt+W` for whole words and `Alt+R` for a regular expression; the title shows them in the same order. A pattern runs on one line at a time, so `^` and `$` are the line and a match cannot cross a line break. An invalid pattern says `invalid pattern: ...` and opens no list.
 
 The walk covers the files under the root, skipping hidden directories and `zig-out`, `zig-pkg`, `node_modules` and `target`, and does not follow links. Files over 2 MiB and binary files are skipped. Only the files on disk are searched: unsaved buffer text is not. There is at most one hit per line, at most 500 hits are listed (the title then says `Search (first 500)`), and no match gives `no matches for "..."`. This is a search, not a project-wide replace.
 

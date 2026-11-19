@@ -90,6 +90,12 @@ pub fn searchProject(rt: *Runtime, gpa: std.mem.Allocator, spec: core.SearchSpec
     return .{ .items = try hits.toOwnedSlice(gpa), .truncated = truncated };
 }
 
+/// Whether `spec`'s query can be searched at all: a literal always can, a regular expression when it compiles (`search.isValid`). Search in
+/// files asks this before walking the project, so an invalid pattern is a message and no list. Only memory running out is an error.
+pub fn patternValid(rt: *const Runtime, spec: core.SearchSpec) Runtime.Error!bool {
+    return search.isValid(rt.gpa, spec);
+}
+
 /// The line without its leading blanks, cut to `hit_text_max` bytes on a codepoint boundary.
 fn hitText(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
     var start: usize = 0;

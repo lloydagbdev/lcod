@@ -11,7 +11,13 @@ pub fn SearchOf(comptime Self: type) type {
                 .count = st.matches.items.len,
                 .index = if (st.current) |c| c + 1 else 0,
                 .truncated = st.truncated,
+                .invalid = st.invalid,
             };
+        }
+
+        /// The spec the find state stands for.
+        fn specOf(st: *const core.SearchState) core.SearchSpec {
+            return .{ .query = st.query, .case = st.case, .whole_word = st.whole_word, .regex = st.regex };
         }
 
         /// Finds the matches of `st` again in the text as it is now.
@@ -20,7 +26,9 @@ pub fn SearchOf(comptime Self: type) type {
             const hay = try ed.store.toOwned(gpa);
             defer gpa.free(hay);
             st.matches.clearRetainingCapacity();
-            st.truncated = try core.search.findAll(gpa, hay, .{ .query = st.query, .case = st.case, .whole_word = st.whole_word }, &st.matches);
+            const found = try core.search.findAllChecked(gpa, hay, specOf(st), &st.matches);
+            st.truncated = found.truncated;
+            st.invalid = st.regex and !found.valid;
             st.for_version = ed.text_version;
         }
 
@@ -56,7 +64,12 @@ pub fn SearchOf(comptime Self: type) type {
         pub fn startSearch(ed: *Self, spec: core.SearchSpec) !void {
             if (spec.query.len == 0) return ed.clearSearch();
             const gpa = ed.store.gpa;
-            var st: core.SearchState = .{ .query = try gpa.dupe(u8, spec.query), .case = spec.case, .whole_word = spec.whole_word };
+            var st: core.SearchState = .{
+                .query = try gpa.dupe(u8, spec.query),
+                .case = spec.case,
+                .whole_word = spec.whole_word,
+                .regex = spec.regex,
+            };
             errdefer st.deinit(gpa);
             try ed.findInto(&st);
             // the first match at or after the start of the selection: typing more of the query keeps the one already there
@@ -112,7 +125,18 @@ pub fn SearchOf(comptime Self: type) type {
         pub fn replaceCurrent(ed: *Self, with: []const u8) !void {
             const st = ed.search orelse return;
             const m = st.matches.items[st.current orelse return];
-            var edit = [1]core.Edit{.{ .start = m.start, .end = m.end, .text = with }};
+            const gpa = ed.store.gpa;
+            var replacer = core.search.Replacer.init(gpa, specOf(&st)) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidPattern => return, // nothing matches, so there is nothing to replace
+            };
+            defer replacer.deinit(gpa);
+            const hay = try ed.store.toOwned(gpa);
+            defer gpa.free(hay);
+            var text: std.ArrayList(u8) = .empty;
+            defer text.deinit(gpa);
+            try replacer.expand(gpa, hay, m, with, &text);
+            var edit = [1]core.Edit{.{ .start = m.start, .end = m.end, .text = text.items }};
             try ed.transact(&edit, .cursor_after);
             try ed.refreshSearch(); // the text changed: the matches are found again, from the caret, which is after the replacement
             ed.selectCurrentMatch();
@@ -122,9 +146,24 @@ pub fn SearchOf(comptime Self: type) type {
             const st = ed.search orelse return;
             if (st.matches.items.len == 0) return;
             const gpa = ed.store.gpa;
+            var replacer = core.search.Replacer.init(gpa, specOf(&st)) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidPattern => return, // nothing matches, so there is nothing to replace
+            };
+            defer replacer.deinit(gpa);
+            const hay = try ed.store.toOwned(gpa);
+            defer gpa.free(hay);
+            // Every expanded text stays alive until the transaction is done: an arena holds them all, one string per match.
+            var arena_state: std.heap.ArenaAllocator = .init(gpa);
+            defer arena_state.deinit();
+            const arena = arena_state.allocator();
             const edits = try gpa.alloc(core.Edit, st.matches.items.len);
             defer gpa.free(edits);
-            for (st.matches.items, edits) |m, *e| e.* = .{ .start = m.start, .end = m.end, .text = with };
+            for (st.matches.items, edits) |m, *e| {
+                var text: std.ArrayList(u8) = .empty;
+                try replacer.expand(arena, hay, m, with, &text);
+                e.* = .{ .start = m.start, .end = m.end, .text = text.items };
+            }
             try ed.transact(edits, .keep);
             try ed.refreshSearch();
         }

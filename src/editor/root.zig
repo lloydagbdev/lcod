@@ -337,19 +337,22 @@ pub const Command = union(enum) {
     /// The lines a selection spans, sorted (a selection within one line has nothing to sort).
     sort_lines: SortOptions,
 
-    /// Starts or changes the search of this buffer: the matches of a literal query (see `search.zig`) are held, shown as
-    /// `search` decorations (the current one marked), and the first one at or after the selection is selected. Called as the
-    /// query is typed, it is an incremental search. An empty query clears the search. Takes its text from the moment: not
-    /// in the catalog.
+    /// Starts or changes the search of this buffer: the matches of the query (a literal, or a regular expression when
+    /// `regex` is set: see `search.zig`) are held, shown as `search` decorations (the current one marked), and the first one
+    /// at or after the selection is selected. Called as the query is typed, it is an incremental search. An empty query clears
+    /// the search; a pattern that is not valid keeps the search active with no matches and says so. Takes its text from the
+    /// moment: not in the catalog.
     search: SearchSpec,
     /// Selects the next match (or the previous), wrapping around.
     search_next,
     search_previous,
     /// Forgets the search and its decorations.
     search_clear,
-    /// Replaces the current match with this text (one undo step), then selects the next one. Needs a search.
+    /// Replaces the current match with this text (one undo step), then selects the next one. Needs a search. For a regex
+    /// search `$0`, `$1`..`$9` and `$$` in the text are the match, its groups and a dollar sign (`search.Replacer`).
     replace_current: []const u8,
-    /// Replaces every match with this text, in one undo step. Needs a search. The text is literal.
+    /// Replaces every match with this text, in one undo step. Needs a search. A regex search expands `$0`, `$1`..`$9` and
+    /// `$$` in it; for a literal search the text is literal.
     replace_all: []const u8,
     /// The completion list (see `Buffer.offerCompletion`): the selection moves down or up (wrapping), the selected one goes in
     /// (replacing the word typed so far, or the range the server named; one undo step) and the list closes, or the list closes.

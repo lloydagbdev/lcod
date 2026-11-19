@@ -1,5 +1,6 @@
-//! Search in files: the lines of the project's files that contain a text. Reads the files from disk (what a buffer holds that was not saved is
-//! not searched). Part of `Runtime`; the aliases are in `runtime.zig`.
+//! Search in files: the lines of the project's files that match the query (a literal, or a regular expression when
+//! `spec.regex` is set). Reads the files from disk (what a buffer holds that was not saved is not searched). Part of
+//! `Runtime`; the aliases are in `runtime.zig`.
 const std = @import("std");
 const core = @import("root.zig");
 const Runtime = @import("runtime.zig").Runtime;
@@ -32,8 +33,8 @@ pub const binary_probe = 8192;
 pub const file_size_max = 2 * 1024 * 1024;
 
 /// The matching lines of the files `projectFiles` lists, in the order of the paths and then of the lines. One hit per line (its first match),
-/// at most `hits_max` of them. `spec.query` empty gives no hits. Search options are `spec` (smart case by default). A file that cannot be read
-/// is skipped. Free the result with `freeHits`.
+/// at most `hits_max` of them. `spec.query` empty gives no hits. Search options are `spec` (smart case by default); a pattern is run on one
+/// line at a time, so `^` and `$` are the line. A file that cannot be read is skipped. Free the result with `freeHits`.
 pub fn searchProject(rt: *Runtime, gpa: std.mem.Allocator, spec: core.SearchSpec) Runtime.Error!Hits {
     var hits: std.ArrayList(Hit) = .empty;
     errdefer freeHits(gpa, .{ .items = hits.items, .truncated = false });

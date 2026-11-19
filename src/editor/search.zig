@@ -1,12 +1,12 @@
-//! Search: finding a literal string in text, as ranges. This is the matcher only, and pure: it takes the text as one slice
-//! and says where the matches are. What a search *is* in the editor (the active query, which match is current, the
-//! decorations that show them, replacing) is in the buffer, and the commands that drive it are `Command.search`,
-//! `search_next`, `search_previous`, `search_clear`, `replace_current` and `replace_all`.
+//! Search: finding a query in text, as ranges: a literal string, or a regular expression (`Spec.regex`, the engine in
+//! `regex.zig`). This is the matcher only, and pure: it takes the text as one slice and says where the matches are. What a
+//! search *is* in the editor (the active query, which match is current, the decorations that show them, replacing) is in the
+//! buffer, and the commands that drive it are `Command.search`, `search_next`, `search_previous`, `search_clear`,
+//! `replace_current` and `replace_all`.
 //!
-//! Placeholders behind the seam: the query is a literal, not a pattern (no regular expressions); case folding is ASCII only
-//! (a non-ASCII character matches only itself); and the text is handed over whole, so each search copies it. A real
-//! implementation searches the storage in place and incrementally, and may add patterns; the commands and the decorations
-//! it produces stay as they are.
+//! Placeholders behind the seam: case folding is ASCII only (a non-ASCII character matches only itself), and the text is
+//! handed over whole, so each search copies it. A real implementation searches the storage in place and incrementally; the
+//! commands and the decorations it produces stay as they are.
 const std = @import("std");
 const regex = @import("regex.zig");
 
@@ -51,8 +51,13 @@ pub const Match = struct { start: usize, end: usize };
 /// Whether the spec's query can be searched: always for a literal, and for a regex when `regex.Regex.compile` accepts it (an empty query is valid and matches nothing).
 /// Only memory can fail.
 pub fn isValid(gpa: std.mem.Allocator, spec: Spec) error{OutOfMemory}!bool {
-    _ = .{ gpa, spec };
-    @panic("TODO");
+    if (!spec.regex) return true;
+    var re = regex.Regex.compile(gpa, spec.query, .{ .ignore_case = ignoresCase(spec) }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Invalid, error.TooBig => return false,
+    };
+    re.deinit(gpa);
+    return true;
 }
 
 /// Puts the text a replacement stands for in `out`, for the match `m` of a regex spec found in `hay`: `with` where `$0` is the whole match, `$1` to `$9` the groups
@@ -63,19 +68,53 @@ pub const Replacer = struct {
 
     /// An invalid pattern is `error.InvalidPattern`: there is nothing to replace.
     pub fn init(gpa: std.mem.Allocator, spec: Spec) error{ OutOfMemory, InvalidPattern }!Replacer {
-        _ = .{ gpa, spec };
-        @panic("TODO");
+        if (!spec.regex) return .{ .re = null };
+        const re = regex.Regex.compile(gpa, spec.query, .{ .ignore_case = ignoresCase(spec) }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid, error.TooBig => return error.InvalidPattern,
+        };
+        return .{ .re = re };
     }
 
     pub fn deinit(r: *Replacer, gpa: std.mem.Allocator) void {
-        _ = .{ r, gpa };
-        @panic("TODO");
+        if (r.re) |*re| re.deinit(gpa);
+        r.* = .{ .re = null };
     }
 
     /// Appends the replacement for `m` (a match `findAll` listed in `hay`) to `out`.
     pub fn expand(r: *const Replacer, gpa: std.mem.Allocator, hay: []const u8, m: Match, with: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
-        _ = .{ r, gpa, hay, m, with, out };
-        @panic("TODO");
+        if (r.re == null) return out.appendSlice(gpa, with);
+        // The groups of this match: `find` from the match's start is deterministic on the same text, so it is this match.
+        var spans: [regex.max_groups + 1]?regex.Span = @splat(null);
+        if (!try r.re.?.find(gpa, hay, m.start, &spans)) return out.appendSlice(gpa, with);
+        const whole = spans[0] orelse return out.appendSlice(gpa, with);
+        if (whole.start != m.start or whole.end != m.end) return out.appendSlice(gpa, with);
+        var i: usize = 0;
+        while (i < with.len) {
+            if (with[i] != '$') {
+                try out.append(gpa, with[i]);
+                i += 1;
+                continue;
+            }
+            if (i + 1 >= with.len) {
+                try out.append(gpa, '$'); // a dollar at the end stands for itself
+                i += 1;
+                continue;
+            }
+            const next = with[i + 1];
+            if (next == '$') {
+                try out.append(gpa, '$');
+                i += 2;
+            } else if (std.ascii.isDigit(next)) {
+                // one digit only: `$10` is group 1 then a zero; a group that did not take part (or does not exist) is nothing
+                const k: usize = next - '0';
+                if (spans[k]) |s| try out.appendSlice(gpa, hay[s.start..s.end]);
+                i += 2;
+            } else {
+                try out.append(gpa, '$'); // any other `$` is itself
+                i += 1;
+            }
+        }
     }
 };
 
@@ -83,22 +122,41 @@ fn isWordByte(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
 }
 
-/// Whether the query is matched ignoring case: `smart` does it unless the query has an ASCII upper case letter.
+/// Whether the query is matched ignoring case: `smart` does it unless the query has an ASCII upper case letter. In a regex a
+/// character an escape names is not a capital of the query (`\D`, `\W`, `\S`, `\B` ignore case like the rest).
 pub fn ignoresCase(spec: Spec) bool {
     return switch (spec.case) {
         .insensitive => true,
         .sensitive => false,
-        .smart => for (spec.query) |c| {
-            if (std.ascii.isUpper(c)) break false;
-        } else true,
+        .smart => {
+            var i: usize = 0;
+            while (i < spec.query.len) : (i += 1) {
+                if (spec.regex and spec.query[i] == '\\') {
+                    i += 1; // skip the escaped character
+                    continue;
+                }
+                if (std.ascii.isUpper(spec.query[i])) return false;
+            }
+            return true;
+        },
     };
 }
+
+/// What a search found: whether the list was cut at `max_matches`, and whether the query was searched at all (`valid` is false
+/// for a regex that does not compile: there are no matches because of that, and the buffer shows it as invalid).
+pub const Found = struct { truncated: bool = false, valid: bool = true };
 
 /// All the non-overlapping matches of `spec` in `hay`, in order, appended to `out`. Fails only when memory runs out. A
 /// query that is empty or not valid UTF-8 matches nothing. Returns whether the list was cut at `max_matches`.
 pub fn findAll(gpa: std.mem.Allocator, hay: []const u8, spec: Spec, out: *std.ArrayList(Match)) !bool {
+    return (try findAllChecked(gpa, hay, spec, out)).truncated;
+}
+
+/// `findAll`, with the validity of the query as well: a caller that shows an invalid pattern needs one compile, not two.
+pub fn findAllChecked(gpa: std.mem.Allocator, hay: []const u8, spec: Spec, out: *std.ArrayList(Match)) error{OutOfMemory}!Found {
+    if (spec.regex) return findAllRegex(gpa, hay, spec, out);
     const q = spec.query;
-    if (q.len == 0 or q.len > hay.len or !std.unicode.utf8ValidateSlice(q)) return false;
+    if (q.len == 0 or q.len > hay.len or !std.unicode.utf8ValidateSlice(q)) return .{};
     const fold = ignoresCase(spec);
     var i: usize = 0;
     while (i + q.len <= hay.len) {
@@ -109,11 +167,50 @@ pub fn findAll(gpa: std.mem.Allocator, hay: []const u8, spec: Spec, out: *std.Ar
             if (at > 0 and isWordByte(hay[at - 1]) and isWordByte(q[0])) continue;
             if (end < hay.len and isWordByte(hay[end]) and isWordByte(q[q.len - 1])) continue;
         }
-        if (out.items.len >= max_matches) return true;
+        if (out.items.len >= max_matches) return .{ .truncated = true };
         try out.append(gpa, .{ .start = at, .end = end });
         i = end; // matches do not overlap
     }
-    return false;
+    return .{};
+}
+
+/// The matches of the compiled query. An empty match is not listed: the search steps on by one character instead (so `a*`
+/// finds the runs of `a`, not the empty text between them).
+fn findAllRegex(gpa: std.mem.Allocator, hay: []const u8, spec: Spec, out: *std.ArrayList(Match)) error{OutOfMemory}!Found {
+    if (spec.query.len == 0) return .{};
+    var re = regex.Regex.compile(gpa, spec.query, .{ .ignore_case = ignoresCase(spec) }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Invalid, error.TooBig => return .{ .valid = false },
+    };
+    defer re.deinit(gpa);
+    var spans: [1]?regex.Span = .{null};
+    var i: usize = 0;
+    while (i <= hay.len) {
+        if (!try re.find(gpa, hay, i, &spans)) break;
+        const m = spans[0].?;
+        if (m.start == m.end) {
+            i = if (m.start < hay.len) m.start + charLen(hay, m.start) else hay.len + 1;
+            continue;
+        }
+        i = m.end; // matches do not overlap
+        if (spec.whole_word) {
+            if (m.start > 0 and isWordByte(hay[m.start - 1]) and isWordByte(hay[m.start])) continue;
+            if (m.end < hay.len and isWordByte(hay[m.end]) and isWordByte(hay[m.end - 1])) continue;
+        }
+        if (out.items.len >= max_matches) return .{ .truncated = true };
+        try out.append(gpa, .{ .start = m.start, .end = m.end });
+    }
+    return .{};
+}
+
+/// The length of the character at `pos`: its whole UTF-8 sequence, or one byte for a byte that is not part of one.
+fn charLen(hay: []const u8, pos: usize) usize {
+    const b = hay[pos];
+    if (b < 0x80) return 1;
+    const n = std.unicode.utf8ByteSequenceLength(b) catch return 1;
+    if (pos + n > hay.len) return 1;
+    _ = std.unicode.utf8Decode(hay[pos..][0..n]) catch return 1;
+    return n;
 }
 
 fn indexFold(hay: []const u8, from: usize, q: []const u8) ?usize {

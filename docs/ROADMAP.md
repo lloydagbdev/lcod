@@ -197,8 +197,8 @@ palette, chrome that follows the terminal's colours, syntax styles, bracket pair
 auto-closing brackets and quotes (wrapping a selection, Backspace in an empty pair), `fugon --embed` (`docs/EMBED.md`) and the screen tool.
 Still to do, in the order they are meant to be taken:
 
-1. **Typing code, the edges.** Per-language auto-close (a Rust lifetime `<'a>` gets a stray closing `'` today), toggle comment over a multi-line selection checked
-   in both editors, trailing whitespace and a final newline on save as options.
+1. **Typing code, the edges.** Per-language auto-close (so far a single heuristic: in a Rust file `'` after `<` or `&` is a lifetime and does not
+   pair), toggle comment over a multi-line selection checked in both editors, trailing whitespace and a final newline on save as options.
 2. **Saving safely.** Atomic save is done (the text goes to a temporary file next to the target and replaces it in one step; permissions are kept, a
    link is followed); CRLF files and files with invalid bytes (refused or altered today) remain.
 3. **A small settings file.** The settings file has the syntax style, auto-close and tab width, and can be opened from the editor (`Alt+K f c`, which

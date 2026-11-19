@@ -15,6 +15,8 @@
 //! - typed `"`, `'`, backtick: `.step` when `next` is the same byte (whatever the tree says); else `.pair` when open after, not in a comment or a
 //!   string, `prev` is not a word byte (ASCII letter, digit, `_`, or any byte >= 0x80: so `don't` and `a'` stay single) and `prev` is not the same quote
 //!   (no pair after a pair: `""` then `"` is plain); else plain.
+//! - typed `'` in a Rust file (its path ends in `.rs`): plain when `prev` is `<` or `&`, where it opens a lifetime (`fn f<'a>`, `&'static str`) and a
+//!   char literal cannot be meant; the other rules apply as written (`<'` then `'` still steps over, and a char literal still pairs).
 //! - typed `)`, `]`, `}`: `.step` when `next` is that byte, the text before the caret on its line is not only blanks, and `brackets.openerBefore`
 //!   finds an opener for it before the caret (an unclosed one, so the closer after the caret is the one this typing would close); else what the
 //!   electric closer decides (`.dedent` or plain).
@@ -46,6 +48,7 @@ pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
     }
     const auto_close = rt.settings.auto_close;
     const id = rt.ws.currentId();
+    const rust = is_quote and isRustPath(rt.ws.pathOf(id));
     const ed = rt.ws.current();
     const tree = runtime_syntax.treeOf(rt, id, ed);
     var arena: std.heap.ArenaAllocator = .init(rt.gpa);
@@ -79,6 +82,8 @@ pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
                     act.* = .{ .wrap = ch };
                 } else if (next != null and next.? == ch) {
                     act.* = .step;
+                } else if (ch == '\'' and rust and isLifetimePrefix(prev)) {
+                    // a lifetime, not a char literal: the plain insert
                 } else if (openAfter(next) and !quoted and !isWordByte(prev) and prev != ch) {
                     act.* = .{ .pair = ch };
                 }
@@ -157,6 +162,19 @@ fn openAfter(next: ?u8) bool {
 fn isWordByte(byte: ?u8) bool {
     const c = byte orelse return false;
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
+}
+
+/// Whether a buffer's file is Rust by its extension (as `Runtime.commentPrefixFor` reads a name), where a single quote can open a lifetime.
+fn isRustPath(path: ?[]const u8) bool {
+    const p = path orelse return false;
+    const ext = std.fs.path.extension(std.fs.path.basename(p));
+    return std.ascii.eqlIgnoreCase(ext, ".rs");
+}
+
+/// Whether a byte before a typed `'` in Rust starts a lifetime: `<` (`fn f<'a>`) or `&` (`&'static str`).
+fn isLifetimePrefix(prev: ?u8) bool {
+    const c = prev orelse return false;
+    return c == '<' or c == '&';
 }
 
 /// Whether the line the caret is on has anything but spaces and tabs before it.

@@ -224,6 +224,9 @@ const Session = struct {
             if (builtin.os.tag == .linux) _ = prctl(pr_set_pdeathsig, @as(c_ulong, 9));
             _ = setenv("TERM", "xterm-256color", 1);
             _ = unsetenv("NO_COLOR"); // the build runner may set it, and the editor would then (rightly) send no colours
+            // The user's own settings file and syntax choice must not leak into a test: no settings file unless the test names one.
+            _ = setenv("FUGON_CONFIG", "/nonexistent/fugon-pty-tests/settings.zon", 1);
+            _ = unsetenv("FUGON_SYNTAX");
             _ = setenv("FUGON_NO_LSP", "1", 1);
             if (vcs) _ = unsetenv("FUGON_NO_VCS") else _ = setenv("FUGON_NO_VCS", "1", 1);
             if (lsp_server) |path| {

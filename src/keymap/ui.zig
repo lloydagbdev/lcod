@@ -691,6 +691,14 @@ pub const Ui = struct {
         ui.finder_hits = hits.items;
     }
 
+    /// Shows `hits` (places in files: search in files, the references of a name) in the fuzzy list under `title` ("Search", "References"; "<title> (first N)" when
+    /// `hits.truncated`): a row is `path:line` (1-based) with the line's text, Enter opens the file with the caret at the place. Takes ownership of `hits`: they are
+    /// freed with the list, or at once when there is nothing to show (no items) or when this fails. TODO.
+    pub fn showHits(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits, title: []const u8) !void {
+        _ = .{ ui, gpa, hits, title };
+        @panic("TODO");
+    }
+
     /// Closes the fuzzy list and frees what it stood for.
     pub fn hideFinder(ui: *Ui, gpa: std.mem.Allocator) void {
         ui.finder.hide(gpa);
@@ -1729,4 +1737,69 @@ test "search in files follows the bar's options: regex, and an invalid pattern i
     _ = try ui.modalKey(gpa, &rt, .enter);
     try std.testing.expect(!ui.finder.open);
     try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "invalid pattern") != null);
+}
+
+/// `n` places in `file` (lines 0, 1, ... at column 2), owned as `Runtime.freeHits` expects.
+fn fakeHits(gpa: std.mem.Allocator, file: []const u8, n: usize, truncated: bool) !editor.SearchHits {
+    const items = try gpa.alloc(editor.SearchHit, n);
+    var made: usize = 0;
+    errdefer {
+        editor.Runtime.freeHits(gpa, .{ .items = items[0..made], .truncated = false });
+        gpa.free(items);
+    }
+    for (items, 0..) |*h, i| {
+        h.* = .{ .path = try gpa.dupe(u8, file), .line = i, .col = 2, .text = try std.fmt.allocPrint(gpa, "line {d}", .{i}) };
+        made += 1;
+    }
+    return .{ .items = items, .truncated = truncated };
+}
+
+test "the places of a name are shown in the list like search in files, and Enter opens the place" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "zero\n  one\n  two\n" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    try ui.showHits(gpa, try fakeHits(gpa, "a.txt", 3, false), "References");
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqualStrings("References", ui.finder.title);
+    try std.testing.expectEqual(@as(usize, 3), ui.finder.count());
+    try std.testing.expectEqualStrings("a.txt:1", ui.finder.at(0).?.label); // 1-based line
+    try std.testing.expectEqualStrings("line 2", ui.finder.at(2).?.detail);
+    _ = try ui.modalKey(gpa, &rt, .down);
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "a.txt"));
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 1), snap.position.line);
+    try std.testing.expectEqual(@as(usize, 2), snap.position.col);
+}
+
+test "a list that is cut says so in its title, a list with nothing in it shows nothing, and a new list replaces the old" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, "/", "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.showHits(gpa, try fakeHits(gpa, "a.txt", 2, true), "References");
+    var want: [64]u8 = undefined;
+    const expected = try std.fmt.bufPrint(&want, "References (first {d})", .{editor.SearchHits.hits_max});
+    try std.testing.expectEqualStrings(expected, ui.finder.title);
+
+    try ui.showHits(gpa, try fakeHits(gpa, "b.txt", 1, false), "References"); // replaces: the old hits are freed (the testing allocator checks)
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    try std.testing.expectEqualStrings("b.txt:1", ui.finder.at(0).?.label);
+
+    ui.hideFinder(gpa);
+    try ui.showHits(gpa, try fakeHits(gpa, "a.txt", 0, false), "References");
+    try std.testing.expect(!ui.finder.open);
 }

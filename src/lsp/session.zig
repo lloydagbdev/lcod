@@ -6,7 +6,7 @@
 //! What it speaks, for now: the handshake (`initialize`, `initialized`), the document lifecycle with full-text sync (`didOpen`,
 //! `didChange`, `didSave`, `didClose`), diagnostics (`publishDiagnostics`), completion, hover, definition, references, formatting,
 //! and `shutdown` and `exit`. It answers the server's own requests with an empty result, so a server that asks for configuration
-//! or to create a progress token does not wait for us. Code actions and rename are later steps: each needs a place in the
+//! or to create a progress token does not wait for us. Code actions are a later step: each needs a place in the
 //! snapshot to be shown.
 const std = @import("std");
 const proto = @import("proto.zig");
@@ -173,11 +173,13 @@ pub const Session = struct {
     hovers: std.ArrayList(Hover) = .empty,
     pending_definitions: std.ArrayList(i64) = .empty,
     definitions: std.ArrayList(Definition) = .empty,
-    /// Requests that answer with edits (formatting): the id and the document it was asked for (a formatting answer does not name it); the answers not taken yet.
+    /// Requests that answer with edits (formatting, rename): the id and the document it was asked for (an answer does not name it); the answers not taken yet.
     pending_edits: std.ArrayList(PendingEdit) = .empty,
     edit_replies: std.ArrayList(EditReply) = .empty,
 
     const PendingEdit = struct { id: i64, uri: []u8 };
+    /// A file being built for an `EditReply`, before it becomes a `FileEdits`: several entries for one URI are merged here.
+    const PendingFile = struct { uri: []u8, edits: std.ArrayList(TextEdit) };
 
     pub fn init(gpa: std.mem.Allocator) Session {
         return .{ .gpa = gpa };
@@ -238,13 +240,23 @@ pub const Session = struct {
     /// document the server changes, from a `WorkspaceEdit`: its `changes` (uri -> edits) and its `documentChanges` (a list of `{textDocument: {uri}, edits}`; entries
     /// that are file operations - create, rename, delete - are skipped). An `error` has no files and its `message`; a `null` result no files and no message.
     pub fn requestRename(s: *Session, uri: []const u8, line: usize, col: usize, new_name: []const u8) !i64 {
-        _ = .{ s, uri, line, col, new_name };
-        @panic("TODO");
+        const id = s.next_id;
+        s.next_id += 1;
+        const owned_uri = try s.gpa.dupe(u8, uri);
+        errdefer s.gpa.free(owned_uri);
+        try s.pending_edits.append(s.gpa, .{ .id = id, .uri = owned_uri });
+        errdefer _ = s.pending_edits.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/rename", .{
+            .textDocument = .{ .uri = uri },
+            .position = .{ .line = line, .character = col },
+            .newName = new_name,
+        }));
+        return id;
     }
 
     /// The answer to the edit request `id`, removed from the session; the caller deinits it. Null while it has not come. A formatting answer is a
-    /// `FileEdits` for the document asked about (its uri as asked), whose edits are in the order sent; `null`, an empty list and an `error` have no files.
-    /// Entries that are not edits (no range, no text) are skipped.
+    /// `FileEdits` for the document asked about (its uri as asked), whose edits are in the order sent; a rename answer is one `FileEdits` per
+    /// document in the `WorkspaceEdit`. `null`, an empty list and an `error` have no files. Entries that are not edits (no range, no text) are skipped.
     pub fn takeEdits(s: *Session, id: i64) ?EditReply {
         for (s.edit_replies.items, 0..) |r, i| {
             if (r.id == id) return s.edit_replies.orderedRemove(i);
@@ -727,41 +739,100 @@ pub const Session = struct {
         return null;
     }
 
-    /// The reply `msg` as an `EditReply` whose id is `id`, everything owned. The edits are for `uri`, the document asked about. A `null` result,
-    /// a missing one, an `error`, or a result of any shape but an array is an answer with no files; entries that are not edits are skipped.
+    /// The reply `msg` as an `EditReply` whose id is `id`, everything owned. A formatting answer is a list of edits for `uri`, the
+    /// document asked about. A rename answer is a `WorkspaceEdit`: the edits of every document, from `documentChanges` when it is
+    /// there, else from `changes`. A `null` result, a missing one, an `error`, or a result of any other shape is an answer with no
+    /// files; entries that are not edits, or that name no document, are skipped.
     fn parseEdits(s: *Session, id: i64, uri: []const u8, msg: proto.Value) !EditReply {
         if (proto.get(msg, "error")) |errval| {
             const text = proto.getString(errval, "message") orelse "";
             return .{ .id = id, .files = &.{}, .message = try s.gpa.dupe(u8, text) };
         }
 
+        var files: std.ArrayList(PendingFile) = .empty;
+        var moved: usize = 0;
+        errdefer {
+            for (files.items[moved..]) |*f| {
+                s.gpa.free(f.uri);
+                for (f.edits.items) |e| s.gpa.free(e.new_text);
+                f.edits.deinit(s.gpa);
+            }
+            files.deinit(s.gpa);
+        }
+        if (proto.get(msg, "result")) |result| {
+            switch (result) {
+                .array => try s.appendFileEdits(&files, uri, result),
+                .object => try s.appendWorkspaceEdit(&files, result),
+                else => {},
+            }
+        }
+
+        const out = try s.gpa.alloc(FileEdits, files.items.len);
+        var filled: usize = 0;
+        errdefer {
+            for (out[0..filled]) |f| {
+                s.gpa.free(f.uri);
+                for (f.edits) |e| s.gpa.free(e.new_text);
+                s.gpa.free(f.edits);
+            }
+            s.gpa.free(out);
+        }
+        for (files.items, 0..) |*f, i| {
+            const edits = try f.edits.toOwnedSlice(s.gpa);
+            out[i] = .{ .uri = f.uri, .edits = edits };
+            moved += 1;
+            filled += 1;
+        }
+        const message = try s.gpa.dupe(u8, "");
+        files.deinit(s.gpa);
+        return .{ .id = id, .files = out, .message = message };
+    }
+
+    /// Adds the documents of a `WorkspaceEdit` `result` to `files`: `documentChanges` when it is there (an array of
+    /// `{textDocument: {uri}, edits}` entries; file operations, which have no `textDocument`, are skipped), else `changes` (an
+    /// object of uri -> edits).
+    fn appendWorkspaceEdit(s: *Session, files: *std.ArrayList(PendingFile), result: proto.Value) !void {
+        if (proto.get(result, "documentChanges")) |changes| {
+            if (changes == .array) {
+                for (changes.array.items) |entry| {
+                    const document = proto.get(entry, "textDocument") orelse continue;
+                    const entry_uri = proto.getString(document, "uri") orelse continue;
+                    const edits = proto.get(entry, "edits") orelse continue;
+                    try s.appendFileEdits(files, entry_uri, edits);
+                }
+            }
+            return; // when both are present, documentChanges is the one that counts
+        }
+        if (proto.get(result, "changes")) |changes| {
+            if (changes != .object) return;
+            const object = changes.object;
+            for (object.keys(), object.values()) |key, value| try s.appendFileEdits(files, key, value);
+        }
+    }
+
+    /// Adds `items` (an array of edits) for `uri` to `files`, merging into a file already there for the same URI. A value that
+    /// is not an array, or that holds no good edit, adds nothing.
+    fn appendFileEdits(s: *Session, files: *std.ArrayList(PendingFile), uri: []const u8, items: proto.Value) !void {
+        if (items != .array) return;
         var edits: std.ArrayList(TextEdit) = .empty;
         errdefer {
             for (edits.items) |e| s.gpa.free(e.new_text);
             edits.deinit(s.gpa);
         }
-        if (proto.get(msg, "result")) |result| {
-            if (result == .array) {
-                for (result.array.items) |item| try s.appendTextEdit(&edits, item);
-            }
-        }
+        for (items.array.items) |item| try s.appendTextEdit(&edits, item);
         if (edits.items.len == 0) {
-            const message = try s.gpa.dupe(u8, "");
             edits.deinit(s.gpa);
-            return .{ .id = id, .files = &.{}, .message = message };
+            return;
         }
-
+        for (files.items) |*f| {
+            if (!proto.sameUri(f.uri, uri)) continue;
+            try f.edits.appendSlice(s.gpa, edits.items);
+            edits.deinit(s.gpa); // the edits belong to the file now
+            return;
+        }
         const owned_uri = try s.gpa.dupe(u8, uri);
         errdefer s.gpa.free(owned_uri);
-        const owned_edits = try edits.toOwnedSlice(s.gpa);
-        errdefer {
-            for (owned_edits) |e| s.gpa.free(e.new_text);
-            s.gpa.free(owned_edits);
-        }
-        const files = try s.gpa.alloc(FileEdits, 1);
-        errdefer s.gpa.free(files);
-        files[0] = .{ .uri = owned_uri, .edits = owned_edits };
-        return .{ .id = id, .files = files, .message = try s.gpa.dupe(u8, "") };
+        try files.append(s.gpa, .{ .uri = owned_uri, .edits = edits });
     }
 
     /// Adds `item` to `edits` when it is a `TextEdit`: a `range` whose ends have a `line` and a `character`, and a string `newText`.

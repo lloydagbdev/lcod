@@ -177,6 +177,12 @@ fn cancelFormatRequest(rt: *Runtime, pending: PendingNav) void {
     client.session.cancelEdits(pending.id);
 }
 
+/// Forgets a rename request that was superseded or given up on, in the session of the server it went to.
+fn cancelRenameRequest(rt: *Runtime, pending: PendingNav) void {
+    const client = serverClient(rt, pending.lang) orelse return;
+    client.session.cancelEdits(pending.id);
+}
+
 /// Tells the server the buffer's whole text as it is now, as the document's next version. The caller has found that the text
 /// differs from what the server heard; this clears the debounce.
 fn sendText(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
@@ -267,6 +273,7 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         try takeNavigationReplies(rt, d, ed, client);
         try takeFormatReply(rt, d, ed, client);
         try takeReferencesReply(rt, d, ed, client);
+        try takeRenameReply(rt, d, ed, client);
         if (client.session.takePublished(d.uri)) |taken| {
             var p = taken;
             defer p.deinit(rt.gpa);
@@ -879,15 +886,184 @@ pub fn takeReferences(rt: *Runtime) ?core.SearchHits {
     return hits;
 }
 
-/// `.rename`: asks the server to rename the name under the caret (`Session.requestRename`), recorded in `lsp.rename`; the server loop applies the answer.
-/// TODO.
-pub fn requestRename(rt: *Runtime, new_name: []const u8) Runtime.Error!void {
-    _ = .{ rt, new_name };
-    @panic("TODO");
+/// Called for each document in the server loop, after `takeReferencesReply`. When the answer to the rename request in flight is in
+/// (`client.session.takeEdits`): a request more than 5 seconds old is dropped; an error sets the note "rename failed: <message>"; an
+/// answer for a text that has changed since it was asked sets "text changed while renaming: not renamed" and nothing is applied; no
+/// files sets "nothing to rename". Otherwise every file's edits are applied to its buffer (the one open for that path, else opened):
+/// positions are converted with `lspOffset` in the session's encoding, the edits are sorted by start with one that overlaps the
+/// previous dropped, and all of them go in one transaction (one undo step per file, buffers left unsaved). A URI that is not a file
+/// path, a file that cannot be opened, and an open buffer whose text changed since the server was told about it are skipped and
+/// counted. The buffer that was current is made current again when the work is done, on every path. The note at the end says how
+/// many places and files, whether another file was edited (so it is unsaved), and how many were skipped.
+fn takeRenameReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    const pending = rt.lsp.rename orelse return;
+    if (pending.doc != d.id) return; // left for that document's turn
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `rename` can ask again
+        cancelRenameRequest(rt, pending);
+        rt.lsp.rename = null;
+        return;
+    }
+    var r = client.session.takeEdits(pending.id) orelse return;
+    defer r.deinit(rt.gpa);
+    rt.lsp.rename = null;
+
+    if (ed.changeSeq() != pending.seq) return rt.setNote("text changed while renaming: not renamed", .{});
+    if (r.message.len > 0) return rt.setNote("rename failed: {s}", .{r.message});
+    if (r.files.len == 0) return rt.setNote("nothing to rename", .{});
+
+    // One plan per file that can be edited, all built before anything changes. Freeing the plans frees the edit arrays, not
+    // the `newText` they point into (that belongs to `r`).
+    const Plan = struct { id: core.BufferId, edits: []core.Edit, count: usize };
+    var plans: std.ArrayList(Plan) = .empty;
+    defer {
+        for (plans.items) |p| rt.gpa.free(p.edits);
+        plans.deinit(rt.gpa);
+    }
+    var skipped: usize = 0;
+    const original = rt.ws.currentId();
+    defer rt.ws.run(.{ .buffer = .{ .switch_to = original } }) catch {};
+
+    const encoding = client.session.encoding;
+    for (r.files) |f| {
+        const path = (try lsp.proto.uriToPath(rt.gpa, f.uri)) orelse {
+            skipped += 1;
+            continue;
+        };
+        defer rt.gpa.free(path);
+        const abs = try rt.resolve(path);
+        defer rt.gpa.free(abs);
+
+        var found = rt.ws.findByPath(abs);
+        if (found == null) {
+            found = try rt.openFile(abs);
+            if (found == null) {
+                skipped += 1;
+                continue;
+            }
+        }
+        const id = found.?;
+        const target = rt.ws.bufferOf(id) orelse {
+            skipped += 1;
+            continue;
+        };
+        // Another open buffer: the server's positions are only usable while its text is the text the server was told about.
+        // (The document asked about was checked above.)
+        if (id != pending.doc) {
+            if (docOf(rt, id)) |other| {
+                if (target.changeSeq() != other.sent_seq) {
+                    skipped += 1;
+                    continue;
+                }
+            }
+        }
+        if (f.edits.len == 0) continue;
+
+        const edits = try rt.gpa.alloc(core.Edit, f.edits.len);
+        errdefer rt.gpa.free(edits);
+        const body = target.text();
+        for (f.edits, edits) |e, *o| {
+            const a = lspOffset(body, encoding, e.start_line, e.start_col);
+            const b = lspOffset(body, encoding, e.end_line, e.end_col);
+            o.* = .{ .start = @min(a, b), .end = @max(a, b), .text = e.new_text };
+        }
+        // in order, so an edit that overlaps the one before it can be dropped
+        std.sort.insertion(core.Edit, edits, {}, struct {
+            fn lessThan(_: void, a: core.Edit, b: core.Edit) bool {
+                return a.start < b.start;
+            }
+        }.lessThan);
+        var keep: usize = 0;
+        for (edits) |e| {
+            if (keep > 0 and e.start < edits[keep - 1].end) continue; // overlaps the previous edit
+            edits[keep] = e;
+            keep += 1;
+        }
+        try plans.append(rt.gpa, .{ .id = id, .edits = edits, .count = keep });
+    }
+
+    var places: usize = 0;
+    var files: usize = 0;
+    var unsaved = false;
+    for (plans.items) |p| {
+        if (p.count == 0) continue;
+        const target = rt.ws.bufferOf(p.id) orelse {
+            skipped += 1;
+            continue;
+        };
+        try target.transact(p.edits[0..p.count], .keep);
+        places += p.count;
+        files += 1;
+        if (p.id != original) unsaved = true;
+    }
+
+    rt.redraw = true;
+    const plural = if (files == 1) "" else "s";
+    const unsaved_text = if (unsaved) " (unsaved)" else "";
+    if (skipped > 0) {
+        try rt.setNote("renamed {d} places in {d} file{s}{s} ({d} skipped)", .{ places, files, plural, unsaved_text, skipped });
+    } else {
+        try rt.setNote("renamed {d} places in {d} file{s}{s}", .{ places, files, plural, unsaved_text });
+    }
 }
 
-/// See `Runtime.wordAtCaret`. TODO.
+/// `.rename`: asks the server to rename the name under the caret (`Session.requestRename`), recorded in `lsp.rename`; the server
+/// loop applies the answer (`takeRenameReply`). Like `requestReferences`: nothing without a ready server or with more than one
+/// caret, an empty new name does nothing, and the server is told the text as it is now first.
+pub fn requestRename(rt: *Runtime, new_name: []const u8) Runtime.Error!void {
+    if (new_name.len == 0) return;
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    // the server must have the text the caret is in: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const line = text.lineOf(caret);
+    const line_start = text.lineStart(line);
+    const col = switch (client.session.encoding) {
+        .utf8 => caret - line_start,
+        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
+    };
+    const id = try client.session.requestRename(doc.uri, line, col, new_name);
+    if (rt.lsp.rename) |old| cancelRenameRequest(rt, old); // a newer request replaces it
+    rt.lsp.rename = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = id,
+        .seq = seq,
+        .caret = caret,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// See `Runtime.wordAtCaret`.
 pub fn wordAtCaret(rt: *Runtime, gpa: std.mem.Allocator) Runtime.Error!?[]u8 {
-    _ = .{ rt, gpa };
-    @panic("TODO");
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return null;
+    const sel = ed.sels.items[ed.primary];
+    if (sel.anchor != sel.head) return null; // a selection is not a caret
+
+    const text = ed.text();
+    const at = @min(sel.head, text.len());
+    // The word starting at the caret wins over the one ending at it.
+    if (at < text.len() and completion.isWordByte(text.byteAt(at))) {
+        var start = at;
+        while (start > 0 and completion.isWordByte(text.byteAt(start - 1))) start -= 1;
+        var end = at;
+        while (end < text.len() and completion.isWordByte(text.byteAt(end))) end += 1;
+        return try text.copyRange(gpa, start, end);
+    }
+    if (at > 0 and completion.isWordByte(text.byteAt(at - 1))) {
+        var start = at - 1;
+        while (start > 0 and completion.isWordByte(text.byteAt(start - 1))) start -= 1;
+        return try text.copyRange(gpa, start, at);
+    }
+    return null;
 }

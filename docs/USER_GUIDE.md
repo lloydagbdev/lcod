@@ -177,6 +177,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K l d` | Go to definition | Open where the name under the caret is defined. | editor |
 | `Alt+K l f` | Format document | Format the whole file as the language server does; one undo step. | editor |
 | `Alt+K l r` | Find references | List every place the name under the caret is used, and open one. | editor |
+| `Alt+K l n` | Rename symbol | Rename the name under the caret; files other than the current one are left unsaved. | editor |
 | `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
 | `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
 | `Alt+K l s` | Syntax colours... | Pick how much the terminal editor colours and which hues, from a list that says what each colours. | shell |
@@ -430,7 +431,7 @@ A server is started for a language the first time a file of that language is ope
 | C | `clangd` |
 | JSON | none |
 
-A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover, definitions or formatting.
+A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover, definitions, references, rename or formatting.
 
 In the terminal, diagnostics are underlined: errors and warnings with a curly underline, information and hints with a dotted one. In the window, each is a thin coloured bar under the text. A line with a diagnostic has a mark in the gutter's first column (where a breakpoint's dot is, when there is none): red for an error, yellow for a warning, blue for information and hints; it is a `!` or a dot in the terminal and a small square in the window. The message for the most serious diagnostic under the caret is shown in the status bar. A diagnostic is placed only while the text is still the text the server was told about.
 
@@ -443,6 +444,8 @@ Go to definition is `F12` or `Alt+K l d`. The first definition the server return
 Find references is `Alt+K l r`. The places the server returns for the name under the caret are listed like search in files, under the title `References` (`References (first N)` when there are more places than are listed): a row is the file (relative to the root when it is under it) and the line number, with the line's text. Up and Down move, Enter opens the place the selected row names with the caret on the name, and Esc closes the list. A name with no places says `no references found`. The list is what the server answered for the text it was told about: if the text changes before the answer comes, the answer is dropped. An answer that arrives while a prompt or another list has the keys is dropped too, with `references: close the prompt first`, so what you are typing is kept.
 
 Format document is `Alt+K l f`. The server's edits for the whole file are applied as one undo step, so `undo` puts the text back in one move; the carets stay with the text they were on. A server without formatting answers with an error, and the status bar says `formatting failed: ...` with its message, leaving the text as it was. If the text is already formatted nothing changes and the status bar says `already formatted`. If you type between asking and the answer, the answer is not applied (`text changed while formatting: not formatted`): its positions would cut the wrong bytes.
+
+Rename is `Alt+K l n`. The prompt starts with the name under the caret; type the new name and press `Enter`. The server's edits are applied as one undo step per file, so `undo` in a file puts that file back in one move. Files other than the current one are edited in their buffers and left unsaved: save them when you are ready. A URI that is not a file, a file that cannot be opened, and an open buffer whose text changed since the server was told about it are skipped. The status bar says `renamed N places in M file(s)`, with `(unsaved)` when a file other than the current one changed and `(K skipped)` when some could not be done. If the text of the document changes between asking and the answer, nothing is applied (`text changed while renaming: not renamed`). A server that cannot rename answers with an error, and the status bar says `rename failed: ...` with its message; with nothing under the caret to rename it says `nothing to rename`.
 
 The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off), `FUGON_LSP_ZIG` and `FUGON_LSP_C` (a command line, split at spaces, to run another server for that language). The full list is in section 12.
 
@@ -606,7 +609,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - Regular expressions in search, and non-ASCII case folding.
-- Rename and code actions in the language-server client.
+- Code actions in the language-server client.
 - A language server for JSON.
 - CRLF files and files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.

@@ -4,7 +4,7 @@ Fugon 0.0.1a, an alpha for Linux.
 
 ## 1. What fugon is
 
-Fugon is a code editor with two front ends: `fugon`, which runs in a terminal, and `fugon-desktop`, which runs in a window. Both drive the same editor core, so a file, a selection, a search or a language-server answer behaves the same in either. It is non-modal: typing always inserts text. Everything that is not typing is behind one leader key, `Alt+K`, whose chords are plain letters; a which-key list shows what can follow. Multiple carets are a first-class part of editing, and the text tools that many editors leave to plugins — case changes, sorting, sequences, trimming, recorded command sequences — are built in. It also has a language server (completion, hover, go to definition, diagnostics) and a debugger. Git awareness shows what changed since the last commit and the current branch (section 10). This is an alpha, for Linux only.
+Fugon is a code editor with two front ends: `fugon`, which runs in a terminal, and `fugon-desktop`, which runs in a window. Both drive the same editor core, so a file, a selection, a search or a language-server answer behaves the same in either. It is non-modal: typing always inserts text. Everything that is not typing is behind one leader key, `Alt+K`, whose chords are plain letters; a which-key list shows what can follow. Multiple carets are a first-class part of editing, and the text tools that many editors leave to plugins — case changes, sorting, sequences, trimming, recorded command sequences — are built in. It also has a language server (completion, hover, go to definition, format document, diagnostics) and a debugger. Git awareness shows what changed since the last commit and the current branch (section 10). This is an alpha, for Linux only.
 
 ## 2. Install and run
 
@@ -175,6 +175,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K l c` | Complete | Ask the language server for completions at the caret. | editor |
 | `Alt+K l h` | Hover | Show what the language server says about the place under the caret. | editor |
 | `Alt+K l d` | Go to definition | Open where the name under the caret is defined. | editor |
+| `Alt+K l f` | Format document | Format the whole file as the language server does; one undo step. | editor |
 | `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
 | `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
 | `Alt+K l s` | Syntax colours... | Pick how much the terminal editor colours and which hues, from a list that says what each colours. | shell |
@@ -428,7 +429,7 @@ A server is started for a language the first time a file of that language is ope
 | C | `clangd` |
 | JSON | none |
 
-A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover or definitions.
+A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover, definitions or formatting.
 
 In the terminal, diagnostics are underlined: errors and warnings with a curly underline, information and hints with a dotted one. In the window, each is a thin coloured bar under the text. A line with a diagnostic has a mark in the gutter's first column (where a breakpoint's dot is, when there is none): red for an error, yellow for a warning, blue for information and hints; it is a `!` or a dot in the terminal and a small square in the window. The message for the most serious diagnostic under the caret is shown in the status bar. A diagnostic is placed only while the text is still the text the server was told about.
 
@@ -437,6 +438,8 @@ Completion is asked for with `Ctrl+Space` or `Alt+K l c`, at one caret. (In a te
 Hover is `Alt+K l h`. The server's answer appears in a box beside the caret, up to 80 cells wide and 12 lines high. `Ctrl+Up` and `Ctrl+Down` scroll it a line, `Ctrl+PageUp` and `Ctrl+PageDown` a boxful, the wheel scrolls it when the pointer is over it, and `Esc` closes it. Moving the caret or changing the text forgets the answer; ask again. With nothing to say, the status bar says `nothing to say here`.
 
 Go to definition is `F12` or `Alt+K l d`. The first definition the server returns is opened, the caret goes to it, and the place you came from is remembered. `Alt+Left` or `Alt+K l b` goes back; with nothing remembered it says `nowhere to go back to`. No definition gives `no definition found`.
+
+Format document is `Alt+K l f`. The server's edits for the whole file are applied as one undo step, so `undo` puts the text back in one move; the carets stay with the text they were on. A server without formatting answers with an error, and the status bar says `formatting failed: ...` with its message, leaving the text as it was. If the text is already formatted nothing changes and the status bar says `already formatted`. If you type between asking and the answer, the answer is not applied (`text changed while formatting: not formatted`): its positions would cut the wrong bytes.
 
 The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off), `FUGON_LSP_ZIG` and `FUGON_LSP_C` (a command line, split at spaces, to run another server for that language). The full list is in section 12.
 
@@ -600,7 +603,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - Regular expressions in search, and non-ASCII case folding.
-- References, rename, code actions and formatting in the language-server client.
+- References, rename and code actions in the language-server client.
 - A language server for JSON.
 - CRLF files and files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.
@@ -612,7 +615,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 
 **There are no colours in the terminal.** If `NO_COLOR` is set to a non-empty value, the terminal editor sends no colours. Unset it and start again. The window does not read `NO_COLOR`.
 
-**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover or definitions for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install `zls` or `clangd`, or point `FUGON_LSP_ZIG` or `FUGON_LSP_C` at another server, and start the editor again.
+**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install `zls` or `clangd`, or point `FUGON_LSP_ZIG` or `FUGON_LSP_C` at another server, and start the editor again.
 
 **`zls` or `lldb-dap` is not found.** For a language server, see the previous item. For debugging, starting says `debug adapter not found: lldb-dap`; install `lldb-dap`, or set `FUGON_DAP` to its command line.
 

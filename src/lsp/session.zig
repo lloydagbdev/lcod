@@ -196,27 +196,50 @@ pub const Session = struct {
         s.pending_definitions.deinit(s.gpa);
         for (s.definitions.items) |*d| d.deinit(s.gpa);
         s.definitions.deinit(s.gpa);
+        for (s.pending_edits.items) |p| s.gpa.free(p.uri);
+        s.pending_edits.deinit(s.gpa);
+        for (s.edit_replies.items) |*r| r.deinit(s.gpa);
+        s.edit_replies.deinit(s.gpa);
     }
 
     /// Queues a `textDocument/formatting` request for the whole document and returns its id. `tab_size` and `insert_spaces` are the formatting options
     /// the server is told.
     pub fn requestFormatting(s: *Session, uri: []const u8, tab_size: u8, insert_spaces: bool) !i64 {
-        _ = .{ s, uri, tab_size, insert_spaces };
-        @panic("TODO");
+        const id = s.next_id;
+        s.next_id += 1;
+        const owned_uri = try s.gpa.dupe(u8, uri);
+        errdefer s.gpa.free(owned_uri);
+        try s.pending_edits.append(s.gpa, .{ .id = id, .uri = owned_uri });
+        errdefer _ = s.pending_edits.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/formatting", .{
+            .textDocument = .{ .uri = uri },
+            .options = .{ .tabSize = tab_size, .insertSpaces = insert_spaces },
+        }));
+        return id;
     }
 
     /// The answer to the edit request `id`, removed from the session; the caller deinits it. Null while it has not come. A formatting answer is a
     /// `FileEdits` for the document asked about (its uri as asked), whose edits are in the order sent; `null`, an empty list and an `error` have no files.
     /// Entries that are not edits (no range, no text) are skipped.
     pub fn takeEdits(s: *Session, id: i64) ?EditReply {
-        _ = .{ s, id };
-        @panic("TODO");
+        for (s.edit_replies.items, 0..) |r, i| {
+            if (r.id == id) return s.edit_replies.orderedRemove(i);
+        }
+        return null;
     }
 
     /// Forgets edit request `id` (superseded or given up on): an answer that comes later is ignored, and one already stored is freed.
     pub fn cancelEdits(s: *Session, id: i64) void {
-        _ = .{ s, id };
-        @panic("TODO");
+        for (s.pending_edits.items, 0..) |p, i| {
+            if (p.id != id) continue;
+            s.gpa.free(p.uri);
+            _ = s.pending_edits.orderedRemove(i);
+            return;
+        }
+        if (s.takeEdits(id)) |taken| {
+            var r = taken;
+            r.deinit(s.gpa);
+        }
     }
 
     fn queue(s: *Session, body: []u8) !void {
@@ -454,6 +477,16 @@ pub const Session = struct {
                 try s.definitions.append(s.gpa, d);
                 return;
             }
+            if (pendingEditAt(s, reply_id.integer)) |i| {
+                // the answer does not name the document: the request does
+                const uri = s.pending_edits.items[i].uri;
+                var r = try s.parseEdits(reply_id.integer, uri, msg);
+                errdefer r.deinit(s.gpa);
+                s.gpa.free(s.pending_edits.items[i].uri);
+                _ = s.pending_edits.orderedRemove(i);
+                try s.edit_replies.append(s.gpa, r);
+                return;
+            }
         }
         if (reply_id != .integer or reply_id.integer != s.init_id) return; // an answer to something else
         if (proto.get(msg, "error") != null) {
@@ -659,6 +692,73 @@ pub const Session = struct {
             .uri = owned_uri,
             .line = @intCast(@max(0, proto.getInt(start, "line") orelse 0)),
             .col = @intCast(@max(0, proto.getInt(start, "character") orelse 0)),
+        });
+    }
+
+    /// The index of pending edit request `id` in `pending_edits`, if it is there.
+    fn pendingEditAt(s: *Session, id: i64) ?usize {
+        for (s.pending_edits.items, 0..) |p, i| {
+            if (p.id == id) return i;
+        }
+        return null;
+    }
+
+    /// The reply `msg` as an `EditReply` whose id is `id`, everything owned. The edits are for `uri`, the document asked about. A `null` result,
+    /// a missing one, an `error`, or a result of any shape but an array is an answer with no files; entries that are not edits are skipped.
+    fn parseEdits(s: *Session, id: i64, uri: []const u8, msg: proto.Value) !EditReply {
+        if (proto.get(msg, "error")) |errval| {
+            const text = proto.getString(errval, "message") orelse "";
+            return .{ .id = id, .files = &.{}, .message = try s.gpa.dupe(u8, text) };
+        }
+
+        var edits: std.ArrayList(TextEdit) = .empty;
+        errdefer {
+            for (edits.items) |e| s.gpa.free(e.new_text);
+            edits.deinit(s.gpa);
+        }
+        if (proto.get(msg, "result")) |result| {
+            if (result == .array) {
+                for (result.array.items) |item| try s.appendTextEdit(&edits, item);
+            }
+        }
+        if (edits.items.len == 0) {
+            const message = try s.gpa.dupe(u8, "");
+            edits.deinit(s.gpa);
+            return .{ .id = id, .files = &.{}, .message = message };
+        }
+
+        const owned_uri = try s.gpa.dupe(u8, uri);
+        errdefer s.gpa.free(owned_uri);
+        const owned_edits = try edits.toOwnedSlice(s.gpa);
+        errdefer {
+            for (owned_edits) |e| s.gpa.free(e.new_text);
+            s.gpa.free(owned_edits);
+        }
+        const files = try s.gpa.alloc(FileEdits, 1);
+        errdefer s.gpa.free(files);
+        files[0] = .{ .uri = owned_uri, .edits = owned_edits };
+        return .{ .id = id, .files = files, .message = try s.gpa.dupe(u8, "") };
+    }
+
+    /// Adds `item` to `edits` when it is a `TextEdit`: a `range` whose ends have a `line` and a `character`, and a string `newText`.
+    /// Anything else is skipped.
+    fn appendTextEdit(s: *Session, edits: *std.ArrayList(TextEdit), item: proto.Value) !void {
+        const range = proto.get(item, "range") orelse return;
+        const start = proto.get(range, "start") orelse return;
+        const end = proto.get(range, "end") orelse return;
+        const start_line = proto.getInt(start, "line") orelse return;
+        const start_col = proto.getInt(start, "character") orelse return;
+        const end_line = proto.getInt(end, "line") orelse return;
+        const end_col = proto.getInt(end, "character") orelse return;
+        const text = proto.getString(item, "newText") orelse return;
+        const owned = try s.gpa.dupe(u8, text);
+        errdefer s.gpa.free(owned);
+        try edits.append(s.gpa, .{
+            .start_line = @intCast(@max(0, start_line)),
+            .start_col = @intCast(@max(0, start_col)),
+            .end_line = @intCast(@max(0, end_line)),
+            .end_col = @intCast(@max(0, end_col)),
+            .new_text = owned,
         });
     }
 

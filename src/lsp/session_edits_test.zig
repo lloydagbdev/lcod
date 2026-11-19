@@ -73,7 +73,9 @@ test "null, an empty list and an error are answers with no edits; an error carri
     const c = try s.requestFormatting("file:///proj/a.zig", 4, true);
     try reply(&s, a, "null");
     try reply(&s, b, "[]");
-    try s.receive("{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32601,\"message\":\"formatting is not supported\"}}");
+    const err = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":\"formatting is not supported\"}}}}", .{c});
+    defer testing.allocator.free(err);
+    try s.receive(err);
     var ra = s.takeEdits(a) orelse return error.NoAnswer;
     defer ra.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 0), ra.files.len);

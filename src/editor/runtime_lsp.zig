@@ -84,6 +84,8 @@ pub const State = struct {
     /// The hover and definition requests in flight (a newer one replaces it).
     hover: ?PendingNav = null,
     definition: ?PendingNav = null,
+    /// The formatting request in flight, if any (a newer one replaces it).
+    format: ?PendingNav = null,
     /// What the server said about the place under the caret, shown until the text or the caret changes: the text (owned, empty for none) and
     /// where it was said (buffer, caret, change-log number).
     hover_text: []u8 = &.{},
@@ -158,6 +160,12 @@ fn cancelNavRequest(rt: *Runtime, pending: PendingNav, comptime kind: enum { hov
         .hover => client.session.cancelHover(pending.id),
         .definition => client.session.cancelDefinition(pending.id),
     }
+}
+
+/// Forgets a formatting request that was superseded or given up on, in the session of the server it went to.
+fn cancelFormatRequest(rt: *Runtime, pending: PendingNav) void {
+    const client = serverClient(rt, pending.lang) orelse return;
+    client.session.cancelEdits(pending.id);
 }
 
 /// Tells the server the buffer's whole text as it is now, as the document's next version. The caller has found that the text
@@ -248,6 +256,7 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         }
         try takeCompletionReply(rt, d, ed, client);
         try takeNavigationReplies(rt, d, ed, client);
+        try takeFormatReply(rt, d, ed, client);
         if (client.session.takePublished(d.uri)) |taken| {
             var p = taken;
             defer p.deinit(rt.gpa);
@@ -566,6 +575,55 @@ fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *ls
     rt.redraw = true;
 }
 
+/// Called for each document in the server loop, after `takeNavigationReplies`. When the answer to the formatting request in flight
+/// is in (`client.session.takeEdits`) and the request is for this document: a request more than 5 seconds old is dropped; an error
+/// sets the note "formatting failed: <message>"; an answer for a text that has changed since it was asked sets "text changed while
+/// formatting: not formatted" and nothing is applied; no edits sets "already formatted"; otherwise each edit's positions are
+/// converted with `lspOffset` (the session's encoding), the edits are sorted by start and one that overlaps the previous is skipped,
+/// and all the rest are applied in one transaction (one undo step, carets kept in the text).
+fn takeFormatReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    const pending = rt.lsp.format orelse return;
+    if (pending.doc != d.id) return; // left for that document's turn
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `format` can ask again
+        cancelFormatRequest(rt, pending);
+        rt.lsp.format = null;
+        return;
+    }
+    var r = client.session.takeEdits(pending.id) orelse return;
+    defer r.deinit(rt.gpa);
+    rt.lsp.format = null;
+
+    if (ed.changeSeq() != pending.seq) return rt.setNote("text changed while formatting: not formatted", .{});
+    if (r.message.len > 0) return rt.setNote("formatting failed: {s}", .{r.message});
+    if (r.files.len == 0 or r.files[0].edits.len == 0) return rt.setNote("already formatted", .{});
+
+    const text = ed.text();
+    const reply_edits = r.files[0].edits;
+    const edits = try rt.gpa.alloc(core.Edit, reply_edits.len);
+    defer rt.gpa.free(edits);
+    for (reply_edits, edits) |e, *o| {
+        const a = lspOffset(text, client.session.encoding, e.start_line, e.start_col);
+        const b = lspOffset(text, client.session.encoding, e.end_line, e.end_col);
+        o.* = .{ .start = @min(a, b), .end = @max(a, b), .text = e.new_text };
+    }
+    // in order, so an edit that overlaps the one before it can be dropped
+    std.sort.insertion(core.Edit, edits, {}, struct {
+        fn lessThan(_: void, a: core.Edit, b: core.Edit) bool {
+            return a.start < b.start;
+        }
+    }.lessThan);
+    var keep: usize = 0;
+    for (edits) |e| {
+        if (keep > 0 and e.start < edits[keep - 1].end) continue; // overlaps the previous edit
+        edits[keep] = e;
+        keep += 1;
+    }
+    if (keep == 0) return rt.setNote("already formatted", .{});
+    try ed.transact(edits[0..keep], .keep);
+    rt.redraw = true;
+}
+
 /// `.definition_back`: pops `lsp.jumps` until one whose buffer is still open, switches to it and puts the caret at the offset (clamped to the
 /// text). Nothing when there is none.
 pub fn jumpBack(rt: *Runtime) Runtime.Error!void {
@@ -617,8 +675,26 @@ pub fn autoCompleteAfter(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
 }
 
 /// `.format`: asks the document's server to format it (`Session.requestFormatting`, with the buffer's tab width and spaces), recorded in `lsp.format`; the answer is
-/// applied by the server loop (see `takeFormatReply`). TODO.
+/// applied by the server loop (see `takeFormatReply`).
 pub fn requestFormat(rt: *Runtime) Runtime.Error!void {
-    _ = rt;
-    @panic("TODO");
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    // the server must format the text as it is now: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+
+    const id = try client.session.requestFormatting(doc.uri, ed.tab_width, true);
+    if (rt.lsp.format) |old| cancelFormatRequest(rt, old); // a newer request replaces it
+    rt.lsp.format = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = id,
+        .seq = seq,
+        .caret = 0,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
 }

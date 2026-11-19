@@ -439,6 +439,32 @@ test "typed text goes in, non-ASCII counts as one column, and backspace takes it
     try expectRow(&s, 0, "hconst std");
 }
 
+test "a line longer than the window scrolls sideways: the view follows the caret, and Home brings the start back" {
+    var s = try Session.start(std.testing.allocator, 24, 40); // the text is 35 cells wide
+    defer s.deinit();
+    var typed: [100]u8 = undefined;
+    for (0..10) |block| {
+        typed[block * 10] = 'A' + @as(u8, @intCast(block));
+        @memcpy(typed[block * 10 + 1 ..][0..9], "123456789");
+    }
+    try s.send(&typed);
+    try s.waitForText("Col 101");
+    // the caret is at cell 100: the view starts at 100 + 4 (margin) + 1 - 35 = 70, block H; the rest of the line follows
+    try waitForRow(&s, 0, "H123456789I123456789J123456789const");
+    const row = try s.rowText(0);
+    defer s.gpa.free(row);
+    try std.testing.expect(std.mem.indexOf(u8, row, "A123456789") == null);
+
+    try s.send(key.home);
+    try s.waitForText("Col 1");
+    try waitForRow(&s, 0, "A123456789B123456789C123456789D12");
+    try s.send(key.end);
+    try s.waitForText("Col 128"); // the typed 100 and the 27 of the first line, plus one
+    try s.send("Z");
+    try s.waitForText("Col 129");
+    try waitForRow(&s, 0, "Z"); // the caret's own cell is in view
+}
+
 test "arrows move, and Home and End go to the ends of the line" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

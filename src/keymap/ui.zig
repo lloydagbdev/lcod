@@ -669,9 +669,23 @@ pub const Ui = struct {
         };
         if (!try rt.patternValid(spec)) return ui.say(gpa, "invalid pattern: {s}", .{query});
         const hits = try rt.searchProject(gpa, spec);
-        errdefer editor.Runtime.freeHits(gpa, hits);
+        if (hits.items.len == 0) {
+            editor.Runtime.freeHits(gpa, hits);
+            return ui.say(gpa, "no matches for \"{s}\"", .{query});
+        }
+        try ui.showHits(gpa, hits, "Search"); // takes the hits: freed with the list, or at once when it fails
+    }
 
-        if (hits.items.len == 0) return ui.say(gpa, "no matches for \"{s}\"", .{query});
+    /// Shows `hits` (places in files: search in files, the references of a name) in the fuzzy list under `title` ("Search", "References"; "<title> (first N)" when
+    /// `hits.truncated`): a row is `path:line` (1-based) with the line's text, Enter opens the file with the caret at the place. Takes ownership of `hits`: they are
+    /// freed with the list, or at once when there is nothing to show (no items) or when this fails. With items to show, a list that was open is closed first,
+    /// and its hits freed.
+    pub fn showHits(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits, title: []const u8) !void {
+        if (hits.items.len == 0) {
+            editor.Runtime.freeHits(gpa, hits);
+            return;
+        }
+        errdefer editor.Runtime.freeHits(gpa, hits);
 
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         defer arena_state.deinit();
@@ -686,17 +700,19 @@ pub const Ui = struct {
 
         ui.hideFinder(gpa); // the list that was open, and what it stood for
         ui.finder_kind = .project_hits;
-        const title = if (hits.truncated) try std.fmt.allocPrint(arena, "Search (first {d})", .{editor.SearchHits.hits_max}) else "Search";
-        try ui.finder.show(gpa, title, items.items);
+        const shown_title = if (hits.truncated) try std.fmt.allocPrint(arena, "{s} (first {d})", .{ title, editor.SearchHits.hits_max }) else title;
+        try ui.finder.show(gpa, shown_title, items.items); // copies the title and the rows: the arena may go
         ui.finder_hits = hits.items;
     }
 
-    /// Shows `hits` (places in files: search in files, the references of a name) in the fuzzy list under `title` ("Search", "References"; "<title> (first N)" when
-    /// `hits.truncated`): a row is `path:line` (1-based) with the line's text, Enter opens the file with the caret at the place. Takes ownership of `hits`: they are
-    /// freed with the list, or at once when there is nothing to show (no items) or when this fails. TODO.
-    pub fn showHits(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits, title: []const u8) !void {
-        _ = .{ ui, gpa, hits, title };
-        @panic("TODO");
+    /// The references list the runtime handed over. A list must not throw away what the user is typing: while a prompt or a picker has
+    /// the keys it is dropped and the status bar says so.
+    fn showReferences(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits) !void {
+        if (ui.modal()) {
+            editor.Runtime.freeHits(gpa, hits);
+            return ui.say(gpa, "references: close the prompt first", .{});
+        }
+        try ui.showHits(gpa, hits, "References");
     }
 
     /// Closes the fuzzy list and frees what it stood for.
@@ -840,10 +856,11 @@ pub const Ui = struct {
 
     // ---- what the runtime says ----
 
-    /// What the runtime reported, as one line for the status bar. Clears the events.
+    /// What the runtime reported, as one line for the status bar, and the references list when one has come. Clears the events.
     pub fn reportEvents(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         defer rt.clearEvents();
         if (rt.takeNote()) |note| try ui.say(gpa, "{s}", .{note}); // a word the runtime has for the user: no definition found, ...
+        if (rt.takeReferences()) |hits| try ui.showReferences(gpa, hits); // the places of a name: no places is the note above
         if (rt.events().len == 0) return;
         const infos = try rt.buffers(gpa);
         defer gpa.free(infos);
@@ -1802,4 +1819,26 @@ test "a list that is cut says so in its title, a list with nothing in it shows n
     ui.hideFinder(gpa);
     try ui.showHits(gpa, try fakeHits(gpa, "a.txt", 0, false), "References");
     try std.testing.expect(!ui.finder.open);
+}
+
+test "a references list that arrives while a prompt is open is dropped with a word, and the prompt keeps the keys" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, "/", "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.prompt.show(gpa, .open_path, "");
+    try std.testing.expect(ui.modal());
+    try ui.showReferences(gpa, try fakeHits(gpa, "a.txt", 2, false)); // the hits are freed here (the testing allocator checks)
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(ui.prompt.open); // what the user was typing is still there
+    try std.testing.expectEqualStrings("references: close the prompt first", ui.message.items);
+
+    // with nothing in the way the list is shown as usual
+    ui.prompt.hide(gpa);
+    try ui.showReferences(gpa, try fakeHits(gpa, "a.txt", 2, false));
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqualStrings("References", ui.finder.title);
+    try std.testing.expectEqual(@as(usize, 2), ui.finder.count());
 }

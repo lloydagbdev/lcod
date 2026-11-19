@@ -440,7 +440,7 @@ Hover is `Alt+K l h`. The server's answer appears in a box beside the caret, up 
 
 Go to definition is `F12` or `Alt+K l d`. The first definition the server returns is opened, the caret goes to it, and the place you came from is remembered. `Alt+Left` or `Alt+K l b` goes back; with nothing remembered it says `nowhere to go back to`. No definition gives `no definition found`.
 
-Find references is `Alt+K l r`. The places the server returns for the name under the caret are listed like search in files: each line has the file (relative to the root when it is under it), the line and column, and the line's text. Up and Down move, Enter opens the place the selected line names with the caret on the name, and Esc closes the list. A name with no places says `no references found`. The list is what the server answered for the text it was told about: if the text changes before the answer comes, the answer is dropped.
+Find references is `Alt+K l r`. The places the server returns for the name under the caret are listed like search in files, under the title `References` (`References (first N)` when there are more places than are listed): a row is the file (relative to the root when it is under it) and the line number, with the line's text. Up and Down move, Enter opens the place the selected row names with the caret on the name, and Esc closes the list. A name with no places says `no references found`. The list is what the server answered for the text it was told about: if the text changes before the answer comes, the answer is dropped. An answer that arrives while a prompt or another list has the keys is dropped too, with `references: close the prompt first`, so what you are typing is kept.
 
 Format document is `Alt+K l f`. The server's edits for the whole file are applied as one undo step, so `undo` puts the text back in one move; the carets stay with the text they were on. A server without formatting answers with an error, and the status bar says `formatting failed: ...` with its message, leaving the text as it was. If the text is already formatted nothing changes and the status bar says `already formatted`. If you type between asking and the answer, the answer is not applied (`text changed while formatting: not formatted`): its positions would cut the wrong bytes.
 
@@ -606,7 +606,7 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - Regular expressions in search, and non-ASCII case folding.
-- References, rename and code actions in the language-server client.
+- Rename and code actions in the language-server client.
 - A language server for JSON.
 - CRLF files and files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.

@@ -1586,6 +1586,44 @@ test "F12 goes to the definition under the caret, and Alt+Left goes back to wher
     try s.waitForText("nowhere to go back to");
 }
 
+test "Alt+K l r lists the places the name is used, Enter opens one, and Esc closes the list" {
+    var d = try Dir.init(&.{.{ "a.zig", "foo\nfoo bar\n" }});
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+
+    // the server needs a moment to start: ask for a definition until it answers (nothing is defined, which it says)
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("no definition found")) {
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.ServerNotUp;
+        }
+        try s.send(key.f12);
+        _ = try s.pump(300);
+    }
+
+    try s.send(key.leader ++ "lr");
+    try s.waitForText("References"); // the list's title
+    try s.waitForText("a.zig:1"); // `foo` on the first line (1-based) and on the second
+    try s.waitForText("a.zig:2");
+
+    // Down and Enter open the second place, and the list is gone
+    try s.send(key.down);
+    try s.send(key_enter);
+    try s.waitForText("Ln 2, Col 1");
+    try std.testing.expect(!try s.screenHas("a.zig:1"));
+
+    // and Esc closes a list without opening anything
+    try s.send(key.home);
+    try s.send(key.leader ++ "lr");
+    try s.waitForText("a.zig:2");
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("a.zig:2"));
+}
+
 test "Alt+K l h shows the hover text in a box beside the caret, Ctrl+Down scrolls it, and Esc dismisses it" {
     var d = try Dir.init(&.{.{ "a.zig", "const x = verbose;\nconst y = verbose;\n" }});
     defer d.deinit();

@@ -615,8 +615,8 @@ These are known gaps in 0.0.1a, and nothing in this guide should be read as prom
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
-- Regular expressions in search, and non-ASCII case folding.
-- Code actions in the language-server client.
+- Regular expression flags beyond case, lookaround and backreferences (patterns never backtrack), and non-ASCII case folding.
+- Code actions and format selection in the language-server client.
 - A language server for JSON.
 - CRLF files and files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.

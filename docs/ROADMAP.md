@@ -192,26 +192,33 @@ Prior art, by you, to consult and not to copy blindly (the rewrite is by hand):
 
 ## 0.0.1ab and what follows
 
-0.0.1ab is polish on what exists, found by using the editor every day; nothing in it is a new subsystem. Done on `dev-agents` so far: the leader tree and the
-palette, chrome that follows the terminal's colours, syntax styles, bracket pairs, expand/shrink selection and tree-based Enter, the electric closer,
-auto-closing brackets and quotes (wrapping a selection, Backspace in an empty pair), `fugon --embed` (`docs/EMBED.md`) and the screen tool.
+0.0.1ab is polish on what exists, found by using the editor every day, and a first set of the things a daily editor needs; the user guide describes all of it
+and `docs/RELEASE_0.0.1ab.md` lists what changed since 0.0.1a. Done on `dev-agents`:
+
+- The leader tree and the palette, chrome that follows the terminal's colours, syntax styles (quiet, rich, none, six variants each), bracket pairs, expand/shrink
+  selection and tree-based Enter, the electric closer, `fugon --embed` (`docs/EMBED.md`) and the screen tool.
+- Typing: auto-closing brackets and quotes (wrapping a selection, stepping over a closer, Backspace in an empty pair; in a Rust file `'` after `<` or `&` is
+  a lifetime and does not pair).
+- Files: atomic save (a temporary file next to the target replaces it in one step; permissions are kept, a link is followed), "Save all" (`Alt+K f l`).
+- A settings file (`settings.zon`: syntax style, auto-close, tab width, format on save), opened from the editor (`Alt+K f c`, which creates it from a template).
+- Search: regular expressions (a small engine without backtracking, `regex.zig`) in the find bar, in replacements (`$1`..`$9`) and in search in files; replace
+  in files (`Alt+K s e`: every file with a match is edited in a buffer, unsaved, one undo step per file).
+- Language servers: format the document (`Alt+K l f`) and format on save, find references (`Alt+K l r`), rename (`Alt+K l n`, across files).
+
 Still to do, in the order they are meant to be taken:
 
-1. **Typing code, the edges.** Per-language auto-close (so far a single heuristic: in a Rust file `'` after `<` or `&` is a lifetime and does not
-   pair), toggle comment over a multi-line selection checked in both editors, trailing whitespace and a final newline on save as options.
-2. **Saving safely.** Atomic save is done (the text goes to a temporary file next to the target and replaces it in one step; permissions are kept, a
-   link is followed); CRLF files and files with invalid bytes (refused or altered today) remain.
-3. **A small settings file.** The settings file has the syntax style, auto-close and tab width, and can be opened from the editor (`Alt+K f c`, which
-   creates it from a template when it is not there); key bindings follow.
-4. **Finding things.** Search across files with a list of results is done (a service, not the buffer's search: `Alt+K s s`,
-   `runtime_search.zig`). Regular expressions are done in the find bar, in replacements (with `$1`..`$9` for the groups) and in
-   search in files; an invalid pattern says so. Project-wide replace is done in both interfaces (`Alt+K s e`: every file with a match
-   is edited in a buffer, unsaved, one undo step per file, and `Alt+K f l` saves them all). Regex flags beyond case remain.
-5. **Language-server basics.** Formatting the whole document is done (`Alt+K l f`, one undo step), and a save can format first (`.format_on_save` in `settings.zon`: the write waits for the server, at most five seconds; a failing server does not stop the write, and a text that changed while the answer was out cancels it); format selection remains. Find references is done in both interfaces (`Alt+K l r`): the places are a list titled `References` that Enter opens and Esc closes, next to the list search in files uses. Rename is done in both interfaces (`Alt+K l n`): the prompt starts with the name under the caret, and the server's edits of every file are applied, one undo step per file, with the buffer it was asked in made current again and the others left unsaved. Code actions and format selection remain.
-6. **Looking and checking.** A look at the terminal editor in real terminals and at the window (everything so far was seen through `zig build screen`); the
-   known gaps of `--embed` (an oversized `text` reply fails as an internal error, `NO_COLOR` is ignored, clicks and scroll are untested, no events in the core level).
+1. **Typing code, the edges.** Per-language auto-close beyond the Rust lifetime heuristic, toggle comment over a multi-line selection checked in both editors,
+   trailing whitespace and a final newline on save as options.
+2. **Saving safely.** CRLF files and files with invalid bytes (refused or altered today).
+3. **The settings file.** Key bindings.
+4. **Finding things.** Regex flags beyond case, lookaround and backreferences (the engine has none by design: it never backtracks).
+5. **Language-server basics.** Code actions and format selection.
+6. **Looking and checking.** A look at the terminal editor in real terminals and at the window (everything so far was seen through `zig build screen` and the
+   pseudo-terminal tests); the known gaps of `--embed` (an oversized `text` reply fails as an internal error, `NO_COLOR` is ignored, clicks and scroll are
+   untested, no events in the core level). Format, references and rename are also tested against the real `zls` (`zig build test-zls`); the real `clangd` has no
+   automated test.
 
-Items 4 and 5 are larger and may move to 0.0.1b.
+Items 5 and 6 may move to 0.0.1b.
 
 ### Later: splits
 

@@ -249,6 +249,10 @@ Step 1 is done: views in a buffer. `Buffer` holds the focused view's carets, scr
 (`addView`, `activateView`, `dropView`); edits, undo and redo move the parked carets and keep their scroll inside the text, so the two
 views of one document stay consistent (`src/editor/views_test.zig`, on both storages; the decisions are in `docs/design-views.md`).
 
+Step 2a is done: views in the workspace. The `Workspace` keeps `ViewId -> BufferId`, the focused view (whose document is `current()`), the
+view commands (`split`, `close`, `next`, `previous`, `focus`), and retargets the focused view on `buffer.new`/`open`/`next`/`previous`/`switch_to`
+while `buffer.close` keeps every pane (`src/editor/workspace_views_test.zig`). Step 2b, the runtime's per-view snapshot, is still to come.
+
 ### Before 0.1.0: the real text storage
 
 The buffer's storage is a placeholder today: `Text` is a flat array and `GapText` a gap buffer, both behind the same contract (`text.zig`, held by

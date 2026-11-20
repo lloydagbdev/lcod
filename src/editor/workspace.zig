@@ -77,6 +77,7 @@ pub const Workspace = struct {
     pub fn deinit(ws: *Workspace) void {
         for (ws.entries.items) |e| ws.free(e);
         ws.entries.deinit(ws.gpa);
+        ws.views_list.deinit(ws.gpa);
     }
 
     fn free(ws: *Workspace, e: Entry) void {
@@ -86,7 +87,8 @@ pub const Workspace = struct {
         if (e.path) |p| ws.gpa.free(p);
     }
 
-    /// Builds a buffer without adding it, so that whatever fails does so before anything changes.
+    /// Builds a buffer without adding it, so that whatever fails does so before anything changes. The buffer is given the
+    /// focused view: a document always has a view, and a new one starts on the pane that will show it.
     fn make(ws: *Workspace, name: []const u8, contents: []const u8) !Entry {
         const ed = try ws.gpa.create(core.Buffer);
         errdefer ws.gpa.destroy(ed);
@@ -97,18 +99,64 @@ pub const Workspace = struct {
         errdefer ws.gpa.free(owned);
         const id: core.BufferId = @fromBackingInt(@intCast(ws.next_id));
         ed.id = id;
+        ed.active_view = ws.focused;
         return .{ .id = id, .name = owned, .ed = ed, .last_used = 0 };
     }
 
-    /// Opens a new buffer holding `contents` (the host read them), makes it the current one, and returns its id.
+    /// Opens a new buffer holding `contents` (the host read them), makes it the current one, and returns its id. The
+    /// focused view is retargeted to it (a pane keeps its `ViewId`); the document it leaves keeps a hidden view if that was
+    /// its last one.
     pub fn open(ws: *Workspace, name: []const u8, contents: []const u8) !core.BufferId {
         try ws.entries.ensureUnusedCapacity(ws.gpa, 1);
+        try ws.views_list.ensureUnusedCapacity(ws.gpa, 1);
         var e = try ws.make(name, contents);
+        errdefer ws.free(e);
+        const pane = ws.focused;
+
+        if (ws.entries.items.len == 0) {
+            // the first document is the one the focused view shows
+            ws.next_id += 1;
+            ws.clock += 1;
+            e.last_used = ws.clock;
+            ws.entries.appendAssumeCapacity(e);
+            ws.cur = 0;
+            ws.views_list.appendAssumeCapacity(.{ .id = pane, .doc = e.id, .hidden = false, .last_used = ws.clock });
+            ws.focused = pane;
+            ws.next_view = @max(ws.next_view, @backingInt(pane) + 1);
+            return e.id;
+        }
+
+        const old = ws.entries.items[ws.cur];
+        const old_last = ws.docViewCount(old.id) == 1;
+        const pane_idx = ws.viewIndex(pane) orelse return error.OutOfMemory; // the focus is always a view
+        var hidden: ?core.ViewId = null;
+        if (old_last) {
+            // the old document keeps the view's state, without a pane
+            const h = ws.freshViewId();
+            if (!old.ed.renameView(pane, h)) unreachable;
+            hidden = h;
+        } else {
+            if (old.ed.activeView() == pane) {
+                const repl = ws.otherViewOf(old.id, pane) orelse unreachable;
+                try old.ed.activateView(repl);
+            }
+            _ = old.ed.dropView(pane);
+        }
+
+        // from here nothing can fail: the new buffer takes the focused view and the old document lets it go
         ws.next_id += 1;
         ws.clock += 1;
         e.last_used = ws.clock;
         ws.entries.appendAssumeCapacity(e);
+        const was = ws.views_list.items[pane_idx].last_used;
+        if (hidden) |h| {
+            ws.views_list.items[pane_idx] = .{ .id = h, .doc = old.id, .hidden = true, .last_used = was };
+            ws.views_list.appendAssumeCapacity(.{ .id = pane, .doc = e.id, .hidden = false, .last_used = ws.clock });
+        } else {
+            ws.views_list.items[pane_idx] = .{ .id = pane, .doc = e.id, .hidden = false, .last_used = ws.clock };
+        }
         ws.cur = ws.entries.items.len - 1;
+        ws.focused = pane;
         return e.id;
     }
 
@@ -248,40 +296,124 @@ pub const Workspace = struct {
 
     /// The view that has the focus.
     pub fn focusedView(ws: *const Workspace) core.ViewId {
-        _ = ws;
-        @panic("TODO");
+        return ws.focused;
     }
 
     /// How many views are shown (the hidden ones are not counted).
     pub fn viewCount(ws: *const Workspace) usize {
-        _ = ws;
-        @panic("TODO");
+        var n: usize = 0;
+        for (ws.views_list.items) |v| if (!v.hidden) {
+            n += 1;
+        };
+        return n;
     }
 
     /// The shown views, in the order they were made.
     pub fn views(ws: *const Workspace, gpa: std.mem.Allocator) ![]ViewInfo {
-        _ = .{ ws, gpa };
-        @panic("TODO");
+        const out = try gpa.alloc(ViewInfo, ws.viewCount());
+        var n: usize = 0;
+        for (ws.views_list.items) |v| {
+            if (v.hidden) continue;
+            out[n] = .{ .id = v.id, .buffer = v.doc, .focused = v.id == ws.focused };
+            n += 1;
+        }
+        return out;
     }
 
     /// The buffer a shown view shows; null for an unknown or a hidden view.
     pub fn viewBuffer(ws: *const Workspace, id: core.ViewId) ?core.BufferId {
-        _ = .{ ws, id };
-        @panic("TODO");
+        for (ws.views_list.items) |v| {
+            if (v.id != id or v.hidden) continue;
+            return v.doc;
+        }
+        return null;
+    }
+
+    fn viewIndex(ws: *const Workspace, id: core.ViewId) ?usize {
+        for (ws.views_list.items, 0..) |v, i| if (v.id == id) return i;
+        return null;
+    }
+
+    /// How many views `doc` has, shown and hidden.
+    fn docViewCount(ws: *const Workspace, doc: core.BufferId) usize {
+        var n: usize = 0;
+        for (ws.views_list.items) |v| if (v.doc == doc) {
+            n += 1;
+        };
+        return n;
+    }
+
+    /// A view id no view has ever had.
+    fn freshViewId(ws: *Workspace) core.ViewId {
+        const id: core.ViewId = @fromBackingInt(@intCast(ws.next_view));
+        ws.next_view += 1;
+        return id;
+    }
+
+    /// The hidden view of `doc` that had the focus most recently: the one a pane that comes back to the document adopts.
+    fn hiddenOf(ws: *const Workspace, doc: core.BufferId) ?usize {
+        var best: ?usize = null;
+        for (ws.views_list.items, 0..) |v, i| {
+            if (v.doc != doc or !v.hidden) continue;
+            if (best == null or v.last_used > ws.views_list.items[best.?].last_used) best = i;
+        }
+        return best;
+    }
+
+    /// The most recently focused view of `doc` other than `except`.
+    fn otherViewOf(ws: *const Workspace, doc: core.BufferId, except: core.ViewId) ?core.ViewId {
+        var best: ?usize = null;
+        for (ws.views_list.items, 0..) |v, i| {
+            if (v.doc != doc or v.id == except) continue;
+            if (best == null or v.last_used > ws.views_list.items[best.?].last_used) best = i;
+        }
+        return if (best) |i| ws.views_list.items[i].id else null;
+    }
+
+    /// The shown view other than `except` that had the focus most recently.
+    fn shownBefore(ws: *const Workspace, except: core.ViewId) ?usize {
+        var best: ?usize = null;
+        for (ws.views_list.items, 0..) |v, i| {
+            if (v.hidden or v.id == except) continue;
+            if (best == null or v.last_used > ws.views_list.items[best.?].last_used) best = i;
+        }
+        return best;
+    }
+
+    /// Gives a shown view the focus: its document becomes the current one and the view the document's active one.
+    fn focusEntry(ws: *Workspace, idx: usize) !void {
+        if (idx >= ws.views_list.items.len) return;
+        const v = ws.views_list.items[idx];
+        if (v.hidden) return;
+        const doc_idx = ws.indexOf(v.doc) orelse return;
+        const ed = ws.entries.items[doc_idx].ed;
+        if (ed.activeView() != v.id) try ed.activateView(v.id);
+        ws.cur = doc_idx;
+        ws.focused = v.id;
+        ws.clock += 1;
+        ws.views_list.items[idx].last_used = ws.clock;
+        ws.entries.items[doc_idx].last_used = ws.clock;
     }
 
     // ---- doing ----
 
-    /// Runs a command: the buffer commands here, and everything else on the current buffer. It fails only when memory
-    /// runs out, and then nothing has changed.
+    /// Runs a command: the buffer and view commands here, and everything else on the current buffer. It fails only when
+    /// memory runs out, and then nothing has changed.
     pub fn run(ws: *Workspace, cmd: core.Command) error{OutOfMemory}!void {
         switch (cmd) {
             .buffer => |b| switch (b) {
                 .new => _ = try ws.open("untitled", ""),
                 .close => try ws.closeCurrent(),
-                .next => ws.step(1),
-                .previous => ws.step(-1),
-                .switch_to => |id| if (ws.indexOf(id)) |i| ws.makeCurrent(i),
+                .next => try ws.step(1),
+                .previous => try ws.step(-1),
+                .switch_to => |id| if (ws.indexOf(id)) |i| try ws.retargetTo(i),
+            },
+            .view => |v| switch (v) {
+                .split => try ws.splitView(),
+                .close => try ws.closeView(),
+                .next => try ws.stepView(1),
+                .previous => try ws.stepView(-1),
+                .focus => |id| if (ws.viewIndex(id)) |i| try ws.focusEntry(i),
             },
             else => try ws.current().run(cmd),
         }
@@ -295,39 +427,206 @@ pub const Workspace = struct {
                 .next, .previous => ws.entries.items.len > 1,
                 .switch_to => |id| if (ws.indexOf(id)) |i| i != ws.cur else false,
             },
+            .view => |v| return switch (v) {
+                .split => true,
+                .close, .next, .previous => ws.viewCount() > 1,
+                .focus => |id| if (ws.viewIndex(id)) |i| !ws.views_list.items[i].hidden and id != ws.focused else false,
+            },
             else => return ws.entries.items[ws.cur].ed.available(cmd),
         }
     }
 
-    fn makeCurrent(ws: *Workspace, index: usize) void {
-        ws.cur = index;
+    /// Gives the focused view `target_index`'s document: the view keeps its id (rule 2); the document it leaves keeps a
+    /// hidden view when that was its last one.
+    fn retargetTo(ws: *Workspace, target_index: usize) !void {
+        if (target_index == ws.cur or target_index >= ws.entries.items.len) return;
+        try ws.views_list.ensureUnusedCapacity(ws.gpa, 1);
+        const pane = ws.focused;
+        const pane_idx = ws.viewIndex(pane) orelse return;
+        const old_doc = ws.entries.items[ws.cur].id;
+        const target_doc = ws.entries.items[target_index].id;
+        const old_ed = ws.entries.items[ws.cur].ed;
+        const target_ed = ws.entries.items[target_index].ed;
+        const old_last = ws.docViewCount(old_doc) == 1;
+        const hidx = ws.hiddenOf(target_doc);
+
+        // the document it goes to gives it its hidden view, or a copy of its active one
+        if (hidx) |h| {
+            const hid = ws.views_list.items[h].id;
+            if (!target_ed.renameView(hid, pane)) return;
+        } else {
+            try target_ed.addView(pane);
+        }
+        try target_ed.activateView(pane);
+
+        // the document it leaves loses the view
+        var hidden: ?core.ViewId = null;
+        if (old_last) {
+            const h = ws.freshViewId();
+            if (!old_ed.renameView(pane, h)) unreachable;
+            hidden = h;
+        } else {
+            if (old_ed.activeView() == pane) {
+                const repl = ws.otherViewOf(old_doc, pane) orelse unreachable;
+                try old_ed.activateView(repl);
+            }
+            _ = old_ed.dropView(pane);
+        }
+
+        // the workspace's records
+        if (hidx) |h| {
+            if (hidden) |hnew| {
+                const was = ws.views_list.items[pane_idx].last_used;
+                ws.views_list.items[pane_idx] = .{ .id = hnew, .doc = old_doc, .hidden = true, .last_used = was };
+                ws.views_list.items[h] = .{ .id = pane, .doc = target_doc, .hidden = false, .last_used = 0 };
+            } else {
+                ws.views_list.items[h] = .{ .id = pane, .doc = target_doc, .hidden = false, .last_used = 0 };
+                _ = ws.views_list.orderedRemove(pane_idx);
+            }
+        } else if (hidden) |hnew| {
+            const was = ws.views_list.items[pane_idx].last_used;
+            ws.views_list.items[pane_idx] = .{ .id = hnew, .doc = old_doc, .hidden = true, .last_used = was };
+            ws.views_list.appendAssumeCapacity(.{ .id = pane, .doc = target_doc, .hidden = false, .last_used = 0 });
+        } else {
+            ws.views_list.items[pane_idx] = .{ .id = pane, .doc = target_doc, .hidden = false, .last_used = 0 };
+        }
+
+        ws.cur = target_index;
+        ws.focused = pane;
         ws.clock += 1;
-        ws.entries.items[index].last_used = ws.clock;
+        ws.entries.items[target_index].last_used = ws.clock;
+        if (ws.viewIndex(pane)) |i| ws.views_list.items[i].last_used = ws.clock;
     }
 
-    fn step(ws: *Workspace, delta: isize) void {
-        const n: isize = @intCast(ws.entries.items.len);
-        const next = @mod(@as(isize, @intCast(ws.cur)) + delta, n);
-        ws.makeCurrent(@intCast(next));
+    /// `view.split`: a copy of the focused view, of the same document, shown and focused.
+    fn splitView(ws: *Workspace) !void {
+        try ws.views_list.ensureUnusedCapacity(ws.gpa, 1);
+        const doc = ws.currentId();
+        const ed = ws.current();
+        const id = ws.freshViewId();
+        try ed.addView(id);
+        errdefer _ = ed.dropView(id);
+        try ed.activateView(id);
+        ws.views_list.appendAssumeCapacity(.{ .id = id, .doc = doc, .hidden = false, .last_used = 0 });
+        ws.focused = id;
+        ws.clock += 1;
+        ws.entries.items[ws.cur].last_used = ws.clock;
+        ws.views_list.items[ws.views_list.items.len - 1].last_used = ws.clock;
     }
 
-    fn closeCurrent(ws: *Workspace) !void {
-        if (ws.entries.items.len == 1) {
-            // the last buffer is replaced by an empty one; it is built first, so a failure changes nothing
-            var fresh = try ws.make("untitled", "");
-            ws.next_id += 1;
-            ws.clock += 1;
-            fresh.last_used = ws.clock;
-            ws.free(ws.entries.items[0]);
-            ws.entries.items[0] = fresh;
+    /// `view.close`: the focused view goes; the focus moves to the shown view that had it before. A document whose last
+    /// view goes keeps it, hidden, with a fresh id.
+    fn closeView(ws: *Workspace) !void {
+        if (ws.viewCount() < 2) return;
+        const pane = ws.focused;
+        const pane_idx = ws.viewIndex(pane) orelse return;
+        const before = ws.shownBefore(pane) orelse return;
+        const next_id = ws.views_list.items[before].id;
+        const doc = ws.views_list.items[pane_idx].doc;
+        const entry = ws.entryOf(doc) orelse return;
+        if (ws.docViewCount(doc) == 1) {
+            const h = ws.freshViewId();
+            if (!entry.ed.renameView(pane, h)) return;
+            const was = ws.views_list.items[pane_idx].last_used;
+            ws.views_list.items[pane_idx] = .{ .id = h, .doc = doc, .hidden = true, .last_used = was };
+        } else {
+            if (entry.ed.activeView() == pane) {
+                const repl = ws.otherViewOf(doc, pane) orelse unreachable;
+                try entry.ed.activateView(repl);
+            }
+            _ = entry.ed.dropView(pane);
+            _ = ws.views_list.orderedRemove(pane_idx);
+        }
+        if (ws.viewIndex(next_id)) |i| try ws.focusEntry(i);
+    }
+
+    /// `view.next`/`view.previous`: round the shown views in the order they were made.
+    fn stepView(ws: *Workspace, delta: isize) !void {
+        if (ws.viewCount() < 2) return;
+        const n: isize = @intCast(ws.views_list.items.len);
+        var i: isize = @intCast(ws.viewIndex(ws.focused) orelse return);
+        while (true) {
+            i = @mod(i + delta, n);
+            const idx: usize = @intCast(i);
+            if (ws.views_list.items[idx].hidden) continue;
+            try ws.focusEntry(idx);
             return;
         }
-        ws.free(ws.entries.orderedRemove(ws.cur));
-        var best: usize = 0;
+    }
+
+    fn step(ws: *Workspace, delta: isize) !void {
+        const n: isize = @intCast(ws.entries.items.len);
+        const next = @mod(@as(isize, @intCast(ws.cur)) + delta, n);
+        try ws.retargetTo(@intCast(next));
+    }
+
+    /// `buffer.close`: the focused view's document goes. Its other views (the panes that show it) are retargeted to the
+    /// most recently used remaining document; the last document is replaced by an empty one, its views staying.
+    fn closeCurrent(ws: *Workspace) !void {
+        if (ws.entries.items.len == 1) return ws.replaceCurrent();
+
+        const closed_idx = ws.cur;
+        const closed_doc = ws.entries.items[closed_idx].id;
+        var best: ?usize = null;
         for (ws.entries.items, 0..) |e, i| {
-            if (e.last_used > ws.entries.items[best].last_used) best = i;
+            if (i == closed_idx) continue;
+            if (best == null or e.last_used > ws.entries.items[best.?].last_used) best = i;
         }
-        ws.makeCurrent(best);
+        const target_index = best.?;
+
+        // every view the closed document had is retargeted, the hidden ones staying hidden
+        while (true) {
+            var moving: ?core.ViewId = null;
+            for (ws.views_list.items) |v| {
+                if (v.doc == closed_doc) {
+                    moving = v.id;
+                    break;
+                }
+            }
+            try ws.retargetView(moving orelse break, target_index);
+        }
+
+        ws.free(ws.entries.orderedRemove(closed_idx));
+        if (ws.viewIndex(ws.focused)) |i| try ws.focusEntry(i);
+    }
+
+    /// Moves one view (shown or hidden) to `target_index`'s document: its hidden view when it has one, else a copy of its
+    /// active view. The workspace's records follow; the source buffer still holds the view (it is the one being closed).
+    fn retargetView(ws: *Workspace, id: core.ViewId, target_index: usize) !void {
+        const src_idx = ws.viewIndex(id) orelse return;
+        const src = ws.views_list.items[src_idx];
+        const target_doc = ws.entries.items[target_index].id;
+        const target_ed = ws.entries.items[target_index].ed;
+        const hidx = ws.hiddenOf(target_doc);
+        if (hidx) |h| {
+            const hid = ws.views_list.items[h].id;
+            if (!target_ed.renameView(hid, id)) try target_ed.addView(id);
+        } else {
+            try target_ed.addView(id);
+        }
+        ws.views_list.items[src_idx] = .{ .id = id, .doc = target_doc, .hidden = src.hidden, .last_used = src.last_used };
+        if (hidx) |h| _ = ws.views_list.orderedRemove(h);
+    }
+
+    /// With one document left: it becomes an empty one, keeping the views (their ids and which are shown).
+    fn replaceCurrent(ws: *Workspace) !void {
+        const old = ws.entries.items[0];
+        var fresh = try ws.make("untitled", "");
+        errdefer ws.free(fresh);
+        for (ws.views_list.items) |v| {
+            if (v.doc != old.id or v.id == ws.focused) continue;
+            try fresh.ed.addView(v.id);
+        }
+        ws.next_id += 1;
+        ws.clock += 1;
+        fresh.last_used = ws.clock;
+        ws.free(old);
+        ws.entries.items[0] = fresh;
+        for (ws.views_list.items) |*v| {
+            if (v.doc == old.id) v.doc = fresh.id;
+        }
+        ws.cur = 0;
+        if (ws.viewIndex(ws.focused)) |i| ws.views_list.items[i].last_used = ws.clock;
     }
 };
 

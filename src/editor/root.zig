@@ -1352,8 +1352,15 @@ pub fn BufferOf(comptime Store: type) type {
         /// Gives a view another id (the focused one or a parked one), keeping everything else. False, and nothing changes, for an unknown `old` and for a `new`
         /// that is already in use.
         pub fn renameView(ed: *Self, old: ViewId, new: ViewId) bool {
-            _ = .{ ed, old, new };
-            @panic("TODO");
+            if (!ed.hasView(old)) return false;
+            if (ed.hasView(new)) return false;
+            if (old == ed.active_view) {
+                ed.active_view = new;
+            } else {
+                const idx = ed.parkedIndex(old) orelse return false;
+                ed.parked.items[idx].id = new;
+            }
+            return true;
         }
 
         /// Forgets a parked view. False, and nothing changes, for the focused view and for an unknown id.

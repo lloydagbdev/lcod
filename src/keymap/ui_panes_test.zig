@@ -363,3 +363,119 @@ test "the mouse drags a seam: press on it, move, let go" {
     ui.seamDrag(80, 5); // nothing held: nothing moves
     try testing.expectEqual(@as(u32, 30), try widthOf(&ui, left));
 }
+
+/// A host's own layout, as the window will have: a list of views in a row, a limit of its own, and no cell geometry. It records what `Ui` asked.
+const FakeLayout = struct {
+    views: [keymap.panes.max_panes]editor.ViewId = undefined,
+    n: usize = 0,
+    max: usize = 3,
+    last_split: ?Dir = null,
+    resized: i32 = 0,
+
+    fn of(ctx: *anyopaque) *FakeLayout {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn limit(ctx: *anyopaque) usize {
+        return of(ctx).max;
+    }
+    fn list(ctx: *anyopaque, out: *[keymap.panes.max_panes]editor.ViewId) []const editor.ViewId {
+        const f = of(ctx);
+        @memcpy(out[0..f.n], f.views[0..f.n]);
+        return out[0..f.n];
+    }
+    fn indexOf(f: *FakeLayout, v: editor.ViewId) ?usize {
+        for (f.views[0..f.n], 0..) |x, i| if (x == v) return i;
+        return null;
+    }
+    fn split(ctx: *anyopaque, target: editor.ViewId, dir: Dir, new: editor.ViewId) keymap.panes.Error!void {
+        const f = of(ctx);
+        if (f.indexOf(target) == null) return error.UnknownView;
+        if (f.indexOf(new) != null) return error.DuplicateView;
+        if (f.n >= f.max) return error.TooManyPanes;
+        f.views[f.n] = new;
+        f.n += 1;
+        f.last_split = dir;
+    }
+    fn close(ctx: *anyopaque, view: editor.ViewId) keymap.panes.Error!void {
+        const f = of(ctx);
+        const i = f.indexOf(view) orelse return error.UnknownView;
+        if (f.n == 1) return error.LastPane;
+        f.views[i] = f.views[f.n - 1];
+        f.n -= 1;
+    }
+    fn neighbour(ctx: *anyopaque, view: editor.ViewId, dir: Dir) ?editor.ViewId {
+        const f = of(ctx);
+        const i = f.indexOf(view) orelse return null;
+        return switch (dir) {
+            .right => if (i + 1 < f.n) f.views[i + 1] else null,
+            .left => if (i > 0) f.views[i - 1] else null,
+            else => null,
+        };
+    }
+    fn exchange(ctx: *anyopaque, view: editor.ViewId, dir: Dir) bool {
+        const f = of(ctx);
+        const next = neighbour(ctx, view, dir) orelse return false;
+        const a = f.indexOf(view).?;
+        const b = f.indexOf(next).?;
+        std.mem.swap(editor.ViewId, &f.views[a], &f.views[b]);
+        return true;
+    }
+    fn resize(ctx: *anyopaque, view: editor.ViewId, dir: Dir, grow: bool) bool {
+        const f = of(ctx);
+        _ = view;
+        if (dir != .left and dir != .right) return false;
+        f.resized += if (grow) 1 else -1;
+        return true;
+    }
+    const vt: keymap.panes.Backend.VTable = .{ .limit = limit, .list = list, .split = split, .close = close, .neighbour = neighbour, .exchange = exchange, .resize = resize };
+
+    fn backend(f: *FakeLayout) keymap.panes.Backend {
+        return .{ .ctx = f, .vt = &vt };
+    }
+};
+
+test "a host's own layout is driven through the backend: the actions, its limit and the sync, and the cell tree is not made" {
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var fake: FakeLayout = .{};
+    fake.views[0] = rt.focusedView();
+    fake.n = 1;
+    ui.pane_backend = fake.backend();
+    try ui.syncPanes(gpa, &rt);
+    try testing.expect(ui.panes == null); // the host's layout is the layout
+    const first = rt.focusedView();
+    // a split: the core makes the view, the host's layout gets a pane on the side asked
+    try ui.paneAction(gpa, &rt, .{ .split = .down });
+    try testing.expectEqual(@as(usize, 2), fake.n);
+    try testing.expectEqual(@as(?Dir, .down), fake.last_split);
+    const second = rt.focusedView();
+    try testing.expect(fake.indexOf(second) != null);
+    // focus goes where the host's layout says
+    try ui.paneAction(gpa, &rt, .{ .focus = .left });
+    try testing.expectEqual(first, rt.focusedView());
+    try ui.paneAction(gpa, &rt, .{ .focus = .up }); // the fake has no neighbour up: nothing
+    try testing.expectEqual(first, rt.focusedView());
+    // exchange
+    try ui.paneAction(gpa, &rt, .{ .exchange = .right });
+    try testing.expectEqual(second, fake.views[0]);
+    // the resize mode: an arrow asks the backend to grow the edge on that side, then to shrink the opposite one when there is none
+    try ui.paneModeBegin(gpa);
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 's' });
+    _ = try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .right, .shift = false } });
+    try testing.expectEqual(@as(i32, 1), fake.resized);
+    _ = try ui.paneKey(gpa, &rt, .escape);
+    // the host's limit, not the cell tree's, is what stops a split
+    try ui.paneAction(gpa, &rt, .{ .split = .right });
+    try testing.expectEqual(@as(usize, 3), fake.n);
+    try ui.paneAction(gpa, &rt, .{ .split = .right });
+    try testing.expect(messageHas(&ui, "at most 3"));
+    try testing.expectEqual(@as(usize, 3), fake.n);
+    // a view closed by the core takes its pane away
+    try ui.paneAction(gpa, &rt, .close);
+    try testing.expectEqual(@as(usize, 2), fake.n);
+    const list = try rt.views(gpa);
+    defer gpa.free(list);
+    try testing.expectEqual(@as(usize, 2), list.len);
+}

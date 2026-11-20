@@ -19,6 +19,81 @@ pub const Placed = struct { view: editor.ViewId, rect: Rect };
 /// One seam: the gap between the two halves of a split, as a handle that stays good until the tree changes shape (a split or a close).
 pub const Seam = enum(usize) { _ };
 
+/// What the shared UI (`Ui`) needs of a layout, whoever keeps it: the terminal's cell tree (`Layout`, behind the `Ui` itself) or the window's tiles (`gris.tiles`, in
+/// `src/desktop`). The geometry stays in the layout: `neighbour`, `exchange` and `resize` are asked in terms of directions and views, so a pane means a pixel
+/// rectangle to one host and a cell rectangle to the other. A backend holds `ViewId`s, never anything of a buffer.
+pub const Backend = struct {
+    ctx: *anyopaque,
+    vt: *const VTable,
+
+    pub const VTable = struct {
+        /// The most panes this layout holds (at most `max_panes`).
+        limit: *const fn (ctx: *anyopaque) usize,
+        /// The views that have a pane, in the layout's own order: what `Ui.syncPanes` compares with the core's views.
+        list: *const fn (ctx: *anyopaque, out: *[max_panes]editor.ViewId) []const editor.ViewId,
+        /// A new pane for `new` on the side `dir` says of the pane of `target`. The same errors as `Layout.split`; nothing changes on an error.
+        split: *const fn (ctx: *anyopaque, target: editor.ViewId, dir: Dir, new: editor.ViewId) Error!void,
+        /// Takes a pane out. `LastPane` for the only one.
+        close: *const fn (ctx: *anyopaque, view: editor.ViewId) Error!void,
+        /// The pane next to `view`'s on the side `dir` says; null at the window's edge.
+        neighbour: *const fn (ctx: *anyopaque, view: editor.ViewId, dir: Dir) ?editor.ViewId,
+        /// `view`'s pane trades places with its neighbour on that side; false when there is none.
+        exchange: *const fn (ctx: *anyopaque, view: editor.ViewId, dir: Dir) bool,
+        /// Moves the edge of `view`'s pane on the side `dir` says by one step of the layout's own size: outward when `grow`, inward otherwise. False when the pane has no
+        /// edge there that can move (it is at the window's border).
+        resize: *const fn (ctx: *anyopaque, view: editor.ViewId, dir: Dir, grow: bool) bool,
+    };
+
+    pub fn limit(b: Backend) usize {
+        return b.vt.limit(b.ctx);
+    }
+
+    pub fn list(b: Backend, out: *[max_panes]editor.ViewId) []const editor.ViewId {
+        return b.vt.list(b.ctx, out);
+    }
+
+    pub fn contains(b: Backend, view: editor.ViewId) bool {
+        var buf: [max_panes]editor.ViewId = undefined;
+        for (b.list(&buf)) |v| if (v == view) return true;
+        return false;
+    }
+
+    pub fn count(b: Backend) usize {
+        var buf: [max_panes]editor.ViewId = undefined;
+        return b.list(&buf).len;
+    }
+
+    pub fn split(b: Backend, target: editor.ViewId, dir: Dir, new: editor.ViewId) Error!void {
+        return b.vt.split(b.ctx, target, dir, new);
+    }
+
+    pub fn close(b: Backend, view: editor.ViewId) Error!void {
+        return b.vt.close(b.ctx, view);
+    }
+
+    pub fn neighbour(b: Backend, view: editor.ViewId, dir: Dir) ?editor.ViewId {
+        return b.vt.neighbour(b.ctx, view, dir);
+    }
+
+    pub fn exchange(b: Backend, view: editor.ViewId, dir: Dir) bool {
+        return b.vt.exchange(b.ctx, view, dir);
+    }
+
+    pub fn resize(b: Backend, view: editor.ViewId, dir: Dir, grow: bool) bool {
+        return b.vt.resize(b.ctx, view, dir, grow);
+    }
+
+    /// The other side.
+    pub fn opposite(dir: Dir) Dir {
+        return switch (dir) {
+            .left => .right,
+            .right => .left,
+            .up => .down,
+            .down => .up,
+        };
+    }
+};
+
 pub const Error = error{ OutOfMemory, UnknownView, DuplicateView, TooManyPanes, LastPane };
 
 pub const Layout = struct {

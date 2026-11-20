@@ -53,6 +53,9 @@ pub const Ui = struct {
     /// The panes (split views): the tree of which view is drawn where (`keymap.panes`), made on the first `syncPanes`. The host says how big the place for
     /// the panes is (`setPaneArea`) and draws each of `placedPanes`; the core's views are what `syncPanes` follows.
     panes: ?keymap.panes.Layout = null,
+    /// The host's own layout, when it does not use the terminal's cell tree (the window keeps its tiles): the pane actions and `syncPanes` go through it, and
+    /// `panes`, `pane_area`, `placedPanes`, `focusPaneAt` and the seam functions (all of them cell geometry) are not used.
+    pane_backend: ?keymap.panes.Backend = null,
     pane_area: keymap.panes.Rect = .{},
     pane_gap: u32 = 1,
     /// Which side of the focused pane the next new pane goes on: set by the `Alt+W` mode and the split actions, `.right` for a split that came from
@@ -702,20 +705,20 @@ pub const Ui = struct {
     /// full (`max_panes`) a view that has no pane is closed in the core again and the message says so. Call it after every command and each frame.
     pub fn syncPanes(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         const focused = rt.focusedView();
-        if (ui.panes == null) ui.panes = keymap.panes.Layout.init(gpa, focused) catch |err| switch (err) {
+        if (ui.pane_backend == null and ui.panes == null) ui.panes = keymap.panes.Layout.init(gpa, focused) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // `init` appends one leaf: nothing else can fail.
             error.UnknownView, error.DuplicateView, error.TooManyPanes, error.LastPane => unreachable,
         };
-        const layout = &ui.panes.?;
+        const layout = ui.paneBackend();
 
-        var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
-        const placed = layout.place(ui.pane_area, ui.pane_gap, &buf);
+        var listed: [keymap.panes.max_panes]editor.ViewId = undefined;
+        const have = layout.list(&listed);
         const views = try rt.views(gpa);
         defer gpa.free(views);
 
         // This runs every frame: when every pane's view is shown and every shown view has a pane, there is nothing to do.
-        var same = placed.len == views.len;
+        var same = have.len == views.len;
         if (same) for (views) |v| {
             if (!layout.contains(v.id)) {
                 same = false;
@@ -730,16 +733,16 @@ pub const Ui = struct {
         // A pane whose view is gone goes. Collect them first: closing one moves the nodes of the others.
         var gone: [keymap.panes.max_panes]editor.ViewId = undefined;
         var n_gone: usize = 0;
-        for (placed) |p| {
+        for (have) |pane_view| {
             var shown = false;
             for (views) |v| {
-                if (v.id == p.view) {
+                if (v.id == pane_view) {
                     shown = true;
                     break;
                 }
             }
             if (!shown) {
-                gone[n_gone] = p.view;
+                gone[n_gone] = pane_view;
                 n_gone += 1;
             }
         }
@@ -748,9 +751,9 @@ pub const Ui = struct {
         // Any pane will do when both the last focus and the focused view have no pane (the first sync, or every view replaced).
         var fallback: editor.ViewId = focused;
         if (!layout.contains(fallback)) {
-            var again: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
-            const left = layout.place(ui.pane_area, ui.pane_gap, &again);
-            if (left.len > 0) fallback = left[0].view;
+            var again: [keymap.panes.max_panes]editor.ViewId = undefined;
+            const left = layout.list(&again);
+            if (left.len > 0) fallback = left[0];
         }
 
         // A shown view the tree does not have goes beside the view that had the focus at the last sync, on the side asked.
@@ -766,7 +769,7 @@ pub const Ui = struct {
                 error.TooManyPanes => {
                     // The tree is full: the new view (it has the focus) goes from the core again.
                     try rt.run(.{ .view = .close });
-                    try ui.say(gpa, "at most {d} panes", .{keymap.panes.max_panes});
+                    try ui.say(gpa, "at most {d} panes", .{layout.limit()});
                     break;
                 },
                 // `target` and `v.id` were checked just above: these cannot happen.
@@ -775,6 +778,11 @@ pub const Ui = struct {
             ui.pane_split_dir = .right;
         }
         ui.pane_last_focus = rt.focusedView();
+    }
+
+    /// The layout the pane actions go through: the host's (`pane_backend`), or the terminal's cell tree kept in `panes`.
+    pub fn paneBackend(ui: *Ui) keymap.panes.Backend {
+        return ui.pane_backend orelse .{ .ctx = ui, .vt = &cell_backend };
     }
 
     /// Where each pane is, in the order of the tree, for the area `setPaneArea` gave: what a host draws. Empty before the first `syncPanes`.
@@ -786,24 +794,24 @@ pub const Ui = struct {
     /// Runs a pane command (see `PaneAction`), and keeps the tree following the views (`syncPanes`).
     pub fn paneAction(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, action: PaneAction) !void {
         try ui.syncPanes(gpa, rt); // a tree that has not been made yet is made here
-        const layout = &ui.panes.?;
+        const layout = ui.paneBackend();
         switch (action) {
             .split => |dir| {
-                if (layout.count() >= keymap.panes.max_panes)
-                    return ui.say(gpa, "at most {d} panes", .{keymap.panes.max_panes});
+                if (layout.count() >= layout.limit())
+                    return ui.say(gpa, "at most {d} panes", .{layout.limit()});
                 ui.pane_split_dir = dir;
                 try rt.run(.{ .view = .split });
                 try ui.syncPanes(gpa, rt);
             },
             .focus => |dir| {
                 const here = rt.focusedView();
-                const next = layout.neighbour(here, dir, ui.pane_area, ui.pane_gap) orelse return;
+                const next = layout.neighbour(here, dir) orelse return;
                 if (next == here) return;
                 try rt.run(.{ .view = .{ .focus = next } });
             },
             .exchange => |dir| {
                 // The focus stays with the same view: it is the pane that moves.
-                _ = layout.exchange(rt.focusedView(), dir, ui.pane_area, ui.pane_gap);
+                _ = layout.exchange(rt.focusedView(), dir);
             },
             .close => {
                 if (layout.count() <= 1) return ui.say(gpa, "only pane: nothing to close", .{});
@@ -831,19 +839,10 @@ pub const Ui = struct {
                     ui.message.clearRetainingCapacity();
                 },
                 .arrow => |a| {
-                    if (ui.panes) |*layout| {
-                        const focused = rt.focusedView();
-                        // the edge on that side moves outward; without one there, the opposite edge moves this way (the pane shrinks)
-                        if (!layout.resize(focused, a.dir, 50)) {
-                            const back: keymap.panes.Dir = switch (a.dir) {
-                                .left => .right,
-                                .right => .left,
-                                .up => .down,
-                                .down => .up,
-                            };
-                            _ = layout.resize(focused, back, -50);
-                        }
-                    }
+                    const layout = ui.paneBackend();
+                    const focused = rt.focusedView();
+                    // the edge on that side moves outward; without one there, the opposite edge moves this way (the pane shrinks)
+                    if (!layout.resize(focused, a.dir, true)) _ = layout.resize(focused, keymap.panes.Backend.opposite(a.dir), false);
                 },
                 .letter, .other => {},
             }
@@ -1307,6 +1306,64 @@ pub const Ui = struct {
             }
         }
     }
+};
+
+// ---- the terminal's cell tree as the panes' backend ----
+
+fn cellUi(ctx: *anyopaque) *Ui {
+    return @ptrCast(@alignCast(ctx));
+}
+
+fn cellLimit(ctx: *anyopaque) usize {
+    _ = ctx;
+    return keymap.panes.max_panes;
+}
+
+fn cellList(ctx: *anyopaque, out: *[keymap.panes.max_panes]editor.ViewId) []const editor.ViewId {
+    const ui = cellUi(ctx);
+    const layout = if (ui.panes) |*l| l else return out[0..0];
+    var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+    const placed = layout.place(ui.pane_area, ui.pane_gap, &buf);
+    for (placed, 0..) |p, n| out[n] = p.view;
+    return out[0..placed.len];
+}
+
+fn cellSplit(ctx: *anyopaque, target: editor.ViewId, dir: keymap.panes.Dir, new: editor.ViewId) keymap.panes.Error!void {
+    const layout = if (cellUi(ctx).panes) |*l| l else return error.UnknownView;
+    return layout.split(target, dir, new);
+}
+
+fn cellClose(ctx: *anyopaque, view: editor.ViewId) keymap.panes.Error!void {
+    const layout = if (cellUi(ctx).panes) |*l| l else return error.UnknownView;
+    return layout.close(view);
+}
+
+fn cellNeighbour(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir) ?editor.ViewId {
+    const ui = cellUi(ctx);
+    const layout = if (ui.panes) |*l| l else return null;
+    return layout.neighbour(view, dir, ui.pane_area, ui.pane_gap);
+}
+
+fn cellExchange(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir) bool {
+    const ui = cellUi(ctx);
+    const layout = if (ui.panes) |*l| l else return false;
+    return layout.exchange(view, dir, ui.pane_area, ui.pane_gap);
+}
+
+/// One step of the cell tree is 50 thousandths of the split.
+fn cellResize(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir, grow: bool) bool {
+    const layout = if (cellUi(ctx).panes) |*l| l else return false;
+    return layout.resize(view, dir, if (grow) 50 else -50);
+}
+
+const cell_backend: keymap.panes.Backend.VTable = .{
+    .limit = cellLimit,
+    .list = cellList,
+    .split = cellSplit,
+    .close = cellClose,
+    .neighbour = cellNeighbour,
+    .exchange = cellExchange,
+    .resize = cellResize,
 };
 
 fn nameOf(infos: []const editor.BufferInfo, id: editor.BufferId) []const u8 {

@@ -37,6 +37,7 @@ const runtime_pairs = @import("runtime_pairs.zig");
 const runtime_expand = @import("runtime_expand.zig");
 const runtime_indent = @import("runtime_indent.zig");
 const runtime_autoclose = @import("runtime_autoclose.zig");
+const runtime_tidy = @import("runtime_tidy.zig");
 const settings_mod = @import("settings.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
@@ -610,6 +611,8 @@ pub const Runtime = struct {
     /// Writes the buffer to `path`; if `new_path` is given it becomes the buffer's file.
     fn write(rt: *Runtime, op: Event.Op, id: core.BufferId, path: []const u8, new_path: ?[]const u8) Error!void {
         const ed = rt.ws.bufferOf(id) orelse return;
+        // a save tidies the text first (one undo step of its own), so the buffer and the file agree; a refused save never gets here
+        if (op == .save or op == .save_as) try runtime_tidy.tidy(rt, id);
         // the text is written piece by piece: it is not necessarily one slice, and the save is atomic (see atomic_write.zig)
         const parts = ed.text().chunks(0, ed.text().len());
         const Source = struct {

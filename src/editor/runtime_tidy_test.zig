@@ -120,7 +120,7 @@ test "final_newline adds one line break to a text that lacks it, and never a sec
     try fx.expectDoc("xa\nb\n");
     try fx.rt.run(.{ .insert = "y" });
     try fx.rt.run(.{ .file = .save }); // already ends with one
-    try fx.expectDisk("a.zig", "yxa\nb\n");
+    try fx.expectDisk("a.zig", "xya\nb\n"); // the caret was after the x, and the appended line break did not move it
     try fx.open("b.zig", "a\n\n", 0); // blank lines at the end are the user's: not touched
     try fx.rt.run(.{ .insert = "x" });
     try fx.rt.run(.{ .file = .save });

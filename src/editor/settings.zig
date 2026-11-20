@@ -14,6 +14,10 @@
 //!     .auto_close = true,
 //!     // a save first asks the language server to format the file (default: false)
 //!     .format_on_save = false,
+//!     // a save takes the spaces and tabs off the end of every line (not in Markdown, where two are a line break) (default: false)
+//!     .trim_trailing_whitespace = false,
+//!     // a save adds the line break a non-empty text lacks at its end (default: false)
+//!     .final_newline = false,
 //! }
 //! ```
 //!
@@ -63,6 +67,12 @@ pub const template =
     \\
     \\    // Saving a file first formats it with the language server (when there is one for the file).
     \\    // .format_on_save = false,
+    \\
+    \\    // Saving a file takes the spaces and tabs off the end of every line (not in Markdown, where two are a line break).
+    \\    // .trim_trailing_whitespace = false,
+    \\
+    \\    // Saving a file adds the line break a non-empty text lacks at its end.
+    \\    // .final_newline = false,
     \\}
     \\
 ;
@@ -368,4 +378,24 @@ test "format_on_save is a setting that is off at first" {
     var p = try expectOk(".{ .format_on_save = true }");
     defer p.deinit();
     try testing.expect(p.settings.format_on_save);
+}
+
+test "trim_trailing_whitespace is a setting that is off at first" {
+    var d = try expectOk(".{}");
+    defer d.deinit();
+    try testing.expect(!d.settings.trim_trailing_whitespace);
+    var p = try expectOk(".{ .trim_trailing_whitespace = true }");
+    defer p.deinit();
+    try testing.expect(p.settings.trim_trailing_whitespace);
+    try expectBad(".{ .trim_trailing_whitespace = 1 }", "trim_trailing_whitespace");
+}
+
+test "final_newline is a setting that is off at first" {
+    var d = try expectOk(".{}");
+    defer d.deinit();
+    try testing.expect(!d.settings.final_newline);
+    var p = try expectOk(".{ .final_newline = true }");
+    defer p.deinit();
+    try testing.expect(p.settings.final_newline);
+    try expectBad(".{ .final_newline = 1 }", "final_newline");
 }

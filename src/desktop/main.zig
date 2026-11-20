@@ -29,6 +29,10 @@ const colors = struct {
     const window = gris.Color.rgb(16, 18, 23);
     const border = gris.Color.rgb(46, 50, 62);
     const border_focus = gris.Color.rgb(86, 156, 214);
+    /// The bar that shows at a pane's top to grab it, and the preview of where a dragged pane lands.
+    const grab = gris.Color.rgb(74, 80, 100);
+    const grab_dots = gris.Color.rgb(170, 176, 192);
+    const drop_preview = gris.Color.rgb(86, 156, 214);
     const gutter = gris.Color.rgb(24, 26, 33);
     const status = gris.Color.rgb(34, 36, 44);
     const popup = gris.Color.rgb(20, 22, 28);
@@ -885,6 +889,23 @@ fn hit(snap: *const editor.Snapshot, font: *gris.Font, w: f32, h: f32, x: f32, y
 
 // ---- split panes ----
 
+/// The bar that shows at the top of a pane to grab it: a pill, `height` high, in the middle of the pane's top edge.
+fn grabPill(rect: gris.Rect, height: f32) gris.Rect {
+    const w = @min(56, rect.w * 0.6);
+    return .{ .x = rect.x + (rect.w - w) / 2, .y = rect.y + 3, .w = w, .h = height };
+}
+
+/// How far from a pane's top edge the pointer shows the bar.
+fn grabBand(height: f32) f32 {
+    return height * 2 + 8;
+}
+
+fn drawPill(canvas: *gris.Canvas, pill: gris.Rect) void {
+    canvas.rect(pill, .{ .fill = colors.grab, .radius = pill.h / 2 });
+    const c = pill.center();
+    for ([_]f32{ -8, 0, 8 }) |dx| canvas.fillCircle(.{ .x = c.x + dx, .y = c.y }, 1.6, colors.grab_dots);
+}
+
 /// One snapshot per view that has a pane, kept between frames: a pane's rows, carets and bar are drawn from its own.
 const PaneSnaps = struct {
     const Entry = struct { view: editor.ViewId, snap: editor.Snapshot };
@@ -980,6 +1001,22 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
             canvas.rect(r, .{ .fill = veil, .radius = radius });
         }
     }
+    // the bar to grab a pane by, where the pointer is near the top of one; or, while one is being dragged, where it would land
+    const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
+    if (app.grab) |grabbed| {
+        if (tiles_.paneOf(grabbed)) |pane| {
+            if (gris.tiles.dropAt(&layout, g.pointer.x, g.pointer.y, pane)) |drop| {
+                var tint = colors.drop_preview;
+                tint.a = 70;
+                canvas.rect(drop.rect, .{ .fill = tint, .stroke = colors.drop_preview, .stroke_width = 2, .radius = radius });
+            }
+            if (layout.rectOf(pane)) |r| drawPill(canvas, grabPill(r, grab_h));
+        }
+    } else for (layout.leafList()) |leaf| {
+        const r = leaf.rect;
+        if (!r.contains(g.pointer.x, g.pointer.y) or g.pointer.y >= r.y + grabBand(grab_h)) continue;
+        drawPill(canvas, grabPill(r, grab_h));
+    }
     // the window's own: the list of a chord or the palette, and the prompt, over the panes: inside the window's margin and above the bars of the panes at the bottom
     if (app.snaps.find(focused)) |snap| {
         const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
@@ -1019,6 +1056,8 @@ const Desktop = struct {
     snaps: PaneSnaps = .{},
     /// The divider the pointer is dragging, from its press to its release.
     divider: ?gris.tiles.Layout.Divider = null,
+    /// The view whose pane is being dragged by its bar, from the press on the bar to the release.
+    grab: ?editor.ViewId = null,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
     failed: ?anyerror = null,
 
@@ -1087,6 +1126,17 @@ const Desktop = struct {
         return layout.rectOf(pane) orelse cx.body();
     }
 
+    /// A pane let go after being dragged by its bar: it lands where the preview showed (beside another pane, or in its place), and has the focus; nowhere, and it stays.
+    fn dropPane(app: *Desktop, view: editor.ViewId, x: f32, y: f32) !void {
+        app.grab = null;
+        const t = &(app.tiles orelse return);
+        const pane = t.paneOf(view) orelse return;
+        const layout = t.layout();
+        const drop = gris.tiles.dropAt(&layout, x, y, pane) orelse return;
+        t.state.drop(pane, drop);
+        if (app.rt.focusedView() != view) try app.rt.run(.{ .view = .{ .focus = view } });
+    }
+
     /// The snapshot a view is drawn from: the window's own with one pane, the pane's with several.
     fn snapOf(app: *Desktop, view: editor.ViewId) !*editor.Snapshot {
         if (!app.multi()) return app.snap;
@@ -1141,8 +1191,22 @@ const Desktop = struct {
             .button => |b| if (b.button == .left) {
                 if (!b.pressed) {
                     app.divider = null;
+                    if (app.grab) |view| try app.dropPane(view, b.x, b.y);
                     app.pointer.release();
                 } else if (!ui.modal()) {
+                    // the bar at a pane's top is grabbed (and the pane takes the focus), not clicked
+                    if (app.multi()) {
+                        const layout = app.tiles.?.layout();
+                        const grab_h: f32 = @floatFromInt(rt.settings.pane_grab);
+                        for (layout.leafList()) |leaf| {
+                            if (b.y >= leaf.rect.y + grabBand(grab_h) or !leaf.rect.contains(b.x, b.y)) continue;
+                            if (!grabPill(leaf.rect, grab_h).inset(-2).contains(b.x, b.y)) continue;
+                            const view = app.tiles.?.viewOf(leaf.pane) orelse continue;
+                            if (view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = view } });
+                            app.grab = view;
+                            return;
+                        }
+                    }
                     // a divider between panes is grabbed, not clicked
                     if (app.multi()) {
                         const layout = app.tiles.?.layout();
@@ -1179,6 +1243,10 @@ const Desktop = struct {
         try app.syncPanes(cx);
         const font = cx.fonts().mono;
 
+        if (app.grab != null) {
+            cx.wakeAfter(0.03);
+            cx.requestRedraw();
+        }
         // a divider being dragged follows the pointer
         if (app.divider) |d| {
             if (app.multi()) {
@@ -2539,4 +2607,149 @@ test "a click in a pane gives it the focus, and a divider is dragged with the mo
     const after = h.desktop.tiles.?.layout().leafList()[0].rect.w;
     try std.testing.expect(after > before + 40);
     try std.testing.expectEqual(first, app.rt.focusedView()); // a drag of the divider is not a click in a pane
+}
+
+/// Where the pill of the pane at `index` of the layout is, and a point on it that no dot covers.
+fn pillOf(h: *Rig, index: usize) struct { rect: gris.Rect, plain: gris.Point } {
+    const layout = h.desktop.tiles.?.layout();
+    const r = layout.leafList()[index].rect;
+    const pill = grabPill(r, @floatFromInt(h.desktop.rt.settings.pane_grab));
+    return .{ .rect = pill, .plain = .{ .x = pill.x + 8, .y = pill.y + pill.h / 2 } };
+}
+
+test "the grab bar shows at a pane's top when the pointer is near it, and only then (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const left = pillOf(&h, 0);
+    try std.testing.expect(left.rect.w > 20 and left.rect.h > 4); // a pill of some size, at the top of its pane
+    const pane = h.desktop.tiles.?.layout().leafList()[0].rect;
+    try std.testing.expect(left.rect.y >= pane.y and left.rect.y < pane.y + 8);
+    try std.testing.expectApproxEqAbs(pane.x + pane.w / 2, left.rect.x + left.rect.w / 2, 1); // in the middle
+    var pixels: [400 * 220 * 4]u8 = undefined;
+    // the pointer far from the top: no bar
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + pane.h / 2);
+    h.step();
+    try h.pixels(&pixels);
+    try std.testing.expect(!std.mem.eql(u8, &rgb(colors.grab), &pixelAt(&pixels, 400, left.plain.x, left.plain.y)));
+    // near the top of the pane: the bar
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + 4);
+    h.step();
+    try h.pixels(&pixels);
+    try std.testing.expectEqual(rgb(colors.grab), pixelAt(&pixels, 400, left.plain.x, left.plain.y));
+    // near the top of the other pane: this one's bar goes, the other's shows
+    const right = pillOf(&h, 1);
+    const other = h.desktop.tiles.?.layout().leafList()[1].rect;
+    h.driver.moveTo(other.x + other.w / 2, other.y + 4);
+    h.step();
+    try h.pixels(&pixels);
+    try std.testing.expect(!std.mem.eql(u8, &rgb(colors.grab), &pixelAt(&pixels, 400, left.plain.x, left.plain.y)));
+    try std.testing.expectEqual(rgb(colors.grab), pixelAt(&pixels, 400, right.plain.x, right.plain.y));
+}
+
+/// Presses on the pill of the pane at `index`, moves to (`x`, `y`) and lets go.
+fn dragPill(h: *Rig, index: usize, x: f32, y: f32) void {
+    const pane = h.desktop.tiles.?.layout().leafList()[index].rect;
+    const pill = pillOf(h, index).rect;
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + 4); // the bar shows
+    h.step();
+    h.driver.moveTo(pill.x + pill.w / 2, pill.y + pill.h / 2);
+    h.driver.press();
+    h.step();
+    h.driver.moveTo(x, y);
+    h.step();
+    h.driver.release();
+    h.step();
+}
+
+fn viewsLeftToRight(h: *Rig, out: *[8]editor.ViewId) []const editor.ViewId {
+    const t = &h.desktop.tiles.?;
+    const layout = t.layout();
+    var rects: [8]gris.Rect = undefined;
+    var n: usize = 0;
+    for (layout.leafList()) |leaf| {
+        out[n] = t.viewOf(leaf.pane).?;
+        rects[n] = leaf.rect;
+        n += 1;
+    }
+    // sorted by x (a small insertion sort: at most 8)
+    var i: usize = 1;
+    while (i < n) : (i += 1) {
+        var j = i;
+        while (j > 0 and rects[j].x < rects[j - 1].x) : (j -= 1) {
+            std.mem.swap(gris.Rect, &rects[j], &rects[j - 1]);
+            std.mem.swap(editor.ViewId, &out[j], &out[j - 1]);
+        }
+    }
+    return out[0..n];
+}
+
+test "a pane is dragged by its bar: the middle of another pane swaps them, and a drop outside moves nothing (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 400);
+    defer h.deinit();
+    h.step();
+    const first = app.rt.focusedView();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const second = app.rt.focusedView();
+    var buf: [8]editor.ViewId = undefined;
+    try std.testing.expectEqualSlices(editor.ViewId, &.{ first, second }, viewsLeftToRight(&h, &buf));
+    // the left pane dropped on the middle of the right one: they trade places, and the moved pane has the focus
+    const right = h.desktop.tiles.?.layout().leafList()[1].rect;
+    dragPill(&h, 0, right.x + right.w / 2, right.y + right.h / 2);
+    try std.testing.expectEqualSlices(editor.ViewId, &.{ second, first }, viewsLeftToRight(&h, &buf));
+    try std.testing.expectEqual(first, app.rt.focusedView());
+    try std.testing.expect(h.desktop.grab == null);
+    // a third pane, below the second: the first dragged to its bottom edge goes under it
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .down });
+    h.step();
+    try std.testing.expectEqual(@as(usize, 3), h.desktop.tiles.?.state.tree.count());
+    // dropped in the air (outside every pane's drop zones): nothing moves
+    const before = h.desktop.tiles.?.layout().leafList()[0].rect;
+    dragPill(&h, 0, 2, 2);
+    try std.testing.expectEqual(before.x, h.desktop.tiles.?.layout().leafList()[0].rect.x);
+    try std.testing.expectEqual(@as(usize, 3), h.desktop.tiles.?.state.tree.count());
+}
+
+test "a drag by the bar shows where the pane would land, and the preview goes when it is let go (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 400);
+    defer h.deinit();
+    h.step();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const left = h.desktop.tiles.?.layout().leafList()[0].rect;
+    const right = h.desktop.tiles.?.layout().leafList()[1].rect;
+    const pill = pillOf(&h, 0).rect;
+    h.driver.moveTo(left.x + left.w / 2, left.y + 4);
+    h.step();
+    h.driver.moveTo(pill.x + pill.w / 2, pill.y + pill.h / 2);
+    h.driver.press();
+    h.step();
+    try std.testing.expect(h.desktop.grab != null);
+    h.driver.moveTo(right.x + right.w / 2, right.y + right.h / 2);
+    h.step();
+    var pixels: [600 * 400 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    // the middle drop is the whole pane: a tint of the preview colour over its text area (not the plain background)
+    const bg = pixelAt(&pixels, 600, right.x + right.w - 20, right.y + right.h - 60);
+    try std.testing.expect(!std.mem.eql(u8, &rgb(colors.bg), &bg));
+    h.driver.release();
+    h.step();
+    try h.pixels(&pixels);
+    const after = h.desktop.tiles.?.layout().leafList()[1].rect;
+    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 600, after.x + after.w - 20, after.y + after.h - 60));
 }

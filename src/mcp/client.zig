@@ -179,7 +179,10 @@ pub const Client = struct {
 pub fn refusal(buf: []u8, code: protocol.ErrorCode, text: []const u8) []const u8 {
     const same = std.mem.eql;
     const sentence: ?[]const u8 = switch (code) {
-        .denied => "denied: an agent may not do that. The editor is read-only for agents.",
+        .denied => if (std.mem.startsWith(u8, text, "paused"))
+            "denied: the user has disconnected agents from this editor. Do not try again unless the user asks you to."
+        else
+            "denied: an agent may not do that. The editor is read-only for agents.",
         .failed => if (same(u8, text, "no_such_buffer"))
             "failed: no such buffer is open in the editor, as far as an agent can see (a file outside the project root, or one that keeps secrets such as .env, is never shown). " ++
                 "list_buffers shows what can be read."
@@ -373,6 +376,9 @@ test "a refusal says why in words an agent can act on, and keeps the editor's co
     const denied = refusal(&buf, .denied, "");
     try testing.expect(std.mem.startsWith(u8, denied, "denied:"));
     try testing.expect(std.mem.indexOf(u8, denied, "read-only") != null);
+    const paused = refusal(&buf, .denied, "paused: the user has disconnected agents from this editor");
+    try testing.expect(std.mem.indexOf(u8, paused, "disconnected agents") != null);
+    try testing.expect(std.mem.indexOf(u8, paused, "Do not try again") != null);
 
     const missing = refusal(&buf, .failed, "no_such_buffer");
     try testing.expect(std.mem.indexOf(u8, missing, "outside the project root") != null); // a hidden buffer and a missing one are told alike

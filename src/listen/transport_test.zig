@@ -465,3 +465,50 @@ test "dropAll closes every connection and ends their sessions, and the peers see
     tc.join();
     try testing.expectEqual(@as(?[]const u8, null), again.failure);
 }
+
+test "while paused a new connection is told why and closed, and nobody is let in; resuming lets them in again" {
+    if (!transport.supported) return;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try script(&w, &.{ .{ "", "" }, .{ "session", "session" } });
+
+    // one peer is in; the editor pauses and drops everyone
+    var inside = Scripted.init(fx.t.socketPath(), w.bytes(), 5);
+    defer inside.deinit();
+    const t_inside = try std.Thread.spawn(.{}, Scripted.run, .{&inside});
+    try fx.serveWhile(struct {
+        fn one(f: *Fx) bool {
+            return f.hub.sessions.items.len == 1;
+        }
+    }.one);
+    fx.t.setPaused(true);
+    try testing.expect(fx.t.isPaused());
+    try testing.expectEqual(@as(usize, 1), fx.t.dropAll(&fx.hub));
+    t_inside.join();
+
+    // a new peer is told the reason (to its hello), and is not a session
+    var late = Scripted.init(fx.t.socketPath(), w.bytes(), 1);
+    defer late.deinit();
+    const t_late = try std.Thread.spawn(.{}, Scripted.run, .{&late});
+    try fx.serveUntil(&late.done);
+    t_late.join();
+    try testing.expectEqual(@as(?[]const u8, null), late.failure);
+    try testing.expectEqual(@as(usize, 1), late.replies.len);
+    try testing.expect(late.replies[0].kind == .err);
+    try testing.expectEqual(protocol.ErrorCode.denied, late.replies[0].code);
+    try testing.expect(std.mem.indexOf(u8, late.replies[0].text, "paused") != null);
+    try testing.expectEqual(@as(usize, 0), fx.hub.sessions.items.len);
+
+    // allowed again: the same peer attaches
+    fx.t.setPaused(false);
+    var back = Scripted.init(fx.t.socketPath(), w.bytes(), 2);
+    defer back.deinit();
+    const t_back = try std.Thread.spawn(.{}, Scripted.run, .{&back});
+    try fx.serveUntil(&back.done);
+    t_back.join();
+    try testing.expectEqual(@as(?[]const u8, null), back.failure);
+    try testing.expect(back.replies[1].kind == .ext);
+}

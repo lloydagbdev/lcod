@@ -26,6 +26,9 @@ pub const Connection = struct {
     peer: hub_mod.Peer = .{},
     codec: protocol.Codec = .msgpack,
     said_hello: bool = false,
+    /// The connection is turned away (the user has disconnected agents and refuses new ones): every request, the hello first, is answered `denied` with this as its text, and the
+    /// connection ends. An adapter that reads the text can tell its agent why.
+    refusing: ?[]const u8 = null,
     /// The connection must end: what was queued is still written, then the socket is closed.
     closed: bool = false,
     out: mp.Writer,
@@ -137,6 +140,10 @@ pub const Connection = struct {
     }
 
     fn request(c: *Connection, hub: *hub_mod.Hub, rt: *editor.Runtime, req: protocol.Request) !void {
+        if (c.refusing) |why| {
+            c.closed = true;
+            return c.fail(req.id, .denied, why);
+        }
         switch (req.body) {
             .hello => |h| {
                 if (c.said_hello) return c.fail(req.id, .bad_request, "hello_again");

@@ -2806,7 +2806,7 @@ fn waitForTextGone(s: *Session, needle: []const u8) !void {
     return error.TextNeverWentAway;
 }
 
-test "fugon --listen: the bar says who is attached, the leader cuts the peers off, and another chord stops listening" {
+test "fugon --listen: the bar says who is attached, the leader cuts the peers off and refuses new ones, resumes, and stops listening" {
     const gpa = std.testing.allocator;
     var d = try Dir.init(&.{ .{ ".git/HEAD", "ref: refs/heads/main\n" }, .{ "a.txt", "text\n" } }); // its own repository: the nearest one is the project, not the one above the test directory
     defer d.deinit();
@@ -2838,8 +2838,25 @@ test "fugon --listen: the bar says who is attached, the leader cuts the peers of
         return error.PeerStillConnected;
     } else |_| {}
     try waitForTextGone(&s, "AGENTS 1");
+    try s.waitForText("listening (paused)");
 
-    // it still listens: a program attaches again, and the chord that stops listening closes the socket
+    // it refuses new connections, and says why: a program cannot walk straight back in
+    var refused = try Peer.connect(socket);
+    defer refused.close(gpa);
+    try std.testing.expectError(error.Refused, refused.call(&s, null, ""));
+    try std.testing.expect(!try s.screenHas("AGENTS"));
+    // a second disconnect says it is already so
+    try s.send(key.leader);
+    try s.send("a");
+    try s.send("d");
+    try s.waitForText("already paused");
+
+    // allowed again: a program attaches, and the chord that stops listening closes the socket
+    try s.send(key.leader);
+    try s.send("a");
+    try s.send("r");
+    try s.waitForText("agents may connect again");
+    try waitForTextGone(&s, "(paused)");
     var again = try Peer.connect(socket);
     defer again.close(gpa);
     gpa.free(try again.call(&s, null, ""));

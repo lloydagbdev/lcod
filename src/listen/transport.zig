@@ -40,6 +40,9 @@ const max_carry_bytes: usize = max_inbox_bytes;
 pub const max_requests_per_turn: usize = 8;
 pub const max_answer_bytes_per_turn: usize = 2 * 1024 * 1024;
 
+/// What a connection that arrives while the transport is paused is told. An adapter shows it to its agent, so it says what to do, not only what happened.
+pub const paused_reason = "paused: the user has disconnected agents from this editor; do not try again unless they ask";
+
 /// How long a reader waits for room in a full inbox before looking again.
 const inbox_wait_ms: i64 = 2;
 
@@ -89,6 +92,8 @@ const Slot = struct {
     /// The editor's thread only.
     conn: ?*conn_mod.Connection = null,
     retired: bool = false,
+    /// Arrived while the transport was paused: its connection answers `denied` and ends.
+    refusing: bool = false,
     /// Bytes taken from the inbox and not yet offered to the connection.
     carry: std.ArrayList(u8) = .empty,
     /// The peer had left when the inbox was last taken: everything it sent is in `carry` or the connection.
@@ -110,6 +115,8 @@ pub const Transport = struct {
     fresh: std.ArrayList(*Slot) = .empty,
     /// The editor's thread only.
     slots: std.ArrayList(*Slot) = .empty,
+    /// The user has disconnected the agents and refuses new ones: a connection that arrives is told so (`paused_reason`) and closed, and is never a session.
+    paused: std.atomic.Value(bool) = .init(false),
     /// Slots not yet freed: what the accept thread counts against `max_connections`.
     live: std.atomic.Value(usize) = .init(0),
     stopping: std.atomic.Value(bool) = .init(false),
@@ -154,6 +161,15 @@ pub const Transport = struct {
         t.* = .{ .gpa = gpa, .io = io, .dir_path = dir_path, .sock_path = sock_path, .info_path = info_path, .server = server, .wake = wake };
         t.accept_thread = std.Thread.spawn(.{}, acceptLoop, .{t}) catch return error.Failed;
         return t;
+    }
+
+    /// Refuses (or accepts again) new connections. The ones attached are not touched: `dropAll` closes them.
+    pub fn setPaused(t: *Transport, on: bool) void {
+        t.paused.store(on, .release);
+    }
+
+    pub fn isPaused(t: *const Transport) bool {
+        return t.paused.load(.acquire);
     }
 
     /// Where it listens.
@@ -263,6 +279,7 @@ pub const Transport = struct {
                 t.retire(slot, hub);
                 return .none;
             }
+            if (slot.refusing) slot.conn.?.refusing = paused_reason;
         }
         const c = slot.conn.?;
         if (slot.carry.items.len > 0) {
@@ -391,7 +408,7 @@ fn acceptLoop(t: *Transport) void {
             stream.close(t.io);
             continue;
         };
-        slot.* = .{ .stream = stream };
+        slot.* = .{ .stream = stream, .refusing = t.paused.load(.acquire) };
         _ = t.live.fetchAdd(1, .acq_rel);
         const reader = std.Thread.spawn(.{}, readLoop, .{ t, slot }) catch {
             stream.close(t.io);

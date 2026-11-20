@@ -59,7 +59,7 @@ pub const Listening = struct {
             @memcpy(names[w..][0..s.name.len], s.name);
             w += s.name.len;
         }
-        return .{ .listening = true, .peers = self.hub.sessions.items.len, .names = names[0..w] };
+        return .{ .listening = true, .paused = self.transport.isPaused(), .peers = self.hub.sessions.items.len, .names = names[0..w] };
     }
 
     /// Whether who is attached (the status bar's words) is not what it was when this last looked: the bar is drawn again, since nothing else would make it. A name is hashed,
@@ -76,9 +76,16 @@ pub const Listening = struct {
         return changed;
     }
 
-    /// Closes every peer's connection (they may connect again); how many.
+    /// Closes every peer's connection and refuses new ones until `allow`: the user has cut the agents off, and a program that connects again at once would make that nothing.
+    /// How many connections there were.
     pub fn dropAll(self: *Listening) usize {
+        self.transport.setPaused(true);
         return self.transport.dropAll(&self.hub);
+    }
+
+    /// Accepts connections again.
+    pub fn allow(self: *Listening) void {
+        self.transport.setPaused(false);
     }
 
     /// Stops listening: connections end, the socket and the info file are removed.

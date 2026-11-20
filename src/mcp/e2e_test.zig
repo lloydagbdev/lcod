@@ -268,3 +268,46 @@ test "when the working directory and the roots say nothing, the agent can name i
     const kept = try call(arena, &srv2, "get_workspace", "{\"project\":\"/not/a/project\"}");
     try testing.expect(!kept.object.get("isError").?.bool); // what the user fixed stands
 }
+
+test "an editor that has disconnected agents tells an agent so, once, and lets it in again when the user allows it" {
+    if (!listen.transport.supported) return;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var rt = try editor.Runtime.init(testing.allocator, testing.io, root, "scratch", "typed");
+    defer rt.deinit();
+    var hub = listen.Hub.init(testing.allocator);
+    defer hub.deinit();
+    const t = try listen.Transport.start(testing.allocator, testing.io, root, root, .{ .call = ring });
+    var loop: Loop = .{ .t = t, .hub = &hub, .rt = &rt };
+    try loop.start();
+    defer {
+        loop.halt();
+        t.stop(&hub);
+    }
+    var live = try client.Live.init(testing.allocator, testing.io, .{ .cwd = root, .runtime_dir = root });
+    defer live.deinit();
+    var srv: server.Server = .{ .gpa = testing.allocator, .backend = live.backend(), .version = "t" };
+    const first = try call(arena, &srv, "get_workspace", "{}");
+    try testing.expect(!first.object.get("isError").?.bool);
+
+    // the user disconnects the agents: the next call is told why, and so is every one after it, until the user allows them
+    t.setPaused(true);
+    loop.halt(); // the editor's thread is quiet while the transport is told (dropAll is the loop's own call)
+    _ = t.dropAll(&hub);
+    try loop.start();
+    const refused = try call(arena, &srv, "get_workspace", "{}");
+    try testing.expect(refused.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(refused, 0), "disconnected agents") != null);
+    try testing.expect(std.mem.indexOf(u8, text(refused, 0), "Do not try again") != null);
+    const again = try call(arena, &srv, "list_buffers", "{}");
+    try testing.expect(again.object.get("isError").?.bool);
+
+    t.setPaused(false);
+    const back = try call(arena, &srv, "get_workspace", "{}");
+    try testing.expect(!back.object.get("isError").?.bool);
+}

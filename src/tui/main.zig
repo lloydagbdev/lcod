@@ -1663,6 +1663,11 @@ fn listenDrop(ctx: *anyopaque) usize {
     return if (l.*) |*live| live.dropAll() else 0;
 }
 
+fn listenAllow(ctx: *anyopaque) void {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    if (l.*) |*live| live.allow();
+}
+
 fn listenStop(ctx: *anyopaque) void {
     const l: *?Listening = @ptrCast(@alignCast(ctx));
     if (l.*) |*live| {
@@ -1771,7 +1776,7 @@ pub fn main(init: std.process.Init) !void {
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     initUi(&ui);
     // the status bar says who is attached, and two actions cut them off (`keymap.ListenControl`): only when this editor listens
-    if (listening != null) ui.listen = .{ .ctx = &listening, .status = listenStatus, .drop = listenDrop, .stop = listenStop };
+    if (listening != null) ui.listen = .{ .ctx = &listening, .status = listenStatus, .drop = listenDrop, .allow = listenAllow, .stop = listenStop };
     // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `FUGON_SYNTAX` names, else the settings
     // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;

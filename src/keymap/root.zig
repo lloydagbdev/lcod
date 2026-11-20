@@ -110,9 +110,10 @@ pub const Shell = enum {
     pane_exchange_right,
     pane_exchange_up,
     pane_exchange_down,
-    /// The listener of the terminal editor (`fugon --listen`): disconnect every peer that is attached (they may connect again), and stop listening altogether (the socket
+    /// The listener of the terminal editor (`fugon --listen`): disconnect every peer and refuse new ones, accept them again, and stop listening altogether (the socket
     /// is closed and removed until the editor is started again with `--listen`). In a host that does not listen they say so.
     listen_drop,
+    listen_resume,
     listen_stop,
 };
 
@@ -263,7 +264,8 @@ pub const root: []const Entry = &.{
         .{ .key = 'p', .node = .{ .run = .{ .editor = "view.previous" } } },
     } } },
     .{ .key = 'a', .label = "agents", .node = .{ .menu = &.{
-        .{ .key = 'd', .label = "disconnect every peer", .node = .{ .run = .{ .shell = .listen_drop } } },
+        .{ .key = 'd', .label = "disconnect every peer and refuse new ones", .node = .{ .run = .{ .shell = .listen_drop } } },
+        .{ .key = 'r', .label = "let agents connect again", .node = .{ .run = .{ .shell = .listen_resume } } },
         .{ .key = 's', .label = "stop listening", .node = .{ .run = .{ .shell = .listen_stop } } },
     } } },
     .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
@@ -313,6 +315,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_exchange_up => "Exchange pane up",
         .pane_exchange_down => "Exchange pane down",
         .listen_drop => "Disconnect agents and other peers",
+        .listen_resume => "Let agents connect again",
         .listen_stop => "Stop listening for agents",
     };
 }
@@ -358,7 +361,8 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_exchange_right => "Trade places with the pane on the right of this one.",
         .pane_exchange_up => "Trade places with the pane on the up of this one.",
         .pane_exchange_down => "Trade places with the pane on the down of this one.",
-        .listen_drop => "Close the connection of every program that is attached to this editor through `--listen` (they can connect again).",
+        .listen_drop => "Close the connection of every program that is attached to this editor through `--listen`, and refuse new ones until they are allowed again.",
+        .listen_resume => "Accept connections again, after they were refused by disconnecting the agents.",
         .listen_stop => "Stop listening: close the socket and remove it, until the editor is started again with `--listen`.",
     };
 }
@@ -821,6 +825,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wmh", .runs = "shell:pane_exchange_left" },
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
     .{ .chord = "ad", .runs = "shell:listen_drop" },
+    .{ .chord = "ar", .runs = "shell:listen_resume" },
     .{ .chord = "as", .runs = "shell:listen_stop" },
     .{ .chord = "wmk", .runs = "shell:pane_exchange_up" },
     .{ .chord = "wml", .runs = "shell:pane_exchange_right" },

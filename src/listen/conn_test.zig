@@ -297,3 +297,17 @@ test "accept takes what fits and says how much, and what is left is the caller's
     try testing.expect(took > 0 and took <= conn_mod.max_request_frame);
     try testing.expect(took < big.len);
 }
+
+test "a connection that is refused answers its first request with the reason, denied, and ends" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.conn.refusing = "paused: the user has disconnected agents";
+    try fx.send(1, null, .{}); // the hello is where an adapter first finds out
+    const got = try fx.replies();
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqual(protocol.ErrorCode.denied, got[0].code);
+    try testing.expectEqualStrings("paused: the user has disconnected agents", got[0].text);
+    try testing.expect(fx.conn.closed);
+    try testing.expect(fx.conn.peer.session == null); // it never became a session
+}

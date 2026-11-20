@@ -180,8 +180,10 @@ An agent reading unsaved buffers silently is the thing a user must be able to no
   the names they gave. It comes first in the bar, after the file's name and flags, so a long message or a narrow window cannot push it out of sight, and the bar is drawn again
   when someone attaches or leaves, with no key pressed. The names are shown, never trusted: a peer chooses its own name and kind. A name must be valid text with no control
   character (a name with an escape sequence is refused at `session`, so it cannot reach the terminal through the bar), at most 64 bytes, and the bar clips a long list at a whole name.
-- **`Alt+K a d`** (`Shell.listen_drop`, "Disconnect agents and other peers") closes the connection of every peer, and says how many; the editor keeps listening, so a program may
-  connect again. **`Alt+K a s`** (`Shell.listen_stop`, "Stop listening for agents") closes the socket and removes it, until the editor is started again with `--listen`. Both are
+- **`Alt+K a d`** (`Shell.listen_drop`, "Disconnect agents and other peers") closes the connection of every peer, says how many, and **refuses new connections** until
+  **`Alt+K a r`** (`listen_resume`, "Let agents connect again"): the bar says `listening (paused)` meanwhile. Closing alone was not a cut-off, since an adapter reconnects at its
+  next call (seen in use: the badge came straight back). A connection that arrives while paused is answered `denied` with the reason (`paused: the user has disconnected agents ...`),
+  which `fugon-mcp` shows to the agent as "do not try again unless the user asks"; that is a courtesy to a well-behaved agent, and the refusing is the editor's. **`Alt+K a s`** (`Shell.listen_stop`, "Stop listening for agents") closes the socket and removes it, until the editor is started again with `--listen`. Both are
   in the palette. They are shell actions of `src/keymap`, driven through `keymap.ListenControl` (plain function pointers: the keymap knows nothing of sockets), so the window
   editor has them too and says `not listening here: the terminal editor does, started with --listen`. Starting to listen from inside a running editor is not done.
 

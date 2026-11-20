@@ -73,6 +73,8 @@ pub fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
 /// What the bar says of the editor's listener (`fugon --listen`). The host fills it from what it listens with; the default is a host that does not.
 pub const Listener = struct {
     listening: bool = false,
+    /// It listens and turns every new connection away (the user disconnected the agents): `Alt+K a r` lets them in again.
+    paused: bool = false,
     /// How many programs are attached, and their names joined with ", " (for display only: a program names itself).
     peers: usize = 0,
     names: []const u8 = "",
@@ -137,6 +139,10 @@ pub fn buildWith(frame: std.mem.Allocator, snap: *const editor.Snapshot, message
 fn listening(frame: std.mem.Allocator, parts: *std.ArrayList(Part), listener: Listener) !void {
     if (!listener.listening) return;
     try parts.append(frame, .{ .text = "  ", .tone = .plain });
+    if (listener.paused) {
+        try parts.append(frame, .{ .text = "listening (paused)", .tone = .notice });
+        return;
+    }
     if (listener.peers == 0) {
         try parts.append(frame, .{ .text = "listening", .tone = .dim });
         return;
@@ -293,6 +299,11 @@ test "the bar says that the editor listens, and who is attached, and clips a lon
     const long_name: [60]u8 = @splat('x');
     const huge = try buildWith(a, &snap, "", false, .{ .listening = true, .peers = 1, .names = &long_name });
     try std.testing.expect(hasTone(huge, .badge_listen, "AGENTS 1: , ..."));
+
+    // paused: it listens, and refuses; the bar says so, in a tone that is noticed, since agents that want in are being turned away
+    const paused = try buildWith(a, &snap, "", false, .{ .listening = true, .paused = true });
+    try std.testing.expectEqualStrings(" main.zig  listening (paused)  Ln 1, Col 1    5 lines", try joined(a, paused));
+    try std.testing.expect(hasTone(paused, .notice, "listening (paused)"));
 
     // a message of the editor's own takes the place of the position, and does not hide who is attached (who is attached comes first, so a long message cannot push it out)
     const said = try buildWith(a, &snap, "saved", false, .{ .listening = true, .peers = 1, .names = "a" });

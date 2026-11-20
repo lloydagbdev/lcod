@@ -47,6 +47,7 @@ const key = struct {
     const f5 = "\x1b[15~";
     const f1 = "\x1bOP";
     const ctrl_p = "\x10";
+    const ctrl_f = "\x06";
     const ctrl_g = "\x07";
     const ctrl_left = "\x1b[1;5D";
     const ctrl_right = "\x1b[1;5C";
@@ -2229,16 +2230,9 @@ test "Alt+W then w closes the focused pane" {
     var s = try paneSession(&d);
     defer s.deinit();
     try s.send(key.alt_w ++ key.down);
-    try s.waitForText("\u{2500}"); // the seam between the panes one above the other
+    try waitForRowCount(&s, 11, "Ln ", 1); // the upper pane's bar, the seam between the panes one above the other
     try s.send(key.alt_w ++ "w");
-    const deadline = Session.nowMs() + 8000;
-    while (try s.screenHas("\u{2500}")) {
-        if (Session.nowMs() > deadline) {
-            s.dump();
-            return error.PaneNotClosed;
-        }
-        _ = try s.pump(50);
-    }
+    try waitForRowCount(&s, 11, "Ln ", 0);
     try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, 0, "alpha"));
     try s.send(key.alt_w ++ "w"); // the only pane: nothing to close
     try s.waitForText("only pane");
@@ -2498,4 +2492,68 @@ test "Alt+W is in the palette, and so are the panes' own actions" {
     try s.waitForText("Alt+W"); // its direct key
     try s.send("\r");
     try s.waitForText("pane:"); // Enter runs it
+}
+
+/// How many rows of the screen contain `needle`.
+fn rowsWith(s: *Session, needle: []const u8) !usize {
+    var n: usize = 0;
+    for (0..s.rows) |r| {
+        if (try rowCount(s, r, needle) > 0) n += 1;
+    }
+    return n;
+}
+
+test "each pane has its own status row: side by side they share the last row, each saying where its caret is" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.down);
+    try waitForRow(&s, status_row, "Ln 2, Col 1"); // the focused (right) pane
+    try expectRow(&s, status_row, "Ln 1, Col 1"); // the left pane's own
+    try std.testing.expectEqual(@as(usize, 2), try rowCount(&s, status_row, "Ln "));
+    // and the text rows reach the row above the status rows, not the status row
+    try expectRow(&s, status_row - 1, "\u{2502}");
+    // the message and the mode's hint are the focused pane's: said once
+    try s.send(key.alt_w);
+    try s.waitForText("pane:");
+    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, status_row, "pane:"));
+    try s.send(key.escape);
+}
+
+test "stacked panes: the upper pane's status bar is the seam between them" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.down);
+    // 23 rows of panes: the upper one has 11, its bar is the row below it, the lower pane starts under the bar
+    try waitForRowCount(&s, 11, "Ln ", 1);
+    try expectRow(&s, 12, "alpha"); // the lower pane's first row, directly under the bar
+    try expectRow(&s, 0, "alpha");
+    try waitForRowCount(&s, status_row, "Ln ", 1); // the lower pane's own bar is the last row
+    try std.testing.expectEqual(@as(usize, 2), try rowsWith(&s, "Ln "));
+    try std.testing.expect(!try s.screenHas("\u{2500}")); // no separate line: the bar is the seam
+    // one pane again: the one bar at the bottom, as before
+    try s.send(key.alt_w ++ "w");
+    try waitForRowCount(&s, 11, "Ln ", 0);
+    try waitForRowCount(&s, status_row, "Ln ", 1);
+    try std.testing.expectEqual(@as(usize, 1), try rowsWith(&s, "Ln "));
+}
+
+test "a prompt takes the last row over the panes' bars, and they come back" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.ctrl_f);
+    try s.waitForText("Find:");
+    try expectRow(&s, status_row, "Find:");
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, status_row, "Ln "));
+    try s.send(key.escape);
+    try waitForRowCount(&s, status_row, "Ln ", 2);
 }

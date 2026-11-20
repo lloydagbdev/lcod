@@ -948,16 +948,17 @@ fn touches(r: keymap.panes.Rect, x: u32, y: u32) bool {
         (in_x and (y +| 1 == r.y or y == r.y +| r.h));
 }
 
-/// How a seam cell looks: dim, or the accent (the leader's amber) on the cells that touch the focused pane; no colours with
-/// `mono` (and when the terminal never said its own), where bold tells the focused pane's seams apart.
-fn seamStyle(accent: bool, look: chrome.Look) vaxis.Style {
-    if (!look.mono) if (look.tints) |t| return .{ .fg = rgbOf(if (accent) t.badge_leader.bg else t.dim) };
-    return if (accent) .{ .bold = true } else .{ .dim = true };
+/// How a seam cell looks: the colour of the status bars' background, so the seams and the bars read as one frame; dim when the terminal's colours are not known
+/// (and with `mono`).
+fn seamStyle(look: chrome.Look) vaxis.Style {
+    if (!look.mono) if (look.tints) |t| return .{ .fg = rgbOf(t.dim) };
+    return .{ .dim = true };
 }
 
 /// The seams between the panes: every cell of the pane area no pane covers (the gap `setPaneArea` left), drawn dim except the
 /// ones that touch the focused pane (the accent). One pane covers the whole area: no cell is a seam.
 fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, focused: keymap.panes.Rect, look: chrome.Look) void {
+    _ = focused;
     const text_h: u16 = win.height - 1;
     var y: u32 = 0;
     while (y < text_h) : (y += 1) {
@@ -966,13 +967,13 @@ fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, focused: ke
             if (paneCovers(placed, x, y)) continue;
             win.writeCell(@intCast(x), @intCast(y), .{
                 .char = .{ .grapheme = seamGlyph(placed, x, y) },
-                .style = seamStyle(touches(focused, x, y), look),
+                .style = seamStyle(look),
             });
         }
     }
 }
 
-test "the seams of a gap: vertical between side-by-side panes, horizontal between stacked ones, accent on the focused pane's" {
+test "the seam glyph of a gap cell is the vertical line: a horizontal split has no seam row, the upper pane's status bar is it" {
     const first: editor.ViewId = @fromBackingInt(0);
     const second: editor.ViewId = @fromBackingInt(1);
     const across = [_]keymap.panes.Placed{
@@ -982,13 +983,6 @@ test "the seams of a gap: vertical between side-by-side panes, horizontal betwee
     try std.testing.expect(!paneCovers(&across, 3, 1));
     try std.testing.expect(paneCovers(&across, 2, 1) and paneCovers(&across, 4, 1));
     try std.testing.expectEqualStrings("│", seamGlyph(&across, 3, 1));
-    try std.testing.expect(touches(across[0].rect, 3, 1) and touches(across[1].rect, 3, 1));
-    try std.testing.expect(!touches(across[0].rect, 3, 4)); // the corner below is not a side
-    const down = [_]keymap.panes.Placed{
-        .{ .view = first, .rect = .{ .x = 0, .y = 0, .w = 5, .h = 2 } },
-        .{ .view = second, .rect = .{ .x = 0, .y = 3, .w = 5, .h = 2 } },
-    };
-    try std.testing.expectEqualStrings("─", seamGlyph(&down, 2, 2));
 }
 
 test "the snapshots of the panes: one per view, the same one asked again, and a gone view's freed" {
@@ -1768,4 +1762,14 @@ pub fn main(init: std.process.Init) !void {
         trace.line(now_ms, batch, wheels, wheel_lines, draw_us);
         if (!ui.running) break;
     }
+}
+
+test "the seams are drawn in the colour of the status bars' background, and dim when there are no colours" {
+    const tints = chrome.derive(.{ .r = 0x20, .g = 0x24, .b = 0x2c }, .{ .r = 0xd0, .g = 0xd4, .b = 0xdc });
+    const style = seamStyle(.{ .tints = tints });
+    try std.testing.expect(std.meta.eql(style.fg, rgbOf(tints.status)));
+    try std.testing.expect(!style.dim);
+    try std.testing.expect(std.meta.eql(statusBase(.{ .tints = tints }).bg, rgbOf(tints.status))); // the same colour the bar is drawn on
+    try std.testing.expect(seamStyle(.{}).dim);
+    try std.testing.expect(seamStyle(.{ .mono = true, .tints = tints }).dim); // NO_COLOR wins
 }

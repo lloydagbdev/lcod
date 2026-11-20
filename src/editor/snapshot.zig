@@ -265,6 +265,13 @@ pub const Snapshot = struct {
         return s.rows_list.items;
     }
 
+    /// Says which editor version this snapshot stands for, without rebuilding it (`update`): a caller that lays a view out without counting
+    /// it as a change (`Runtime.snapshotOf` shows a parked view and puts the buffer's counter back) tells the next `update` what to compare
+    /// against, so asking again with nothing changed does no work.
+    pub fn settleVersion(s: *Snapshot, version: u64) void {
+        s.version = version;
+    }
+
     /// Brings the snapshot up to date: lays the view out for `visible` rows, then holds those and `extra` more below (a
     /// partly visible row), as far as the text goes. `ed` is any buffer (any storage). False, and nothing done, when
     /// nothing has changed since the last update. Fails only when memory runs out; the snapshot is then empty, and the

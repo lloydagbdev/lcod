@@ -302,32 +302,43 @@ pub const Runtime = struct {
     /// `snapshot` that paints the frame, so the view can follow the caret sideways. Until a host calls it, the view never
     /// scrolls sideways.
     pub fn setViewWidth(rt: *Runtime, cols: usize) void {
-        rt.ws.current().setViewWidth(cols);
+        rt.setViewWidthOf(rt.focusedView(), cols);
     }
 
     /// The view that has the focus: the one commands act on, and the one `snapshot` and `setViewWidth` mean. A host keeps `ViewId`s, one per pane
     /// (`docs/design-views.md`), and gives the focus to a pane's view with `run(.{ .view = .{ .focus = id } })`.
     pub fn focusedView(rt: *const Runtime) core.ViewId {
-        _ = rt;
-        @panic("TODO");
+        return rt.ws.focusedView();
     }
 
     /// The shown views, in the order they were made, and which buffer each shows (a pane keeps its id when it shows another file).
     pub fn views(rt: *const Runtime, gpa: std.mem.Allocator) ![]core.ViewInfo {
-        _ = .{ rt, gpa };
-        @panic("TODO");
+        return rt.ws.views(gpa);
     }
 
     /// The buffer a shown view shows; null for an unknown or a hidden view.
     pub fn viewBuffer(rt: *const Runtime, view: core.ViewId) ?core.BufferId {
-        _ = .{ rt, view };
-        @panic("TODO");
+        return rt.ws.viewBuffer(view);
+    }
+
+    /// The buffer of a shown view, to take its snapshot or lay it out; null for an unknown or a hidden view.
+    fn bufferOfView(rt: *const Runtime, view: core.ViewId) ?*core.Buffer {
+        const id = rt.ws.viewBuffer(view) orelse return null;
+        return rt.ws.bufferOf(id);
     }
 
     /// `setViewWidth` for any shown view (an unknown one: nothing).
     pub fn setViewWidthOf(rt: *Runtime, view: core.ViewId, cols: usize) void {
-        _ = .{ rt, view, cols };
-        @panic("TODO");
+        const ed = rt.bufferOfView(view) orelse return;
+        const previous = ed.activeView();
+        if (previous == view) return ed.setViewWidth(cols);
+        ed.activateViewQuiet(view) catch {
+            // `activateView` can fail after the two states have traded places (the incoming search's decorations); put the focus back.
+            if (ed.activeView() != previous) ed.activateViewQuiet(previous) catch {};
+            return;
+        };
+        ed.setViewWidth(cols);
+        ed.activateViewQuiet(previous) catch {};
     }
 
     /// `snapshot` for any shown view, not only the focused one: the rows, carets and modes of that view (its own scroll, carets and search), and the name, file
@@ -336,26 +347,54 @@ pub const Runtime = struct {
     ///
     /// Asking again with nothing changed gives false for every view, in any order: drawing a pane must not make the others look changed.
     pub fn snapshotOf(rt: *Runtime, view: core.ViewId, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
-        _ = .{ rt, view, snap, visible, extra };
-        @panic("TODO");
+        const id = rt.ws.viewBuffer(view) orelse return false;
+        const ed = rt.ws.bufferOf(id) orelse return false;
+        // Another view of the document has the focus: this view's state is parked. Bring it in, take the snapshot, and give the buffer
+        // its own active view back. Only the buffer is swapped, never the workspace's focus.
+        const previous = ed.activeView();
+        const swapped = previous != view;
+        const before = ed.version();
+        if (swapped) {
+            ed.activateViewQuiet(view) catch |err| {
+                if (ed.activeView() != previous) ed.activateViewQuiet(previous) catch {};
+                ed.restoreVersion(before);
+                return err;
+            };
+        }
+        const changed = rt.snapshotBuffer(ed, id, snap, visible, extra) catch |err| {
+            if (swapped) ed.activateViewQuiet(previous) catch {};
+            ed.restoreVersion(before);
+            return err;
+        };
+        if (swapped) ed.activateViewQuiet(previous) catch {};
+        // `update` lays the view out, and `setViewSize` counts a move in the buffer's counter. That move is this view's change (the returned
+        // `changed` says so), but it is not a change to the text: keeping the counter would make every other pane's snapshot look stale and
+        // would rebuild this one every frame. Put the counter back and tell `snap` what it settled at.
+        ed.restoreVersion(before);
+        snap.settleVersion(before);
+        return changed;
     }
 
     /// Brings `snap` up to date for a view of `visible` rows (and `extra` partly visible ones): the current buffer's rows,
     /// carets and modes, and its name, file and state. True if anything changed since the last call.
     pub fn snapshot(rt: *Runtime, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
-        const ed = rt.ws.current();
+        return rt.snapshotOf(rt.focusedView(), snap, visible, extra);
+    }
+
+    /// `snapshotOf` for a buffer whose view has already been made active: the rows of `ed`, and its name, file and state as the workspace has
+    /// them under `id`.
+    fn snapshotBuffer(rt: *Runtime, ed: *core.Buffer, id: core.BufferId, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
         // before the rows are built: they take their change mark from these
         const branch_changed = try snap.setBranch(rt.vcsBranch());
         const changes_changed = try snap.setLineChanges(ed.changeMarks());
         const rows_changed = try snap.update(ed, visible, extra);
-        const id = rt.ws.currentId();
         const meta_changed = try snap.setMeta(.{
-            .name = rt.ws.currentName(),
+            .name = rt.ws.nameOf(id) orelse "",
             .path = rt.ws.pathOf(id),
             .dirty = ed.isDirty(),
             .conflict = rt.ws.conflictOf(id),
             .crlf = rt.ws.eolOf(id) == .crlf,
-            .index = rt.ws.currentIndex(),
+            .index = rt.ws.indexOf(id) orelse 0,
             .count = rt.ws.count(),
         });
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));

@@ -362,3 +362,32 @@ test "views: renaming a view, on the flat storage" {
 test "views: renaming a view, on the gap buffer" {
     try renameSuite(core.BufferOf(core.GapText));
 }
+
+fn lookSuite(comptime B: type) !void {
+    const offers = [_]core.CompletionOffer{.{ .label = "print", .filter_text = "print", .new_text = "print" }};
+    var ed = try made(B, "let x = pri");
+    defer ed.deinit();
+    try goto(&ed, 11);
+    try ed.addView(a_view);
+    try ed.offerCompletion(8, false, &offers);
+    try testing.expect(ed.completionOpen());
+    // looking at another view (drawing its pane) leaves the focused view's list, and the focus where it was
+    const version = ed.version();
+    try ed.activateViewQuiet(a_view);
+    try testing.expectEqual(a_view, ed.activeView());
+    try ed.activateViewQuiet(core.first_view);
+    try testing.expectEqual(core.first_view, ed.activeView());
+    try testing.expect(ed.completionOpen());
+    try testing.expectEqual(version, ed.version());
+    // really giving the focus away closes it: the list was about the caret of the view that had it
+    try ed.activateView(a_view);
+    try testing.expect(!ed.completionOpen());
+}
+
+test "views: looking at another view keeps the completion list, on the flat storage" {
+    try lookSuite(core.BufferOf(core.Text));
+}
+
+test "views: looking at another view keeps the completion list, on the gap buffer" {
+    try lookSuite(core.BufferOf(core.GapText));
+}

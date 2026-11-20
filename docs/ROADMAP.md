@@ -251,7 +251,9 @@ views of one document stay consistent (`src/editor/views_test.zig`, on both stor
 
 Step 2a is done: views in the workspace. The `Workspace` keeps `ViewId -> BufferId`, the focused view (whose document is `current()`), the
 view commands (`split`, `close`, `next`, `previous`, `focus`), and retargets the focused view on `buffer.new`/`open`/`next`/`previous`/`switch_to`
-while `buffer.close` keeps every pane (`src/editor/workspace_views_test.zig`). Step 2b, the runtime's per-view snapshot, is still to come.
+while `buffer.close` keeps every pane (`src/editor/workspace_views_test.zig`). Step 2b is done too: the runtime lists the views and takes the
+`Snapshot` of any of them (`focusedView`, `views`, `viewBuffer`, `snapshotOf`, `setViewWidthOf`), swapping a parked view in and out of the
+document and keeping the buffer's counter steady so drawing one pane does not make the others look changed (`src/editor/runtime_views_test.zig`).
 
 ### Before 0.1.0: the real text storage
 

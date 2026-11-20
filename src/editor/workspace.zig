@@ -234,6 +234,12 @@ pub const Workspace = struct {
         return if (ws.entryOf(id)) |e| e.path else null;
     }
 
+    /// The name of the buffer `id`, for a view that shows a buffer which is not the current one (`currentName` covers that); null for an
+    /// unknown id.
+    pub fn nameOf(ws: *const Workspace, id: core.BufferId) ?[]const u8 {
+        return if (ws.entryOf(id)) |e| e.name else null;
+    }
+
     pub fn diskOf(ws: *const Workspace, id: core.BufferId) ?Disk {
         return if (ws.entryOf(id)) |e| e.disk else null;
     }
@@ -287,7 +293,8 @@ pub const Workspace = struct {
         return e.path == null and !e.ed.isDirty() and e.ed.text().len() == 0;
     }
 
-    fn indexOf(ws: *const Workspace, id: core.BufferId) ?usize {
+    /// Where the buffer `id` is in the list `buffers` returns (tab order), 0-based; null for an unknown id.
+    pub fn indexOf(ws: *const Workspace, id: core.BufferId) ?usize {
         for (ws.entries.items, 0..) |e, i| if (e.id == id) return i;
         return null;
     }

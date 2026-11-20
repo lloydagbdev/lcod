@@ -1315,6 +1315,10 @@ pub fn BufferOf(comptime Store: type) type {
         /// Gives the focus to a parked view: its state and the focused view's trade places (the search matches of the one that comes in are
         /// found again, the completion list is dismissed). Does nothing for the focused view and for an unknown id.
         pub fn activateView(ed: *Self, id: ViewId) !void {
+            return ed.swapView(id, true);
+        }
+
+        fn swapView(ed: *Self, id: ViewId, close_completion: bool) !void {
             if (id == ed.active_view) return;
             const idx = ed.parkedIndex(id) orelse return;
             const gpa = ed.store.gpa;
@@ -1343,10 +1347,30 @@ pub fn BufferOf(comptime Store: type) type {
             std.mem.swap(Viewport, &ed.view, &p.view);
             std.mem.swap(ViewId, &ed.active_view, &p.id); // the view that had the focus is the parked one now
             ed.search = incoming;
-            ed.closeCompletion(); // the one the focused view had was about its own caret
+            if (close_completion) ed.closeCompletion(); // the one the focused view had was about its own caret; a look at another view leaves it
             if (ed.search) |*st| st.current = SearchOf(Self).matchFrom(st, ed.sels.items[ed.primary].start());
             try ed.publishSearch();
             ed.version_counter +%= 1;
+        }
+
+        /// `activateView` for a caller that only looks at another view (`Runtime.snapshotOf`, `Runtime.setViewWidthOf`): the completion list stays open (it is
+        /// the focused view's), and the swap itself is not
+        /// a change the other panes should see, so the version counter is put back as it was (`activateView` counts the swap). A layout the caller
+        /// does between the two swaps (`setViewSize`) still counts; the caller puts the counter back itself (`restoreVersion`). On error nothing is
+        /// counted either.
+        pub fn activateViewQuiet(ed: *Self, id: ViewId) !void {
+            const before = ed.version_counter;
+            ed.swapView(id, false) catch |err| {
+                ed.version_counter = before;
+                return err;
+            };
+            ed.version_counter = before;
+        }
+
+        /// Sets the version counter (`version`) back to `v`: for a caller that showed a view with `activateViewQuiet` and must keep the counter
+        /// steady across the round trip, so that drawing one pane does not make the other panes' snapshots look changed.
+        pub fn restoreVersion(ed: *Self, v: u64) void {
+            ed.version_counter = v;
         }
 
         /// Gives a view another id (the focused one or a parked one), keeping everything else. False, and nothing changes, for an unknown `old` and for a `new`

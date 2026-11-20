@@ -61,6 +61,13 @@ const key = struct {
     const ctrl_slash = "\x1f";
     const f12 = "\x1b[24~";
     const alt_left = "\x1b[1;3D";
+    const alt_right = "\x1b[1;3C";
+    /// Add a caret above or below, and go back after a definition (they were Alt+Up, Alt+Down and Alt+Left until Alt+arrows moved the focus between panes).
+    const ctrl_alt_up = "\x1b[1;7A";
+    const ctrl_alt_down = "\x1b[1;7B";
+    const ctrl_alt_left = "\x1b[1;7D";
+    /// The pane mode (an escape then w) and the keys it takes.
+    const alt_w = "\x1bw";
     const shift_f5 = "\x1b[15;2~";
     const f9 = "\x1b[20~";
     const f10 = "\x1b[21~";
@@ -687,7 +694,7 @@ test "a page moves by a screenful: the screen is taller than the text, so Page D
 test "a caret on each of three lines: typing goes to all, and undo takes it back in one step" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
-    try s.send(key.alt_down ++ key.alt_down);
+    try s.send(key.ctrl_alt_down ++ key.ctrl_alt_down);
     try s.waitForText("3 carets");
     try s.send("x");
     try s.waitForText("Ln 3, Col 2");
@@ -730,7 +737,7 @@ test "selection mode extends, and a text tool acts on the selection" {
 test "a sequence goes into each caret, and a recording runs again" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
-    try s.send(key.alt_down ++ key.alt_down);
+    try s.send(key.ctrl_alt_down ++ key.ctrl_alt_down);
     try s.waitForText("3 carets");
     try s.send(key.leader ++ "tnn");
     try expectRow(&s, 0, "1 1const std");
@@ -1742,7 +1749,7 @@ test "Shift+F5 stops debugging, and F5 with no launch file says so" {
     try s.waitForText("not debugging");
 }
 
-test "F12 goes to the definition under the caret, and Alt+Left goes back to where it came from" {
+test "F12 goes to the definition under the caret, and Ctrl+Alt+Left goes back to where it came from" {
     var d = try Dir.init(&.{ .{ "a.zig", "x\njump here\n" }, .{ "b.zig", "l0\nl1\n    target\n" } });
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
@@ -1762,10 +1769,10 @@ test "F12 goes to the definition under the caret, and Alt+Left goes back to wher
     try s.waitForText("Ln 3, Col 5"); // line 2, column 4 of b.zig, 1-based
     try s.waitForText("b.zig");
 
-    try s.send(key.alt_left);
+    try s.send(key.ctrl_alt_left);
     try s.waitForText("jump here");
     try s.waitForText("Ln 2, Col 3"); // exactly where it was
-    try s.send(key.alt_left); // nothing left to go back to
+    try s.send(key.ctrl_alt_left); // nothing left to go back to
     try s.waitForText("nowhere to go back to");
 }
 
@@ -2093,4 +2100,201 @@ test "Alt+K l n asks for the new name, starting with the old one, and renames ev
     try s.send(key_enter);
     try s.waitForText("quux quux"); // both on the first line
     try s.waitForText("renamed 2 places");
+}
+
+// ---- panes (split views) ----
+
+fn occurrences(hay: []const u8, needle: []const u8) usize {
+    return std.mem.count(u8, hay, needle);
+}
+
+fn rowCount(s: *Session, n: usize, needle: []const u8) !usize {
+    const text = try s.rowText(n);
+    defer s.gpa.free(text);
+    return occurrences(text, needle);
+}
+
+/// Waits until row `n` holds `needle` exactly `times` times.
+fn waitForRowCount(s: *Session, n: usize, needle: []const u8, times: usize) !void {
+    const deadline = Session.nowMs() + 8000;
+    while (Session.nowMs() < deadline) {
+        if (try rowCount(s, n, needle) == times) return;
+        if (!try s.pump(50)) break;
+    }
+    s.dump();
+    std.debug.print("row {d} should hold {s} {d} times\n", .{ n + 1, needle, times });
+    return error.RowCountNeverReached;
+}
+
+fn paneSession(d: *Dir) !Session {
+    return Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+}
+
+const pane_text = "alpha\nbeta\ngamma\n";
+
+test "Alt+W then an arrow splits the screen: two panes with a seam, the same text in both" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, 0, "alpha"));
+    try s.send(key.alt_w);
+    try s.waitForText("pane:"); // the mode says what its keys are
+    try s.send(key.right);
+    try s.waitForText("\u{2502}"); // the seam
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try waitForRowCount(&s, 1, "beta", 2);
+    try std.testing.expect(!try s.screenHas("pane:")); // the mode is over
+}
+
+test "typing goes to the focused pane's caret and shows in both panes: they are one document" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send("X");
+    try waitForRowCount(&s, 0, "Xalpha", 2);
+    try s.send(key.ctrl_z);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 0, "Xalpha"));
+}
+
+test "the key that ends the Alt+W mode is not typed into the text" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ "x" ++ "y"); // x ends the mode and does nothing; y is typed
+    try s.waitForText("yalpha");
+    try std.testing.expect(!try s.screenHas("xyalpha"));
+    try std.testing.expect(!try s.screenHas("xalpha"));
+    try s.send(key.alt_w ++ key.escape ++ "z"); // Esc cancels
+    try s.waitForText("zyalpha");
+}
+
+test "Alt+arrows move the focus to the neighbouring pane, and each pane keeps its own caret" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.down); // the new (right) pane goes to line 2
+    try s.waitForText("Ln 2, Col 1");
+    try s.send(key.alt_left);
+    try s.waitForText("Ln 1, Col 1"); // the left pane never moved
+    try s.send(key.alt_right);
+    try s.waitForText("Ln 2, Col 1");
+    try s.send(key.alt_right); // the edge: nothing happens
+    try s.send("q");
+    try s.waitForText("Ln 2, Col 2");
+}
+
+test "a click in the other pane gives it the focus and puts its caret there" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.down);
+    try s.waitForText("Ln 2, Col 1");
+    try s.send(key.click(6, 3)); // the left pane, third text row: "gamma"
+    try s.waitForText("Ln 3, Col");
+    try s.send(key.click(60, 1)); // the right pane, first row
+    try s.waitForText("Ln 1, Col");
+}
+
+test "Alt+W then w closes the focused pane" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.down);
+    try s.waitForText("\u{2500}"); // the seam between the panes one above the other
+    try s.send(key.alt_w ++ "w");
+    const deadline = Session.nowMs() + 8000;
+    while (try s.screenHas("\u{2500}")) {
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.PaneNotClosed;
+        }
+        _ = try s.pump(50);
+    }
+    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, 0, "alpha"));
+    try s.send(key.alt_w ++ "w"); // the only pane: nothing to close
+    try s.waitForText("only pane");
+}
+
+test "the leader's w menu splits and closes too: Alt+K w l, Alt+K w c" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.leader ++ "wl");
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.leader ++ "wfh"); // focus left
+    try s.send(key.leader ++ "wc"); // close the focused (left) one
+    try waitForRowCount(&s, 0, "alpha", 1);
+    try std.testing.expect(!try s.screenHas("\u{2502}"));
+}
+
+test "a pane can show another buffer: the first keeps its file" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.leader ++ "bc"); // a new buffer, in the focused pane
+    try waitForRowCount(&s, 0, "alpha", 1);
+    try s.waitForText("\u{2502}");
+    try s.send("hello");
+    try s.waitForText("hello");
+    try s.send(key.alt_left);
+    try s.send(key.end);
+    try s.waitForText("Ln 1, Col 6"); // alpha
+}
+
+test "the wheel scrolls the pane under the pointer, and the other pane keeps its place" {
+    const text = try numberedLines(std.testing.allocator, 80);
+    defer std.testing.allocator.free(text);
+    var d = try Dir.init(&.{.{ "a.txt", text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "L1", 2);
+    try s.send(comptime key.wheel_down(10, 5) ++ key.wheel_down(10, 5)); // over the left pane: six lines
+    try waitForRow(&s, 0, "L7");
+    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, 0, "L1")); // the right pane still starts at L1
+}
+
+test "Alt+Up and Alt+Down no longer add carets, and Ctrl+Alt+Up and Ctrl+Alt+Down do" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_down ++ key.alt_up); // one pane: the focus has nowhere to go, and no caret appears
+    try s.send("x");
+    try s.waitForText("Ln 1, Col 2");
+    try std.testing.expect(!try s.screenHas("carets"));
+    try s.send(key.ctrl_alt_down);
+    try s.waitForText("2 carets");
+    try s.send(key.ctrl_alt_up); // above the newest caret: line 1 already has one
+    try s.send(key.escape);
+}
+
+test "the panes follow a resize" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.resize(12, 50);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.waitForText("\u{2502}");
 }

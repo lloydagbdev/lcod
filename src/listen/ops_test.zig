@@ -67,6 +67,7 @@ const Fx = struct {
     }
 
     fn open(fx: *Fx, name: []const u8, data: []const u8) !editor.BufferId {
+        if (std.fs.path.dirname(name)) |dir| try fx.tmp.dir.createDirPath(testing.io, dir);
         try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = data });
         return (try fx.rt.open(name)) orelse error.NotOpened;
     }
@@ -272,6 +273,102 @@ test "an untitled buffer has no path and can be read" {
     const id = try (try list[0].field("id")).num();
     const got = try fx.ok("read", .{ .buffer = @as(u64, @intCast(id)) });
     try testing.expectEqualStrings("typed", try (try got.field("text")).text());
+}
+
+// ---- what git ignores is not shared ----
+
+/// The paths `buffers` lists, in order.
+fn listedPaths(fx: *Fx, out: *std.ArrayList([]const u8)) !void {
+    const r = try fx.ok("buffers", .{});
+    for (try (try r.field("buffers")).list()) |b| try out.append(testing.allocator, try (try b.field("path")).text());
+}
+
+/// A fixture whose root is a git repository (a `.git` directory is all that is needed to be found) that reads the ignore files at once.
+fn gitFixture(fx: *Fx, ignore_text: []const u8) !void {
+    try fx.init();
+    errdefer fx.deinit();
+    try fx.tmp.dir.createDirPath(testing.io, ".git/info");
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".gitignore", .data = ignore_text });
+    fx.hub.git_ignore = true;
+    fx.hub.ignore_recheck_ms = 0; // the files are looked at again on every question, so a test need not wait for a second
+}
+
+test "files git ignores are not shared: not listed, not readable, no events; and they come back when the ignore files change" {
+    var fx: Fx = undefined;
+    try gitFixture(&fx, "secrets.yml\n*.local\nprivate/\n");
+    defer fx.deinit();
+    const ok = try fx.open("ok.txt", "fine\n");
+    const secrets = try fx.open("secrets.yml", "key: 1\n");
+    const local = try fx.open("app.local", "x\n");
+    _ = try fx.open("private/x.txt", "x\n");
+    _ = try fx.open("deep/dir/secrets.yml", "key: 2\n"); // a pattern without a slash reaches every depth
+    try fx.attach();
+    try fx.turn();
+
+    var paths: std.ArrayList([]const u8) = .empty;
+    defer paths.deinit(testing.allocator);
+    try listedPaths(&fx, &paths);
+    try testing.expectEqual(@as(usize, 1), paths.items.len);
+    try testing.expectEqualStrings("ok.txt", paths.items[0]);
+    for ([_]editor.BufferId{ secrets, local }) |id| try expectFailed(try fx.call("read", .{ .buffer = id }), "no_such_buffer");
+    _ = try fx.ok("read", .{ .buffer = ok });
+
+    // the user changes the ignore file: what was hidden is shown, what is named now is hidden; the peer is told as for a buffer opened or closed
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".gitignore", .data = "ok.txt\n*.local\nprivate/\n" });
+    try fx.turn();
+    paths.clearRetainingCapacity();
+    try listedPaths(&fx, &paths);
+    try testing.expectEqual(@as(usize, 2), paths.items.len); // the two secrets.yml
+    for (paths.items) |p| try testing.expect(std.mem.endsWith(u8, p, "secrets.yml"));
+    try expectFailed(try fx.call("read", .{ .buffer = ok }), "no_such_buffer");
+    var kinds: std.ArrayList([]const u8) = .empty;
+    defer kinds.deinit(testing.allocator);
+    _ = try eventKinds(&fx, fx.base, &kinds);
+    var opened: usize = 0;
+    var closed: usize = 0;
+    for (kinds.items) |k| {
+        if (std.mem.eql(u8, k, "opened")) opened += 1;
+        if (std.mem.eql(u8, k, "closed")) closed += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), opened);
+    try testing.expectEqual(@as(usize, 1), closed);
+}
+
+test "git's other ignore files count too: .git/info/exclude, a .gitignore below the root, and the user's global file" {
+    var fx: Fx = undefined;
+    try gitFixture(&fx, "# nothing here\n");
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".git/info/exclude", .data = "notes.txt\n" });
+    try fx.tmp.dir.createDirPath(testing.io, "deep");
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "deep/.gitignore", .data = "*.dat\n!keep.dat\n" });
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "global-ignore", .data = "*.global\n" });
+    const global = try fx.tmp.dir.realPathFileAlloc(testing.io, "global-ignore", testing.allocator);
+    defer testing.allocator.free(global);
+    try fx.hub.setGlobalIgnore(global);
+    for ([_][]const u8{ "ok.txt", "notes.txt", "a.dat", "deep/a.dat", "deep/keep.dat", "x.global" }) |name| _ = try fx.open(name, "x\n");
+    try fx.attach();
+    var paths: std.ArrayList([]const u8) = .empty;
+    defer paths.deinit(testing.allocator);
+    try listedPaths(&fx, &paths);
+    // notes.txt (info/exclude), deep/a.dat (the nested file), x.global (the global file) are hidden; a.dat is outside deep, keep.dat is let back by its own file
+    try testing.expectEqual(@as(usize, 3), paths.items.len);
+    try testing.expectEqualStrings("ok.txt", paths.items[0]);
+    try testing.expectEqualStrings("a.dat", paths.items[1]);
+    try testing.expectEqualStrings("deep/keep.dat", paths.items[2]);
+}
+
+test "with git ignore off (the default), only the names and the root decide" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.createDirPath(testing.io, ".git");
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".gitignore", .data = "*.txt\n" });
+    _ = try fx.open("a.txt", "x\n");
+    try fx.attach();
+    var paths: std.ArrayList([]const u8) = .empty;
+    defer paths.deinit(testing.allocator);
+    try listedPaths(&fx, &paths);
+    try testing.expectEqual(@as(usize, 1), paths.items.len);
 }
 
 // ---- read ----

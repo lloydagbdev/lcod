@@ -6,10 +6,13 @@ pub const gitdir = @import("gitdir.zig");
 pub const git = @import("git.zig");
 /// Which paths git ignores, read from the ignore files themselves.
 pub const ignore = @import("ignore.zig");
+/// Whether a file is ignored, for a running editor: the ignore files are read when needed and looked at again now and then.
+pub const checker = @import("checker.zig");
 
 test {
     _ = @import("diff.zig");
     _ = @import("gitdir.zig");
     _ = @import("git.zig");
     _ = @import("ignore.zig");
+    _ = @import("checker.zig");
 }

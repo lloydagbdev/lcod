@@ -145,6 +145,14 @@ and `buffers` lists none as `current`. A buffer that stops or starts being share
 ops and by the event sequence, so they cannot disagree. (It used to be "listed but not readable"; hiding was chosen because even a file's existence, size and saves are information
 about a secret.) The list is a floor, not a promise; a project that keeps secrets elsewhere is not helped by it.
 
+**What git ignores is not shared either** (`vcs/ignore.zig`, `vcs/checker.zig`, used by the terminal editor): `.env.local`, `secrets.yml`, `credentials.json` and the like live in
+`.gitignore`, which is a far better floor than names. The editor reads, without starting a process, `.git/info/exclude`, git's global ignore file
+(`$XDG_CONFIG_HOME/git/ignore`, else `~/.config/git/ignore`), and the `.gitignore` of the repository's root and of every directory between it and the file; the repository is the
+nearest one at or above the editor's root. The matcher is a reading of `gitignore(5)` (anchoring, `**`, `!`, directory-only patterns, nothing coming back from an ignored directory),
+tested on its own and compared with `git check-ignore` on 700 random and hand-made cases. It errs towards ignoring: a tracked file that a pattern names is still hidden. The files are
+looked at again every second, so an edit of a `.gitignore` is noticed, and a buffer that stops or starts being ignored is told as `closed` or `opened`. Not read: `core.excludesFile` set
+in a git config, and the `info/exclude` of the main repository when the editor works in a linked worktree. The name list stays on top of this.
+
 ## Limits
 
 Each has its reason in `ops.zig` and `hub.zig`: `max_read_bytes`, `max_selection_bytes`, `max_buffers`, `max_diagnostics`, `max_sessions`, `max_name_bytes`, `max_events`,
@@ -155,7 +163,8 @@ and `payload.max_payload_fields`. Any bytes in give an error and no panic (a tes
 - The desktop editor's side: the same doorbell into gris's loop. (`fugon-desktop --listen` is refused as an unknown option.)
 - Other platforms: macOS needs `LOCAL_PEERCRED` and a way to know the user and pid without libc; Windows needs a named pipe with an access list.
 - Starting to listen from inside a running editor (`Alt+K a d` and `a s` disconnect and stop; there is no start). A setting to withhold untitled buffers.
-- Files that git ignores are not hidden yet; only the name list (`access.zig`) is.
+- `core.excludesFile` from a git config; the main repository's `info/exclude` from a linked worktree; hiding a file by something other than its name and git's rules (a setting
+  with a list of the user's own).
 - A way to find the editor of a project: the `.info` files are there, nothing reads them but a person.
 - Writing: a replace by buffer and version, the author of each change, undo per author, proposals the user accepts. Nothing here edits.
 - ACP (the editor as the agent's client, Zed's protocol), and MCP resources (each buffer as a resource, with change notifications from `get_events`).

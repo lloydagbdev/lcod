@@ -18,10 +18,13 @@ pub const Listening = struct {
 
     pub const Error = listen.transport.StartError;
 
-    /// Starts listening under `runtime_dir`. `self` must stay where it is: the transport's threads hold its address.
-    pub fn start(self: *Listening, gpa: std.mem.Allocator, io: std.Io, runtime_dir: []const u8, root: []const u8, post_ctx: *anyopaque, post: *const fn (ctx: *anyopaque) bool) Error!void {
+    /// Starts listening under `runtime_dir`. `global_ignore` is git's global ignore file when the environment says where it is (`globalIgnorePath`): what git ignores is not
+    /// shared. `self` must stay where it is: the transport's threads hold its address.
+    pub fn start(self: *Listening, gpa: std.mem.Allocator, io: std.Io, runtime_dir: []const u8, root: []const u8, global_ignore: ?[]const u8, post_ctx: *anyopaque, post: *const fn (ctx: *anyopaque) bool) Error!void {
         self.* = .{ .hub = listen.Hub.init(gpa), .transport = undefined, .post_ctx = post_ctx, .post = post };
         errdefer self.hub.deinit();
+        self.hub.git_ignore = true;
+        if (global_ignore) |p| self.hub.setGlobalIgnore(p) catch {}; // without it only the repository's own files count
         self.transport = try listen.Transport.start(gpa, io, runtime_dir, root, .{ .ctx = self, .call = ring });
     }
 
@@ -89,3 +92,22 @@ pub const Listening = struct {
         return self.transport.socketPath();
     }
 };
+
+/// Where git's global ignore file is by default: `$XDG_CONFIG_HOME/git/ignore`, else `$HOME/.config/git/ignore` (written into `buf`); null when neither variable gives an absolute
+/// directory. A `core.excludesFile` in a git config is not read.
+pub fn globalIgnorePath(buf: []u8, xdg_config_home: ?[]const u8, home: ?[]const u8) ?[]const u8 {
+    if (xdg_config_home) |x| if (x.len > 0 and x[0] == '/') return std.fmt.bufPrint(buf, "{s}/git/ignore", .{std.mem.trimEnd(u8, x, "/")}) catch null;
+    if (home) |h| if (h.len > 0 and h[0] == '/') return std.fmt.bufPrint(buf, "{s}/.config/git/ignore", .{std.mem.trimEnd(u8, h, "/")}) catch null;
+    return null;
+}
+
+test "git's global ignore file: XDG_CONFIG_HOME first, then HOME, and only an absolute directory" {
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("/cfg/git/ignore", globalIgnorePath(&buf, "/cfg", "/home/u").?);
+    try std.testing.expectEqualStrings("/cfg/git/ignore", globalIgnorePath(&buf, "/cfg/", "/home/u").?);
+    try std.testing.expectEqualStrings("/home/u/.config/git/ignore", globalIgnorePath(&buf, null, "/home/u").?);
+    try std.testing.expectEqualStrings("/home/u/.config/git/ignore", globalIgnorePath(&buf, "", "/home/u").?);
+    try std.testing.expectEqualStrings("/home/u/.config/git/ignore", globalIgnorePath(&buf, "relative", "/home/u").?);
+    try std.testing.expect(globalIgnorePath(&buf, null, null) == null);
+    try std.testing.expect(globalIgnorePath(&buf, null, "relative") == null);
+}

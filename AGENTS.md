@@ -22,7 +22,7 @@ src/listen    host code both interfaces share for programs that are not the user
 src/mcp       `fugon-mcp`: an MCP server for agents, a client of the listener's socket; imports `protocol` only, no editor code. See docs/design-listen.md.
 src/tui       the terminal editor (libvaxis).        src/desktop   the desktop editor (gris).
 src/tiles     the desktop editor's tiling model: the split tree, its pixel layout, drop rules (pure; imports only `gris.Rect`).
-src/syntax    tree-sitter, for one document.          src/vcs       the line diff, finding a git repository, the committed text.
+src/syntax    tree-sitter, for one document.          src/vcs       the line diff, finding a git repository, the committed text, which paths git ignores.
 src/protocol  the protocol a host speaks with a tool (messages, codecs, pictures, the service loop); `fugon --embed` speaks it. Imports only std. See docs/PROTOCOL.md.
 src/rpc       what language servers and debug adapters share: framing, the process on pipes, one generic client.
 src/lsp       the language-server client (protocol as a state machine).     src/dap   the debug-adapter client.

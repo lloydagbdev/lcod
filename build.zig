@@ -194,6 +194,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "editor", .module = editor },
             .{ .name = "protocol", .module = protocol },
+            .{ .name = "vcs", .module = vcs },
         },
     });
 
@@ -297,6 +298,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "editor", .module = editor },
             .{ .name = "protocol", .module = protocol },
+            .{ .name = "vcs", .module = vcs },
             .{ .name = "test_options", .module = editor_test_options.createModule() },
         },
     });

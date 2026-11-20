@@ -2729,7 +2729,7 @@ fn socketOf(gpa: std.mem.Allocator, runtime: []const u8) ![]u8 {
 
 test "fugon --listen: a peer reads the buffer the user is typing in, is told of a change, and quitting with it connected leaves no socket" {
     const gpa = std.testing.allocator;
-    var d = try Dir.init(&.{.{ "a.txt", "hello from the file\n" }});
+    var d = try Dir.init(&.{ .{ ".git/HEAD", "ref: refs/heads/main\n" }, .{ "a.txt", "hello from the file\n" } }); // its own repository: the nearest one is the project, not the one above the test directory
     defer d.deinit();
     var runtime = try Dir.init(&.{});
     defer runtime.deinit();
@@ -2808,7 +2808,7 @@ fn waitForTextGone(s: *Session, needle: []const u8) !void {
 
 test "fugon --listen: the bar says who is attached, the leader cuts the peers off, and another chord stops listening" {
     const gpa = std.testing.allocator;
-    var d = try Dir.init(&.{.{ "a.txt", "text\n" }});
+    var d = try Dir.init(&.{ .{ ".git/HEAD", "ref: refs/heads/main\n" }, .{ "a.txt", "text\n" } }); // its own repository: the nearest one is the project, not the one above the test directory
     defer d.deinit();
     var runtime = try Dir.init(&.{});
     defer runtime.deinit();
@@ -2860,7 +2860,7 @@ test "fugon --listen: the bar says who is attached, the leader cuts the peers of
 
 test "a name that is not text is not accepted from a peer, so it cannot reach the terminal through the bar" {
     const gpa = std.testing.allocator;
-    var d = try Dir.init(&.{.{ "a.txt", "text\n" }});
+    var d = try Dir.init(&.{ .{ ".git/HEAD", "ref: refs/heads/main\n" }, .{ "a.txt", "text\n" } }); // its own repository: the nearest one is the project, not the one above the test directory
     defer d.deinit();
     var runtime = try Dir.init(&.{});
     defer runtime.deinit();
@@ -2875,4 +2875,28 @@ test "a name that is not text is not accepted from a peer, so it cannot reach th
     defer gpa.free(evil);
     try std.testing.expectError(error.Refused, peer.call(&s, "session", evil));
     try std.testing.expect(!try s.screenHas("AGENTS"));
+}
+
+test "fugon --listen: what git ignores is not shared with a peer, though the editor has it open" {
+    const gpa = std.testing.allocator;
+    var d = try Dir.init(&.{ .{ ".git/HEAD", "ref: refs/heads/main\n" }, .{ ".gitignore", "secrets.yml\n*.local\n" }, .{ "secrets.yml", "key: 1\n" }, .{ "a.txt", "text\n" } });
+    defer d.deinit();
+    var runtime = try Dir.init(&.{});
+    defer runtime.deinit();
+    var s = try Session.startWithEnv(gpa, 24, 110, d.path, &.{ "--listen", "secrets.yml", "a.txt" }, "listening:", null, .{ "XDG_RUNTIME_DIR", runtime.path.ptr });
+    defer s.deinit();
+    const socket = try socketOf(gpa, runtime.path);
+    defer gpa.free(socket);
+    var peer = try Peer.connect(socket);
+    defer peer.close(gpa);
+    gpa.free(try peer.call(&s, null, ""));
+    const session_args = try packMap(gpa, .{ .{ "name", "pty" }, .{ "kind", "script" } });
+    defer gpa.free(session_args);
+    gpa.free(try peer.call(&s, "session", session_args));
+    const empty = try packMap(gpa, .{});
+    defer gpa.free(empty);
+    const buffers = try peer.call(&s, "buffers", empty);
+    defer gpa.free(buffers);
+    try std.testing.expectEqualStrings("a.txt", findStr(buffers, "path").?); // the first path found is the first buffer listed
+    try std.testing.expect(std.mem.indexOf(u8, buffers, "secrets.yml") == null);
 }

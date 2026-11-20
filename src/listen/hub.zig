@@ -4,6 +4,7 @@
 const std = @import("std");
 const editor = @import("editor");
 const access = @import("access.zig");
+const vcs = @import("vcs");
 
 /// The most sessions at once. Each is a connection somebody opened: a stuck or hostile client must not be able to fill the editor with them.
 pub const max_sessions: usize = 16;
@@ -79,6 +80,14 @@ pub const Hub = struct {
     /// How many of the runtime's events `observe` has copied: the runtime keeps them until a host clears them (`Ui.reportEvents`), and a second look before that must not
     /// tell the same ones again. A list shorter than this was cleared, and starts again.
     taken: usize = 0,
+    /// Also keep to what git ignores out of what is shared (`vcs.checker`): off until the host turns it on, since a runtime's root is often inside some other repository (the tests').
+    git_ignore: bool = false,
+    /// How long the ignore files are trusted before they are looked at again, in milliseconds.
+    ignore_recheck_ms: i64 = 1000,
+    /// The user's global ignore file, absolute, when the host knows it (`XDG_CONFIG_HOME/git/ignore`, `~/.config/git/ignore`). Owned.
+    global_ignore: ?[]u8 = null,
+    /// Made when first needed, for the root of the runtime it is asked about.
+    checker: ?vcs.checker.Checker = null,
 
     pub fn init(gpa: std.mem.Allocator) Hub {
         return .{ .gpa = gpa };
@@ -90,6 +99,31 @@ pub const Hub = struct {
         for (hub.ring.items) |e| if (e.name) |n| hub.gpa.free(n);
         hub.ring.deinit(hub.gpa);
         hub.known.deinit(hub.gpa);
+        if (hub.checker) |*c| c.deinit();
+        if (hub.global_ignore) |g| hub.gpa.free(g);
+    }
+
+    /// Names the user's global ignore file (see `global_ignore`), before the first question.
+    pub fn setGlobalIgnore(hub: *Hub, path: []const u8) std.mem.Allocator.Error!void {
+        const copy = try hub.gpa.dupe(u8, path);
+        if (hub.global_ignore) |old| hub.gpa.free(old);
+        hub.global_ignore = copy;
+        if (hub.checker) |*c| c.deinit();
+        hub.checker = null;
+    }
+
+    /// Whether a buffer whose file is at `path` is shared with peers: the rule of `access.readable` (inside the root, no secret name) and, when `git_ignore` is on, not ignored
+    /// by git. A buffer with no file is the user's typing, and shared.
+    pub fn shared(hub: *Hub, rt: *const editor.Runtime, path: ?[]const u8) bool {
+        if (!access.readable(rt, path)) return false;
+        if (!hub.git_ignore) return true;
+        const abs = path orelse return true;
+        if (hub.checker == null) {
+            hub.checker = vcs.checker.Checker.init(hub.gpa, rt.io, rt.root, hub.global_ignore) catch return true;
+        }
+        const c = &hub.checker.?;
+        c.recheck_ms = hub.ignore_recheck_ms;
+        return !c.isIgnored(abs);
     }
 
     /// Adds a session for `peer` and tells the others. `error.TooManySessions` when `max_sessions` are attached.
@@ -134,7 +168,7 @@ pub const Hub = struct {
         // closed or opened
         if (!hub.seeded) {
             for (infos) |b| {
-                if (!access.readable(rt, b.path)) continue;
+                if (!hub.shared(rt, b.path)) continue;
                 try hub.known.append(gpa, .{ .id = @backingInt(b.id), .version = b.version, .diagnostics = try diagnosticsDigest(rt, gpa, b.id) });
             }
             hub.seeded = true;
@@ -145,7 +179,7 @@ pub const Hub = struct {
                 const id = hub.known.items[k].id;
                 var open = false;
                 for (infos) |b| {
-                    if (@backingInt(b.id) == id and access.readable(rt, b.path)) open = true;
+                    if (@backingInt(b.id) == id and hub.shared(rt, b.path)) open = true;
                 }
                 if (open) {
                     k += 1;
@@ -155,7 +189,7 @@ pub const Hub = struct {
                 try hub.push(.{ .seq = 0, .kind = .closed, .buffer = id });
             }
             for (infos) |b| {
-                if (!access.readable(rt, b.path)) continue;
+                if (!hub.shared(rt, b.path)) continue;
                 const id: u32 = @backingInt(b.id);
                 const digest = try diagnosticsDigest(rt, gpa, b.id);
                 var at: ?usize = null;
@@ -183,11 +217,11 @@ pub const Hub = struct {
         const fresh = held[hub.taken..];
         hub.taken = held.len;
         for (fresh) |e| switch (e) {
-            .saved => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .saved, .buffer = @backingInt(id) }),
-            .reloaded => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .reloaded, .buffer = @backingInt(id) }),
-            .conflict => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .conflict, .buffer = @backingInt(id) }),
-            .deleted => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .deleted, .buffer = @backingInt(id) }),
-            .failed => |f| if (f.id == null or shared(rt, infos, f.id.?)) try hub.push(.{
+            .saved => |id| if (sharedId(hub, rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .saved, .buffer = @backingInt(id) }),
+            .reloaded => |id| if (sharedId(hub, rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .reloaded, .buffer = @backingInt(id) }),
+            .conflict => |id| if (sharedId(hub, rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .conflict, .buffer = @backingInt(id) }),
+            .deleted => |id| if (sharedId(hub, rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .deleted, .buffer = @backingInt(id) }),
+            .failed => |f| if (f.id == null or sharedId(hub, rt, infos, f.id.?)) try hub.push(.{
                 .seq = 0,
                 .kind = .failed,
                 .buffer = if (f.id) |id| @backingInt(id) else null,
@@ -228,9 +262,9 @@ pub const Hub = struct {
 };
 
 /// Whether the buffer `id` is open and shared with peers. One that is not open (closed in the same turn) is left out: it cannot be told which it was.
-fn shared(rt: *const editor.Runtime, infos: []const editor.BufferInfo, id: editor.BufferId) bool {
+fn sharedId(hub: *Hub, rt: *const editor.Runtime, infos: []const editor.BufferInfo, id: editor.BufferId) bool {
     for (infos) |b| {
-        if (b.id == id) return access.readable(rt, b.path);
+        if (b.id == id) return hub.shared(rt, b.path);
     }
     return false;
 }

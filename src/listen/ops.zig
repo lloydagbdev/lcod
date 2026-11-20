@@ -60,10 +60,10 @@ pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocato
     if (std.mem.eql(u8, op, "session")) return sessionOp(hub, peer, rt, bytes, out);
     if (peer.session == null) return .no_session;
     if (std.mem.eql(u8, op, "workspace")) return workspaceOp(hub, peer, rt, bytes, out);
-    if (std.mem.eql(u8, op, "buffers")) return buffersOp(rt, gpa, bytes, out);
-    if (std.mem.eql(u8, op, "read")) return readOp(rt, gpa, bytes, out);
-    if (std.mem.eql(u8, op, "selections")) return selectionsOp(rt, gpa, bytes, out);
-    if (std.mem.eql(u8, op, "diagnostics")) return diagnosticsOp(rt, gpa, bytes, out);
+    if (std.mem.eql(u8, op, "buffers")) return buffersOp(hub, rt, gpa, bytes, out);
+    if (std.mem.eql(u8, op, "read")) return readOp(hub, rt, gpa, bytes, out);
+    if (std.mem.eql(u8, op, "selections")) return selectionsOp(hub, rt, gpa, bytes, out);
+    if (std.mem.eql(u8, op, "diagnostics")) return diagnosticsOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "events")) return eventsOp(hub, bytes, out);
     for (denied_ops) |d| {
         if (std.mem.eql(u8, op, d)) return .denied;
@@ -167,7 +167,7 @@ fn workspaceOp(hub: *const Hub, peer: *const Peer, rt: *const editor.Runtime, by
 
 // ---- buffers ----
 
-fn buffersOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+fn buffersOp(hub: *Hub, rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
     var p = try payload.Payload.init(bytes);
     try payload.skipAll(&p);
     const all = try rt.buffers(gpa);
@@ -176,7 +176,7 @@ fn buffersOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u
     var list: std.ArrayList(editor.BufferInfo) = .empty;
     defer list.deinit(gpa);
     for (all) |b| {
-        if (access.readable(rt, b.path)) try list.append(gpa, b);
+        if (hub.shared(rt, b.path)) try list.append(gpa, b);
     }
     const shown = @min(list.items.len, max_buffers);
     try out.map(2);
@@ -210,7 +210,7 @@ fn buffersOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u
 
 // ---- read ----
 
-fn readOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+fn readOp(hub: *Hub, rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
     var p = try payload.Payload.init(bytes);
     var buffer: ?u64 = null;
     var from_line: ?u64 = null;
@@ -238,7 +238,7 @@ fn readOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, 
 
     const id = bufferIdOf(want) orelse return .{ .failed = "no_such_buffer" };
     const info = (try infoOf(rt, gpa, id)) orelse return .{ .failed = "no_such_buffer" };
-    if (!access.readable(rt, info.path)) return .{ .failed = "no_such_buffer" }; // not shared: as for a buffer that is not open
+    if (!hub.shared(rt, info.path)) return .{ .failed = "no_such_buffer" }; // not shared: as for a buffer that is not open
 
     var start: usize = 0;
     var end: usize = info.bytes;
@@ -301,7 +301,7 @@ fn readOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, 
 
 // ---- selections ----
 
-fn selectionsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+fn selectionsOp(hub: *Hub, rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
     var p = try payload.Payload.init(bytes);
     var buffer: ?u64 = null;
     while (try p.key()) |k| {
@@ -320,14 +320,14 @@ fn selectionsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []cons
         const id = bufferIdOf(want) orelse return .{ .failed = "no_such_buffer" };
         var exists = false;
         for (list) |b| {
-            if (b.id == id and access.readable(rt, b.path)) exists = true;
+            if (b.id == id and hub.shared(rt, b.path)) exists = true;
         }
         if (!exists) return .{ .failed = "no_such_buffer" };
         // only the buffer the user is in has selections of the user's to tell; another's are its parked views' (`docs/design-views.md`)
         if (id != cur.id) return .{ .failed = "not_focused" };
     }
     // the user is in a buffer that is not shared: there is nothing to read, and the answer does not say what the buffer is
-    if (!access.readable(rt, cur.path)) return .{ .failed = "no_shared_buffer" };
+    if (!hub.shared(rt, cur.path)) return .{ .failed = "no_shared_buffer" };
 
     const sels = rt.selections();
     const primary = rt.primarySelection();
@@ -395,7 +395,7 @@ const Found = struct {
     item: editor.DiagnosticItem,
 };
 
-fn diagnosticsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+fn diagnosticsOp(hub: *Hub, rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
     var p = try payload.Payload.init(bytes);
     var buffer: ?u64 = null;
     var min_rank: u8 = 3;
@@ -422,7 +422,7 @@ fn diagnosticsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []con
             if (b.id == id) info = b;
         }
         const found_info = info orelse return .{ .failed = "no_such_buffer" };
-        if (!access.readable(rt, found_info.path)) return .{ .failed = "no_such_buffer" };
+        if (!hub.shared(rt, found_info.path)) return .{ .failed = "no_such_buffer" };
         only = id;
     }
 
@@ -433,7 +433,7 @@ fn diagnosticsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []con
         if (only) |id| {
             if (b.id != id) continue;
         }
-        if (!access.readable(rt, b.path)) continue;
+        if (!hub.shared(rt, b.path)) continue;
         const items = (try rt.diagnosticsOf(gpa, b.id)) orelse continue;
         defer gpa.free(items);
         for (items) |d| {

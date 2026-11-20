@@ -1753,7 +1753,9 @@ pub fn main(init: std.process.Init) !void {
         if (runtime_dir.len > 0 and runtime_dir[0] == '/') {
             const dir = runtime_dir;
             listening = @as(Listening, undefined); // the transport's threads hold its address: started in place
-            if (listening.?.start(gpa, io, dir, rt.root, &loop, postRemote)) |_| {
+            var ignore_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const global_ignore = @import("listening.zig").globalIgnorePath(&ignore_buf, init.environ_map.get("XDG_CONFIG_HOME"), init.environ_map.get("HOME"));
+            if (listening.?.start(gpa, io, dir, rt.root, global_ignore, &loop, postRemote)) |_| {
                 listen_note = std.fmt.allocPrint(gpa, "listening: {s}", .{listening.?.socketPath()}) catch null;
             } else |err| {
                 listening = null;

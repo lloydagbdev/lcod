@@ -16,6 +16,7 @@ const gris = @import("gris");
 const editor = @import("editor");
 const keymap = @import("keymap");
 const build_options = @import("build_options");
+const panes = @import("panes.zig");
 
 /// The environment variables the desktop editor reads, in the order `--help` lists them.
 const cli_env: []const []const u8 = &.{
@@ -2084,4 +2085,8 @@ test "a list in a window too short for any row draws nothing and does not panic 
     var pixels: [320 * 20 * 4]u8 = undefined;
     try d.e.readPixels(&pixels);
     try expectPixel(&pixels, 1, 1, colors.bg);
+}
+
+test {
+    _ = panes;
 }

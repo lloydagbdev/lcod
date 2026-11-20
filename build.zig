@@ -186,6 +186,17 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    // What a program that is not the user may ask of a running editor (read-only ops, sessions, the sequence of events): host code both interfaces share.
+    // It reaches the editor only through `Runtime`, and the protocol only for its MessagePack reader and writer. No executable imports it yet.
+    const listen = b.createModule(.{
+        .root_source_file = b.path("src/listen/root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+            .{ .name = "protocol", .module = protocol },
+        },
+    });
+
     // The desktop editor, on gris: `fugon-desktop`, and `zig build run-desktop`.
     const desktop = b.addExecutable(.{
         .name = "fugon-desktop",
@@ -260,6 +271,18 @@ pub fn build(b: *std.Build) void {
         },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = editor_tests })).step);
+    // the listener's tests run against a real runtime and the fake language server
+    const listen_tests = b.createModule(.{
+        .root_source_file = b.path("src/listen/root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+            .{ .name = "protocol", .module = protocol },
+            .{ .name = "test_options", .module = editor_test_options.createModule() },
+        },
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = listen_tests })).step);
+    _ = listen; // the module the executables will import (the build compiles it through the tests until they do)
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vcs })).step);

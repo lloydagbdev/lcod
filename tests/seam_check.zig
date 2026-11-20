@@ -12,6 +12,10 @@ const hosts = [_][]const u8{
     "src/keymap/picker.zig",
     "src/keymap/file_picker.zig",
     "src/keymap/prompt.zig",
+    "src/listen/root.zig",
+    "src/listen/hub.zig",
+    "src/listen/ops.zig",
+    "src/listen/payload.zig",
 };
 
 /// What a host may not mention. Each is a piece below the facade.

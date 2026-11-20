@@ -23,6 +23,8 @@ pub const Tone = enum {
     badge_rec,
     badge_leader,
     badge_carets,
+    /// Programs are attached to the editor through its listener (`--listen`): the one thing in the bar a user must not miss.
+    badge_listen,
     /// A message of the editor's own (saved, not found, ...), shown instead of the place.
     message,
 };
@@ -68,9 +70,25 @@ pub fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
     };
 }
 
+/// What the bar says of the editor's listener (`fugon --listen`). The host fills it from what it listens with; the default is a host that does not.
+pub const Listener = struct {
+    listening: bool = false,
+    /// How many programs are attached, and their names joined with ", " (for display only: a program names itself).
+    peers: usize = 0,
+    names: []const u8 = "",
+};
+
+/// The most of the peers' names the bar shows: the rest is left out, not cut in the middle of a name.
+pub const max_names_shown: usize = 40;
+
+/// The bar as parts, with nothing of a listener. See `buildWith`.
+pub fn build(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool) ![]const Part {
+    return buildWith(frame, snap, message, leader, .{});
+}
+
 /// The bar as parts. `message` is the editor's own message (empty when there is none), which replaces the place and the states;
 /// `leader` is a chord in progress. Everything allocated is from `frame` (the host's per-frame arena), so nothing is freed here.
-pub fn build(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool) ![]const Part {
+pub fn buildWith(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool, listener: Listener) ![]const Part {
     var parts: std.ArrayList(Part) = .empty;
     try parts.append(frame, .{ .text = " ", .tone = .plain });
     try parts.append(frame, .{ .text = snap.name, .tone = .name });
@@ -81,6 +99,8 @@ pub fn build(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []
     if (snap.buffer_count > 1) {
         try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }), .tone = .dim });
     }
+    // who is attached comes first, before the message and the place: a long message, or a narrow window, must not push it out of sight
+    try listening(frame, &parts, listener);
     try parts.append(frame, .{ .text = "  ", .tone = .plain });
     if (message.len > 0) {
         try parts.append(frame, .{ .text = message, .tone = .message });
@@ -112,6 +132,25 @@ pub fn build(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []
     if (snap.debug_message.len > 0) try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, "    {s}", .{firstLine(snap.debug_message)}), .tone = .plain });
     if (leader) try badge(frame, &parts, .badge_leader, "LEADER");
     return parts.items;
+}
+
+fn listening(frame: std.mem.Allocator, parts: *std.ArrayList(Part), listener: Listener) !void {
+    if (!listener.listening) return;
+    try parts.append(frame, .{ .text = "  ", .tone = .plain });
+    if (listener.peers == 0) {
+        try parts.append(frame, .{ .text = "listening", .tone = .dim });
+        return;
+    }
+    // attached programs read the buffers: always in the bar, in a colour that is noticed, with who they say they are
+    const names = shown(listener.names);
+    try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, "AGENTS {d}: {s}{s}", .{ listener.peers, names, if (names.len < listener.names.len) ", ..." else "" }), .tone = .badge_listen });
+}
+
+/// The names that fit `max_names_shown`, whole names only.
+fn shown(names: []const u8) []const u8 {
+    if (names.len <= max_names_shown) return names;
+    const cut = std.mem.lastIndexOf(u8, names[0..max_names_shown], ", ") orelse return names[0..0];
+    return names[0..cut];
 }
 
 /// Four spaces, then a label that says a state is on.
@@ -225,4 +264,42 @@ test "a gutter mark for a line with a diagnostic: the strongest one" {
     try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_error), strongestDiagnostic(mixed));
     const weak: []const editor.Decoration = &.{ .{ .start = 0, .end = 1, .kind = .diagnostic_hint }, .{ .start = 2, .end = 3, .kind = .diagnostic_warning } };
     try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_warning), strongestDiagnostic(weak));
+}
+
+test "the bar says that the editor listens, and who is attached, and clips a long list at a whole name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    snap.name = "main.zig";
+    snap.total_lines = 5;
+    snap.position = .{ .line = 0, .col = 0, .cell = 0, .byte_in_line = 0 };
+
+    // a host that does not listen: the bar is as it was
+    const plain = try build(a, &snap, "", false);
+    try std.testing.expectEqualStrings(" main.zig  Ln 1, Col 1    5 lines", try joined(a, plain));
+
+    const idle = try buildWith(a, &snap, "", false, .{ .listening = true });
+    try std.testing.expectEqualStrings(" main.zig  listening  Ln 1, Col 1    5 lines", try joined(a, idle));
+    try std.testing.expect(hasTone(idle, .dim, "listening"));
+
+    const two = try buildWith(a, &snap, "", false, .{ .listening = true, .peers = 2, .names = "claude-code, opencode" });
+    try std.testing.expect(hasTone(two, .badge_listen, "AGENTS 2: claude-code, opencode"));
+
+    const many = try buildWith(a, &snap, "", false, .{ .listening = true, .peers = 5, .names = "claude-code, opencode, a-long-name-one, a-long-name-two" });
+    try std.testing.expect(hasTone(many, .badge_listen, "AGENTS 5: claude-code, opencode, a-long-name-one, ..."));
+    // a single name longer than the room is left out and the count is still told
+    const long_name: [60]u8 = @splat('x');
+    const huge = try buildWith(a, &snap, "", false, .{ .listening = true, .peers = 1, .names = &long_name });
+    try std.testing.expect(hasTone(huge, .badge_listen, "AGENTS 1: , ..."));
+
+    // a message of the editor's own takes the place of the position, and does not hide who is attached (who is attached comes first, so a long message cannot push it out)
+    const said = try buildWith(a, &snap, "saved", false, .{ .listening = true, .peers = 1, .names = "a" });
+    try std.testing.expect(hasTone(said, .message, "saved"));
+    try std.testing.expect(hasTone(said, .badge_listen, "AGENTS 1: a"));
+    try std.testing.expectEqualStrings(" main.zig  AGENTS 1: a  saved", try joined(a, said));
+    const lead = try buildWith(a, &snap, "", true, .{ .listening = true, .peers = 1, .names = "a" });
+    try std.testing.expect(hasTone(lead, .badge_listen, "AGENTS 1: a"));
+    try std.testing.expect(hasTone(lead, .badge_leader, "LEADER"));
 }

@@ -110,6 +110,10 @@ pub const Shell = enum {
     pane_exchange_right,
     pane_exchange_up,
     pane_exchange_down,
+    /// The listener of the terminal editor (`fugon --listen`): disconnect every peer that is attached (they may connect again), and stop listening altogether (the socket
+    /// is closed and removed until the editor is started again with `--listen`). In a host that does not listen they say so.
+    listen_drop,
+    listen_stop,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -258,6 +262,10 @@ pub const root: []const Entry = &.{
         .{ .key = 'n', .node = .{ .run = .{ .editor = "view.next" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "view.previous" } } },
     } } },
+    .{ .key = 'a', .label = "agents", .node = .{ .menu = &.{
+        .{ .key = 'd', .label = "disconnect every peer", .node = .{ .run = .{ .shell = .listen_drop } } },
+        .{ .key = 's', .label = "stop listening", .node = .{ .run = .{ .shell = .listen_stop } } },
+    } } },
     .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
     .{ .key = 'p', .label = "command palette", .node = .{ .run = .{ .shell = .palette } } },
     .{ .key = 'q', .label = "quit", .node = .{ .run = .{ .shell = .quit } } },
@@ -304,6 +312,8 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_exchange_right => "Exchange pane right",
         .pane_exchange_up => "Exchange pane up",
         .pane_exchange_down => "Exchange pane down",
+        .listen_drop => "Disconnect agents and other peers",
+        .listen_stop => "Stop listening for agents",
     };
 }
 
@@ -348,6 +358,8 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_exchange_right => "Trade places with the pane on the right of this one.",
         .pane_exchange_up => "Trade places with the pane on the up of this one.",
         .pane_exchange_down => "Trade places with the pane on the down of this one.",
+        .listen_drop => "Close the connection of every program that is attached to this editor through `--listen` (they can connect again).",
+        .listen_stop => "Stop listening: close the socket and remove it, until the editor is started again with `--listen`.",
     };
 }
 
@@ -808,6 +820,8 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wfl", .runs = "shell:pane_focus_right" },
     .{ .chord = "wmh", .runs = "shell:pane_exchange_left" },
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
+    .{ .chord = "ad", .runs = "shell:listen_drop" },
+    .{ .chord = "as", .runs = "shell:listen_stop" },
     .{ .chord = "wmk", .runs = "shell:pane_exchange_up" },
     .{ .chord = "wml", .runs = "shell:pane_exchange_right" },
     .{ .chord = "ws", .runs = "shell:pane_resize" },
@@ -866,7 +880,7 @@ test "the leader tree is exactly the golden chord map, in both directions" {
 test "the top menu is in this order, and its menus are named" {
     var keys: [32]u8 = undefined;
     for (root, 0..) |e, i| keys[i] = e.key;
-    try std.testing.expectEqualStrings("fbetsglcdhrwvpq", keys[0..root.len]);
+    try std.testing.expectEqualStrings("fbetsglcdhrwavpq", keys[0..root.len]);
     const names = [_]struct { key: u8, label: []const u8 }{
         .{ .key = 'f', .label = "files" },
         .{ .key = 'b', .label = "buffers" },

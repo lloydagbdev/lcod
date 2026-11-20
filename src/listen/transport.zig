@@ -216,6 +216,25 @@ pub const Transport = struct {
         if (requests_left == 0 or bytes_left == 0) t.wake.ring();
     }
 
+    /// Closes the connection of every peer that is attached (or on its way to be): their sessions end, and the sockets are shut. The transport keeps listening, so a program may
+    /// connect again. How many connections were closed.
+    pub fn dropAll(t: *Transport, hub: *hub_mod.Hub) usize {
+        t.mutex.lockUncancelable(t.io);
+        t.slots.appendSlice(t.gpa, t.fresh.items) catch {
+            for (t.fresh.items) |s| t.shut(s);
+        };
+        t.fresh.clearRetainingCapacity();
+        t.mutex.unlock(t.io);
+        var n: usize = 0;
+        for (t.slots.items) |slot| {
+            if (slot.retired or slot.finished.load(.acquire)) continue;
+            t.retire(slot, hub);
+            t.shut(slot);
+            n += 1;
+        }
+        return n;
+    }
+
     /// Takes what the connection's reader thread has put in its inbox, as long as the editor's thread holds no more than it may.
     fn intake(t: *Transport, slot: *Slot) void {
         if (slot.retired or slot.carry.items.len >= max_carry_bytes) return;

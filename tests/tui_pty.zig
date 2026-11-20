@@ -2793,3 +2793,86 @@ test "fugon --listen with no usable runtime directory says so and still works" {
     try s.send("x"); // the editor works the same
     try s.waitForText("xtext");
 }
+
+/// Waits until `needle` is no longer on the screen (a text only the old state showed).
+fn waitForTextGone(s: *Session, needle: []const u8) !void {
+    const deadline = Session.nowMs() + 8000;
+    while (Session.nowMs() < deadline) {
+        if (!try s.screenHas(needle)) return;
+        _ = try s.pump(50);
+    }
+    s.dump();
+    std.debug.print("still on the screen: {s}\n", .{needle});
+    return error.TextNeverWentAway;
+}
+
+test "fugon --listen: the bar says who is attached, the leader cuts the peers off, and another chord stops listening" {
+    const gpa = std.testing.allocator;
+    var d = try Dir.init(&.{.{ "a.txt", "text\n" }});
+    defer d.deinit();
+    var runtime = try Dir.init(&.{});
+    defer runtime.deinit();
+    var s = try Session.startWithEnv(gpa, 24, 110, d.path, &.{ "--listen", "a.txt" }, "listening:", null, .{ "XDG_RUNTIME_DIR", runtime.path.ptr });
+    defer s.deinit();
+    try std.testing.expect(!try s.screenHas("AGENTS")); // listening, and nobody attached
+    const socket = try socketOf(gpa, runtime.path);
+    defer gpa.free(socket);
+    const session_args = try packMap(gpa, .{ .{ "name", "pty-agent" }, .{ "kind", "agent" } });
+    defer gpa.free(session_args);
+    const empty = try packMap(gpa, .{});
+    defer gpa.free(empty);
+
+    var peer = try Peer.connect(socket);
+    defer peer.close(gpa);
+    gpa.free(try peer.call(&s, null, ""));
+    gpa.free(try peer.call(&s, "session", session_args));
+    try s.waitForText("AGENTS 1: pty-agent"); // the bar is drawn again when someone attaches, with no key pressed
+
+    // the leader, a, d: every peer is cut off, and the editor keeps listening
+    try s.send(key.leader);
+    try s.send("a");
+    try s.send("d");
+    try s.waitForText("disconnected 1 program");
+    if (peer.call(&s, "workspace", empty)) |answer| {
+        gpa.free(answer);
+        return error.PeerStillConnected;
+    } else |_| {}
+    try waitForTextGone(&s, "AGENTS 1");
+
+    // it still listens: a program attaches again, and the chord that stops listening closes the socket
+    var again = try Peer.connect(socket);
+    defer again.close(gpa);
+    gpa.free(try again.call(&s, null, ""));
+    const second_args = try packMap(gpa, .{ .{ "name", "second" }, .{ "kind", "agent" } });
+    defer gpa.free(second_args);
+    gpa.free(try again.call(&s, "session", second_args));
+    try s.waitForText("AGENTS 1: second");
+    try s.send(key.leader);
+    try s.send("a");
+    try s.send("s");
+    try s.waitForText("stopped listening");
+    try waitForTextGone(&s, "AGENTS 1");
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, socket, .{}));
+    // the editor is the same without it
+    try s.send("x");
+    try s.waitForText("xtext");
+}
+
+test "a name that is not text is not accepted from a peer, so it cannot reach the terminal through the bar" {
+    const gpa = std.testing.allocator;
+    var d = try Dir.init(&.{.{ "a.txt", "text\n" }});
+    defer d.deinit();
+    var runtime = try Dir.init(&.{});
+    defer runtime.deinit();
+    var s = try Session.startWithEnv(gpa, 24, 110, d.path, &.{ "--listen", "a.txt" }, "listening:", null, .{ "XDG_RUNTIME_DIR", runtime.path.ptr });
+    defer s.deinit();
+    const socket = try socketOf(gpa, runtime.path);
+    defer gpa.free(socket);
+    var peer = try Peer.connect(socket);
+    defer peer.close(gpa);
+    gpa.free(try peer.call(&s, null, ""));
+    const evil = try packMap(gpa, .{.{ "name", "x\x1b]0;owned\x07" }});
+    defer gpa.free(evil);
+    try std.testing.expectError(error.Refused, peer.call(&s, "session", evil));
+    try std.testing.expect(!try s.screenHas("AGENTS"));
+}

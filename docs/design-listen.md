@@ -154,13 +154,37 @@ and `payload.max_payload_fields`. Any bytes in give an error and no panic (a tes
 
 - The desktop editor's side: the same doorbell into gris's loop. (`fugon-desktop --listen` is refused as an unknown option.)
 - Other platforms: macOS needs `LOCAL_PEERCRED` and a way to know the user and pid without libc; Windows needs a named pipe with an access list.
-- A leader action to start and stop listening from inside a running editor (it needs a catalog entry, and so both interfaces).
+- Starting to listen from inside a running editor (`Alt+K a d` and `a s` disconnect and stop; there is no start). A setting to withhold untitled buffers.
+- Files that git ignores are not hidden yet; only the name list (`access.zig`) is.
 - A way to find the editor of a project: the `.info` files are there, nothing reads them but a person.
 - Writing: a replace by buffer and version, the author of each change, undo per author, proposals the user accepts. Nothing here edits.
 - ACP (the editor as the agent's client, Zed's protocol), and MCP resources (each buffer as a resource, with change notifications from `get_events`).
 - `fugon-mcp` on macOS and Windows (it looks for editors by a pid and a unix socket; the transport itself is Linux only so far).
 - Selections of every view, and each peer's own view; `branch` in `workspace`; the language of a buffer in `buffers`; `source` and `code` of a diagnostic.
 - `src/tui/embed_core.zig` has a private copy of the payload reader that `src/listen/payload.zig` copies. When both stay, one of them goes.
+
+## The user sees it and can cut it off
+
+An agent reading unsaved buffers silently is the thing a user must be able to notice, so (in the terminal editor, the only host that listens so far):
+
+- **The status bar** says `listening` when the editor listens, and `AGENTS 2: claude-code, opencode` (a badge, in the colour of the recording badge) when programs are attached, with
+  the names they gave. It comes first in the bar, after the file's name and flags, so a long message or a narrow window cannot push it out of sight, and the bar is drawn again
+  when someone attaches or leaves, with no key pressed. The names are shown, never trusted: a peer chooses its own name and kind. A name must be valid text with no control
+  character (a name with an escape sequence is refused at `session`, so it cannot reach the terminal through the bar), at most 64 bytes, and the bar clips a long list at a whole name.
+- **`Alt+K a d`** (`Shell.listen_drop`, "Disconnect agents and other peers") closes the connection of every peer, and says how many; the editor keeps listening, so a program may
+  connect again. **`Alt+K a s`** (`Shell.listen_stop`, "Stop listening for agents") closes the socket and removes it, until the editor is started again with `--listen`. Both are
+  in the palette. They are shell actions of `src/keymap`, driven through `keymap.ListenControl` (plain function pointers: the keymap knows nothing of sockets), so the window
+  editor has them too and says `not listening here: the terminal editor does, started with --listen`. Starting to listen from inside a running editor is not done.
+
+## What is and is not a boundary
+
+- `fugon-mcp` is **not a security boundary**. Any process of the same user, including a shell command an agent runs, can speak the socket directly and does not need the adapter.
+  What an agent can do is what the editor lets a session do: the grants (read only) are the editor's and are enforced in the editor, and so is what is not shared.
+- A session's **name and kind are labels** the peer gave itself: for display, never for a decision.
+- Who may connect is the user's uid (`peerAllowed`) and the directory's permissions; there is no token. Programs running as the user are not isolated from each other, here or in
+  nvim's `--listen`.
+- **Untitled buffers are shared by default.** A buffer with no file is the user's own typing and often a scratch for notes that an agent is meant to see; the cost is that a secret
+  pasted into one is readable like the rest. There is no setting to withhold them yet; hiding by name (`.env` and the like) does not apply to a buffer with no name.
 
 ## Security, in short
 

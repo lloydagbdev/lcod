@@ -504,13 +504,13 @@ fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look) vax
     if (tints) |t| {
         switch (tone) {
             .badge_select, .badge_carets => return badgeStyle(t.badge_select),
-            .badge_rec => return badgeStyle(t.badge_rec),
+            .badge_rec, .badge_listen => return badgeStyle(t.badge_rec), // attached programs are as much to notice as a recording
             .badge_leader => return badgeStyle(t.badge_leader),
             else => {},
         }
     } else switch (tone) {
         // No colours: the badges are bold reverse video, like the bar they sit on.
-        .badge_select, .badge_carets, .badge_rec, .badge_leader => return .{ .reverse = true, .bold = true },
+        .badge_select, .badge_carets, .badge_rec, .badge_leader, .badge_listen => return .{ .reverse = true, .bold = true },
         else => {},
     }
     var out: vaxis.Style = switch (tone) {
@@ -521,7 +521,7 @@ fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look) vax
         .bad => .{ .fg = .{ .index = 1 }, .bold = true },
         .warn => .{ .fg = .{ .index = 3 } },
         .info => .{ .fg = .{ .index = 4 } },
-        .badge_select, .badge_carets, .badge_rec, .badge_leader => unreachable, // returned above
+        .badge_select, .badge_carets, .badge_rec, .badge_leader, .badge_listen => unreachable, // returned above
     };
     if (out.bg == .default) out.bg = base.bg;
     out.reverse = base.reverse;
@@ -569,7 +569,7 @@ test "plain chrome (like vi): reverse video bar, no caret-line tint, palette gre
     try std.testing.expect(onCurrentLine(.{ .fg = .{ .index = 5 } }, plain_look).bg == .default); // nothing is tinted
     try std.testing.expect(statusBase(plain_look).reverse);
     try std.testing.expect(statusBase(mono_look).reverse);
-    for ([_]keymap.status.Tone{ .badge_select, .badge_rec, .badge_leader, .badge_carets }) |b| {
+    for ([_]keymap.status.Tone{ .badge_select, .badge_rec, .badge_leader, .badge_carets, .badge_listen }) |b| {
         const own = toneStyle(b, statusBase(plain_look), plain_look);
         try std.testing.expect(own.reverse and own.bold);
         try std.testing.expect(toneStyle(b, statusBase(mono_look), mono_look).reverse);
@@ -1031,7 +1031,8 @@ fn drawBars(
         const snap = try snaps.get(pane.view);
         var parts: std.ArrayList(vaxis.Segment) = .empty;
         const message: []const u8 = if (here) ui.message.items else "";
-        for (try keymap.status.build(frame, snap, message, here and ui.chord.active())) |part| {
+        var peer_names: [256]u8 = undefined; // who the listener says is attached (`--listen`); on every pane's bar, so it is in sight wherever the user looks
+        for (try keymap.status.buildWith(frame, snap, message, here and ui.chord.active(), ui.listenerStatus(&peer_names))) |part| {
             try parts.append(frame, .{ .text = part.text, .style = barToneStyle(part.tone, base, look, here) });
         }
         _ = bar.print(parts.items, .{ .wrap = .none });
@@ -1650,6 +1651,26 @@ fn postRemote(ctx: *anyopaque) bool {
     return loop.tryPostEvent(.remote) catch false;
 }
 
+// What the keymap's listener actions and the status bar ask of the terminal editor's listener (`keymap.ListenControl`). `ctx` is the optional that holds it, so stopping
+// listening is making it null.
+fn listenStatus(ctx: *anyopaque, names: []u8) keymap.status.Listener {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.status(names) else .{};
+}
+
+fn listenDrop(ctx: *anyopaque) usize {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.dropAll() else 0;
+}
+
+fn listenStop(ctx: *anyopaque) void {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    if (l.*) |*live| {
+        live.deinit();
+        l.* = null;
+    }
+}
+
 /// Reports the runtime's events (`Ui.reportEvents` clears them) after the listener has copied them: the only place the listener looks at them, so each is told once.
 fn reportEvents(listening: *?Listening, ui: *keymap.Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
     if (listening.*) |*l| try l.observe(rt);
@@ -1747,6 +1768,8 @@ pub fn main(init: std.process.Init) !void {
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     initUi(&ui);
+    // the status bar says who is attached, and two actions cut them off (`keymap.ListenControl`): only when this editor listens
+    if (listening != null) ui.listen = .{ .ctx = &listening, .status = listenStatus, .drop = listenDrop, .stop = listenStop };
     // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `FUGON_SYNTAX` names, else the settings
     // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;
@@ -1816,7 +1839,10 @@ pub fn main(init: std.process.Init) !void {
             // peers of the listener are served here, on the editor's thread: on the doorbell, and on every tick in case a doorbell was dropped
             const remote = event == .remote;
             if (remote or event == .tick) {
-                if (listening) |*l| l.serve(&rt);
+                if (listening) |*l| {
+                    l.serve(&rt);
+                    if (l.attachedChanged()) acted = true; // the bar says who is attached: it is drawn again when that changes
+                }
             }
             if (!remote and try state.handle(event)) {
                 acted = true;

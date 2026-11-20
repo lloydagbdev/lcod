@@ -429,3 +429,39 @@ test "answers that carry a lot of text are paid for in bytes, so a few of them f
     try testing.expect(most_bytes <= transport.max_answer_bytes_per_turn + 2 * 1024 * 1024);
     try testing.expect(turns_with_work >= 4); // eight megabytes did not go in one or two turns
 }
+
+test "dropAll closes every connection and ends their sessions, and the peers see it; they can connect again" {
+    if (!transport.supported) return;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try script(&w, &.{ .{ "", "" }, .{ "session", "session" } });
+    // two peers that attach and then wait for more than they will get
+    var a = Scripted.init(fx.t.socketPath(), w.bytes(), 5);
+    defer a.deinit();
+    var b = Scripted.init(fx.t.socketPath(), w.bytes(), 5);
+    defer b.deinit();
+    const ta = try std.Thread.spawn(.{}, Scripted.run, .{&a});
+    const tb = try std.Thread.spawn(.{}, Scripted.run, .{&b});
+    try fx.serveWhile(struct {
+        fn both(f: *Fx) bool {
+            return f.hub.sessions.items.len == 2;
+        }
+    }.both);
+    try testing.expectEqual(@as(usize, 2), fx.t.dropAll(&fx.hub));
+    try testing.expectEqual(@as(usize, 0), fx.hub.sessions.items.len);
+    ta.join();
+    tb.join();
+    try testing.expect(a.failure != null and b.failure != null); // both saw the connection end
+    try testing.expectEqual(@as(usize, 0), fx.t.dropAll(&fx.hub)); // nobody is left to drop
+
+    // it still listens: a new peer attaches
+    var again = Scripted.init(fx.t.socketPath(), w.bytes(), 2);
+    defer again.deinit();
+    const tc = try std.Thread.spawn(.{}, Scripted.run, .{&again});
+    try fx.serveUntil(&again.done);
+    tc.join();
+    try testing.expectEqual(@as(?[]const u8, null), again.failure);
+}

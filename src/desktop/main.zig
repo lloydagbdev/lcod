@@ -832,13 +832,14 @@ fn drawBar(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *editor
     // built in the frame's own scratch, as the rest of the drawing is, so nothing is allocated per frame (a bar too long for it is not drawn)
     var scratch: [4096]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
-    const parts = keymap.status.build(fixed.allocator(), snap, if (focused) ui.message.items else "", focused and ui.chord.active()) catch &[_]keymap.status.Part{};
+    var peer_names: [256]u8 = undefined; // what the listener says (this host has none, so it says nothing)
+    const parts = keymap.status.buildWith(fixed.allocator(), snap, if (focused) ui.message.items else "", focused and ui.chord.active(), ui.listenerStatus(&peer_names)) catch &[_]keymap.status.Part{};
     for (parts) |part| {
         const width = font.measure(part.text);
         switch (part.tone) {
-            .badge_select, .badge_carets, .badge_rec, .badge_leader => {
+            .badge_select, .badge_carets, .badge_rec, .badge_leader, .badge_listen => {
                 const fill = switch (part.tone) {
-                    .badge_rec => colors.badge_rec,
+                    .badge_rec, .badge_listen => colors.badge_rec,
                     .badge_leader => colors.badge_leader,
                     else => colors.badge_select,
                 };
@@ -873,7 +874,7 @@ fn toneColor(tone: keymap.status.Tone) gris.Color {
         .bad => colors.diag_error,
         .info => colors.diag_info,
         .message => colors.warn,
-        .badge_select, .badge_carets, .badge_rec, .badge_leader => colors.badge_text,
+        .badge_select, .badge_carets, .badge_rec, .badge_leader, .badge_listen => colors.badge_text,
     };
 }
 

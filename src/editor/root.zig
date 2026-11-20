@@ -44,6 +44,12 @@ pub const Segment = @import("snapshot.zig").Segment;
 pub const segments = @import("snapshot.zig").segments;
 /// What a picker or a tab bar shows for one open buffer (`Runtime.buffers`).
 pub const BufferInfo = @import("workspace.zig").Info;
+/// What a peer that is not the user reads of a buffer by its id (`Runtime.readBytes`, `lineSpan`, `positionOf`, `diagnosticsOf`): see `runtime_read.zig`.
+pub const BufferText = @import("runtime_read.zig").BufferText;
+pub const LineSpan = @import("runtime_read.zig").LineSpan;
+pub const TextPosition = @import("runtime_read.zig").TextPosition;
+pub const DiagnosticSeverity = @import("runtime_read.zig").DiagnosticSeverity;
+pub const DiagnosticItem = @import("runtime_read.zig").DiagnosticItem;
 
 // ---- below the seam: the editor's own pieces (hosts do not name these) ----
 
@@ -2222,6 +2228,7 @@ test {
     _ = @import("runtime_settings_test.zig");
     _ = @import("runtime_tidy_test.zig");
     _ = @import("runtime_bytes_test.zig");
+    _ = @import("runtime_read_test.zig");
     _ = @import("settings.zig");
     _ = @import("atomic_write.zig");
     _ = @import("width.zig");

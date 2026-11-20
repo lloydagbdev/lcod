@@ -42,6 +42,7 @@ const settings_mod = @import("settings.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
+const runtime_read = @import("runtime_read.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const atomic_write = @import("atomic_write.zig");
 const eol = @import("eol.zig");
@@ -1136,6 +1137,14 @@ pub const Runtime = struct {
         if (std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, binary_probe)], 0) != null) return error.Binary;
         return .{ .bytes = bytes, .disk = disk };
     }
+
+    // ---- reading a buffer by its id (`runtime_read.zig`) ----
+
+    pub const versionOf = runtime_read.versionOf;
+    pub const readBytes = runtime_read.readBytes;
+    pub const lineSpan = runtime_read.lineSpan;
+    pub const positionOf = runtime_read.positionOf;
+    pub const diagnosticsOf = runtime_read.diagnosticsOf;
 
     // ---- the concern files ----
 

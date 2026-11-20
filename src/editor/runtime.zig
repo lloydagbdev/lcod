@@ -305,6 +305,41 @@ pub const Runtime = struct {
         rt.ws.current().setViewWidth(cols);
     }
 
+    /// The view that has the focus: the one commands act on, and the one `snapshot` and `setViewWidth` mean. A host keeps `ViewId`s, one per pane
+    /// (`docs/design-views.md`), and gives the focus to a pane's view with `run(.{ .view = .{ .focus = id } })`.
+    pub fn focusedView(rt: *const Runtime) core.ViewId {
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// The shown views, in the order they were made, and which buffer each shows (a pane keeps its id when it shows another file).
+    pub fn views(rt: *const Runtime, gpa: std.mem.Allocator) ![]core.ViewInfo {
+        _ = .{ rt, gpa };
+        @panic("TODO");
+    }
+
+    /// The buffer a shown view shows; null for an unknown or a hidden view.
+    pub fn viewBuffer(rt: *const Runtime, view: core.ViewId) ?core.BufferId {
+        _ = .{ rt, view };
+        @panic("TODO");
+    }
+
+    /// `setViewWidth` for any shown view (an unknown one: nothing).
+    pub fn setViewWidthOf(rt: *Runtime, view: core.ViewId, cols: usize) void {
+        _ = .{ rt, view, cols };
+        @panic("TODO");
+    }
+
+    /// `snapshot` for any shown view, not only the focused one: the rows, carets and modes of that view (its own scroll, carets and search), and the name, file
+    /// and state of the buffer it shows. The focus does not move and nothing the focused view has changes. True if anything changed since the last call
+    /// with this `snap`; false for a view that is not shown, which leaves `snap` as it was. A host keeps one `Snapshot` per pane.
+    ///
+    /// Asking again with nothing changed gives false for every view, in any order: drawing a pane must not make the others look changed.
+    pub fn snapshotOf(rt: *Runtime, view: core.ViewId, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
+        _ = .{ rt, view, snap, visible, extra };
+        @panic("TODO");
+    }
+
     /// Brings `snap` up to date for a view of `visible` rows (and `extra` partly visible ones): the current buffer's rows,
     /// carets and modes, and its name, file and state. True if anything changed since the last call.
     pub fn snapshot(rt: *Runtime, snap: *core.Snapshot, visible: usize, extra: usize) !bool {

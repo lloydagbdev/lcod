@@ -2199,5 +2199,6 @@ test {
     _ = @import("runtime_regex_test.zig");
     _ = @import("views_test.zig");
     _ = @import("workspace_views_test.zig");
+    _ = @import("runtime_views_test.zig");
     _ = @import("fuzz_test.zig");
 }

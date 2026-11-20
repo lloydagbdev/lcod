@@ -757,7 +757,8 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
             const col = snap_row.col(caret);
             if (col >= line.width) continue;
             const next = if (caret < content.len) nextBoundary(content, caret) else caret;
-            const under: []const u8 = if (next > caret and content[caret] != '\t') content[caret..next] else " ";
+            // a byte that is not valid UTF-8 or a control is U+FFFD, a tab a space: never sent to the terminal as it is
+            const under: []const u8 = editor.shownAt(content, caret);
             const cells: u8 = if (under.len == 1) 1 else @intCast(@max(1, snap_row.cell(next) - snap_row.cell(caret)));
             line.writeCell(@intCast(col), 0, .{
                 .char = .{ .grapheme = under, .width = cells },
@@ -968,9 +969,13 @@ fn drawOverlay(win: vaxis.Window, ov: keymap.overlay.Overlay, text_h: u16) !void
 
 /// The offset just after the codepoint that starts at `at`.
 fn nextBoundary(line: []const u8, at: usize) usize {
-    var i = at + 1;
-    while (i < line.len and line[i] & 0xC0 == 0x80) i += 1;
-    return i;
+    if (at >= line.len) return at;
+    // A valid sequence ends after its own bytes; a byte that is not valid UTF-8 is a character of its own (as in `width.zig`),
+    // so an invalid byte followed by a stray continuation byte is still one cell.
+    const n = std.unicode.utf8ByteSequenceLength(line[at]) catch return at + 1;
+    if (at + n > line.len) return at + 1;
+    _ = std.unicode.utf8Decode(line[at..][0..n]) catch return at + 1;
+    return at + n;
 }
 
 /// A printable key with no shortcut modifier: the text it types.
@@ -1388,7 +1393,8 @@ pub fn main(init: std.process.Init) !void {
     }
 
     for (files) |path| _ = try rt.open(path);
-    try ui.reportEvents(gpa, &rt);
+    // What opening said (a note, a failure) is reported after the first frame, like the settings problem below: the first
+    // frame shows the place as usual, and the message follows on the next tick.
 
     var state: State = .{
         .gpa = gpa,
@@ -1403,8 +1409,10 @@ pub fn main(init: std.process.Init) !void {
 
     // a flood of events (a touchpad sends a long stream of wheel turns) is one batch and one frame
     const max_batch_events = 256;
-    // Whether the first frame has been drawn: the settings problem is said after it (see the end of the loop).
+    // Whether the first frame has been drawn: the settings problem and what opening the files said are reported after it (see
+    // the end of the loop).
     var first_frame = false;
+    var startup_reported = false;
 
     while (ui.running) {
         var event: Event = loop.nextEvent() catch break;
@@ -1422,7 +1430,7 @@ pub fn main(init: std.process.Init) !void {
             // a tick that changed nothing skips the report and the frame, not the rest of the batch
             if (try state.handle(event)) {
                 acted = true;
-                try ui.reportEvents(gpa, &rt);
+                if (first_frame) try ui.reportEvents(gpa, &rt);
                 if (!ui.running) break;
                 // a parse left unfinished: the next slice does not wait for the next tick
                 if (rt.busy()) _ = loop.tryPostEvent(.tick) catch false;
@@ -1446,6 +1454,13 @@ pub fn main(init: std.process.Init) !void {
                 try vx.render(tty.writer());
                 draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));
                 first_frame = true;
+            }
+            // What opening the files said is reported once the first frame is on the screen, and the next tick draws it: a
+            // message takes the place's line in the status bar, and the first frame shows the place as usual.
+            if (first_frame and !startup_reported) {
+                try ui.reportEvents(gpa, &rt);
+                startup_reported = true;
+                rt.redraw = true;
             }
         }
         // The settings problem is the startup message, said once the first frame is on the screen: a message takes the place's line in the status

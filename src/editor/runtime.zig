@@ -507,6 +507,7 @@ pub const Runtime = struct {
         if (rt.read(abs)) |r| {
             bytes = r.bytes;
             disk = r.disk;
+            if (!std.unicode.utf8ValidateSlice(bytes)) try rt.setNote("the file is not valid UTF-8: its bytes are kept as they are", .{});
             eol_kind = eol.detect(bytes);
             if (eol_kind == .crlf) {
                 // the text holds no `\r`; the entry remembers that a save writes them back
@@ -668,6 +669,7 @@ pub const Runtime = struct {
             else => |e| return rt.fail(op, e, id),
         };
         defer rt.gpa.free(r.bytes);
+        if (!std.unicode.utf8ValidateSlice(r.bytes)) try rt.setNote("the file is not valid UTF-8: its bytes are kept as they are", .{});
         const eol_kind = eol.detect(r.bytes);
         const text = if (eol_kind == .crlf) try eol.toLf(rt.gpa, r.bytes) else r.bytes;
         defer if (eol_kind == .crlf) rt.gpa.free(text);
@@ -1010,15 +1012,16 @@ pub const Runtime = struct {
         return .{ .mtime_ns = st.mtime.nanoseconds, .size = st.size };
     }
 
-    /// The file's bytes (the caller frees them), checked to be text, and what it looked like. The stat is taken before
-    /// the read, so a write in between shows up as a change on the next poll instead of being missed.
+    /// The file's bytes (the caller frees them), checked not to look binary (a NUL in the first `binary_probe` bytes), and what
+    /// it looked like. Bytes that are not valid UTF-8 are text: the editor keeps them as they are. The stat is taken before the
+    /// read, so a write in between shows up as a change on the next poll instead of being missed.
     pub fn read(rt: *const Runtime, abs: []const u8) IoError!struct { bytes: []u8, disk: Disk } {
         const disk = try rt.statOf(abs);
         const bytes = std.Io.Dir.cwd().readFileAlloc(rt.io, abs, rt.gpa, .limited(max_file_size)) catch |err| {
             return mapOpenError(err);
         };
         errdefer rt.gpa.free(bytes);
-        if (!std.unicode.utf8ValidateSlice(bytes)) return error.Binary;
+        if (std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, binary_probe)], 0) != null) return error.Binary;
         return .{ .bytes = bytes, .disk = disk };
     }
 

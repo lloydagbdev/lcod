@@ -64,7 +64,7 @@ to be read the way the terminal editor reads it.
 | `text` | `{}` | `{text, path, dirty, selections, primary}` |
 | `snapshot` | `{rows, top}` | `{total_lines, line, col, rows: [{line, text, marks: [[start, end, kind]]}]}` |
 
-A payload that is not the map an op reads is `bad_request`; an op nobody knows is `unsupported`. Known gap: `text` of a document larger than the protocol's frame limit (16 MiB) fails as an internal error instead of an error reply; a later version should answer in pieces. Events (diagnostics, files changed on disk) are not in the core level yet.
+A payload that is not the map an op reads is `bad_request`; an op nobody knows is `unsupported`. A MessagePack `str` is UTF-8: when the text (or a line in `snapshot`) holds a byte that is not valid UTF-8, the answer has one `U+FFFD` for it, one per byte; the buffer keeps the byte itself. Known gap: `text` of a document larger than the protocol's frame limit (16 MiB) fails as an internal error instead of an error reply; a later version should answer in pieces. Events (diagnostics, files changed on disk) are not in the core level yet.
 
 ## Looking at the editor without a terminal
 

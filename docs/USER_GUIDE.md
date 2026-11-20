@@ -31,7 +31,7 @@ The root directory is the directory you started the editor in. Relative paths in
 
 ### Typing and saving
 
-Type to insert at every caret. `Tab` inserts a tab's width of spaces (four by default; see section 12), or indents the lines a multi-line selection touches; `Enter` breaks the line at every caret. Files are UTF-8 text; a file that is not valid UTF-8, a directory, or a file over 256 MiB is refused with a message and does not open.
+Type to insert at every caret. `Tab` inserts a tab's width of spaces (four by default; see section 12), or indents the lines a multi-line selection touches; `Enter` breaks the line at every caret. A file is bytes: one whose bytes are not valid UTF-8 opens as usual, and each invalid byte (and each control character other than tab) is shown as `�` (`U+FFFD`), one cell, so nothing unsafe reaches the terminal; its bytes are kept as they are and written back exactly when you save. The status bar says once, when the file is opened or reloaded, `the file is not valid UTF-8: its bytes are kept as they are`. A file that looks binary (a NUL byte in its first 8192 bytes), a directory, or a file over 256 MiB is refused with a message and does not open.
 
 A file whose lines all end in `\r\n` (a Windows file: CRLF) is read with the carriage returns taken off, so the text shows ordinary line breaks; the status bar says `CRLF`, and saving writes the `\r\n` back. Opening and saving such a file changes nothing, and `Enter` in it continues the file's convention. A file that mixes the two kinds of line ending is left exactly as it is: its `\r` stay characters of the text. There is no command that converts a file between LF and CRLF yet.
 

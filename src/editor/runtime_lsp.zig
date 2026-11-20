@@ -53,6 +53,9 @@ const LspDoc = struct {
     /// The version the server last heard.
     version: i64 = 0,
     opened: bool = false,
+    /// The text was not valid UTF-8 when it was last checked: a server is not told such text (JSON cannot carry it), and no
+    /// request is made about it. Cleared when a later text is valid again.
+    invalid: bool = false,
     /// The buffer's change-log number at the time of the last send: diagnostics are placed only while the text is still that.
     sent_seq: u64 = 0,
     /// When the buffer first differed from what the server heard, for the debounce.
@@ -147,7 +150,7 @@ fn docOf(rt: *Runtime, id: core.BufferId) ?*LspDoc {
 /// The server hears of a save.
 pub fn lspSaved(rt: *Runtime, id: core.BufferId) void {
     const doc = docOf(rt, id) orelse return;
-    if (!doc.opened) return;
+    if (!doc.opened or doc.invalid) return;
     const client = serverClient(rt, doc.lang) orelse return;
     client.session.didSave(doc.uri) catch {};
 }
@@ -188,14 +191,21 @@ fn cancelRenameRequest(rt: *Runtime, pending: PendingNav) void {
 }
 
 /// Tells the server the buffer's whole text as it is now, as the document's next version. The caller has found that the text
-/// differs from what the server heard; this clears the debounce.
-fn sendText(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+/// differs from what the server heard; this clears the debounce. False, and nothing sent, when the text is not valid UTF-8: JSON
+/// cannot carry it (`d.invalid` says so until a later text is valid).
+fn sendText(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!bool {
     const text = try ed.text().toOwned(rt.gpa);
     defer rt.gpa.free(text);
+    if (!std.unicode.utf8ValidateSlice(text)) {
+        d.invalid = true;
+        return false;
+    }
+    d.invalid = false;
     d.version += 1;
     d.sent_seq = ed.changeSeq();
     d.dirty_since = null;
     try client.session.didChange(d.uri, d.version, text);
+    return true;
 }
 
 /// Keeps the language servers in step with the buffers: starts a server for a language the first time a file of it is open,
@@ -280,6 +290,11 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         if (!d.opened) {
             const text = try ed.text().toOwned(rt.gpa);
             defer rt.gpa.free(text);
+            if (!std.unicode.utf8ValidateSlice(text)) {
+                d.invalid = true;
+                continue;
+            }
+            d.invalid = false;
             d.version = 1;
             d.sent_seq = seq;
             d.opened = true;
@@ -290,7 +305,7 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
                 break :blk now;
             };
             if (now - since >= lsp_quiet_ns) {
-                try sendText(rt, d, ed, client);
+                _ = try sendText(rt, d, ed, client);
             }
         }
         try takeCompletionReply(rt, d, ed, client);
@@ -318,7 +333,7 @@ pub fn completionReady(rt: *const Runtime) bool {
     const doc = for (rt.lsp.docs.items) |*d| {
         if (d.id == id) break d;
     } else return false;
-    if (!doc.opened) return false;
+    if (!doc.opened or doc.invalid) return false;
     const client = serverClient(rt, doc.lang) orelse return false;
     return client.session.state == .ready;
 }
@@ -345,7 +360,7 @@ pub fn requestCompletion(rt: *Runtime, trigger: ?u8) Runtime.Error!void {
 
     // the server must have the text the caret and the word are in: the debounce does not stand in the way here
     const seq = ed.changeSeq();
-    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
@@ -515,7 +530,7 @@ pub fn requestHover(rt: *Runtime) Runtime.Error!void {
     const client = serverClient(rt, doc.lang) orelse return;
 
     const seq = ed.changeSeq();
-    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
@@ -542,7 +557,7 @@ pub fn requestDefinition(rt: *Runtime) Runtime.Error!void {
     const client = serverClient(rt, doc.lang) orelse return;
 
     const seq = ed.changeSeq();
-    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
@@ -789,7 +804,7 @@ const FormatScope = union(enum) {
 fn requestFormatFor(rt: *Runtime, id: core.BufferId, scope: FormatScope) Runtime.Error!bool {
     if (!rt.lsp.enabled) return false;
     const doc = docOf(rt, id) orelse return false;
-    if (!doc.opened) return false;
+    if (!doc.opened or doc.invalid) return false;
     const client = serverClient(rt, doc.lang) orelse return false;
     if (client.session.state != .ready) return false;
     const ed = rt.ws.bufferOf(id) orelse return false;
@@ -803,7 +818,7 @@ fn requestFormatFor(rt: *Runtime, id: core.BufferId, scope: FormatScope) Runtime
 
     // the server must format the text as it is now: the debounce does not stand in the way here
     const seq = ed.changeSeq();
-    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return false;
 
     const fid = switch (scope) {
         .document => try client.session.requestFormatting(doc.uri, ed.tab_width, true),
@@ -866,7 +881,7 @@ pub fn requestReferences(rt: *Runtime) Runtime.Error!void {
 
     // the server must have the text the caret is in: the debounce does not stand in the way here
     const seq = ed.changeSeq();
-    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
@@ -1153,7 +1168,7 @@ pub fn requestRename(rt: *Runtime, new_name: []const u8) Runtime.Error!void {
 
     // the server must have the text the caret is in: the debounce does not stand in the way here
     const seq = ed.changeSeq();
-    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;

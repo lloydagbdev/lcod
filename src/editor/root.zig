@@ -82,6 +82,8 @@ pub const cellOf = width.cellOf;
 pub const offsetAtCell = width.offsetAtCell;
 pub const expandTabs = width.expandTabs;
 pub const dropCells = width.dropCells;
+/// The bytes drawn for the character at a byte of a line: U+FFFD for a byte that is not valid UTF-8 or a control, a space for a tab.
+pub const shownAt = width.shownAt;
 /// For tests, here and in the hosts: the text equals this, with a readable diff when it does not.
 pub const expectText = text_mod.expectEqual;
 pub const GapText = @import("text_gap.zig").GapText;

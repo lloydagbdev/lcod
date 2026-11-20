@@ -108,9 +108,9 @@ pub fn hitText(gpa: std.mem.Allocator, raw: []const u8) ![]u8 {
     return gpa.dupe(u8, raw[start .. start + len]);
 }
 
-/// The file's bytes, or null when it is not searched: over `file_size_max`, binary (a NUL in the first `binary_probe` bytes), or
-/// unreadable (which includes text the runtime refuses, such as invalid UTF-8). The bytes are owned by the caller, and are freed
-/// with the runtime's allocator. Only memory running out is an error.
+/// The file's bytes, or null when it is not searched: over `file_size_max`, binary (a NUL in the first `binary_probe` bytes),
+/// unreadable, or not valid UTF-8 (search is text on text: `Runtime.read` accepts such bytes, a search skips them). The bytes are
+/// owned by the caller, and are freed with the runtime's allocator. Only memory running out is an error.
 pub fn readProjectFile(rt: *Runtime, abs: []const u8) error{OutOfMemory}!?[]u8 {
     const disk = rt.statOf(abs) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -121,7 +121,7 @@ pub fn readProjectFile(rt: *Runtime, abs: []const u8) error{OutOfMemory}!?[]u8 {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
-    if (isBinary(read.bytes)) {
+    if (isBinary(read.bytes) or !std.unicode.utf8ValidateSlice(read.bytes)) {
         rt.gpa.free(read.bytes);
         return null;
     }

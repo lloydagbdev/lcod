@@ -42,14 +42,38 @@ const wide = [_][2]u21{
     .{ 0x1FA70, 0x1FAFF }, .{ 0x20000, 0x2FFFD }, .{ 0x30000, 0x3FFFD },
 };
 
-const Char = struct { cp: u21, len: usize };
+const Char = struct { cp: u21, len: usize, invalid: bool = false };
+
+/// The replacement character, what is drawn for a byte that is not valid UTF-8 and for a control character.
+const replacement = "\xef\xbf\xbd";
+
+/// Whether a character is a control that must never reach a terminal: C0 (the tab aside), DEL, and C1.
+fn isControl(cp: u21) bool {
+    return (cp < 0x20 and cp != '\t') or cp == 0x7F or (cp >= 0x80 and cp <= 0x9F);
+}
+
+/// Whether what is drawn for this character is not its own bytes.
+fn needsReplacement(c: Char) bool {
+    return c.invalid or isControl(c.cp);
+}
 
 /// The character starting at `line[i]`; an invalid byte is a character of its own, one byte long.
 fn charAt(line: []const u8, i: usize) Char {
-    const n = std.unicode.utf8ByteSequenceLength(line[i]) catch return .{ .cp = 0xFFFD, .len = 1 };
-    if (i + n > line.len) return .{ .cp = 0xFFFD, .len = 1 };
-    const cp = std.unicode.utf8Decode(line[i..][0..n]) catch return .{ .cp = 0xFFFD, .len = 1 };
+    const n = std.unicode.utf8ByteSequenceLength(line[i]) catch return .{ .cp = 0xFFFD, .len = 1, .invalid = true };
+    if (i + n > line.len) return .{ .cp = 0xFFFD, .len = 1, .invalid = true };
+    const cp = std.unicode.utf8Decode(line[i..][0..n]) catch return .{ .cp = 0xFFFD, .len = 1, .invalid = true };
     return .{ .cp = cp, .len = n };
+}
+
+/// The text a host draws for the character starting at `line[i]`: the character's own bytes, U+FFFD for a byte that is not
+/// valid UTF-8 or for a control (see `isControl`), and a space for a tab (the host draws tabs as cells of spaces). What a caret
+/// shows when it covers one cell of the text. A host that draws a whole line goes through `expandTabs` or `dropCells`.
+pub fn shownAt(line: []const u8, i: usize) []const u8 {
+    if (i >= line.len) return " ";
+    const c = charAt(line, i);
+    if (c.cp == '\t') return " ";
+    if (needsReplacement(c)) return replacement;
+    return line[i .. i + c.len];
 }
 
 fn advance(cell: usize, c: Char, tab: usize) usize {
@@ -109,6 +133,12 @@ pub fn expandTabs(text: []const u8, start: usize, tab: usize, gpa: std.mem.Alloc
             try out.appendNTimes(gpa, ' ', n);
             cell += n;
             from = i + 1;
+        } else if (needsReplacement(c)) {
+            // an invalid byte or a control is one cell of U+FFFD: what the terminal is safe to show, and what `cellWidth` counts
+            try out.appendSlice(gpa, text[from..i]);
+            try out.appendSlice(gpa, replacement);
+            cell += cellWidth(c.cp);
+            from = i + c.len;
         } else {
             cell += cellWidth(c.cp);
         }
@@ -135,6 +165,8 @@ pub fn dropCells(text: []const u8, start: usize, left: usize, tab: usize, gpa: s
         if (at >= left) {
             if (c.cp == '\t') {
                 try out.appendNTimes(gpa, ' ', after - at);
+            } else if (needsReplacement(c)) {
+                try out.appendSlice(gpa, replacement);
             } else {
                 try out.appendSlice(gpa, text[i .. i + c.len]);
             }
@@ -191,9 +223,9 @@ test "dropCells: a wide character or a tab cut by the edge leaves spaces, a mark
     try t.expectEqual(@as(usize, 0), try dropCells("e\u{301}x", 0, 0, 4, t.allocator, &out));
     try t.expectEqualStrings("e\u{301}x", out.items);
 
-    out.clearRetainingCapacity(); // bytes that are not UTF-8 are one cell each
+    out.clearRetainingCapacity(); // bytes that are not UTF-8 are one cell each, drawn as U+FFFD
     try t.expectEqual(@as(usize, 1), try dropCells("\xff\xfe", 0, 1, 4, t.allocator, &out));
-    try t.expectEqualStrings("\xfe", out.items);
+    try t.expectEqualStrings("\xef\xbf\xbd", out.items);
 }
 
 test "narrow, wide and combining characters" {
@@ -272,7 +304,7 @@ test "what is drawn never holds an invalid byte or a control character: each is 
     try t.expectEqualStrings("a" ++ fffd ++ "b" ++ fffd ++ "c" ++ fffd ++ fffd ++ "d", out.items);
     out.clearRetainingCapacity();
     try expandTabs("ok \xc3\xa9 \xf0\x9f\x98\x80\t.", 0, 4, t.allocator, &out); // valid text, tabs included: as before
-    try t.expectEqualStrings("ok \xc3\xa9 \xf0\x9f\x98\x80  .", out.items);
+    try t.expectEqualStrings("ok \xc3\xa9 \xf0\x9f\x98\x80 .", out.items); // the tab starts at cell 7: one space to the stop at 8
 
     out.clearRetainingCapacity();
     try t.expectEqual(@as(usize, 2), try dropCells("ab\xffcd", 0, 2, 4, t.allocator, &out)); // the view starts after "ab"

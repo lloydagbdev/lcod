@@ -10,7 +10,7 @@
 //! | `insert` | `{text}` | `{}`: typed text at every caret (`Command.insert`) |
 //! | `move` | `{to: offset}` | `{}`: one caret at the byte offset (clamped to the text) |
 //! | `select` | `{anchor, head}` | `{}`: one selection (offsets clamped to the text) |
-//! | `text` | `{}` | `{text, path: str or nil, dirty, selections: [[anchor, head]...], primary: index}`: the current buffer |
+//! | `text` | `{}` | `{text, path: str or nil, dirty, selections: [[anchor, head]...], primary: index}`: the current buffer; a byte that is not valid UTF-8 is `U+FFFD` in the answer (a msgpack `str` is text), the buffer keeps it |
 //! | `snapshot` | `{rows: n (24), top: line (0)}` | `{total_lines, line, col, rows: [{line, text, marks: [[start, end, kind]...]}]}`: what a host paints from: the visible lines from `top`, the decorations of each line (bytes from the line's start, `kind` the name of the decoration's kind) |
 //!
 //! A text that ends with a newline has one more line than it has lines of text: the empty line after the last newline. That is the editor's own
@@ -249,8 +249,38 @@ fn selectTo(rt: *editor.Runtime, anchor: u64, head: u64) Error!void {
 
 // ---- the whole text ---------------------------------------------------------------------------------------------------------------------
 
+/// Writes `s` as a MessagePack `str`, which must be UTF-8: each byte that is not part of a valid sequence becomes U+FFFD, one per
+/// byte (the editor's text may be any bytes; the wire format's text cannot say so). An invalid byte is one cell on the screen too.
+fn writeTextStr(gpa: std.mem.Allocator, out: *mp.Writer, s: []const u8) Error!void {
+    if (std.unicode.utf8ValidateSlice(s)) return out.str(s);
+    var clean: std.ArrayList(u8) = .empty;
+    defer clean.deinit(gpa);
+    var i: usize = 0;
+    while (i < s.len) {
+        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch {
+            try clean.appendSlice(gpa, "\xef\xbf\xbd");
+            i += 1;
+            continue;
+        };
+        if (i + n > s.len) {
+            try clean.appendSlice(gpa, "\xef\xbf\xbd");
+            i += 1;
+            continue;
+        }
+        _ = std.unicode.utf8Decode(s[i..][0..n]) catch {
+            try clean.appendSlice(gpa, "\xef\xbf\xbd");
+            i += 1;
+            continue;
+        };
+        try clean.appendSlice(gpa, s[i .. i + n]);
+        i += n;
+    }
+    try out.str(clean.items);
+}
+
 /// The current buffer as the core level presents it: the bytes exactly (the newline at the end included), the path, whether it is changed,
-/// and the selections in order with the primary one's index. Nothing here moves the view.
+/// and the selections in order with the primary one's index. Nothing here moves the view. Text that is not valid UTF-8 is written with
+/// U+FFFD for each invalid byte (`writeTextStr`): a MessagePack `str` cannot carry it otherwise.
 fn writeText(gpa: std.mem.Allocator, rt: *editor.Runtime, out: *mp.Writer) Error!void {
     const text = try rt.documentText(gpa);
     defer gpa.free(text);
@@ -259,7 +289,7 @@ fn writeText(gpa: std.mem.Allocator, rt: *editor.Runtime, out: *mp.Writer) Error
 
     try out.map(5);
     try out.str("text");
-    try out.str(text);
+    try writeTextStr(gpa, out, text);
     try out.str("path");
     if (rt.currentPath()) |path| try out.str(path) else try out.nil();
     try out.str("dirty");
@@ -313,7 +343,7 @@ fn writeSnapshot(gpa: std.mem.Allocator, rt: *editor.Runtime, rows_req: usize, t
         try out.str("line");
         try out.uint(row.line);
         try out.str("text");
-        try out.str(row.text);
+        try writeTextStr(gpa, out, row.text);
         try out.str("marks");
         try out.array(row.decorations.len);
         for (row.decorations) |d| {

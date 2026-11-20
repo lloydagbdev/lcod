@@ -165,8 +165,13 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
     var segs: std.ArrayList(editor.Segment) = .empty;
     editor.segments(row, fixed.allocator(), &segs) catch {
-        // too many pieces for the frame's scratch: the line in one color is still right
-        drawText(canvas, font, row.text, r, false, colors.text);
+        // too many pieces for the frame's scratch: the line in one color is still right, drawn through `dropCells` so no
+        // invalid byte or control reaches the screen
+        var shown: std.ArrayList(u8) = .empty;
+        const start = editor.dropCells(row.text, 0, row.left, row.tab_width, fixed.allocator(), &shown) catch return;
+        if (shown.items.len == 0) return;
+        const x0 = cellX(font, r, start -| row.left);
+        drawText(canvas, font, shown.items, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, colors.text);
         return;
     };
     if (segs.items.len == 0) return;

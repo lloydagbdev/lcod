@@ -81,6 +81,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                 else => return setDebugMessage(rt, "bad .fugon/launch.json", .{}),
             };
             defer rt.gpa.free(r.bytes);
+            if (!std.unicode.utf8ValidateSlice(r.bytes)) return setDebugMessage(rt, "bad .fugon/launch.json", .{});
             var launch = dap.launch.parse(rt.gpa, r.bytes, rt.root) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return setDebugMessage(rt, "bad .fugon/launch.json", .{}),

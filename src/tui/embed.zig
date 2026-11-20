@@ -50,7 +50,8 @@ pub const Service = struct {
     ui: keymap.Ui,
     clip: keymap.MemoryClipboard,
     mouse: keymap.Mouse,
-    snap: editor.Snapshot,
+    /// One snapshot per pane's view (one pane today: the terminal editor's panes, through the same `draw`).
+    snaps: tui.Snaps,
     /// The runtime's events, copied out of it before every `ui.reportEvents` (which clears the runtime's list for the status line): the core
     /// level's `events` op answers from this queue, so no event is lost whichever level ran the command (`embed_core.Events`).
     events: embed_core.Events = .{},
@@ -121,8 +122,8 @@ pub const Service = struct {
         errdefer self.ui.deinit(gpa);
 
         self.mouse = .{};
-        self.snap = editor.Snapshot.init(gpa);
-        errdefer self.snap.deinit();
+        self.snaps = tui.Snaps.init(gpa);
+        errdefer self.snaps.deinit();
         self.events = .{};
         errdefer self.events.deinit(gpa);
 
@@ -137,7 +138,7 @@ pub const Service = struct {
             .gpa = gpa,
             .rt = &self.rt,
             .ui = &self.ui,
-            .snap = &self.snap,
+            .snaps = &self.snaps,
             .vx = &self.vx,
             .out = &self.discard.writer,
             .pointer = &self.mouse,
@@ -153,7 +154,7 @@ pub const Service = struct {
         const gpa = self.gpa;
         self.sender.deinit();
         self.frame_arena.deinit();
-        self.snap.deinit();
+        self.snaps.deinit();
         self.events.deinit(gpa);
         self.ui.deinit(gpa);
         self.vx.deinit(gpa, &self.discard.writer);
@@ -462,7 +463,7 @@ pub const Service = struct {
         const height = self.vx.screen.height;
 
         // The same function that paints a terminal paints this screen: one render path, so the picture cannot drift from it.
-        try tui.draw(self.vx.window(), &self.rt, &self.snap, &self.ui, a, self.state.look());
+        try tui.draw(self.vx.window(), &self.rt, &self.snaps, &self.ui, a, self.state.look());
 
         // Where `draw` put the cursor (read after it drew, not before).
         const cursor_row: ?usize = if (self.vx.screen.cursor_vis and @as(usize, self.vx.screen.cursor.row) < height)

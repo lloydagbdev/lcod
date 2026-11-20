@@ -181,7 +181,7 @@ Not shaped yet, and the next things to decide before their features land: settin
 | gris | Own repository (`fugon-gris`), pinned in `build.zig.zon`. Rework list in its `docs/gris-rework.md`. |
 | `tests/` | The tools the suite runs on: `fake_lsp.zig` and `fake_dap.zig`, servers for the tests; `tui_pty.zig`, the terminal editor driven through a pseudo-terminal; `zls_real.zig` and `dap_real.zig`, the editor against the real `zls` and `lldb-dap` (`zig build test-zls` and `zig build test-dap`, skipped when they are not installed); `cli.zig`, which runs the built programs with `--version` and `--help`; and `seam_check.zig`, which fails the build when a host or the keymap module names anything below the `Runtime`. |
 
-Not done yet, from the milestones and the open decisions: no tabs, no file tree, no splits, no debug panels (gutter marks and a status line), no regex flags other than `i`, `s` and `m` (the patterns themselves, groups and `$1`..`$9` replacements are in search and replace), three grammars with folds and text objects still ahead (bracket pairs, expanding the selection and Enter's indentation come from the tree: `syntax/structure.zig`, `runtime_pairs.zig`, `runtime_expand.zig`, `runtime_indent.zig`), variables in the debugger, `vendor/tree-sitter` not yet replaced by the upstream dependency, and from version control: staging and committing, blame and a diff view (see `docs/design-vcs.md`). Project-wide replace is done in both interfaces (`Alt+K s e` over `Runtime.replaceInProject`, one undo step per file, buffers left unsaved), and so are code actions (`Alt+K l x`: the list the server's answers fill, Enter applies one). The settings file holds the syntax style, auto-close, tab width, format on save, the two save options and the user's leader chords so far; direct key bindings follow.
+Not done yet, from the milestones and the open decisions: no tabs, no file tree, no splits in the window editor (the terminal editor has them), no debug panels (gutter marks and a status line), no regex flags other than `i`, `s` and `m` (the patterns themselves, groups and `$1`..`$9` replacements are in search and replace), three grammars with folds and text objects still ahead (bracket pairs, expanding the selection and Enter's indentation come from the tree: `syntax/structure.zig`, `runtime_pairs.zig`, `runtime_expand.zig`, `runtime_indent.zig`), variables in the debugger, `vendor/tree-sitter` not yet replaced by the upstream dependency, and from version control: staging and committing, blame and a diff view (see `docs/design-vcs.md`). Project-wide replace is done in both interfaces (`Alt+K s e` over `Runtime.replaceInProject`, one undo step per file, buffers left unsaved), and so are code actions (`Alt+K l x`: the list the server's answers fill, Enter applies one). The settings file holds the syntax style, auto-close, tab width, format on save, the two save options and the user's leader chords so far; direct key bindings follow.
 
 Prior art, by you, to consult and not to copy blindly (the rewrite is by hand):
 
@@ -257,7 +257,10 @@ document and keeping the buffer's counter steady so drawing one pane does not ma
 
 Step 3a is done: the pane tree (`src/keymap/panes.zig`) holds the layout of split views, with split, close, placement, directional neighbours,
 resize and exchange as pure geometry (`src/keymap/panes_test.zig`). Step 3b is done too: the shared pane commands are in `src/keymap`
-(`Alt+K w`, the `Alt+W` mode, and the pane tree following the core's views); the hosts' drawing and keys are next.
+(`Alt+K w`, the `Alt+W` mode, and the pane tree following the core's views). Step 3c is done: the terminal editor draws the panes (one
+snapshot per pane's view, the seams between them, the focused pane's completion list, hover box, overlay and cursor), and its own keys
+drive them (`Alt+W` then an arrow, `w`, `Shift+arrow` or `Esc`; `Alt+arrows` for the focus; a click and the wheel follow the pane under
+the pointer). The window editor's drawing and keys are next.
 
 ### Before 0.1.0: the real text storage
 

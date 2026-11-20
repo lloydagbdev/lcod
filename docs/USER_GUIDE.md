@@ -225,7 +225,11 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K p` | Command palette | List every action that applies now. | shell |
 | `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
 
-The pane chords are in the shared host code; the terminal editor's drawing of panes, and its own pane keys, come in the next change.
+The pane chords are in the shared host code; the terminal editor draws them (the window editor's panes are the next change). In the terminal editor, `Alt+W` puts the keys in a pane mode for one key: an
+arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `Shift` and an arrow trade places with the neighbour that way, and
+`Esc` cancels. The mode says this on the status bar and takes the next key, so it is never typed. `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move
+the focus to the neighbouring pane (nothing at the edge of the window); a click gives the focus to the pane under the pointer, and the wheel scrolls
+the pane under it. There are at most 16 panes. With one pane these keys do nothing.
 
 The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
 
@@ -340,7 +344,7 @@ Matching is leftmost, and greedy before lazy and left before right at the same p
 
 ### Multiple carets
 
-`Alt+Up` adds a caret on the line above the newest one, and `Alt+Down` on the line below; the new caret keeps the display cell. `Esc` goes back to the newest caret alone, and `Alt+K e k` does the same.
+`Ctrl+Alt+Up` adds a caret on the line above the newest one, and `Ctrl+Alt+Down` on the line below; the new caret keeps the display cell. `Esc` goes back to the newest caret alone, and `Alt+K e k` does the same.
 
 Typing, `Backspace`, `Delete`, `Enter` and `Tab` act at every caret, and one command is one undo step. The status bar shows how many carets there are. A copy takes one selection per line; a paste with as many lines as carets gives each caret its own line, and any other paste puts the whole text at every caret. Carets that touch merge.
 
@@ -472,7 +476,7 @@ Completion is asked for with `Ctrl+Space` or `Alt+K l c`, at one caret. (In a te
 
 Hover is `Alt+K l h`. The server's answer appears in a box beside the caret, up to 80 cells wide and 12 lines high. `Ctrl+Up` and `Ctrl+Down` scroll it a line, `Ctrl+PageUp` and `Ctrl+PageDown` a boxful, the wheel scrolls it when the pointer is over it, and `Esc` closes it. Moving the caret or changing the text forgets the answer; ask again. With nothing to say, the status bar says `nothing to say here`.
 
-Go to definition is `F12` or `Alt+K l d`. The first definition the server returns is opened, the caret goes to it, and the place you came from is remembered. `Alt+Left` or `Alt+K l b` goes back; with nothing remembered it says `nowhere to go back to`. No definition gives `no definition found`.
+Go to definition is `F12` or `Alt+K l d`. The first definition the server returns is opened, the caret goes to it, and the place you came from is remembered. `Ctrl+Alt+Left` or `Alt+K l b` goes back; with nothing remembered it says `nowhere to go back to`. No definition gives `no definition found`.
 
 Find references is `Alt+K l r`. The places the server returns for the name under the caret are listed like search in files, under the title `References` (`References (first N)` when there are more places than are listed): a row is the file (relative to the root when it is under it) and the line number, with the line's text. Up and Down move, Enter opens the place the selected row names with the caret on the name, and Esc closes the list. A name with no places says `no references found`. The list is what the server answered for the text it was told about: if the text changes before the answer comes, the answer is dropped. An answer that arrives while a prompt or another list has the keys is dropped too, with `references: close the prompt first`, so what you are typing is kept.
 
@@ -652,7 +656,7 @@ The window editor does not read `NO_COLOR`; its colours are fixed.
 
 These are known gaps in 0.0.1ab, and nothing in this guide should be read as promising them.
 
-- Editor tabs, splits and a file tree.
+- Editor tabs and a file tree. (The terminal editor has split panes; the window editor's are next.)
 - Soft wrap.
 - Themes, and settings beyond the syntax style, auto-close, tab width, format on save, trailing whitespace and a final newline. Each host's colours are fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.

@@ -2170,8 +2170,20 @@ test "the key that ends the Alt+W mode is not typed into the text" {
     try s.waitForText("yalpha");
     try std.testing.expect(!try s.screenHas("xyalpha"));
     try std.testing.expect(!try s.screenHas("xalpha"));
-    try s.send(key.alt_w ++ key.escape ++ "z"); // Esc cancels
-    try s.waitForText("zyalpha");
+    // Esc cancels. It is its own write: an Esc and a letter together are one key, Alt+letter, to a terminal.
+    try s.send(key.alt_w);
+    try s.waitForText("pane:");
+    try s.send(key.escape);
+    _ = try s.pump(200);
+    try std.testing.expect(!try s.screenHas("pane:"));
+    try s.send("z");
+    try s.waitForText("yzalpha"); // typed at the caret, after the y
+    // an Alt+letter in the mode is the mode's key: swallowed, nothing is typed
+    try s.send(key.alt_w ++ "\x1bx");
+    _ = try s.pump(200);
+    try s.send("q");
+    try s.waitForText("yzqalpha");
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 0, "x")); // the text row has no x (the status bar has one in a.txt)
 }
 
 test "Alt+arrows move the focus to the neighbouring pane, and each pane keeps its own caret" {

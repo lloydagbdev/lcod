@@ -104,8 +104,8 @@ fn ticker(io: std.Io, loop: *vaxis.Loop(Event), stop: *std.atomic.Value(bool)) v
 }
 
 /// The direct bindings: the editor core's command for a libvaxis key. The interface owns them (and the shortcuts, like
-/// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and
-/// Alt+Down add a caret. Everything else is behind the leader (`keymap.zig`).
+/// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Ctrl+Alt+Up and
+/// Ctrl+Alt+Down add a caret (Alt+arrows move between panes). Everything else is behind the leader (`keymap.zig`).
 fn command(key: vaxis.Key) ?editor.Command {
     const none: vaxis.Key.Modifiers = .{};
     const shift: vaxis.Key.Modifiers = .{ .shift = true };
@@ -145,8 +145,9 @@ fn command(key: vaxis.Key) ?editor.Command {
     if (key.matches(vaxis.Key.down, .{ .alt = true, .shift = true })) return .move_lines_down;
     // Ctrl+/: the keyboard protocols say it; an old terminal sends the control byte 0x1f, which vaxis passes on as a bare code
     if (key.matches('/', ctrl) or key.matches(0x1f, .{})) return .toggle_comment;
-    if (key.matches(vaxis.Key.up, alt)) return .add_cursor_above;
-    if (key.matches(vaxis.Key.down, alt)) return .add_cursor_below;
+    // Add a caret: the arrows with Alt are the panes' (`handleKey`), so these take Ctrl too
+    if (key.matches(vaxis.Key.up, .{ .ctrl = true, .alt = true })) return .add_cursor_above;
+    if (key.matches(vaxis.Key.down, .{ .ctrl = true, .alt = true })) return .add_cursor_below;
     if (key.matches('z', ctrl)) return .undo;
     if (key.matches('y', ctrl)) return .redo;
     if (key.matches('a', ctrl)) return .select_all;
@@ -194,20 +195,67 @@ pub fn gutterWidth(total_lines: usize) u16 {
     return @intCast(digits + 2);
 }
 
-/// Brings the snapshot up to date for a terminal of this size: all rows but the status bar, and the text area as wide as
-/// the window less the gutter. The gutter's width depends on the number of lines, which the first snapshot of a frame may
-/// change (a file that grew past 999 lines, say): when the width does change, the snapshot is built once more, which is
-/// cheap when nothing else moved.
-pub fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, win_width: u16, win_height: u16) !void {
+/// Brings `snap` up to date for one view drawn in a `width` by `rows` pane: the text area as wide as the pane less the gutter.
+/// The gutter's width depends on the number of lines, which the first snapshot of a frame may change (a file that grew past 999
+/// lines, say): when the width does change, the snapshot is built once more, which is cheap when nothing else moved.
+pub fn refreshView(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, width: u16, rows: u16) !void {
     var gutter = gutterWidth(snap.total_lines);
-    rt.setViewWidth(win_width -| gutter);
-    if (!try rt.snapshot(snap, win_height -| 1, 0)) return;
+    rt.setViewWidthOf(view, width -| gutter);
+    if (!try rt.snapshotOf(view, snap, rows, 0)) return;
     const wider = gutterWidth(snap.total_lines);
     if (wider == gutter) return;
     gutter = wider;
-    rt.setViewWidth(win_width -| gutter);
-    _ = try rt.snapshot(snap, win_height -| 1, 0);
+    rt.setViewWidthOf(view, width -| gutter);
+    _ = try rt.snapshotOf(view, snap, rows, 0);
 }
+
+/// One snapshot per pane, kept from frame to frame (a snapshot of a view costs a walk over its text): the host owns it, the views
+/// are the core's, and a snapshot whose view is gone is freed (`retain`).
+pub const Snaps = struct {
+    gpa: std.mem.Allocator,
+    items: std.ArrayList(Item) = .empty,
+
+    pub const Item = struct { view: editor.ViewId, snap: editor.Snapshot };
+
+    pub fn init(gpa: std.mem.Allocator) Snaps {
+        return .{ .gpa = gpa };
+    }
+
+    pub fn deinit(s: *Snaps) void {
+        for (s.items.items) |*item| item.snap.deinit();
+        s.items.deinit(s.gpa);
+    }
+
+    /// The snapshot of `view`: the one kept for it, or a new empty one. A snapshot of another view may move in the list as this
+    /// grows: its own buffers do not, so a pointer taken before is only stale, never wrong.
+    pub fn get(s: *Snaps, view: editor.ViewId) !*editor.Snapshot {
+        for (s.items.items) |*item| {
+            if (item.view == view) return &item.snap;
+        }
+        try s.items.append(s.gpa, .{ .view = view, .snap = editor.Snapshot.init(s.gpa) });
+        return &s.items.items[s.items.items.len - 1].snap;
+    }
+
+    /// Frees the snapshots of the views `views` no longer holds (a closed pane's, or a view a document lost).
+    pub fn retain(s: *Snaps, views: []const editor.ViewInfo) void {
+        var i: usize = 0;
+        while (i < s.items.items.len) {
+            var shown = false;
+            for (views) |v| {
+                if (v.id == s.items.items[i].view) {
+                    shown = true;
+                    break;
+                }
+            }
+            if (shown) {
+                i += 1;
+                continue;
+            }
+            var item = s.items.orderedRemove(i);
+            item.snap.deinit();
+        }
+    }
+};
 
 /// How a segment of a row looks: the host's theme. A selection is its own background (a tint, or reverse video when the terminal does not say
 /// its colours, and always with `mono`), whatever is under it; syntax classes, diagnostics and search matches are the editor's data, colored here.
@@ -534,8 +582,8 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .editor = "select.all" }, .keys = "Ctrl+A" },
     .{ .binding = .{ .editor = "edit.toggle_comment" }, .keys = "Ctrl+/" },
     .{ .binding = .{ .editor = "edit.outdent" }, .keys = "Shift+Tab" },
-    .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Alt+Up" },
-    .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Alt+Down" },
+    .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Ctrl+Alt+Up" },
+    .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Ctrl+Alt+Down" },
     .{ .binding = .{ .editor = "edit.move_lines_up" }, .keys = "Alt+Shift+Up" },
     .{ .binding = .{ .editor = "edit.move_lines_down" }, .keys = "Alt+Shift+Down" },
     .{ .binding = .{ .editor = "edit.delete_word_back" }, .keys = "Alt+Backspace" },
@@ -561,14 +609,15 @@ fn shortcutKey(keys: []const u8) ?vaxis.Key {
     const alt: vaxis.Key.Modifiers = .{ .alt = true };
     const shift: vaxis.Key.Modifiers = .{ .shift = true };
     const alt_shift: vaxis.Key.Modifiers = .{ .alt = true, .shift = true };
+    const ctrl_alt: vaxis.Key.Modifiers = .{ .ctrl = true, .alt = true };
     const table = [_]struct { keys: []const u8, key: vaxis.Key }{
         .{ .keys = "Ctrl+Z", .key = .{ .codepoint = 'z', .mods = ctrl } },
         .{ .keys = "Ctrl+Y", .key = .{ .codepoint = 'y', .mods = ctrl } },
         .{ .keys = "Ctrl+A", .key = .{ .codepoint = 'a', .mods = ctrl } },
         .{ .keys = "Ctrl+/", .key = .{ .codepoint = '/', .mods = ctrl } },
         .{ .keys = "Shift+Tab", .key = .{ .codepoint = vaxis.Key.tab, .mods = shift } },
-        .{ .keys = "Alt+Up", .key = .{ .codepoint = vaxis.Key.up, .mods = alt } },
-        .{ .keys = "Alt+Down", .key = .{ .codepoint = vaxis.Key.down, .mods = alt } },
+        .{ .keys = "Ctrl+Alt+Up", .key = .{ .codepoint = vaxis.Key.up, .mods = ctrl_alt } },
+        .{ .keys = "Ctrl+Alt+Down", .key = .{ .codepoint = vaxis.Key.down, .mods = ctrl_alt } },
         .{ .keys = "Alt+Shift+Up", .key = .{ .codepoint = vaxis.Key.up, .mods = alt_shift } },
         .{ .keys = "Alt+Shift+Down", .key = .{ .codepoint = vaxis.Key.down, .mods = alt_shift } },
         .{ .keys = "Alt+Backspace", .key = .{ .codepoint = vaxis.Key.backspace, .mods = alt } },
@@ -609,8 +658,8 @@ test "the terminal shows the shortcuts everybody expects" {
         .{ .keys = "Ctrl+A", .binding = .{ .editor = "select.all" } },
         .{ .keys = "Ctrl+/", .binding = .{ .editor = "edit.toggle_comment" } },
         .{ .keys = "Shift+Tab", .binding = .{ .editor = "edit.outdent" } },
-        .{ .keys = "Alt+Up", .binding = .{ .editor = "cursor.add_above" } },
-        .{ .keys = "Alt+Down", .binding = .{ .editor = "cursor.add_below" } },
+        .{ .keys = "Ctrl+Alt+Up", .binding = .{ .editor = "cursor.add_above" } },
+        .{ .keys = "Ctrl+Alt+Down", .binding = .{ .editor = "cursor.add_below" } },
         .{ .keys = "Alt+Shift+Up", .binding = .{ .editor = "edit.move_lines_up" } },
         .{ .keys = "Alt+Shift+Down", .binding = .{ .editor = "edit.move_lines_down" } },
         .{ .keys = "Alt+Backspace", .binding = .{ .editor = "edit.delete_word_back" } },
@@ -706,8 +755,9 @@ test "dim on reverse video loses the dim when the terminal's colours are not kno
 }
 
 /// Cells and slices of text are kept by reference until the next render: anything formatted for a frame
-/// is allocated from `frame`, which is reset after the render.
-pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
+/// is allocated from `frame`, which is reset after the render. `snaps` holds one snapshot per pane's view (the host's: the
+/// panes are the host's too, `keymap.panes`); `draw` places them from the window every frame, so a resize needs nothing else.
+pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
     const chord = &ui.chord;
     win.clear();
     if (win.width < 8 or win.height < 3) {
@@ -716,7 +766,110 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
     }
 
     const text_h: u16 = win.height - 1; // the last row is the status bar
-    try refresh(rt, snap, win.width, win.height);
+    ui.setPaneArea(.{ .x = 0, .y = 0, .w = win.width, .h = text_h }, 1);
+    try ui.syncPanes(snaps.gpa, rt);
+
+    // The views that are shown now: a snapshot whose view is gone (a closed pane, a view a document lost) goes with it.
+    const views = try rt.views(snaps.gpa);
+    defer snaps.gpa.free(views);
+    snaps.retain(views);
+
+    const focused = rt.focusedView();
+    var placed_buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+    var placed = ui.placedPanes(&placed_buf);
+    if (placed.len == 0) {
+        // no tree yet (the first `syncPanes` makes one): the focused view fills the pane area, as the one pane did before
+        placed_buf[0] = .{ .view = focused, .rect = .{ .x = 0, .y = 0, .w = win.width, .h = text_h } };
+        placed = placed_buf[0..1];
+    }
+
+    var focused_pane: keymap.panes.Placed = placed[0];
+    for (placed) |pane| {
+        if (pane.view == focused) focused_pane = pane;
+        if (pane.rect.w == 0 or pane.rect.h == 0) continue;
+        const snap = try snaps.get(pane.view);
+        try refreshView(rt, snap, pane.view, @intCast(pane.rect.w), @intCast(pane.rect.h));
+        const pane_win = win.child(.{
+            .x_off = @intCast(pane.rect.x),
+            .y_off = @intCast(pane.rect.y),
+            .width = @intCast(pane.rect.w),
+            .height = @intCast(pane.rect.h),
+        });
+        try drawText(pane_win, snap, frame, look);
+    }
+
+    drawSeams(win, placed, focused_pane.rect, look);
+
+    // What has the pane to itself: its completion list, its hover box and its caret, all counted from its own cells.
+    const pane_win = win.child(.{
+        .x_off = @intCast(focused_pane.rect.x),
+        .y_off = @intCast(focused_pane.rect.y),
+        .width = @intCast(focused_pane.rect.w),
+        .height = @intCast(focused_pane.rect.h),
+    });
+    const snap = try snaps.get(focused_pane.view);
+    const gutter = gutterWidth(snap.total_lines);
+    const pane_h: u16 = @intCast(focused_pane.rect.h);
+    const pane_w = pane_win.width;
+
+    if (snap.completion_open and !ui.modal() and !chord.active()) try drawCompletion(pane_win, snap, gutter, pane_h, frame);
+
+    // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
+    var hovered = false;
+    if (!ui.modal() and !chord.active() and !snap.completion_open) {
+        var caret: ?struct { x: usize, y: usize } = null;
+        for (snap.rows(), 0..) |snap_row, row_i| {
+            if (snap_row.primary) |at| {
+                caret = .{ .x = gutter + snap_row.col(at), .y = row_i };
+                break;
+            }
+        }
+        if (caret) |c| {
+            if (try ui.hoverView(frame, snap.hover_text, c.x, c.y, pane_w, pane_h)) |view| {
+                drawHover(pane_win, view);
+                hovered = true;
+            }
+        }
+    }
+    if (!hovered) ui.hover_visible = false;
+
+    const status = win.child(.{ .y_off = text_h, .height = 1 });
+    const reverse: vaxis.Style = .{ .reverse = true };
+    const base = statusBase(look);
+    status.fill(.{ .style = base });
+    // The words and their tones are the shared module's (`keymap.status`, the window draws the same); a tone is a style here.
+    var bar: std.ArrayList(vaxis.Segment) = .empty;
+    for (try keymap.status.build(frame, snap, ui.message.items, chord.active())) |part| {
+        try bar.append(frame, .{ .text = part.text, .style = toneStyle(part.tone, base, look) });
+    }
+    _ = status.print(bar.items, .{ .wrap = .none });
+
+    if (ui.prompt.open) {
+        // the prompt takes the status row; the caret is the terminal's cursor
+        status.fill(.{ .style = reverse });
+        var title_buf: [96]u8 = undefined;
+        const head = try std.fmt.allocPrint(frame, " {s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() });
+        _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
+        win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
+    } else if (try ui.overlay(frame, rt)) |ov| {
+        try drawOverlay(pane_win, ov, pane_h);
+        win.hideCursor();
+    } else for (snap.rows(), 0..) |snap_row, row_i| {
+        if (snap_row.primary) |at| {
+            // the terminal cursor is the focused pane's, and only when it is inside it
+            const x = gutter + snap_row.col(at);
+            if (x < pane_win.width) {
+                win.showCursor(@intCast(focused_pane.rect.x + x), @intCast(focused_pane.rect.y + row_i));
+            } else win.hideCursor();
+            break;
+        }
+    }
+}
+
+/// One pane's text area: the gutter's numbers, marks and change bar, the rows with their segments, and the cells of the extra
+/// carets; the pane's own window, so nothing here reaches past it. The tint of the caret's line is per pane too (each view has its
+/// own caret).
+fn drawText(win: vaxis.Window, snap: *const editor.Snapshot, frame: std.mem.Allocator, look: chrome.Look) !void {
     const pos = snap.position;
     const cur_line = pos.line;
     const gutter = gutterWidth(snap.total_lines);
@@ -766,56 +919,90 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snap: *editor.Snapshot, ui: 
             });
         }
     }
+}
 
-    if (snap.completion_open and !ui.modal() and !chord.active()) try drawCompletion(win, snap, gutter, text_h, frame);
+/// Whether a pane covers cell (`x`, `y`) of the pane area.
+fn paneCovers(placed: []const keymap.panes.Placed, x: u32, y: u32) bool {
+    for (placed) |p| {
+        const r = p.rect;
+        if (x >= r.x and x < r.x +| r.w and y >= r.y and y < r.y +| r.h) return true;
+    }
+    return false;
+}
 
-    // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
-    var hovered = false;
-    if (!ui.modal() and !chord.active() and !snap.completion_open) {
-        var caret: ?struct { x: usize, y: usize } = null;
-        for (snap.rows(), 0..) |snap_row, row_i| {
-            if (snap_row.primary) |at| {
-                caret = .{ .x = gutter + snap_row.col(at), .y = row_i };
-                break;
-            }
-        }
-        if (caret) |c| {
-            if (try ui.hoverView(frame, snap.hover_text, c.x, c.y, win.width, text_h)) |view| {
-                drawHover(win, view);
-                hovered = true;
-            }
+/// The seam glyph of the gap cell (`x`, `y`): `│` between panes side by side (a pane on its left or right on the same row),
+/// `─` between stacked ones; where both meet, the vertical one.
+fn seamGlyph(placed: []const keymap.panes.Placed, x: u32, y: u32) []const u8 {
+    if ((x > 0 and paneCovers(placed, x - 1, y)) or paneCovers(placed, x + 1, y)) return "│";
+    if ((y > 0 and paneCovers(placed, x, y - 1)) or paneCovers(placed, x, y + 1)) return "─";
+    return "│";
+}
+
+/// Whether cell (`x`, `y`) touches rectangle `r` (one of the four sides, not a corner).
+fn touches(r: keymap.panes.Rect, x: u32, y: u32) bool {
+    const in_x = x >= r.x and x < r.x +| r.w;
+    const in_y = y >= r.y and y < r.y +| r.h;
+    return (in_y and (x +| 1 == r.x or x == r.x +| r.w)) or
+        (in_x and (y +| 1 == r.y or y == r.y +| r.h));
+}
+
+/// How a seam cell looks: dim, or the accent (the leader's amber) on the cells that touch the focused pane; no colours with
+/// `mono` (and when the terminal never said its own), where bold tells the focused pane's seams apart.
+fn seamStyle(accent: bool, look: chrome.Look) vaxis.Style {
+    if (!look.mono) if (look.tints) |t| return .{ .fg = rgbOf(if (accent) t.badge_leader.bg else t.dim) };
+    return if (accent) .{ .bold = true } else .{ .dim = true };
+}
+
+/// The seams between the panes: every cell of the pane area no pane covers (the gap `setPaneArea` left), drawn dim except the
+/// ones that touch the focused pane (the accent). One pane covers the whole area: no cell is a seam.
+fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, focused: keymap.panes.Rect, look: chrome.Look) void {
+    const text_h: u16 = win.height - 1;
+    var y: u32 = 0;
+    while (y < text_h) : (y += 1) {
+        var x: u32 = 0;
+        while (x < win.width) : (x += 1) {
+            if (paneCovers(placed, x, y)) continue;
+            win.writeCell(@intCast(x), @intCast(y), .{
+                .char = .{ .grapheme = seamGlyph(placed, x, y) },
+                .style = seamStyle(touches(focused, x, y), look),
+            });
         }
     }
-    if (!hovered) ui.hover_visible = false;
+}
 
-    const status = win.child(.{ .y_off = text_h, .height = 1 });
-    const reverse: vaxis.Style = .{ .reverse = true };
-    const base = statusBase(look);
-    status.fill(.{ .style = base });
-    // The words and their tones are the shared module's (`keymap.status`, the window draws the same); a tone is a style here.
-    var bar: std.ArrayList(vaxis.Segment) = .empty;
-    for (try keymap.status.build(frame, snap, ui.message.items, chord.active())) |part| {
-        try bar.append(frame, .{ .text = part.text, .style = toneStyle(part.tone, base, look) });
-    }
-    _ = status.print(bar.items, .{ .wrap = .none });
+test "the seams of a gap: vertical between side-by-side panes, horizontal between stacked ones, accent on the focused pane's" {
+    const first: editor.ViewId = @fromBackingInt(0);
+    const second: editor.ViewId = @fromBackingInt(1);
+    const across = [_]keymap.panes.Placed{
+        .{ .view = first, .rect = .{ .x = 0, .y = 0, .w = 3, .h = 4 } },
+        .{ .view = second, .rect = .{ .x = 4, .y = 0, .w = 3, .h = 4 } },
+    };
+    try std.testing.expect(!paneCovers(&across, 3, 1));
+    try std.testing.expect(paneCovers(&across, 2, 1) and paneCovers(&across, 4, 1));
+    try std.testing.expectEqualStrings("│", seamGlyph(&across, 3, 1));
+    try std.testing.expect(touches(across[0].rect, 3, 1) and touches(across[1].rect, 3, 1));
+    try std.testing.expect(!touches(across[0].rect, 3, 4)); // the corner below is not a side
+    const down = [_]keymap.panes.Placed{
+        .{ .view = first, .rect = .{ .x = 0, .y = 0, .w = 5, .h = 2 } },
+        .{ .view = second, .rect = .{ .x = 0, .y = 3, .w = 5, .h = 2 } },
+    };
+    try std.testing.expectEqualStrings("─", seamGlyph(&down, 2, 2));
+}
 
-    if (ui.prompt.open) {
-        // the prompt takes the status row; the caret is the terminal's cursor
-        status.fill(.{ .style = reverse });
-        var title_buf: [96]u8 = undefined;
-        const head = try std.fmt.allocPrint(frame, " {s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() });
-        _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
-        win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
-    } else if (try ui.overlay(frame, rt)) |ov| {
-        try drawOverlay(win, ov, text_h);
-        win.hideCursor();
-    } else for (snap.rows(), 0..) |snap_row, row_i| {
-        if (snap_row.primary) |at| {
-            const x = gutter + snap_row.col(at);
-            if (x < win.width) win.showCursor(@intCast(x), @intCast(row_i)) else win.hideCursor();
-            break;
-        }
-    }
+test "the snapshots of the panes: one per view, the same one asked again, and a gone view's freed" {
+    var snaps = Snaps.init(std.testing.allocator);
+    defer snaps.deinit();
+    const first: editor.ViewId = @fromBackingInt(0);
+    const second: editor.ViewId = @fromBackingInt(1);
+    _ = try snaps.get(first);
+    try std.testing.expectEqual(@as(usize, 1), snaps.items.items.len);
+    try std.testing.expect(try snaps.get(first) == &snaps.items.items[0].snap);
+    _ = try snaps.get(second);
+    try std.testing.expectEqual(@as(usize, 2), snaps.items.items.len);
+    const shown = [_]editor.ViewInfo{.{ .id = first, .buffer = @fromBackingInt(0), .focused = true }};
+    snaps.retain(&shown);
+    try std.testing.expectEqual(@as(usize, 1), snaps.items.items.len);
+    try std.testing.expectEqual(first, snaps.items.items[0].view);
 }
 
 /// What the terminal gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`).
@@ -1006,7 +1193,10 @@ fn hoverKey(ui: *keymap.Ui, key: vaxis.Key) bool {
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: vaxis.Key) !void {
     const was_armed = ui.beginKey(isLeader(key));
 
-    if (key.matches('q', .{ .ctrl = true })) {
+    if (ui.pane_mode) {
+        // The mode takes the next key whoever else might: it is not typed, and not a shortcut (an Alt+letter is the mode's too: it is swallowed)
+        _ = try ui.paneKey(gpa, rt, paneKeyOf(key));
+    } else if (key.matches('q', .{ .ctrl = true })) {
         try ui.quitKey(gpa, rt, was_armed);
     } else if (ui.modal()) {
         _ = try ui.modalKey(gpa, rt, nav(key) orelse return);
@@ -1023,6 +1213,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         // the completion list took the key
     } else if (ui.hover_visible and hoverKey(ui, key)) {
         // the hover box took the key
+    } else if (key.matches('w', .{ .alt = true })) {
+        try ui.paneModeBegin(gpa);
     } else if (isLeader(key)) {
         ui.chord.begin();
     } else if (key.matches('@', .{ .ctrl = true }) or key.matches(' ', .{ .ctrl = true })) {
@@ -1044,8 +1236,16 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try ui.runBinding(gpa, rt, .{ .shell = .palette });
     } else if (key.matches(vaxis.Key.f12, .{})) {
         try ui.language(gpa, rt, .definition);
-    } else if (key.matches(vaxis.Key.left, .{ .alt = true })) {
+    } else if (key.matches(vaxis.Key.left, .{ .ctrl = true, .alt = true })) {
         try ui.language(gpa, rt, .back);
+    } else if (key.matches(vaxis.Key.left, .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .focus = .left });
+    } else if (key.matches(vaxis.Key.right, .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .focus = .right });
+    } else if (key.matches(vaxis.Key.up, .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .focus = .up });
+    } else if (key.matches(vaxis.Key.down, .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .focus = .down });
     } else if (key.matches(vaxis.Key.f9, .{})) {
         try ui.debug(gpa, rt, .breakpoint);
     } else if (key.matches(vaxis.Key.f5, .{})) {
@@ -1101,6 +1301,40 @@ fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
     return null;
 }
 
+/// The key a `Alt+W` mode reads: an arrow (with or without Shift), a letter, Esc, or anything else. The mode takes
+/// every key (`Ui.paneKey`), so nothing else may see it.
+fn paneKeyOf(key: vaxis.Key) keymap.Ui.PaneKey {
+    const shift: vaxis.Key.Modifiers = .{ .shift = true };
+    if (key.matches(vaxis.Key.escape, .{})) return .escape;
+    const arrows = [_]struct { cp: u21, dir: keymap.panes.Dir }{
+        .{ .cp = vaxis.Key.left, .dir = .left },
+        .{ .cp = vaxis.Key.right, .dir = .right },
+        .{ .cp = vaxis.Key.up, .dir = .up },
+        .{ .cp = vaxis.Key.down, .dir = .down },
+    };
+    for (arrows) |a| {
+        if (key.matches(a.cp, shift)) return .{ .arrow = .{ .dir = a.dir, .shift = true } };
+        if (key.matches(a.cp, .{})) return .{ .arrow = .{ .dir = a.dir, .shift = false } };
+    }
+    if (typedLetter(key)) |ch| return .{ .letter = ch };
+    return .other;
+}
+
+test "the pane mode's keys: arrows with and without Shift, a letter, Esc, and anything else" {
+    const shifted = vaxis.Key.Modifiers{ .shift = true };
+    try std.testing.expect(std.meta.eql(@as(keymap.Ui.PaneKey, .escape), paneKeyOf(.{ .codepoint = vaxis.Key.escape })));
+    try std.testing.expect(std.meta.eql(
+        @as(keymap.Ui.PaneKey, .{ .arrow = .{ .dir = .left, .shift = false } }),
+        paneKeyOf(.{ .codepoint = vaxis.Key.left }),
+    ));
+    try std.testing.expect(std.meta.eql(
+        @as(keymap.Ui.PaneKey, .{ .arrow = .{ .dir = .down, .shift = true } }),
+        paneKeyOf(.{ .codepoint = vaxis.Key.down, .mods = shifted }),
+    ));
+    try std.testing.expect(std.meta.eql(@as(keymap.Ui.PaneKey, .{ .letter = 'w' }), paneKeyOf(.{ .codepoint = 'w', .text = "w" })));
+    try std.testing.expect(std.meta.eql(@as(keymap.Ui.PaneKey, .other), paneKeyOf(.{ .codepoint = vaxis.Key.enter })));
+}
+
 /// The lines the wheel turned in one batch, for one target: the hover box or the text. `target` is null before the
 /// batch's first wheel turn.
 pub const Wheel = struct {
@@ -1122,7 +1356,8 @@ pub const State = struct {
     gpa: std.mem.Allocator,
     rt: *editor.Runtime,
     ui: *keymap.Ui,
-    snap: *editor.Snapshot,
+    /// One snapshot per pane's view, kept from frame to frame: the panes are the host's, and so are their snapshots.
+    snaps: *Snaps,
     vx: *vaxis.Vaxis,
     /// Where vaxis writes what it must say to the terminal (a resize's redraw, a colour query). The embed mode has no terminal:
     /// its writer is the client's.
@@ -1161,13 +1396,33 @@ pub const State = struct {
         }
     }
 
-    /// Whether a wheel report is over the hover box (cells and rows of the text area).
+    /// The focused pane's rectangle, in cells of the window: the whole text area when the panes have not been placed yet
+    /// (the first frame, or a host that handles a click before it ever drew).
+    fn focusedRect(st: *State, win: vaxis.Window) keymap.panes.Rect {
+        var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+        const focused = st.rt.focusedView();
+        for (st.ui.placedPanes(&buf)) |p| {
+            if (p.view == focused and p.rect.w > 0 and p.rect.h > 0) return p.rect;
+        }
+        return .{ .x = 0, .y = 0, .w = win.width, .h = win.height -| 1 };
+    }
+
+    /// Whether a wheel report is over the hover box: the box's cells are the focused pane's (cells and rows of its text area).
     fn overHover(st: *State, mouse: vaxis.Mouse) bool {
         if (!st.ui.hover_visible or mouse.col < 0 or mouse.row < 0) return false;
-        const col: usize = @intCast(mouse.col);
-        const row: usize = @intCast(mouse.row);
+        const rect = st.focusedRect(st.vx.window());
+        const col: u32 = @intCast(mouse.col);
+        const row: u32 = @intCast(mouse.row);
+        if (col < rect.x or row < rect.y) return false;
+        const x = col - rect.x;
+        const y = row - rect.y;
+        if (x >= rect.w or y >= rect.h) return false;
         const spot = st.ui.hover_spot;
-        return col >= spot.x and col < spot.x + spot.w and row >= spot.y and row < spot.y + spot.h;
+        const sx: u32 = @intCast(spot.x);
+        const sy: u32 = @intCast(spot.y);
+        const sw: u32 = @intCast(spot.w);
+        const sh: u32 = @intCast(spot.h);
+        return x >= sx and x < sx + sw and y >= sy and y < sy + sh;
     }
 
     /// Runs the wheel turns gathered so far as one scroll of their target. The command clamps at the ends of the text.
@@ -1180,9 +1435,12 @@ pub const State = struct {
     }
 
     /// Adds a wheel turn to the batch; a turn for the other target first flushes what came before, so the box and the
-    /// text never mix.
+    /// text never mix. Outside the box the pane under the pointer takes the focus first, and the focused view is what scrolls.
     fn addWheel(st: *State, mouse: vaxis.Mouse) !void {
         const hover = st.overHover(mouse);
+        if (!hover and mouse.col >= 0 and mouse.row >= 0) {
+            _ = try st.ui.focusPaneAt(st.gpa, st.rt, @intCast(mouse.col), @intCast(mouse.row));
+        }
         if (st.wheel.target) |target| {
             if (target != hover) try st.flushWheel();
         }
@@ -1227,20 +1485,32 @@ pub const State = struct {
                 } else if (!st.ui.modal()) {
                     switch (mouse.button) {
                         .wheel_up, .wheel_down => try st.addWheel(mouse),
-                        .left => if (mouse.row >= 0 and mouse.col >= 0) {
+                        .left => if (mouse.type != .motion and mouse.row >= 0 and mouse.col >= 0) {
                             const win = st.vx.window();
-                            const row: usize = @intCast(mouse.row);
-                            if (mouse.type != .motion) {
-                                try refresh(st.rt, st.snap, win.width, win.height); // the rows as they are now, after the keys in this batch
-                                // a drag below the text keeps extending to the last row, like a click there
-                                if (st.snap.rows().len > 0 and (row < win.height -| 1 or mouse.type == .drag)) {
-                                    const gutter = gutterWidth(st.snap.total_lines);
-                                    const clicked = st.snap.rows()[@min(row, st.snap.rows().len - 1)];
-                                    const x: u16 = @intCast(mouse.col);
-                                    const cell: usize = (if (x >= gutter) x - gutter else 0) + st.snap.left;
-                                    const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(st.rt.io, .awake).nanoseconds, std.time.ns_per_ms));
-                                    const cmd = if (mouse.type == .press) st.pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else st.pointer.drag(clicked.line, cell);
-                                    if (cmd) |c| try st.rt.run(c);
+                            const col: u32 = @intCast(mouse.col);
+                            const row: u32 = @intCast(mouse.row);
+                            // A press is in the pane under the pointer, which takes the focus; a seam or the status row is
+                            // nothing. A drag stays in the pane it began in, which is the focused one.
+                            const hit: ?keymap.panes.Rect = if (mouse.type == .press)
+                                try st.ui.focusPaneAt(st.gpa, st.rt, col, row)
+                            else
+                                st.focusedRect(win);
+                            if (hit) |rect| {
+                                if (rect.w > 0 and rect.h > 0) {
+                                    const view = st.rt.focusedView();
+                                    const snap = try st.snaps.get(view);
+                                    try refreshView(st.rt, snap, view, @intCast(rect.w), @intCast(rect.h)); // the rows as they are now, after the keys in this batch
+                                    const x: usize = @intCast(col -| rect.x);
+                                    const rel_row = row -| rect.y;
+                                    // a drag below the text keeps extending to the last row, like a click there
+                                    if (snap.rows().len > 0 and (rel_row < rect.h or mouse.type == .drag)) {
+                                        const gutter: usize = gutterWidth(snap.total_lines);
+                                        const clicked = snap.rows()[@min(@as(usize, rel_row), snap.rows().len - 1)];
+                                        const cell: usize = (if (x >= gutter) x - gutter else 0) + snap.left;
+                                        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(st.rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+                                        const cmd = if (mouse.type == .press) st.pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else st.pointer.drag(clicked.line, cell);
+                                        if (cmd) |c| try st.rt.run(c);
+                                    }
                                 }
                             }
                         },
@@ -1378,8 +1648,8 @@ pub fn main(init: std.process.Init) !void {
     var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
     var pasting: ?std.ArrayList(u8) = null; // between a bracketed paste's start and end
     defer if (pasting) |*p| p.deinit(gpa);
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
+    var snaps = Snaps.init(gpa);
+    defer snaps.deinit();
 
     var frame_arena: std.heap.ArenaAllocator = .init(gpa);
     defer frame_arena.deinit();
@@ -1403,7 +1673,7 @@ pub fn main(init: std.process.Init) !void {
         .gpa = gpa,
         .rt = &rt,
         .ui = &ui,
-        .snap = &snap,
+        .snaps = &snaps,
         .vx = &vx,
         .out = tty.writer(),
         .pointer = &pointer,
@@ -1452,7 +1722,7 @@ pub fn main(init: std.process.Init) !void {
             if (vx.screen.width != 0) {
                 const began = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
                 _ = frame_arena.reset(.retain_capacity);
-                try draw(vx.window(), &rt, &snap, &ui, frame_arena.allocator(), state.look());
+                try draw(vx.window(), &rt, &snaps, &ui, frame_arena.allocator(), state.look());
                 if (builtin.os.tag == .windows) dimOnReverse(vx.screen.buf, state.terminalColours());
                 try vx.render(tty.writer());
                 draw_us = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds - began, std.time.ns_per_us));

@@ -24,6 +24,7 @@ const std = @import("std");
 // ---- the seam: what a host uses ----
 
 /// The core as a host sees it: `run`, `available`, `snapshot`, `poll`, `events`, `buffers`, `listDir`. See `runtime.zig`.
+pub const CodeActionItem = @import("runtime.zig").CodeActionItem;
 pub const Runtime = @import("runtime.zig").Runtime;
 /// What the runtime reports on its own: a file saved, reloaded, changed under unsaved edits, deleted, a command that failed.
 pub const Event = @import("runtime.zig").Event;
@@ -391,6 +392,12 @@ pub const Command = union(enum) {
     /// applied when the answer comes (each file in one undo step; files that were not open are opened, and left unsaved), if the text has not changed
     /// since it was asked. Takes its text from the moment (the prompt): not in the catalog. The runtime's, like `definition`.
     rename: []const u8,
+    /// Asks the language server what it can do at the selection, or at the caret when nothing is selected (`textDocument/codeAction`): quick fixes, refactorings, source actions. The
+    /// actions that carry an edit are kept (`Runtime.takeCodeActions` hands their titles to a host once, to show a list); the runtime's, like `references`.
+    code_actions,
+    /// Applies the action of that index in the list the last `code_actions` handed over: its edits, in this file and in others, in one undo step per file, as a rename's are. Takes its
+    /// index from the moment (the host's list): not in the catalog.
+    code_action: usize,
     debug_breakpoint,
     debug_start,
     debug_continue,
@@ -767,7 +774,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -905,7 +912,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -1876,6 +1883,7 @@ test {
     _ = @import("runtime_debug_test.zig");
     _ = @import("runtime_navigation_test.zig");
     _ = @import("runtime_format_test.zig");
+    _ = @import("runtime_actions_test.zig");
     _ = @import("runtime_references_test.zig");
     _ = @import("runtime_rename_test.zig");
     _ = @import("runtime_replace_test.zig");

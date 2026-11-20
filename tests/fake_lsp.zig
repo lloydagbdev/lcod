@@ -113,6 +113,14 @@ pub fn main(init: std.process.Init) !void {
                 // a range that ends at the start of a line does not include that line
                 if (last > first and (lsp.proto.getInt(end, "character") orelse 0) == 0) last -= 1;
                 try formattingReplyIn(gpa, out, id.?, texts.get(uri) orelse "", utf16, first, last);
+            } else if (std.mem.eql(u8, method, "textDocument/codeAction")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                const range = lsp.proto.get(params, "range") orelse continue;
+                const start = lsp.proto.get(range, "start") orelse continue;
+                const line: usize = @intCast(lsp.proto.getInt(start, "line") orelse 0);
+                try codeActionReply(gpa, out, id.?, uri, texts.get(uri) orelse "", line, utf16);
             } else if (id) |i| {
                 const reply = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = i, .result = null }, .{});
                 defer gpa.free(reply);
@@ -302,6 +310,58 @@ fn formattingReplyIn(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.
         const item = try std.fmt.allocPrint(gpa, "{{\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}},\"newText\":\"\"}}", .{ n, from, n, to });
         defer gpa.free(item);
         try list.appendSlice(gpa, item);
+    }
+    try list.append(gpa, ']');
+    const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(id, .{}), list.items });
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+/// Answers a code action request the way a trivial linter would. The text of the whole document is looked at: when a line ends in blanks, the answer has, in this order,
+/// "Remove trailing whitespace on line N" (kind `quickfix`, preferred, a `changes` edit; only when the line the range starts on is one), "Remove all trailing whitespace"
+/// (kind `source.fixAll`, a `documentChanges` edit for every such line) and "Run the formatter" (a `command` and no edit: a client that cannot run commands must skip it).
+/// A document with no such line gets an empty list; one that holds the word `NOACTIONS` an error ("code actions are not supported"). Columns are in UTF-16 units unless the
+/// server offered UTF-8.
+fn codeActionReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, uri: []const u8, text: []const u8, at_line: usize, utf16: bool) !void {
+    if (std.mem.indexOf(u8, text, "NOACTIONS") != null) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = "code actions are not supported" } }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    var all: std.ArrayList(u8) = .empty; // the edits of every line, as a JSON array body
+    defer all.deinit(gpa);
+    var mine: std.ArrayList(u8) = .empty; // the edit of the line asked about
+    defer mine.deinit(gpa);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |l| : (n += 1) {
+        const kept = std.mem.trimEnd(u8, l, " \t");
+        if (kept.len == l.len) continue;
+        var from = kept.len;
+        var to = l.len;
+        if (utf16) {
+            from = lsp.proto.utf16Col(l, kept.len);
+            to = lsp.proto.utf16Col(l, l.len);
+        }
+        const item = try std.fmt.allocPrint(gpa, "{{\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}},\"newText\":\"\"}}", .{ n, from, n, to });
+        defer gpa.free(item);
+        if (all.items.len > 0) try all.append(gpa, ',');
+        try all.appendSlice(gpa, item);
+        if (n == at_line) try mine.appendSlice(gpa, item);
+    }
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(gpa);
+    try list.append(gpa, '[');
+    if (all.items.len > 0) {
+        if (mine.items.len > 0) {
+            const a = try std.fmt.allocPrint(gpa, "{{\"title\":\"Remove trailing whitespace on line {d}\",\"kind\":\"quickfix\",\"isPreferred\":true,\"edit\":{{\"changes\":{{\"{s}\":[{s}]}}}}}},", .{ at_line + 1, uri, mine.items });
+            defer gpa.free(a);
+            try list.appendSlice(gpa, a);
+        }
+        const b = try std.fmt.allocPrint(gpa, "{{\"title\":\"Remove all trailing whitespace\",\"kind\":\"source.fixAll\",\"edit\":{{\"documentChanges\":[{{\"textDocument\":{{\"uri\":\"{s}\",\"version\":null}},\"edits\":[{s}]}}]}}}},", .{ uri, all.items });
+        defer gpa.free(b);
+        try list.appendSlice(gpa, b);
+        try list.appendSlice(gpa, "{\"title\":\"Run the formatter\",\"command\":{\"title\":\"Run the formatter\",\"command\":\"fake.format\"}}");
     }
     try list.append(gpa, ']');
     const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(id, .{}), list.items });

@@ -128,6 +128,7 @@ pub const catalog = [_]Action{
     .{ .id = "lsp.definition", .group = .language, .label = "Go to definition", .description = "Open where the name under the caret is defined.", .command = .definition },
     .{ .id = "lsp.format", .group = .language, .label = "Format document", .description = "Format the whole file as the language server does; one undo step.", .command = .format },
     .{ .id = "lsp.format_selection", .group = .language, .label = "Format selection", .description = "Format the selected lines as the language server does; one undo step.", .command = .format_selection },
+    .{ .id = "lsp.code_actions", .group = .language, .label = "Code actions", .description = "List what the language server can do here (quick fixes, refactorings), to apply one.", .command = .code_actions },
     .{ .id = "lsp.references", .group = .language, .label = "Find references", .description = "List every place the name under the caret is used, to open one.", .command = .references },
     .{ .id = "lsp.back", .group = .language, .label = "Go back", .description = "Return to where the last jump to a definition came from.", .command = .definition_back },
     .{ .id = "lsp.auto_complete", .group = .language, .label = "Toggle completion as you type", .description = "Ask for completions while typing (off at first, not remembered).", .command = .auto_complete },
@@ -156,7 +157,7 @@ pub fn byId(id: []const u8) ?*const Action {
 }
 
 /// Commands that take their argument from the moment and so are not in the catalog.
-const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename" };
+const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename", "code_action" };
 
 test "ids are unique, lower case and dotted, with a label and a description" {
     for (catalog, 0..) |a, i| {

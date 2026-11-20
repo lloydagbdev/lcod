@@ -283,3 +283,100 @@ test "a range formatting answer is the edits for the document asked about, like 
     try reply(&s, id2, "[]");
     try testing.expect(s.takeEdits(id2) == null);
 }
+
+const wsedit = "{\"changes\":{\"file:///proj/a.zig\":[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"\"}]}}";
+
+test "a code action request names the document and the range, and carries an empty context" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestCodeActions("file:///proj/a.zig", 1, 2, 3, 4);
+    try expectSent(&s, &.{
+        "\"method\":\"textDocument/codeAction\"", "\"uri\":\"file:///proj/a.zig\"",
+        "\"start\":{\"line\":1,\"character\":2}", "\"end\":{\"line\":3,\"character\":4}",
+        "\"diagnostics\":[]",
+    });
+    const id2 = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+    try testing.expect(id2 != id);
+}
+
+test "an action with an edit is kept with its title, kind and edits; one that is only a command is skipped" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+    try testing.expect(s.takeCodeActions(id) == null); // not come yet
+    try reply(&s, id, "[{\"title\":\"Fix it\",\"kind\":\"quickfix\",\"isPreferred\":true,\"edit\":" ++ wsedit ++ "}," ++
+        "{\"title\":\"Run it\",\"command\":{\"title\":\"Run it\",\"command\":\"x\"}}," ++
+        "{\"title\":\"Extract\",\"edit\":" ++ wsedit ++ "}]");
+    var r = s.takeCodeActions(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), r.message.len);
+    try testing.expectEqual(@as(usize, 2), r.actions.len);
+    try testing.expectEqualStrings("Fix it", r.actions[0].title);
+    try testing.expectEqualStrings("quickfix", r.actions[0].kind);
+    try testing.expect(r.actions[0].preferred);
+    try testing.expectEqual(@as(usize, 1), r.actions[0].files.len);
+    try testing.expectEqualStrings("file:///proj/a.zig", r.actions[0].files[0].uri);
+    try testing.expectEqual(@as(usize, 1), r.actions[0].files[0].edits.len);
+    try testing.expectEqual(@as(usize, 1), r.actions[0].files[0].edits[0].start_col);
+    try testing.expectEqualStrings("Extract", r.actions[1].title);
+    try testing.expectEqualStrings("", r.actions[1].kind); // none given
+    try testing.expect(!r.actions[1].preferred);
+    try testing.expect(s.takeCodeActions(id) == null); // taken once
+}
+
+test "an edit in the form of documentChanges is read like a rename's; file operations in it are skipped" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+    try reply(&s, id, "[{\"title\":\"A\",\"kind\":\"source.fixAll\",\"edit\":{\"documentChanges\":[" ++
+        "{\"kind\":\"create\",\"uri\":\"file:///proj/new.zig\"}," ++
+        "{\"textDocument\":{\"uri\":\"file:///proj/b.zig\",\"version\":null},\"edits\":[{\"range\":{\"start\":{\"line\":2,\"character\":0},\"end\":{\"line\":2,\"character\":1}},\"newText\":\"y\"}]}]}}]");
+    var r = s.takeCodeActions(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), r.actions.len);
+    try testing.expectEqual(@as(usize, 1), r.actions[0].files.len);
+    try testing.expectEqualStrings("file:///proj/b.zig", r.actions[0].files[0].uri);
+    try testing.expectEqualStrings("y", r.actions[0].files[0].edits[0].new_text);
+}
+
+test "null, an empty list, an unreadable result and an error are answers with no actions; an error carries its message" {
+    var s = try ready();
+    defer s.deinit();
+    for ([_][]const u8{ "null", "[]", "7", "{\"a\":1}", "[3,\"x\",{\"title\":\"no edit, no command\"},{\"edit\":" ++ wsedit ++ "}]" }) |result| {
+        const id = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+        try reply(&s, id, result);
+        var r = s.takeCodeActions(id) orelse return error.NoAnswer;
+        defer r.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 0), r.actions.len); // (the last one has an edit but no title: not an action)
+        try testing.expectEqual(@as(usize, 0), r.message.len);
+    }
+    const id = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+    const body = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}", .{id});
+    defer testing.allocator.free(body);
+    try s.receive(body);
+    var r = s.takeCodeActions(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), r.actions.len);
+    try testing.expectEqualStrings("nope", r.message);
+}
+
+test "a cancelled code action request's answer is ignored, whether it comes later or has come already" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+    s.cancelCodeActions(id);
+    try reply(&s, id, "[{\"title\":\"A\",\"edit\":" ++ wsedit ++ "}]");
+    try testing.expect(s.takeCodeActions(id) == null);
+    const id2 = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+    try reply(&s, id2, "[{\"title\":\"A\",\"edit\":" ++ wsedit ++ "}]");
+    s.cancelCodeActions(id2); // stored already: freed (the leak check sees it)
+    try testing.expect(s.takeCodeActions(id2) == null);
+}
+
+test "pending and stored code action requests are freed with the session" {
+    var s = try ready();
+    const id = try s.requestCodeActions("file:///proj/a.zig", 0, 0, 0, 0);
+    _ = try s.requestCodeActions("file:///proj/b.zig", 0, 0, 0, 0);
+    try reply(&s, id, "[{\"title\":\"A\",\"edit\":" ++ wsedit ++ "}]");
+    s.deinit();
+}

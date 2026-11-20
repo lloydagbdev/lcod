@@ -153,6 +153,43 @@ pub const EditReply = struct {
     }
 };
 
+/// One code action a server offers, as far as this client can run it: only an action that carries its edit (`edit`, a `WorkspaceEdit`, read like a rename's answer); an
+/// action that is only a command (`command`, run by `workspace/executeCommand`) is not kept, since this client does not run commands.
+pub const CodeAction = struct {
+    title: []u8,
+    /// The action's `kind` (`quickfix`, `refactor.extract`, `source.fixAll`, ...); empty when the server gave none.
+    kind: []u8,
+    /// `isPreferred`.
+    preferred: bool,
+    /// The edits, one `FileEdits` per document, as in a rename's answer.
+    files: []FileEdits,
+
+    pub fn deinit(a: *CodeAction, gpa: std.mem.Allocator) void {
+        gpa.free(a.title);
+        gpa.free(a.kind);
+        for (a.files) |f| {
+            gpa.free(f.uri);
+            for (f.edits) |e| gpa.free(e.new_text);
+            gpa.free(f.edits);
+        }
+        gpa.free(a.files);
+    }
+};
+
+/// The answer to a `textDocument/codeAction` request: the actions that carry an edit, in the order the server sent them. `actions` is empty for `null`, an empty list or an
+/// error; for an error `message` is the server's message (owned), else it is empty.
+pub const CodeActionReply = struct {
+    id: i64,
+    actions: []CodeAction,
+    message: []u8,
+
+    pub fn deinit(r: *CodeActionReply, gpa: std.mem.Allocator) void {
+        for (r.actions) |*a| a.deinit(gpa);
+        gpa.free(r.actions);
+        gpa.free(r.message);
+    }
+};
+
 pub const Session = struct {
     gpa: std.mem.Allocator,
     state: State = .starting,
@@ -239,6 +276,25 @@ pub const Session = struct {
             .options = .{ .tabSize = tab_size, .insertSpaces = insert_spaces },
         }));
         return id;
+    }
+
+    /// Queues a `textDocument/codeAction` request for the range from (`start_line`, `start_col`) to (`end_line`, `end_col`) (positions as for hover; a caret is an empty range)
+    /// and returns its id. The request carries `context: {diagnostics: []}` (this client does not send the diagnostics yet) and no `only` filter. Take the answer with
+    /// `takeCodeActions(id)`, cancel with `cancelCodeActions(id)`.
+    pub fn requestCodeActions(s: *Session, uri: []const u8, start_line: usize, start_col: usize, end_line: usize, end_col: usize) !i64 {
+        _ = .{ s, uri, start_line, start_col, end_line, end_col };
+        return error.NotImplemented; // TODO(code-actions)
+    }
+
+    /// The answer to code action request `id`, removed from the session; the caller deinits it. Null while it has not come.
+    pub fn takeCodeActions(s: *Session, id: i64) ?CodeActionReply {
+        _ = .{ s, id };
+        return null; // TODO(code-actions)
+    }
+
+    /// Forgets code action request `id`: an answer that comes later is ignored, and one already stored is freed.
+    pub fn cancelCodeActions(s: *Session, id: i64) void {
+        _ = .{ s, id }; // TODO(code-actions)
     }
 
     /// Queues a `textDocument/references` request (position as for hover; the declaration is included) and returns its id. The answer is a list of places, the shape

@@ -32,6 +32,10 @@ pub const Settings = struct {
     auto_close: bool = true,
     /// Saving a file with a language server first formats it (`Command.format`), and writes the file when the formatted text is in (`runtime_lsp.zig`).
     format_on_save: bool = false,
+    /// A save first takes the spaces and tabs off the end of every line (`runtime_tidy.zig`); not in Markdown, where two of them are a line break.
+    trim_trailing_whitespace: bool = false,
+    /// A save first adds the line break a non-empty text lacks at its end (`runtime_tidy.zig`).
+    final_newline: bool = false,
 };
 
 pub const tab_width_min: u8 = 1;

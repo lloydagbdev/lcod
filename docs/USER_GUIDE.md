@@ -206,9 +206,26 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K r r` | Start recording | Record the commands that follow. | editor |
 | `Alt+K r s` | Stop recording | Stop recording. | editor |
 | `Alt+K r p` | Play recording | Run the recorded commands again. | editor |
+| `Alt+K w h` | Split pane left | Show the focused pane's view in a new pane on the left; the new pane takes the focus. | shell |
+| `Alt+K w j` | Split pane down | Show the focused pane's view in a new pane below it; the new pane takes the focus. | shell |
+| `Alt+K w k` | Split pane up | Show the focused pane's view in a new pane above it; the new pane takes the focus. | shell |
+| `Alt+K w l` | Split pane right | Show the focused pane's view in a new pane on the right; the new pane takes the focus. | shell |
+| `Alt+K w f h` | Focus pane left | Give the focus to the pane on the left. | shell |
+| `Alt+K w f j` | Focus pane down | Give the focus to the pane below. | shell |
+| `Alt+K w f k` | Focus pane up | Give the focus to the pane above. | shell |
+| `Alt+K w f l` | Focus pane right | Give the focus to the pane on the right. | shell |
+| `Alt+K w m h` | Exchange pane left | Trade places with the pane on the left. | shell |
+| `Alt+K w m j` | Exchange pane down | Trade places with the pane below. | shell |
+| `Alt+K w m k` | Exchange pane up | Trade places with the pane above. | shell |
+| `Alt+K w m l` | Exchange pane right | Trade places with the pane on the right. | shell |
+| `Alt+K w c` | Close pane | Close the focused pane's view; the file stays open. | editor |
+| `Alt+K w n` | Next pane | Give the focus to the next view, in the order the views were made. | editor |
+| `Alt+K w p` | Previous pane | Give the focus to the previous view, in the order the views were made. | editor |
 | `Alt+K v` | Selection mode | Toggle selection mode: moves extend the selection until it is turned off. | editor |
 | `Alt+K p` | Command palette | List every action that applies now. | shell |
 | `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
+
+The pane chords are in the shared host code; the terminal editor's drawing of panes, and its own pane keys, come in the next change.
 
 The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
 

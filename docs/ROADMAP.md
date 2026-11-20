@@ -256,7 +256,8 @@ while `buffer.close` keeps every pane (`src/editor/workspace_views_test.zig`). S
 document and keeping the buffer's counter steady so drawing one pane does not make the others look changed (`src/editor/runtime_views_test.zig`).
 
 Step 3a is done: the pane tree (`src/keymap/panes.zig`) holds the layout of split views, with split, close, placement, directional neighbours,
-resize and exchange as pure geometry (`src/keymap/panes_test.zig`); the hosts' drawing and chords are next.
+resize and exchange as pure geometry (`src/keymap/panes_test.zig`). Step 3b is done too: the shared pane commands are in `src/keymap`
+(`Alt+K w`, the `Alt+W` mode, and the pane tree following the core's views); the hosts' drawing and keys are next.
 
 ### Before 0.1.0: the real text storage
 

@@ -687,49 +687,169 @@ pub const Ui = struct {
     /// How big the place for the panes is, in the host's units (cells, or pixels), and the gap between panes (where the host draws a seam). Call it
     /// when the window is laid out, before `syncPanes` and `placedPanes`.
     pub fn setPaneArea(ui: *Ui, area: keymap.panes.Rect, gap: u32) void {
-        _ = .{ ui, area, gap };
-        @panic("TODO");
+        ui.pane_area = area;
+        ui.pane_gap = gap;
     }
 
     /// Makes the pane tree follow the core's views: the first call makes it with one pane for the focused view; a view the tree does not have goes
     /// beside `pane_last_focus` on the side `pane_split_dir` says (then it goes back to `.right`); a pane whose view is gone is closed. When the tree is
     /// full (`max_panes`) a view that has no pane is closed in the core again and the message says so. Call it after every command and each frame.
     pub fn syncPanes(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        _ = .{ ui, gpa, rt };
-        @panic("TODO");
+        const focused = rt.focusedView();
+        if (ui.panes == null) ui.panes = keymap.panes.Layout.init(gpa, focused) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // `init` appends one leaf: nothing else can fail.
+            error.UnknownView, error.DuplicateView, error.TooManyPanes, error.LastPane => unreachable,
+        };
+        const layout = &ui.panes.?;
+
+        var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+        const placed = layout.place(ui.pane_area, ui.pane_gap, &buf);
+        const views = try rt.views(gpa);
+        defer gpa.free(views);
+
+        // This runs every frame: when every pane's view is shown and every shown view has a pane, there is nothing to do.
+        var same = placed.len == views.len;
+        if (same) for (views) |v| {
+            if (!layout.contains(v.id)) {
+                same = false;
+                break;
+            }
+        };
+        if (same) {
+            ui.pane_last_focus = focused;
+            return;
+        }
+
+        // A pane whose view is gone goes. Collect them first: closing one moves the nodes of the others.
+        var gone: [keymap.panes.max_panes]editor.ViewId = undefined;
+        var n_gone: usize = 0;
+        for (placed) |p| {
+            var shown = false;
+            for (views) |v| {
+                if (v.id == p.view) {
+                    shown = true;
+                    break;
+                }
+            }
+            if (!shown) {
+                gone[n_gone] = p.view;
+                n_gone += 1;
+            }
+        }
+        for (gone[0..n_gone]) |view| layout.close(view) catch {};
+
+        // Any pane will do when both the last focus and the focused view have no pane (the first sync, or every view replaced).
+        var fallback: editor.ViewId = focused;
+        if (!layout.contains(fallback)) {
+            var again: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+            const left = layout.place(ui.pane_area, ui.pane_gap, &again);
+            if (left.len > 0) fallback = left[0].view;
+        }
+
+        // A shown view the tree does not have goes beside the view that had the focus at the last sync, on the side asked.
+        for (views) |v| {
+            if (layout.contains(v.id)) continue;
+            var target = fallback;
+            if (ui.pane_last_focus) |last| {
+                if (layout.contains(last)) target = last;
+            }
+            if (!layout.contains(target)) target = fallback;
+            layout.split(target, ui.pane_split_dir, v.id) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooManyPanes => {
+                    // The tree is full: the new view (it has the focus) goes from the core again.
+                    try rt.run(.{ .view = .close });
+                    try ui.say(gpa, "at most {d} panes", .{keymap.panes.max_panes});
+                    break;
+                },
+                // `target` and `v.id` were checked just above: these cannot happen.
+                error.UnknownView, error.DuplicateView, error.LastPane => continue,
+            };
+            ui.pane_split_dir = .right;
+        }
+        ui.pane_last_focus = rt.focusedView();
     }
 
     /// Where each pane is, in the order of the tree, for the area `setPaneArea` gave: what a host draws. Empty before the first `syncPanes`.
     pub fn placedPanes(ui: *const Ui, out: *[keymap.panes.max_panes]keymap.panes.Placed) []keymap.panes.Placed {
-        _ = .{ ui, out };
-        @panic("TODO");
+        if (ui.panes) |*layout| return layout.place(ui.pane_area, ui.pane_gap, out);
+        return out[0..0];
     }
 
     /// Runs a pane command (see `PaneAction`), and keeps the tree following the views (`syncPanes`).
     pub fn paneAction(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, action: PaneAction) !void {
-        _ = .{ ui, gpa, rt, action };
-        @panic("TODO");
+        try ui.syncPanes(gpa, rt); // a tree that has not been made yet is made here
+        const layout = &ui.panes.?;
+        switch (action) {
+            .split => |dir| {
+                if (layout.count() >= keymap.panes.max_panes)
+                    return ui.say(gpa, "at most {d} panes", .{keymap.panes.max_panes});
+                ui.pane_split_dir = dir;
+                try rt.run(.{ .view = .split });
+                try ui.syncPanes(gpa, rt);
+            },
+            .focus => |dir| {
+                const here = rt.focusedView();
+                const next = layout.neighbour(here, dir, ui.pane_area, ui.pane_gap) orelse return;
+                if (next == here) return;
+                try rt.run(.{ .view = .{ .focus = next } });
+            },
+            .exchange => |dir| {
+                // The focus stays with the same view: it is the pane that moves.
+                _ = layout.exchange(rt.focusedView(), dir, ui.pane_area, ui.pane_gap);
+            },
+            .close => {
+                if (layout.count() <= 1) return ui.say(gpa, "only pane: nothing to close", .{});
+                try rt.run(.{ .view = .close });
+                try ui.syncPanes(gpa, rt);
+            },
+        }
     }
 
     /// Turns the `Alt+W` mode on (the message line says what the keys are: it starts with `pane:`).
     pub fn paneModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
-        _ = .{ ui, gpa };
-        @panic("TODO");
+        ui.pane_mode = true;
+        try ui.say(gpa, "pane: arrows split, w close, Shift+arrows move, Esc cancel", .{});
     }
 
     /// A key in the `Alt+W` mode: an arrow splits that way, `w` closes the pane, Shift+arrow exchanges it with its neighbour, Esc cancels, and any other key
     /// ends the mode and does nothing else. Returns whether the key was the mode's: true for every key while the mode is on (the host must not also type
     /// it: fcod had that bug), false when it is off.
     pub fn paneKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, key: PaneKey) !bool {
-        _ = .{ ui, gpa, rt, key };
-        @panic("TODO");
+        if (!ui.pane_mode) return false;
+        ui.pane_mode = false;
+        ui.message.clearRetainingCapacity();
+        switch (key) {
+            .arrow => |a| {
+                if (a.shift) {
+                    try ui.paneAction(gpa, rt, .{ .exchange = a.dir });
+                } else {
+                    try ui.paneAction(gpa, rt, .{ .split = a.dir });
+                }
+            },
+            .letter => |ch| {
+                if (ch == 'w') try ui.paneAction(gpa, rt, .close);
+            },
+            .escape, .other => {},
+        }
+        return true;
     }
 
     /// A click at (`x`, `y`) in the host's units: the focus goes to the pane there (nothing when it is on a gap, outside, or on the pane that has it).
     /// Returns the pane's rectangle when the point is in a pane, so the host can make the click local to it.
     pub fn focusPaneAt(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, x: u32, y: u32) !?keymap.panes.Rect {
-        _ = .{ ui, gpa, rt, x, y };
-        @panic("TODO");
+        _ = gpa; // nothing is allocated: the focus is the core's
+        const layout = if (ui.panes) |*l| l else return null;
+        var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+        for (layout.place(ui.pane_area, ui.pane_gap, &buf)) |p| {
+            const r = p.rect;
+            if (x >= r.x and x < r.x +| r.w and y >= r.y and y < r.y +| r.h) {
+                if (p.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = p.view } });
+                return r;
+            }
+        }
+        return null;
     }
 
     /// The syntax style's next density or variant, and the message that says what it is now (`syntax colours: rich:2`). With `none` a next

@@ -216,7 +216,7 @@ test "what would change something, or move something of the user's, is denied; t
 
 // ---- buffers ----
 
-test "buffers lists what is open with its version, size and lines; a file outside the root, or one that keeps secrets, is listed but not readable" {
+test "buffers lists what is open with its version, size and lines; a file outside the root, or one that keeps secrets, is not there at all" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
@@ -234,7 +234,8 @@ test "buffers lists what is open with its version, size and lines; a file outsid
     const r = try fx.ok("buffers", .{});
     try testing.expect(!(try (try r.field("truncated")).flag()));
     const list = try (try r.field("buffers")).list();
-    try testing.expectEqual(@as(usize, 4), list.len);
+    // the file outside the root and the `.env` (the buffer the user is in) are not listed: to an agent they are not open
+    try testing.expectEqual(@as(usize, 2), list.len);
 
     try testing.expectEqual(@as(i64, @backingInt(a)), try (try list[0].field("id")).num());
     try testing.expectEqualStrings("a.txt", try (try list[0].field("path")).text()); // relative to the root
@@ -243,13 +244,13 @@ test "buffers lists what is open with its version, size and lines; a file outsid
     try testing.expectEqual(@as(i64, @intCast(fx.rt.versionOf(a).?)), try (try list[0].field("version")).num());
     try testing.expect(!(try (try list[0].field("dirty")).flag()));
     try testing.expect(!(try (try list[0].field("current")).flag()));
-    try testing.expect(try (try list[0].field("readable")).flag());
-
-    try testing.expectEqualStrings(far_path, try (try list[2].field("path")).text()); // outside the root: as it is
-    try testing.expect(!(try (try list[2].field("readable")).flag()));
-    try testing.expectEqualStrings(".env", try (try list[3].field("path")).text());
-    try testing.expect(try (try list[3].field("current")).flag());
-    try testing.expect(!(try (try list[3].field("readable")).flag()));
+    try testing.expect(!list[0].has("readable")); // there is nothing to say: what is listed is readable
+    try testing.expectEqualStrings("sub.txt", try (try list[1].field("path")).text());
+    for (list) |b| {
+        try testing.expect(!(try (try b.field("current")).flag())); // the user is in one that is not shared: no listed buffer is the current one
+        const path = try (try b.field("path")).text();
+        try testing.expect(!std.mem.eql(u8, path, ".env") and !std.mem.eql(u8, path, far_path));
+    }
 }
 
 test "an untitled buffer has no path and can be read" {
@@ -263,7 +264,6 @@ test "an untitled buffer has no path and can be read" {
     try testing.expectEqual(@as(usize, 1), list.len);
     try testing.expect((try list[0].field("path")).isNil());
     try testing.expect(try (try list[0].field("dirty")).flag());
-    try testing.expect(try (try list[0].field("readable")).flag());
     const id = try (try list[0].field("id")).num();
     const got = try fx.ok("read", .{ .buffer = @as(u64, @intCast(id)) });
     try testing.expectEqualStrings("typed", try (try got.field("text")).text());
@@ -325,7 +325,7 @@ test "read of a buffer that is not open, a number that is no buffer's, or no buf
     try testing.expectError(error.BadPayload, fx.call("read", .{ .buffer = "one" }));
 }
 
-test "read refuses a buffer outside the root or one that keeps secrets" {
+test "read of a buffer outside the root or one that keeps secrets answers as for a buffer that is not open" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
@@ -341,8 +341,9 @@ test "read refuses a buffer outside the root or one that keeps secrets" {
     const far = (try fx.rt.open(far_path)) orelse return error.NotOpened;
     try fx.attach();
     for ([_]editor.BufferId{ env, key, dotenv, far }) |id| {
-        try testing.expect((try fx.call("read", .{ .buffer = id })).outcome == .denied);
+        try expectFailed(try fx.call("read", .{ .buffer = id }), "no_such_buffer"); // no way to tell it from one that is not there
     }
+    try expectFailed(try fx.call("read", .{ .buffer = 9999 }), "no_such_buffer");
     _ = try fx.ok("read", .{ .buffer = ok_file });
 }
 
@@ -455,7 +456,7 @@ test "selections gives the user's selections in the buffer they are in, and the 
     try expectFailed(try fx.call("selections", .{ .buffer = 9999 }), "no_such_buffer");
 }
 
-test "selections of a buffer that keeps secrets is denied, and a selection over the limit is cut and says so" {
+test "selections: a selection over the limit is cut and says so, and a user who is in a buffer that is not shared has none to read" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
@@ -469,9 +470,10 @@ test "selections of a buffer that keeps secrets is denied, and a selection over 
     try testing.expect(try (try r.field("truncated")).flag());
     try testing.expectEqual(ops.max_selection_bytes, (try (try r.field("selected_text")).text()).len);
 
-    _ = try fx.open(".env", "SECRET=1\n");
+    const env = try fx.open(".env", "SECRET=1\n");
     try fx.rt.run(.select_all);
-    try testing.expect((try fx.call("selections", .{})).outcome == .denied);
+    try expectFailed(try fx.call("selections", .{}), "no_shared_buffer");
+    try expectFailed(try fx.call("selections", .{ .buffer = env }), "no_such_buffer");
 }
 
 // ---- diagnostics ----
@@ -519,7 +521,7 @@ test "diagnostics gives what the language server said for one buffer or all of t
     try expectFailed(try fx.call("diagnostics", .{ .buffer = 9999 }), "no_such_buffer");
 }
 
-test "diagnostics of a buffer the peer may not read are not given, whichever way it asks" {
+test "diagnostics of a buffer that is not shared are not given, whichever way they are asked for" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
@@ -543,7 +545,7 @@ test "diagnostics of a buffer the peer may not read are not given, whichever way
     try testing.expect(tries < 600);
     const all = try fx.ok("diagnostics", .{});
     try testing.expectEqual(@as(usize, 0), (try (try all.field("diagnostics")).list()).len);
-    try testing.expect((try fx.call("diagnostics", .{ .buffer = far })).outcome == .denied);
+    try expectFailed(try fx.call("diagnostics", .{ .buffer = far }), "no_such_buffer");
 }
 
 // ---- events ----
@@ -677,6 +679,45 @@ test "events: observing twice before the runtime's events are cleared tells each
         if (std.mem.eql(u8, k, "saved")) saved += 1;
     }
     try testing.expectEqual(@as(usize, 2), saved);
+}
+
+test "events: a buffer that is not shared has no events, and one that becomes shared is opened, and one that stops being shared is closed" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.open("a.txt", "one\n");
+    try fx.attach();
+    try fx.turn(); // learns what is open
+    var kinds: std.ArrayList([]const u8) = .empty;
+    defer kinds.deinit(testing.allocator);
+
+    // a secret opened, typed in and saved: nothing of it is told, not even that it exists
+    const env = try fx.open(".env", "KEY=1\n");
+    try fx.turn();
+    try fx.rt.run(.{ .insert = "x" });
+    try fx.turn();
+    try fx.rt.run(.{ .file = .save });
+    try fx.turn();
+    _ = try eventKinds(&fx, fx.base, &kinds);
+    try testing.expectEqual(@as(usize, 0), kinds.items.len);
+
+    // saved under a name that is not a secret, it is a buffer an agent may see: it is opened
+    try fx.rt.run(.{ .file = .{ .save_as = "notes.txt" } });
+    try fx.turn();
+    kinds.clearRetainingCapacity();
+    var r = try eventKinds(&fx, fx.base, &kinds);
+    try testing.expect(kinds.items.len >= 1);
+    try testing.expectEqualStrings("opened", kinds.items[0]);
+    try testing.expectEqual(@as(i64, @backingInt(env)), try (try (try (try r.field("events")).list())[0].field("buffer")).num());
+
+    // and saved under a secret's name, it goes: closed
+    const seen: u64 = @intCast(try (try r.field("next")).num());
+    try fx.rt.run(.{ .file = .{ .save_as = "id_rsa" } });
+    try fx.turn();
+    kinds.clearRetainingCapacity();
+    r = try eventKinds(&fx, seen, &kinds);
+    try testing.expectEqual(@as(usize, 1), kinds.items.len);
+    try testing.expectEqualStrings("closed", kinds.items[0]);
 }
 
 test "events: each peer asks from where it is, and a peer that fell too far behind is told it lost some" {

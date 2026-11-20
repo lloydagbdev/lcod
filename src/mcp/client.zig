@@ -179,12 +179,14 @@ pub const Client = struct {
 pub fn refusal(buf: []u8, code: protocol.ErrorCode, text: []const u8) []const u8 {
     const same = std.mem.eql;
     const sentence: ?[]const u8 = switch (code) {
-        .denied => "denied: this buffer is not shared with agents. Its file is outside the project root, or it is one that keeps secrets (.env, *.pem, *.key, id_rsa and the " ++
-            "like). It is open in the editor but its content cannot be read; other buffers can. Do not ask again for this one.",
+        .denied => "denied: an agent may not do that. The editor is read-only for agents.",
         .failed => if (same(u8, text, "no_such_buffer"))
-            "failed: that buffer is not open in the editor (any more). list_buffers shows what is open."
+            "failed: no such buffer is open in the editor, as far as an agent can see (a file outside the project root, or one that keeps secrets such as .env, is never shown). " ++
+                "list_buffers shows what can be read."
         else if (same(u8, text, "not_focused"))
             "failed: that buffer is not the one the user is in. get_selection answers only for the buffer the user is in."
+        else if (same(u8, text, "no_shared_buffer"))
+            "failed: the user is in a buffer that is not shared with agents, so there is no selection to read."
         else if (same(u8, text, "too_big"))
             "failed: the answer is too large for one message. Ask for a smaller range (from_line and line_count, or from_byte and byte_count)."
         else
@@ -313,10 +315,12 @@ test "a refusal says why in words an agent can act on, and keeps the editor's co
     var buf: [512]u8 = undefined;
     const denied = refusal(&buf, .denied, "");
     try testing.expect(std.mem.startsWith(u8, denied, "denied:"));
-    try testing.expect(std.mem.indexOf(u8, denied, "outside the project root") != null);
-    try testing.expect(std.mem.indexOf(u8, denied, "secrets") != null);
-    try testing.expect(std.mem.indexOf(u8, denied, "other buffers can") != null);
+    try testing.expect(std.mem.indexOf(u8, denied, "read-only") != null);
 
+    const missing = refusal(&buf, .failed, "no_such_buffer");
+    try testing.expect(std.mem.indexOf(u8, missing, "outside the project root") != null); // a hidden buffer and a missing one are told alike
+    try testing.expect(std.mem.indexOf(u8, missing, "secrets") != null);
+    try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "no_shared_buffer"), "not shared with agents") != null);
     try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "no_such_buffer"), "list_buffers") != null);
     try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "not_focused"), "the user is in") != null);
     try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "too_big"), "smaller range") != null);

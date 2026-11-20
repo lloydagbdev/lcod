@@ -52,7 +52,7 @@ fn text(result: std.json.Value, at: usize) []const u8 {
     return result.object.get("content").?.array.items[at].object.get("text").?.string;
 }
 
-test "an agent reads the unsaved text of the editor of its project, is told who is attached, and is refused a secret; and it finds the editor again after a restart" {
+test "an agent reads the unsaved text of the editor of its project, is told who is attached, and never sees a secret; and it finds the editor again after a restart" {
     if (!listen.transport.supported) return;
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -104,11 +104,21 @@ test "an agent reads the unsaved text of the editor of its project, is told who 
     try testing.expect(std.mem.indexOf(u8, text(who, 0), "\"name\":\"e2e-agent\"") != null);
     try testing.expect(std.mem.indexOf(u8, text(who, 0), "\"kind\":\"agent\"") != null);
 
-    // the buffer the user is in keeps secrets: the editor says no, and the tool says why
+    // the buffer the user is in keeps secrets: it is not there for the agent, in the list, by name, or as "the buffer the user is in"
+    try testing.expect(std.mem.indexOf(u8, text(listed, 0), ".env") == null);
     const secret = try call(arena, &srv, "read_buffer", "{}");
     try testing.expect(secret.object.get("isError").?.bool);
-    try testing.expect(std.mem.indexOf(u8, text(secret, 0), "denied") != null);
-    try testing.expect(std.mem.indexOf(u8, text(secret, 0), "outside the project root") != null); // and says why, so the agent does not ask again
+    try testing.expect(std.mem.indexOf(u8, text(secret, 0), "no buffer an agent can see") != null);
+    const by_name = try call(arena, &srv, "read_buffer", "{\"path\":\".env\"}");
+    try testing.expect(by_name.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(by_name, 0), "Open: a.txt") != null); // what is open, and nothing that is not shared
+    try testing.expect(std.mem.indexOf(u8, text(by_name, 0), "SECRET") == null);
+    const by_id = try call(arena, &srv, "read_buffer", "{\"buffer\":2}"); // the .env is the second buffer
+    try testing.expect(by_id.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(by_id, 0), "no such buffer is open") != null);
+    const selected = try call(arena, &srv, "get_selection", "{}");
+    try testing.expect(selected.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(selected, 0), "not shared with agents") != null);
 
     // the editor restarts (a new socket, the same place): the next call finds it again
     loop.halt();

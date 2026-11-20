@@ -103,7 +103,7 @@ All payloads and answers are one MessagePack map; a key an op does not know is s
 | --- | --- | --- |
 | `session` | `{name, kind?}` | `{session, root, grants, limits}` |
 | `workspace` | `{}` | `{root, you, sessions: [{id, name, kind}]}` |
-| `buffers` | `{}` | `{buffers: [{id, name, path, dirty, conflict, current, readable, version, bytes, lines}], truncated}` |
+| `buffers` | `{}` | `{buffers: [{id, name, path, dirty, conflict, current, version, bytes, lines}], truncated}`: only buffers that are shared (below) |
 | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
 | `selections` | `{buffer?}` | `{buffer, version, selections: [[anchor, head]...], primary, selected_text, truncated}` |
 | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
@@ -123,13 +123,16 @@ Things a peer needs to know:
 - **`events`** is a sequence, not a queue: a peer remembers `next` and asks `since` it, so peers do not steal events from each other. `dropped` says the sequence went
   past what is kept (`max_events`, 256) since the peer's `since`, and it should read again what it cares about. A `changed` or `diagnostics_changed` that nobody has read
   is replaced by a newer one of the same buffer, so a slow peer is told once. The first `observe` only learns what is open.
-- `failed` words: `no_such_buffer`, `not_focused`, `already_attached`, `too_many_sessions`.
+- `failed` words: `no_such_buffer`, `not_focused`, `no_shared_buffer` (`selections` while the user is in a buffer that is not shared), `already_attached`, `too_many_sessions`.
 
-## What a peer may not read
+## What is not shared (`access.zig`)
 
 A buffer whose file is outside the root, or one that keeps a secret by its name (`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa` and its kin, `.netrc`,
-`.pgpass`), is **listed but not readable** (`readable: false`): `read`, `selections` and `diagnostics` of it are `denied`, and it is left out of a `diagnostics` for all
-buffers. The list is a floor, not a promise; a project that keeps secrets elsewhere is not helped by it.
+`.pgpass`), **does not exist for a peer**: it is not in `buffers`, it has no events (not `opened`, `changed` or `saved`), `diagnostics` of all buffers leaves it out, and asking
+for it by id answers `no_such_buffer`, exactly as for a buffer that is not open, so its id cannot be probed. If the user is in such a buffer, `selections` says `no_shared_buffer`
+and `buffers` lists none as `current`. A buffer that stops or starts being shared (saved under another name) is told as `closed` or `opened`. The rule is one function used by the
+ops and by the event sequence, so they cannot disagree. (It used to be "listed but not readable"; hiding was chosen because even a file's existence, size and saves are information
+about a secret.) The list is a floor, not a promise; a project that keeps secrets elsewhere is not helped by it.
 
 ## Limits
 

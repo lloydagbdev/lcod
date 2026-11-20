@@ -3,6 +3,7 @@
 //! `Ui.reportEvents` clears the runtime's events (the same rule as `embed_core.Events.capture`).
 const std = @import("std");
 const editor = @import("editor");
+const access = @import("access.zig");
 
 /// The most sessions at once. Each is a connection somebody opened: a stuck or hostile client must not be able to fill the editor with them.
 pub const max_sessions: usize = 16;
@@ -129,8 +130,13 @@ pub const Hub = struct {
         const infos = try rt.buffers(gpa);
         defer gpa.free(infos);
 
+        // a buffer that is not shared (`access.zig`) is not there for a peer: no event is told of it, and one that stops or starts being shared (saved under another name) is
+        // closed or opened
         if (!hub.seeded) {
-            for (infos) |b| try hub.known.append(gpa, .{ .id = @backingInt(b.id), .version = b.version, .diagnostics = try diagnosticsDigest(rt, gpa, b.id) });
+            for (infos) |b| {
+                if (!access.readable(rt, b.path)) continue;
+                try hub.known.append(gpa, .{ .id = @backingInt(b.id), .version = b.version, .diagnostics = try diagnosticsDigest(rt, gpa, b.id) });
+            }
             hub.seeded = true;
         } else {
             // closed: what was known and is not open now
@@ -139,7 +145,7 @@ pub const Hub = struct {
                 const id = hub.known.items[k].id;
                 var open = false;
                 for (infos) |b| {
-                    if (@backingInt(b.id) == id) open = true;
+                    if (@backingInt(b.id) == id and access.readable(rt, b.path)) open = true;
                 }
                 if (open) {
                     k += 1;
@@ -149,6 +155,7 @@ pub const Hub = struct {
                 try hub.push(.{ .seq = 0, .kind = .closed, .buffer = id });
             }
             for (infos) |b| {
+                if (!access.readable(rt, b.path)) continue;
                 const id: u32 = @backingInt(b.id);
                 const digest = try diagnosticsDigest(rt, gpa, b.id);
                 var at: ?usize = null;
@@ -176,11 +183,11 @@ pub const Hub = struct {
         const fresh = held[hub.taken..];
         hub.taken = held.len;
         for (fresh) |e| switch (e) {
-            .saved => |id| try hub.push(.{ .seq = 0, .kind = .saved, .buffer = @backingInt(id) }),
-            .reloaded => |id| try hub.push(.{ .seq = 0, .kind = .reloaded, .buffer = @backingInt(id) }),
-            .conflict => |id| try hub.push(.{ .seq = 0, .kind = .conflict, .buffer = @backingInt(id) }),
-            .deleted => |id| try hub.push(.{ .seq = 0, .kind = .deleted, .buffer = @backingInt(id) }),
-            .failed => |f| try hub.push(.{
+            .saved => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .saved, .buffer = @backingInt(id) }),
+            .reloaded => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .reloaded, .buffer = @backingInt(id) }),
+            .conflict => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .conflict, .buffer = @backingInt(id) }),
+            .deleted => |id| if (shared(rt, infos, id)) try hub.push(.{ .seq = 0, .kind = .deleted, .buffer = @backingInt(id) }),
+            .failed => |f| if (f.id == null or shared(rt, infos, f.id.?)) try hub.push(.{
                 .seq = 0,
                 .kind = .failed,
                 .buffer = if (f.id) |id| @backingInt(id) else null,
@@ -219,6 +226,14 @@ pub const Hub = struct {
         return null;
     }
 };
+
+/// Whether the buffer `id` is open and shared with peers. One that is not open (closed in the same turn) is left out: it cannot be told which it was.
+fn shared(rt: *const editor.Runtime, infos: []const editor.BufferInfo, id: editor.BufferId) bool {
+    for (infos) |b| {
+        if (b.id == id) return access.readable(rt, b.path);
+    }
+    return false;
+}
 
 /// A number that is the same for the same diagnostics and, as far as chance goes, not for different ones; 0 for none. What `observe` compares to tell that a server spoke.
 fn diagnosticsDigest(rt: *const editor.Runtime, gpa: std.mem.Allocator, id: editor.BufferId) std.mem.Allocator.Error!u64 {

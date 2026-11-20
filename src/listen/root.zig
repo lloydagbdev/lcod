@@ -9,6 +9,7 @@ pub const Event = @import("hub.zig").Event;
 pub const EventKind = @import("hub.zig").EventKind;
 pub const hub = @import("hub.zig");
 pub const ops = @import("ops.zig");
+pub const access = @import("access.zig");
 pub const conn = @import("conn.zig");
 pub const Connection = conn.Connection;
 pub const transport = @import("transport.zig");

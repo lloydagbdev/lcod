@@ -52,7 +52,8 @@ pub const tools = [_]Tool{
         .op = "buffers",
         .kind = .buffers,
         .description = "The buffers open in the running fugon editor: id, path (relative to the project root), whether it has unsaved changes, its text version, size, " ++
-            "whether it is the one the user is in, and whether it is readable. Unsaved text is what read_buffer returns, not what is on disk.",
+            "whether it is the one the user is in. Files outside the project root and files that keep secrets (.env, *.pem, *.key, id_rsa) are not shown at all. " ++
+            "Unsaved text is what read_buffer returns, not what is on disk.",
         .schema = no_arguments,
     },
     .{
@@ -375,7 +376,7 @@ pub const Server = struct {
         };
         if (found) |f| return .{ .id = f.id };
         if (args.path) |p| return .{ .problem = try std.fmt.allocPrint(s.gpa, "no open buffer has the path \"{s}\". Open: {s}", .{ p, listing.items }) };
-        return .{ .problem = try s.gpa.dupe(u8, "the user is in no buffer; name one by path or id") };
+        return .{ .problem = try s.gpa.dupe(u8, "the user is in no buffer an agent can see; name one by path or id") };
     }
 
     fn toolResult(s: *Server, id: std.json.Value, texts: []const []u8, is_error: bool) Error![]u8 {

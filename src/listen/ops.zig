@@ -5,7 +5,7 @@
 //! | --- | --- | --- |
 //! | `session` | `{name, kind?}` | `{session, root, grants, limits}`: the first op; the server, not the peer, says what it may do (`read` only) |
 //! | `workspace` | `{}` | `{root, you, sessions: [{id, name, kind}]}` |
-//! | `buffers` | `{}` | `{buffers: [{id, name, path, dirty, conflict, current, readable, version, bytes, lines}], truncated}` |
+//! | `buffers` | `{}` | `{buffers: [{id, name, path, dirty, conflict, current, version, bytes, lines}], truncated}`: only buffers that are shared (`access.zig`) |
 //! | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
 //! | `selections` | `{buffer?}` | `{buffer, version, selections: [[anchor, head]...], primary, selected_text, truncated}`: the buffer the user is in |
 //! | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
@@ -16,6 +16,7 @@ const std = @import("std");
 const editor = @import("editor");
 const payload = @import("payload.zig");
 const hub_mod = @import("hub.zig");
+const access = @import("access.zig");
 
 const mp = payload.mp;
 
@@ -55,11 +56,6 @@ pub const grants = [_][]const u8{"read"};
 /// The ops that would change the text, run a command or move something of the user's (the caret, the view, the current buffer). A session of this module is never granted them.
 const denied_ops = [_][]const u8{ "insert", "move", "select", "run", "snapshot" };
 
-/// Files a peer that feeds a model should not carry off unasked: a secret kept in a file by its name. A floor, not a promise: it keeps the obvious ones out, and a project that
-/// keeps secrets elsewhere is not helped by it. A buffer on this list is listed (the peer can see it is open) and never read.
-const secret_names = [_][]const u8{ ".netrc", ".pgpass", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519" };
-const secret_suffixes = [_][]const u8{ ".pem", ".key", ".p12", ".pfx" };
-
 pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocator, op: []const u8, bytes: []const u8, out: *mp.Writer) Error!Outcome {
     if (std.mem.eql(u8, op, "session")) return sessionOp(hub, peer, rt, bytes, out);
     if (peer.session == null) return .no_session;
@@ -75,37 +71,7 @@ pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocato
     return .unknown;
 }
 
-// ---- what is readable ----
-
-/// Where a file is, as a peer is told: relative to the root when it is inside it, as it is otherwise.
-fn displayPath(rt: *const editor.Runtime, abs: []const u8) struct { path: []const u8, inside: bool } {
-    const root = rt.root;
-    if (abs.len > root.len and std.mem.startsWith(u8, abs, root) and (abs[root.len] == '/' or abs[root.len] == '\\')) {
-        return .{ .path = abs[root.len + 1 ..], .inside = true };
-    }
-    return .{ .path = abs, .inside = false };
-}
-
-fn baseName(path: []const u8) []const u8 {
-    const at = std.mem.lastIndexOfAny(u8, path, "/\\") orelse return path;
-    return path[at + 1 ..];
-}
-
-/// Whether a peer may read the buffer: its file is inside the root and is not one that keeps a secret. A buffer with no file (untitled) is the user's typing, and readable.
-fn readable(rt: *const editor.Runtime, path: ?[]const u8) bool {
-    const abs = path orelse return true;
-    const shown = displayPath(rt, abs);
-    if (!shown.inside) return false;
-    const name = baseName(abs);
-    if (std.mem.eql(u8, name, ".env") or std.mem.startsWith(u8, name, ".env.")) return false;
-    for (secret_names) |n| {
-        if (std.mem.eql(u8, name, n)) return false;
-    }
-    for (secret_suffixes) |suffix| {
-        if (std.mem.endsWith(u8, name, suffix)) return false;
-    }
-    return true;
-}
+// ---- what is shared ----
 
 /// A buffer id from a payload: one that is not a `u32` is no buffer's.
 fn bufferIdOf(v: u64) ?editor.BufferId {
@@ -204,28 +170,32 @@ fn workspaceOp(hub: *const Hub, peer: *const Peer, rt: *const editor.Runtime, by
 fn buffersOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
     var p = try payload.Payload.init(bytes);
     try payload.skipAll(&p);
-    const list = try rt.buffers(gpa);
-    defer gpa.free(list);
-    const shown = @min(list.len, max_buffers);
+    const all = try rt.buffers(gpa);
+    defer gpa.free(all);
+    // what is not shared is not there: not listed, and not counted
+    var list: std.ArrayList(editor.BufferInfo) = .empty;
+    defer list.deinit(gpa);
+    for (all) |b| {
+        if (access.readable(rt, b.path)) try list.append(gpa, b);
+    }
+    const shown = @min(list.items.len, max_buffers);
     try out.map(2);
     try out.str("buffers");
     try out.array(shown);
-    for (list[0..shown]) |b| {
-        try out.map(10);
+    for (list.items[0..shown]) |b| {
+        try out.map(9);
         try out.str("id");
         try out.uint(@backingInt(b.id));
         try out.str("name");
         _ = try payload.writeLossy(gpa, out, b.name);
         try out.str("path");
-        if (b.path) |abs| _ = try payload.writeLossy(gpa, out, displayPath(rt, abs).path) else try out.nil();
+        if (b.path) |abs| _ = try payload.writeLossy(gpa, out, access.displayPath(rt, abs).path) else try out.nil();
         try out.str("dirty");
         try out.boolean(b.dirty);
         try out.str("conflict");
         try out.boolean(b.conflict);
         try out.str("current");
         try out.boolean(b.current);
-        try out.str("readable");
-        try out.boolean(readable(rt, b.path));
         try out.str("version");
         try out.uint(b.version);
         try out.str("bytes");
@@ -234,7 +204,7 @@ fn buffersOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u
         try out.uint(b.lines);
     }
     try out.str("truncated");
-    try out.boolean(list.len > shown);
+    try out.boolean(list.items.len > shown);
     return .ok;
 }
 
@@ -268,7 +238,7 @@ fn readOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, 
 
     const id = bufferIdOf(want) orelse return .{ .failed = "no_such_buffer" };
     const info = (try infoOf(rt, gpa, id)) orelse return .{ .failed = "no_such_buffer" };
-    if (!readable(rt, info.path)) return .denied;
+    if (!access.readable(rt, info.path)) return .{ .failed = "no_such_buffer" }; // not shared: as for a buffer that is not open
 
     var start: usize = 0;
     var end: usize = info.bytes;
@@ -350,13 +320,14 @@ fn selectionsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []cons
         const id = bufferIdOf(want) orelse return .{ .failed = "no_such_buffer" };
         var exists = false;
         for (list) |b| {
-            if (b.id == id) exists = true;
+            if (b.id == id and access.readable(rt, b.path)) exists = true;
         }
         if (!exists) return .{ .failed = "no_such_buffer" };
         // only the buffer the user is in has selections of the user's to tell; another's are its parked views' (`docs/design-views.md`)
         if (id != cur.id) return .{ .failed = "not_focused" };
     }
-    if (!readable(rt, cur.path)) return .denied;
+    // the user is in a buffer that is not shared: there is nothing to read, and the answer does not say what the buffer is
+    if (!access.readable(rt, cur.path)) return .{ .failed = "no_shared_buffer" };
 
     const sels = rt.selections();
     const primary = rt.primarySelection();
@@ -451,7 +422,7 @@ fn diagnosticsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []con
             if (b.id == id) info = b;
         }
         const found_info = info orelse return .{ .failed = "no_such_buffer" };
-        if (!readable(rt, found_info.path)) return .denied;
+        if (!access.readable(rt, found_info.path)) return .{ .failed = "no_such_buffer" };
         only = id;
     }
 
@@ -462,7 +433,7 @@ fn diagnosticsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []con
         if (only) |id| {
             if (b.id != id) continue;
         }
-        if (!readable(rt, b.path)) continue;
+        if (!access.readable(rt, b.path)) continue;
         const items = (try rt.diagnosticsOf(gpa, b.id)) orelse continue;
         defer gpa.free(items);
         for (items) |d| {
@@ -483,7 +454,7 @@ fn diagnosticsOp(rt: *const editor.Runtime, gpa: std.mem.Allocator, bytes: []con
         try out.str("buffer");
         try out.uint(@backingInt(f.buffer));
         try out.str("path");
-        if (f.path) |abs| _ = try payload.writeLossy(gpa, out, displayPath(rt, abs).path) else try out.nil();
+        if (f.path) |abs| _ = try payload.writeLossy(gpa, out, access.displayPath(rt, abs).path) else try out.nil();
         try out.str("version");
         try out.uint(f.version);
         try out.str("start");

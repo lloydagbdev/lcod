@@ -1151,9 +1151,9 @@ test "quitting with unsaved changes asks twice" {
 }
 
 test "a file that is not text is refused with a message, and nothing opens" {
-    var d = try Dir.init(&.{.{ "bin.dat", "ok\xff\xfe" }});
+    var d = try Dir.init(&.{.{ "bin.dat", "ok\x00\xfe" }});
     defer d.deinit();
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"bin.dat"}, "the file is not UTF-8 text", null);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"bin.dat"}, "the file is binary", null);
     defer s.deinit();
     try std.testing.expect(try s.screenHas("untitled")); // the first, empty buffer is all there is
 }
@@ -1317,6 +1317,26 @@ test "the settings file sets the syntax colours; a bad one is one message at sta
     try b.waitForText("tab_witdh"); // the problem is named on the status line
     _ = try b.pump(1500); // long enough for the parse
     try std.testing.expect(std.mem.indexOf(u8, b.out.items, "\x1b[34m") == null); // none of the file applied: the keyword is not blue
+}
+
+test "a file with bytes that are not UTF-8 opens, shows each as one replacement character, and saves them back exactly" {
+    var d = try Dir.init(&.{ .{ "a.txt", "a\xffb\n\x1bc\n" }, .{ "bin", "x\x00y\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.waitForText("a\u{fffd}b");
+    try s.waitForText("\u{fffd}c"); // the escape character is not sent to the terminal either
+    try std.testing.expect(!try s.screenHas("\x1b[")); // (the screen is what the terminal shows: no stray sequence in a cell)
+    try s.send("x");
+    try s.send(key_ctrl_s);
+    try s.waitForText("saved");
+    const got = try d.read("a.txt");
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualSlices(u8, "xa\xffb\n\x1bc\n", got);
+
+    var b = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"bin"});
+    defer b.deinit();
+    try b.waitForText("the file is binary"); // refused, and the reason is said
 }
 
 test "Alt+K l s opens the syntax picker, and choosing a style applies it" {

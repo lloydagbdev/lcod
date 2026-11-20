@@ -987,7 +987,7 @@ pub fn reasonText(reason: editor.Event.Reason) []const u8 {
         .unsaved_changes => "unsaved changes (Alt+K f v discards them)",
         .no_path => "the buffer has no file (Alt+K f a saves it as one)",
         .too_big => "the file is too big",
-        .not_utf8 => "the file is not UTF-8 text",
+        .binary => "the file is binary (it has NUL bytes)",
         .io => "read or write error",
     };
 }

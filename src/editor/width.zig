@@ -255,3 +255,33 @@ test "tabs are expanded from where the piece starts" {
     try expandTabs("\tx", 2, 4, std.testing.allocator, &out); // starts at cell 2: two spaces to the stop at 4
     try std.testing.expectEqualStrings("  x", out.items);
 }
+
+test "what is drawn never holds an invalid byte or a control character: each is one U+FFFD, one cell, and the cells agree with cellOf" {
+    const t = std.testing;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(t.allocator);
+    const fffd = "\xef\xbf\xbd";
+
+    try expandTabs("a\xffb", 0, 4, t.allocator, &out);
+    try t.expectEqualStrings("a" ++ fffd ++ "b", out.items);
+    out.clearRetainingCapacity();
+    try expandTabs("\xe2\x82", 0, 4, t.allocator, &out); // a cut sequence: a character of its own for each byte
+    try t.expectEqualStrings(fffd ++ fffd, out.items);
+    out.clearRetainingCapacity();
+    try expandTabs("a\x1bb\x00c\x7f\xc2\x85d", 0, 4, t.allocator, &out); // ESC, NUL, DEL and a C1 control (U+0085): never sent to a terminal
+    try t.expectEqualStrings("a" ++ fffd ++ "b" ++ fffd ++ "c" ++ fffd ++ fffd ++ "d", out.items);
+    out.clearRetainingCapacity();
+    try expandTabs("ok \xc3\xa9 \xf0\x9f\x98\x80\t.", 0, 4, t.allocator, &out); // valid text, tabs included: as before
+    try t.expectEqualStrings("ok \xc3\xa9 \xf0\x9f\x98\x80  .", out.items);
+
+    out.clearRetainingCapacity();
+    try t.expectEqual(@as(usize, 2), try dropCells("ab\xffcd", 0, 2, 4, t.allocator, &out)); // the view starts after "ab"
+    try t.expectEqualStrings(fffd ++ "cd", out.items);
+    out.clearRetainingCapacity();
+    _ = try dropCells("\xff\xfe\x1b", 0, 1, 4, t.allocator, &out); // one cell dropped: the first of three
+    try t.expectEqualStrings(fffd ++ fffd, out.items);
+
+    // the cells of the text and of what is drawn are the same
+    try t.expectEqual(@as(usize, 3), cellOf("a\xffb", 3, 4));
+    try t.expectEqual(@as(usize, 4), cellOf("a\x1b\xffb", 4, 4));
+}

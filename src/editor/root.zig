@@ -1890,6 +1890,7 @@ test {
     _ = @import("eol.zig");
     _ = @import("runtime_settings_test.zig");
     _ = @import("runtime_tidy_test.zig");
+    _ = @import("runtime_bytes_test.zig");
     _ = @import("settings.zig");
     _ = @import("atomic_write.zig");
     _ = @import("width.zig");

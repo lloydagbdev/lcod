@@ -380,3 +380,20 @@ test "format selection of lines that are formatted changes nothing and says so" 
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("a\nb  \n", got);
 }
+
+test "a document with bytes that are not UTF-8 is not sent to the server; a valid one beside it still is" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "bad.zig", .data = "a  \xff\n" });
+    _ = (try fx.rt.open("bad.zig")) orelse return error.NotOpened;
+    try fx.listen();
+    try testing.expect(!fx.rt.available(.format)); // the server never got it: JSON cannot carry the byte
+    try fx.rt.run(.format); // harmless
+    try fx.rt.run(.{ .insert = "x" }); // and typing in it goes on without a message from the server side
+    try fx.listen();
+    try testing.expect(!fx.rt.available(.format));
+    try fx.open("good.zig", "a  \n", 0); // waits until the server is ready for it
+    try fx.rt.run(.format);
+    try fx.waitDoc("a\n");
+}

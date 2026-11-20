@@ -74,8 +74,8 @@ pub const Event = union(enum) {
         /// The buffer has no file: `save` has nowhere to write (a host asks for a name and runs `save_as`).
         no_path,
         too_big,
-        /// The file is not valid UTF-8 (binary, or another encoding): the editor's text is UTF-8.
-        not_utf8,
+        /// The file looks binary: a NUL byte in its first `binary_probe` bytes. Text with bytes that are not valid UTF-8 opens (they are kept as they are).
+        binary,
         io,
     };
 };
@@ -90,6 +90,9 @@ pub const DirEntry = struct {
 
 /// The most a file can be and still be opened.
 pub const max_file_size: usize = 256 * 1024 * 1024;
+
+/// How much of the start of a file is looked at to tell a binary file from text: a NUL byte in it makes the file binary (refused).
+pub const binary_probe: usize = 8192;
 
 /// The most the settings file can be. It is a handful of lines; anything larger is not a settings file, and reading it is not worth the memory.
 pub const max_settings_size: usize = 64 * 1024;
@@ -253,7 +256,7 @@ pub const Runtime = struct {
             error.IsDirectory => "it is a folder",
             error.NotDirectory => "a folder on the way is not a folder",
             error.TooBig => "it is too big",
-            error.NotUtf8 => "it is not UTF-8 text",
+            error.Binary => "it is binary",
             error.NotFound => "it is not there",
             error.Io => "the read failed",
             error.OutOfMemory => return error.OutOfMemory,
@@ -978,7 +981,7 @@ pub const Runtime = struct {
             error.IsDirectory => .is_directory,
             error.NotDirectory => .not_a_directory,
             error.TooBig => .too_big,
-            error.NotUtf8 => .not_utf8,
+            error.Binary => .binary,
             error.Io => .io,
         };
         try rt.failReason(op, reason, id);
@@ -999,7 +1002,7 @@ pub const Runtime = struct {
         return abs;
     }
 
-    const IoError = error{ OutOfMemory, NotFound, AccessDenied, IsDirectory, NotDirectory, TooBig, NotUtf8, Io };
+    const IoError = error{ OutOfMemory, NotFound, AccessDenied, IsDirectory, NotDirectory, TooBig, Binary, Io };
 
     pub fn statOf(rt: *const Runtime, abs: []const u8) IoError!Disk {
         const st = std.Io.Dir.cwd().statFile(rt.io, abs, .{}) catch |err| return mapOpenError(err);
@@ -1015,7 +1018,7 @@ pub const Runtime = struct {
             return mapOpenError(err);
         };
         errdefer rt.gpa.free(bytes);
-        if (!std.unicode.utf8ValidateSlice(bytes)) return error.NotUtf8;
+        if (!std.unicode.utf8ValidateSlice(bytes)) return error.Binary;
         return .{ .bytes = bytes, .disk = disk };
     }
 
@@ -1205,9 +1208,9 @@ test "binary files, directories and too-big files are refused with a reason, and
     var fx: Fixture = undefined;
     try fx.init();
     defer fx.deinit();
-    try fx.put("bin", "ok\xff\xfe");
+    try fx.put("bin", "ok\x00\xfe");
     try testing.expectEqual(@as(?core.BufferId, null), try fx.rt.open("bin"));
-    try testing.expectEqual(Event.Reason.not_utf8, fx.lastFailure().?);
+    try testing.expectEqual(Event.Reason.binary, fx.lastFailure().?);
     try fx.tmp.dir.createDir(testing.io, "sub", .default_dir);
     try testing.expectEqual(@as(?core.BufferId, null), try fx.rt.open("sub"));
     try testing.expectEqual(Event.Reason.is_directory, fx.lastFailure().?);

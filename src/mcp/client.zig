@@ -162,7 +162,7 @@ pub const Client = struct {
                         else => try c.gpa.dupe(u8, ""),
                     },
                     .err => |e| {
-                        c.say("the editor refused ({s}){s}{s}", .{ @tagName(e.code), if (e.text.len > 0) ": " else "", e.text });
+                        c.why_len = refusal(&c.why_buf, e.code, e.text).len;
                         c.raw.replaceRangeAssumeCapacity(0, f.used, &.{});
                         return error.Refused;
                     },
@@ -173,6 +173,33 @@ pub const Client = struct {
         }
     }
 };
+
+/// What a refusal of the editor says, in words an agent can act on, written into `buf`: the editor's own codes and words (`docs/design-listen.md`) tell a program what happened,
+/// and an agent that is told only "denied" asks again. The text always names the code, so a log still has it.
+pub fn refusal(buf: []u8, code: protocol.ErrorCode, text: []const u8) []const u8 {
+    const same = std.mem.eql;
+    const sentence: ?[]const u8 = switch (code) {
+        .denied => "denied: this buffer is not shared with agents. Its file is outside the project root, or it is one that keeps secrets (.env, *.pem, *.key, id_rsa and the " ++
+            "like). It is open in the editor but its content cannot be read; other buffers can. Do not ask again for this one.",
+        .failed => if (same(u8, text, "no_such_buffer"))
+            "failed: that buffer is not open in the editor (any more). list_buffers shows what is open."
+        else if (same(u8, text, "not_focused"))
+            "failed: that buffer is not the one the user is in. get_selection answers only for the buffer the user is in."
+        else if (same(u8, text, "too_big"))
+            "failed: the answer is too large for one message. Ask for a smaller range (from_line and line_count, or from_byte and byte_count)."
+        else
+            null,
+        .bad_request => if (same(u8, text, "no_session"))
+            "bad_request: the editor does not know this session: the connection was reset. Try again."
+        else
+            null,
+        else => null,
+    };
+    const chosen = sentence orelse return std.fmt.bufPrint(buf, "the editor refused ({s}){s}{s}", .{ @tagName(code), if (text.len > 0) ": " else "", text }) catch buf[0..0];
+    const n = @min(chosen.len, buf.len);
+    @memcpy(buf[0..n], chosen[0..n]);
+    return buf[0..n];
+}
 
 /// Where the editor is found: the arguments of the adapter, and the environment.
 pub const Where = struct {
@@ -277,3 +304,28 @@ pub const Live = struct {
         l.client.connect(chosen.socket) catch |e| return l.fail(e);
     }
 };
+
+// ---- tests ----
+
+const testing = std.testing;
+
+test "a refusal says why in words an agent can act on, and keeps the editor's code in the text" {
+    var buf: [512]u8 = undefined;
+    const denied = refusal(&buf, .denied, "");
+    try testing.expect(std.mem.startsWith(u8, denied, "denied:"));
+    try testing.expect(std.mem.indexOf(u8, denied, "outside the project root") != null);
+    try testing.expect(std.mem.indexOf(u8, denied, "secrets") != null);
+    try testing.expect(std.mem.indexOf(u8, denied, "other buffers can") != null);
+
+    try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "no_such_buffer"), "list_buffers") != null);
+    try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "not_focused"), "the user is in") != null);
+    try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "too_big"), "smaller range") != null);
+    try testing.expect(std.mem.indexOf(u8, refusal(&buf, .bad_request, "no_session"), "Try again") != null);
+
+    // what is not known keeps the code and the editor's own words
+    try testing.expectEqualStrings("the editor refused (failed): something odd", refusal(&buf, .failed, "something odd"));
+    try testing.expectEqualStrings("the editor refused (unsupported)", refusal(&buf, .unsupported, ""));
+    // a buffer too small for the sentence cuts it and does not overrun
+    var tiny: [16]u8 = undefined;
+    try testing.expectEqual(@as(usize, 16), refusal(&tiny, .denied, "").len);
+}

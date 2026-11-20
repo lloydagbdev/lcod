@@ -108,6 +108,7 @@ test "an agent reads the unsaved text of the editor of its project, is told who 
     const secret = try call(arena, &srv, "read_buffer", "{}");
     try testing.expect(secret.object.get("isError").?.bool);
     try testing.expect(std.mem.indexOf(u8, text(secret, 0), "denied") != null);
+    try testing.expect(std.mem.indexOf(u8, text(secret, 0), "outside the project root") != null); // and says why, so the agent does not ask again
 
     // the editor restarts (a new socket, the same place): the next call finds it again
     loop.halt();

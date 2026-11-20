@@ -317,6 +317,12 @@ fn acceptLoop(t: *Transport) void {
     }
 }
 
+/// The rule for who may connect: the process on the other end belongs to the user the editor runs as, and to nobody else (root included: a connection of another user's is
+/// closed before anything is read from it). A function of two numbers, so the refusal is tested without a second user.
+pub fn peerAllowed(peer_uid: u32, own_uid: u32) bool {
+    return peer_uid == own_uid;
+}
+
 /// Whether the process on the other end of a connection is the user's own. Where the platform cannot say, the directory's permissions are all there is.
 fn peerIsUs(stream: std.Io.net.Stream) bool {
     if (builtin.os.tag != .linux) return true;
@@ -325,7 +331,7 @@ fn peerIsUs(stream: std.Io.net.Stream) bool {
     var len: u32 = @sizeOf(Ucred);
     const rc = linux.getsockopt(stream.socket.handle, linux.SOL.SOCKET, linux.SO.PEERCRED, @ptrCast(&cred), &len);
     if (linux.errno(rc) != .SUCCESS) return false;
-    return cred.uid == linux.geteuid();
+    return peerAllowed(cred.uid, linux.geteuid());
 }
 
 fn readLoop(t: *Transport, slot: *Slot) void {
@@ -414,4 +420,12 @@ fn ensurePrivateDir(io: std.Io, path: []const u8) StartError!void {
     if (kind != linux.S.IFDIR) return error.UnsafeDirectory;
     if (st.uid != linux.geteuid()) return error.UnsafeDirectory;
     if (st.mode & 0o077 != 0) return error.UnsafeDirectory;
+}
+
+test "only the user's own uid may connect: another user's, and root's, are refused" {
+    try std.testing.expect(peerAllowed(1000, 1000));
+    try std.testing.expect(!peerAllowed(1001, 1000));
+    try std.testing.expect(!peerAllowed(0, 1000)); // root is another user too
+    try std.testing.expect(peerAllowed(0, 0)); // an editor run as root serves root
+    try std.testing.expect(!peerAllowed(std.math.maxInt(u32), 1000));
 }

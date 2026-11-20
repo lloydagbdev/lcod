@@ -12,6 +12,7 @@
 //! | `select` | `{anchor, head}` | `{}`: one selection (offsets clamped to the text) |
 //! | `text` | `{}` | `{text, path: str or nil, dirty, selections: [[anchor, head]...], primary: index}`: the current buffer; a byte that is not valid UTF-8 is `U+FFFD` in the answer (a msgpack `str` is text), the buffer keeps it |
 //! | `snapshot` | `{rows: n (24), top: line (0)}` | `{total_lines, line, col, rows: [{line, text, marks: [[start, end, kind]...]}]}`: what a host paints from: the visible lines from `top`, the decorations of each line (bytes from the line's start, `kind` the name of the decoration's kind) |
+//! | `events` | `{}` | `{events: [{kind, id, op?, reason?}...], dropped}`: what the runtime reported since the last `events` (a save, a reload, a conflict, a deleted file, a failed command), oldest first; `kind` is the event's tag, every event names its buffer's `id`, and `failed` also has `op` and `reason` (the tag names of `Runtime.Event`); `dropped` counts the oldest ones the queue had no room for since the last answer |
 //!
 //! A text that ends with a newline has one more line than it has lines of text: the empty line after the last newline. That is the editor's own
 //! count (`total_lines` counts it, and its row may come among the rows), so a host paints the lines as they come and asks for the lines it has
@@ -20,6 +21,10 @@
 //!
 //! `text`, `move` and `select` do not move the view: `text` asks the runtime for the document and its selections, and the commands `move` and
 //! `select` run clamp their offsets to the text themselves.
+//!
+//! The service keeps the runtime's events itself (`Events`): `Ui.reportEvents` clears the runtime's list for the status line, so the service copies
+//! them out before every such call (and when `events` answers), and answers `events` from that queue. An op whose answer is over the protocol's
+//! frame limit (16 MiB) is answered by the service with an error reply (`failed`, "too big"), not an internal error.
 //!
 //! No op blocks and none writes more than the limits below allow.
 const std = @import("std");
@@ -31,6 +36,33 @@ const mp = protocol.msgpack;
 
 pub const Error = error{BadPayload} || std.mem.Allocator.Error || mp.WriteError;
 
+/// The most events the core level keeps for a client that does not ask: when more come, the oldest go and are counted (`events`' `dropped`).
+pub const max_events: usize = 256;
+
+/// The runtime's events, copied out of it so that the host level's `Ui.reportEvents` (which clears the runtime's list for the status line) does
+/// not take them from a client of the core level. The oldest are dropped, and counted, when more than `max_events` wait.
+pub const Events = struct {
+    items: std.ArrayList(editor.Event) = .empty,
+    /// How many events were dropped since the last answer (the queue was full).
+    dropped: u64 = 0,
+
+    pub fn deinit(q: *Events, gpa: std.mem.Allocator) void {
+        q.items.deinit(gpa);
+    }
+
+    /// Copies the events the runtime holds now into the queue. Every call site clears the runtime's list right after (the `events` op itself,
+    /// or `Ui.reportEvents`, which clears it before it returns), so each event is copied once.
+    pub fn capture(q: *Events, gpa: std.mem.Allocator, rt: *const editor.Runtime) Error!void {
+        for (rt.events()) |e| {
+            if (q.items.items.len >= max_events) {
+                _ = q.items.orderedRemove(0);
+                q.dropped += 1;
+            }
+            try q.items.append(gpa, e);
+        }
+    }
+};
+
 /// The most rows one `snapshot` answers: a host asks again for more, and the answer stays far under the protocol's frame limit.
 pub const max_snapshot_rows: usize = 1000;
 
@@ -41,6 +73,15 @@ const default_snapshot_rows: usize = 24;
 /// least two bytes, so a map of more pairs than the bytes can hold is nonsense and a bound keeps a hostile map from being walked.
 const max_payload_fields: usize = 16;
 
+/// The room one `snapshot` answer keeps under the frame limit (16 MiB) for its keys, the line numbers, the marks of every row and the length
+/// headers: the rows' text may take the rest (`max_snapshot_text`).
+const snapshot_reserve: usize = 1024 * 1024;
+
+/// The most text one `snapshot` answer carries. A row whose text would not fit is left out (its text is never cut: the marks of a row are byte
+/// offsets into its line, so a cut text would leave them pointing past it), and the rows before it are the answer; a host asks again from a
+/// later line. `text` is the op for the whole document, and it answers an error when the document is over the frame limit.
+const max_snapshot_text: usize = mp.max_message - snapshot_reserve;
+
 /// The largest line a payload's `top` may name. A protocol frame holds at most 16 MiB, so no text has more one-byte lines than this; a
 /// bigger number is clamped to the end of the text, as a scroll is.
 const max_snapshot_line: usize = 1 << 24;
@@ -50,6 +91,7 @@ pub fn answer(
     gpa: std.mem.Allocator,
     rt: *editor.Runtime,
     ui: *keymap.Ui,
+    events: *Events,
     op: []const u8,
     payload: []const u8,
     out: *mp.Writer,
@@ -134,6 +176,18 @@ pub fn answer(
         }
         try p.finish();
         try writeSnapshot(gpa, rt, rows_req, top, out);
+        return true;
+    }
+    if (std.mem.eql(u8, op, "events")) {
+        var p = try Payload.init(payload);
+        try skipAll(&p);
+        // what the runtime holds may include events the host level has not reported yet (a poll found a change on disk): take them first
+        try events.capture(gpa, rt);
+        // delivered (or in the queue for a retry): cleared here so a later `reportEvents` does not copy the same ones into the queue again
+        defer rt.clearEvents();
+        try writeEvents(gpa, rt, events, out);
+        events.items.clearRetainingCapacity();
+        events.dropped = 0;
         return true;
     }
     return false;
@@ -249,6 +303,34 @@ fn selectTo(rt: *editor.Runtime, anchor: u64, head: u64) Error!void {
 
 // ---- the whole text ---------------------------------------------------------------------------------------------------------------------
 
+/// The bytes a text takes once written as a MessagePack `str` (the header aside): its length when it is valid UTF-8, else three bytes (U+FFFD)
+/// for each byte that is not part of a valid sequence, as `writeTextStr` writes it. Used to keep a `snapshot`'s rows under the frame limit.
+fn textWireLen(s: []const u8) usize {
+    if (std.unicode.utf8ValidateSlice(s)) return s.len;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch {
+            n += 3;
+            i += 1;
+            continue;
+        };
+        if (i + len > s.len) {
+            n += 3;
+            i += 1;
+            continue;
+        }
+        _ = std.unicode.utf8Decode(s[i..][0..len]) catch {
+            n += 3;
+            i += 1;
+            continue;
+        };
+        n += len;
+        i += len;
+    }
+    return n;
+}
+
 /// Writes `s` as a MessagePack `str`, which must be UTF-8: each byte that is not part of a valid sequence becomes U+FFFD, one per
 /// byte (the editor's text may be any bytes; the wire format's text cannot say so). An invalid byte is one cell on the screen too.
 fn writeTextStr(gpa: std.mem.Allocator, out: *mp.Writer, s: []const u8) Error!void {
@@ -327,7 +409,17 @@ fn writeSnapshot(gpa: std.mem.Allocator, rt: *editor.Runtime, rows_req: usize, t
     _ = try rt.snapshot(&snap, @max(rows_req, 1), 0);
 
     const rows = snap.rows();
-    const shown = @min(rows.len, rows_req);
+    // the rows whose text fits, and no more: a row over the rest of the budget is left out whole (see `max_snapshot_text`)
+    var shown = @min(rows.len, rows_req);
+    var bytes: usize = 0;
+    for (rows[0..shown], 0..) |row, i| {
+        const n = textWireLen(row.text);
+        if (n > max_snapshot_text - bytes) {
+            shown = i;
+            break;
+        }
+        bytes += n;
+    }
 
     try out.map(4);
     try out.str("total_lines");
@@ -365,6 +457,62 @@ fn scrollTo(rt: *editor.Runtime, snap: *const editor.Snapshot, line: usize) Erro
     else
         -(std.math.cast(isize, from - line) orelse std.math.maxInt(isize));
     try rt.run(.{ .scroll_lines = by });
+}
+
+// ---- the events -------------------------------------------------------------------------------------------------------------------------
+
+/// The events the queue holds, oldest first, and how many were dropped since the last answer. Every event names a buffer: a `failed` one with no
+/// buffer of its own (a `set_root` that failed before there was one) names the current buffer, because the wire form has `id` on every event.
+fn writeEvents(gpa: std.mem.Allocator, rt: *const editor.Runtime, events: *const Events, out: *mp.Writer) Error!void {
+    try out.map(2);
+    try out.str("events");
+    try out.array(events.items.items.len);
+    for (events.items.items) |e| {
+        switch (e) {
+            .failed => |f| {
+                const id: editor.BufferId = f.id orelse try currentId(gpa, rt);
+                try out.map(4);
+                try out.str("kind");
+                try out.str("failed");
+                try out.str("id");
+                try out.uint(@backingInt(id));
+                try out.str("op");
+                try out.str(@tagName(f.op));
+                try out.str("reason");
+                try out.str(@tagName(f.reason));
+            },
+            .saved, .reloaded, .conflict, .deleted => |id| {
+                try out.map(2);
+                try out.str("kind");
+                try out.str(eventKind(e));
+                try out.str("id");
+                try out.uint(@backingInt(id));
+            },
+        }
+    }
+    try out.str("dropped");
+    try out.uint(events.dropped);
+}
+
+/// An event's kind: the tag name of `editor.Event`.
+fn eventKind(e: editor.Event) []const u8 {
+    return switch (e) {
+        .saved => "saved",
+        .reloaded => "reloaded",
+        .conflict => "conflict",
+        .deleted => "deleted",
+        .failed => "failed",
+    };
+}
+
+/// The current buffer's id: what an event with no buffer of its own names. There is always a buffer.
+fn currentId(gpa: std.mem.Allocator, rt: *const editor.Runtime) Error!editor.BufferId {
+    const infos = try rt.buffers(gpa);
+    defer gpa.free(infos);
+    for (infos) |info| {
+        if (info.current) return info.id;
+    }
+    return infos[0].id;
 }
 
 // ---- tests -----------------------------------------------------------------------------------------------------------------------------

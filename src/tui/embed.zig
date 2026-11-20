@@ -34,6 +34,10 @@ const busy_wake_ms: u32 = 50;
 /// queries there, and this mode has no terminal to say them to.
 const discard_buffer_bytes: usize = 1024;
 
+/// What the answer of a core op over the protocol's frame limit (16 MiB) is answered with: the client asks for less (a smaller `snapshot`, a
+/// document in pieces).
+const too_big_text = "the answer is too big for one frame";
+
 /// The service `protocol.service.run` drives: one editor, one surface (0), the grid the client attached.
 pub const Service = struct {
     /// What messages are written in now; `hello` sets it.
@@ -47,6 +51,9 @@ pub const Service = struct {
     clip: keymap.MemoryClipboard,
     mouse: keymap.Mouse,
     snap: editor.Snapshot,
+    /// The runtime's events, copied out of it before every `ui.reportEvents` (which clears the runtime's list for the status line): the core
+    /// level's `events` op answers from this queue, so no event is lost whichever level ran the command (`embed_core.Events`).
+    events: embed_core.Events = .{},
     /// The terminal editor's state machine, over an editor with no terminal.
     state: tui.State,
     /// Vaxis with no tty: its screen is the picture's source. It needs an environment for the capabilities a terminal would answer; a client
@@ -72,12 +79,14 @@ pub const Service = struct {
     /// An editor with `files` opened (relative to `root`), not attached to any size yet. The service lives at the address it is created
     /// at: the editor's state points into it.
     /// The most events the core level keeps for a client that does not ask: when more come, the oldest go and are counted (`events`' `dropped`).
-    pub const max_events: usize = 256;
+    pub const max_events: usize = embed_core.max_events;
 
     /// Whether the client's terminal may be sent colours (`NO_COLOR`): with `on` the chrome is plain reverse video whatever colours the client says its terminal has
-    /// (`State.look`'s `mono`, which the terminal editor takes from the same variable). `run` calls it from the environment. TODO(embed-gaps)
+    /// (`State.look`'s `mono`, which the terminal editor takes from the same variable). `run` calls it from the environment.
     pub fn setNoColor(self: *Service, on: bool) void {
-        _ = .{ self, on };
+        self.vx.caps.no_color = on;
+        // the classes' looks change with the chrome: the next picture is whole again
+        self.sender.reset();
     }
 
     pub fn create(gpa: std.mem.Allocator, io: std.Io, root: []const u8, files: []const []const u8) !*Service {
@@ -114,6 +123,8 @@ pub const Service = struct {
         self.mouse = .{};
         self.snap = editor.Snapshot.init(gpa);
         errdefer self.snap.deinit();
+        self.events = .{};
+        errdefer self.events.deinit(gpa);
 
         self.pasting = null;
         self.frame_arena = .init(gpa);
@@ -133,6 +144,7 @@ pub const Service = struct {
             .pasting = &self.pasting,
         };
 
+        try self.events.capture(gpa, &self.rt);
         try self.ui.reportEvents(gpa, &self.rt);
         return self;
     }
@@ -142,6 +154,7 @@ pub const Service = struct {
         self.sender.deinit();
         self.frame_arena.deinit();
         self.snap.deinit();
+        self.events.deinit(gpa);
         self.ui.deinit(gpa);
         self.vx.deinit(gpa, &self.discard.writer);
         self.env.deinit();
@@ -210,6 +223,7 @@ pub const Service = struct {
                         try self.fail(out, req.id, .bad_request);
                         return;
                     };
+                    try self.events.capture(self.gpa, &self.rt);
                     try self.ui.reportEvents(self.gpa, &self.rt);
                 }
                 try self.answerView(out, req.id, v.look.have);
@@ -222,13 +236,20 @@ pub const Service = struct {
                 // the core level: one answer map per op (`embed_core.zig`)
                 var result: mp.Writer = .{ .gpa = self.gpa };
                 defer result.deinit();
-                const known = embed_core.answer(self.gpa, &self.rt, &self.ui, ext.op, ext.payload, &result) catch |err| switch (err) {
+                const known = embed_core.answer(self.gpa, &self.rt, &self.ui, &self.events, ext.op, ext.payload, &result) catch |err| switch (err) {
                     error.BadPayload => return self.fail(out, req.id, .bad_request),
+                    // the answer passed the writer's limit (a document over the frame limit): an error reply, not the end of the connection
+                    error.TooLarge => return self.failText(out, req.id, .failed, too_big_text),
                     else => |e| return e,
                 };
                 if (!known) return self.fail(out, req.id, .unsupported);
+                try self.events.capture(self.gpa, &self.rt);
                 try self.ui.reportEvents(self.gpa, &self.rt);
-                try self.reply(out, req.id, .{ .ok = .{ .ext = .{ .op = ext.op, .payload = result.bytes() } } });
+                self.reply(out, req.id, .{ .ok = .{ .ext = .{ .op = ext.op, .payload = result.bytes() } } }) catch |err| switch (err) {
+                    // the payload fits, but the reply that frames it does not
+                    error.FrameTooLarge => return self.failText(out, req.id, .failed, too_big_text),
+                    else => |e| return e,
+                };
             },
             else => try self.fail(out, req.id, .unsupported),
         }
@@ -261,6 +282,11 @@ pub const Service = struct {
 
     fn fail(self: *Service, out: *mp.Writer, id: protocol.Id, code: protocol.ErrorCode) !void {
         try self.reply(out, id, .{ .err = .{ .code = code } });
+    }
+
+    /// A failed answer with text: what went wrong, in a word a client can show.
+    fn failText(self: *Service, out: *mp.Writer, id: protocol.Id, code: protocol.ErrorCode, text: []const u8) !void {
+        try self.reply(out, id, .{ .err = .{ .code = code, .text = text } });
     }
 
     /// The picture of the whole screen as it is now, answering `have` (a whole picture when the client holds nothing or another stream).
@@ -714,7 +740,9 @@ fn keyCodepoint(k: protocol.Key) ?u21 {
 pub fn run(init: std.process.Init, files: []const []const u8) !void {
     const svc = try Service.create(init.gpa, init.io, ".", files);
     defer svc.destroy();
-    // The environment, as `main` reads it: the syntax style, whether the version control marks are on, and the servers to run.
+    // The environment, as `main` reads it: the syntax style, whether the version control marks are on, the servers to run, and `NO_COLOR` (as
+    // vaxis reads it for the terminal editor: an empty value is not set, and then no colour is sent).
+    svc.setNoColor(if (init.environ_map.get("NO_COLOR")) |v| v.len != 0 else false);
     svc.ui.syntax_style = keymap.SyntaxStyle.parse(init.environ_map.get("FUGON_SYNTAX"));
     svc.rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
     try svc.rt.configureServers(init.arena.allocator(), init.environ_map);

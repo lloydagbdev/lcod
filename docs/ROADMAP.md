@@ -224,9 +224,9 @@ Still to do, in the order they are meant to be taken:
    Code actions are done in the client and the runtime (the request for the selection or the caret, the actions with their own edit kept,
    an action applied like a rename's edits); the list of them and its chord in both editors are still to do.
 6. **Looking and checking.** A look at the terminal editor in real terminals and at the window (everything so far was seen through `zig build screen` and the
-   pseudo-terminal tests); the known gaps of `--embed` (an oversized `text` reply fails as an internal error, `NO_COLOR` is ignored, clicks and scroll are
-   untested, no events in the core level). Format, references and rename are also tested against the real `zls` (`zig build test-zls`); the real `clangd` has no
-   automated test.
+   pseudo-terminal tests); the known gaps of `--embed` are closed: events are a core op, an answer over the frame limit is a `failed` reply ("too big") instead of
+   an internal error, `NO_COLOR` is read from the environment, and clicks and scroll are tested. Nothing is left in the embed list. Format, references and rename
+   are also tested against the real `zls` (`zig build test-zls`); the real `clangd` has no automated test.
 
 Items 5 and 6 may move to 0.0.1b.
 

@@ -116,7 +116,7 @@ fn sessionOp(hub: *Hub, peer: *Peer, rt: *const editor.Runtime, bytes: []const u
     }
     try p.finish();
     const n = name orelse return error.BadPayload;
-    if (n.len == 0 or n.len > hub_mod.max_name_bytes) return error.BadPayload;
+    if (n.len == 0 or n.len > hub_mod.max_name_bytes or !access.displayable(n)) return error.BadPayload;
     if (peer.session != null) return .{ .failed = "already_attached" };
     const id = hub.join(peer, n, kind) catch |e| switch (e) {
         error.TooManySessions => return .{ .failed = "too_many_sessions" },

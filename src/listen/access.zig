@@ -38,3 +38,14 @@ pub fn readable(rt: *const editor.Runtime, path: ?[]const u8) bool {
     }
     return true;
 }
+
+/// Whether a name a peer gave itself may be shown to the user (in the status bar, the list of who is attached): valid UTF-8, and no control character, so that it cannot move
+/// a terminal's cursor, change its colours or set its title. A name is only a label: it is shown, never trusted.
+pub fn displayable(name: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(name)) return false;
+    var it = (std.unicode.Utf8View.init(name) catch return false).iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (cp < 0x20 or cp == 0x7f or (cp >= 0x80 and cp <= 0x9f)) return false;
+    }
+    return true;
+}

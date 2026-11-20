@@ -154,6 +154,11 @@ test "session reads its payload strictly: a name of 1 to 64 bytes, a kind that i
     try testing.expectError(error.BadPayload, fx.call("session", .{ .name = @as([]const u8, long_name[0..65]) }));
     try testing.expectError(error.BadPayload, fx.call("session", .{ .name = "x", .kind = "root" }));
     try testing.expectError(error.BadPayload, fx.call("session", .{ .name = 7 }));
+    // a name is shown to the user (the status bar, the list of who is attached): text, and no control character that a terminal would act on
+    for ([_][]const u8{ "bad\x1b[31mred", "line\nbreak", "tab\there", "nul\x00", "\xff\xfe", "c1\xc2\x9bcsi", "del\x7f" }) |name| {
+        try testing.expectError(error.BadPayload, fx.call("session", .{ .name = name }));
+    }
+    try testing.expect(fx.peer.session == null);
     try testing.expectError(error.BadPayload, fx.callRaw(&fx.peer, "session", "\x01"));
     try testing.expect(fx.peer.session == null); // none of them attached anything
     _ = try fx.ok("session", .{ .name = @as([]const u8, long_name[0..64]) }); // the longest name, and no kind: a script

@@ -311,8 +311,11 @@ Case is smart by default: case is ignored until the query contains an upper-case
 | `*?`, `+?`, `??`, `{n,m}?` | the same repetitions, lazy |
 | `\|` | either side |
 | `(...)`, `(?:...)` | a capturing group, and a group that does not capture |
+| `(?i)`, `(?s)`, `(?m)` | from here on: ignore case, let `.` match a line break, make `^`/`$` match lines (on by default); `(?-i)`, `(?-s)`, `(?-m)` take one back |
+| `(?is)`, `(?i-s)` | several at once, and some taken back |
+| `(?i:...)`, `(?-m:...)` | the flags for that group only (it does not capture) |
 
-Matching is leftmost, and greedy before lazy and left before right at the same place. Case folding is ASCII only, and there are no lookaround and no backreferences. An invalid pattern says `(invalid pattern)` in the bar and finds nothing. An empty match is not shown, so `a*` finds the runs of `a`, not the gaps between them. With a pattern, a replacement may use `$1`..`$9` for its groups, `$0` for the whole match and `$$` for a dollar sign; without one the replacement is literal. Whole words still apply to a pattern.
+Matching is leftmost, and greedy before lazy and left before right at the same place. A flag holds from where it is written to the end of its group, and a scoped group `(?i:...)` puts the flags back afterwards. The `i` flag starts from the case mode (smart case, `Aa`), `s` starts off and `m` starts on. Case folding is ASCII only, and there is no lookaround and no backreferences: the engine never backtracks. An invalid pattern says `(invalid pattern)` in the bar and finds nothing. An empty match is not shown, so `a*` finds the runs of `a`, not the gaps between them. With a pattern, a replacement may use `$1`..`$9` for its groups, `$0` for the whole match and `$$` for a dollar sign; without one the replacement is literal. Whole words still apply to a pattern.
 
 ### Multiple carets
 
@@ -620,7 +623,7 @@ These are known gaps in 0.0.1ab, and nothing in this guide should be read as pro
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
-- Regular expression flags beyond case, lookaround and backreferences (patterns never backtrack), and non-ASCII case folding.
+- Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
 - Code actions and format selection in the language-server client.
 - A language server for JSON.
 - Files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.

@@ -25,6 +25,8 @@ pub const Spec = struct {
     /// Only matches that are whole words: not next to a letter, digit or underscore (or a non-ASCII character).
     whole_word: bool = false,
     /// The query is a regular expression (`regex.zig`), not a literal. `case` and `whole_word` still apply (smart case ignores a capital that is only an escape: `\D`).
+    /// A pattern's own flags win over `case` from where they are written: `(?i)` folds case, `(?-i)` stops it (the case mode is only the starting value of
+    /// `i`), and `(?s)`/`(?m)` reach the dot and the anchors.
     /// A pattern that is not valid matches nothing (`isValid` says so). An empty match is never listed (`a*` finds the runs of `a`, not the gaps).
     regex: bool = false,
 };
@@ -123,7 +125,9 @@ fn isWordByte(c: u8) bool {
 }
 
 /// Whether the query is matched ignoring case: `smart` does it unless the query has an ASCII upper case letter. In a regex a
-/// character an escape names is not a capital of the query (`\D`, `\W`, `\S`, `\B` ignore case like the rest).
+/// character an escape names is not a capital of the query (`\D`, `\W`, `\S`, `\B` ignore case like the rest), and neither is a
+/// flag letter (the flags are lower case: `(?i)` has no capital). For a regex this is only the starting value of the `i` flag;
+/// `(?i)` and `(?-i)` in the pattern override it from where they are written.
 pub fn ignoresCase(spec: Spec) bool {
     return switch (spec.case) {
         .insensitive => true,

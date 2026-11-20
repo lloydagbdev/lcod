@@ -3,20 +3,26 @@
 //! `search.zig` uses it for a search that is a pattern (`Spec.regex`, a later unit); this file knows nothing about buffers.
 //!
 //! The syntax (what most editors and Rust's `regex` crate agree on; anything else is `error.Invalid`, never a silent literal):
-//! - `.` any one character except a line break (`\n`); `[abc]`, `[a-z]`, `[^...]` a set; inside a set `\d \w \s` and escapes work, `-` is a literal first or last,
-//!   `]` is a literal when escaped (`\]`); an empty or unterminated set is `Invalid`.
+//! - `.` any one character except a line break (`\n`), unless `s` is on (see the flags below); `[abc]`, `[a-z]`, `[^...]` a set; inside a set `\d \w \s` and escapes
+//!   work, `-` is a literal first or last, `]` is a literal when escaped (`\]`); an empty or unterminated set is `Invalid`.
 //! - `\d` `\D` (ASCII digit), `\w` `\W` (ASCII letter, digit, `_`), `\s` `\S` (space, tab, `\n`, `\r`, form feed, vertical tab), `\b` `\B` (word boundary and its
 //!   opposite, by the same word bytes: a byte >= 0x80 is NOT a word byte here), `\n` `\t` `\r`, and `\` before any ASCII punctuation is that character (`\.`, `\\`, `\(`).
 //!   `\` before a letter or digit that is not listed, or at the end of the pattern, is `Invalid`.
-//! - `^` and `$` match at the start and the end of a LINE (after / before a `\n`, and at the start / end of the text): an editor searches lines.
+//! - `^` and `$` match at the start and the end of a LINE (after / before a `\n`, and at the start / end of the text): an editor searches lines. With `m` off they
+//!   match only at the start and the end of the whole text (position 0 is the start of the text even when `find` is given a `from` past it).
 //! - `*` `+` `?` and `{n}` `{n,}` `{n,m}` repeat the previous item, greedy; a `?` after one makes it lazy (`*?`, `+?`, `??`, `{n,m}?`). Repeating nothing (`*a`, `(*a)`, `a**`)
 //!   is `Invalid`; so is `{` that does not start a valid repeat, and `{n,m}` with m < n. A repeat count over `max_repeat` is `error.TooBig`.
 //! - `|` alternation (lowest precedence; an empty side matches the empty text), `(...)` a capturing group (numbered by its opening parenthesis, from 1), `(?:...)` a
 //!   group that does not capture. Unbalanced parentheses are `Invalid`. More than `max_groups` capturing groups is `error.TooBig`.
+//! - Inline flags: `(?i)` `(?s)` `(?m)` turn ASCII case folding, "the dot matches a line break" and "anchors are per line" on; `(?-i)` `(?-s)` `(?-m)` turn them off;
+//!   `(?is)` and `(?i-s)` combine them; `(?i:...)` and `(?-m:...)` scope them to a group that does not capture. A flag holds from where it is written to the end of
+//!   the enclosing group (the pattern itself at the top): when a group ends, the flags that were in force where it opened hold again. `i` starts at
+//!   `Options.ignore_case`, `s` starts off and `m` starts on. Those three letters are the whole set: an unknown letter, `(?)`, `(?-)`, a letter twice or on both
+//!   sides of the `-`, a quantifier after `(?i)`, lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) and backreferences (`\1`) are `Invalid`.
 //! - Matching is leftmost, and among the matches starting there the first the pattern prefers (greedy before lazy, left alternative before right): `a|ab` on "ab" is "a".
 //! - Text is bytes. A character is one UTF-8 sequence; a byte that is not part of a valid sequence is one character of its own that `.`, a negated set, `\D`, `\W`, `\S`
 //!   match and nothing else does (so no input panics and none loops). A pattern that is not valid UTF-8 is `Invalid`.
-//! - `Options.ignore_case` folds ASCII letters only (as `search.zig` does: `É` does not match `é`), in literals and in sets.
+//! - `i` (from `Options.ignore_case` or `(?i)`) folds ASCII letters only (as `search.zig` does: `É` does not match `é`), in literals and in sets.
 //! - A match can be empty (`a*` on "b"): `find` reports it, and `search.findAll` is the one that decides empty matches are not worth showing.
 //!
 //! Limits, each with its reason: a pattern is at most `max_pattern` bytes (it is typed by a person), a repeat count at most `max_repeat`, the compiled program at most
@@ -56,6 +62,8 @@ pub const Inst = union(enum) {
     char: u21,
     /// Any one character but a line break.
     any,
+    /// Any one character at all, the line break included (`.` with the `s` flag on).
+    any_all,
     /// A codepoint set: `ranges` are the positive ranges (sorted), `negated` complements them, and `invalid` says whether a
     /// byte that is not part of a valid UTF-8 sequence is in the set (a negated set matches it, `\D` does, `[^a]` does).
     set: struct { index: u32, len: u32, negated: bool, invalid: bool },
@@ -67,6 +75,9 @@ pub const Inst = union(enum) {
     /// Assertions, evaluated at a text position (they never consume).
     line_start,
     line_end,
+    /// The start and the end of the whole text, not of a line (`^` and `$` with the `m` flag off).
+    text_start,
+    text_end,
     word_boundary,
     not_word_boundary,
     /// The whole match ends here.
@@ -90,7 +101,7 @@ pub const Regex = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
-        var parser = Parser{ .pattern = pattern, .arena = arena, .fold = opts.ignore_case };
+        var parser = Parser{ .pattern = pattern, .arena = arena, .flags = .{ .ignore_case = opts.ignore_case } };
         const root = try parser.parseAlternation();
         if (parser.at != pattern.len) return error.Invalid; // a stray ')', say
 
@@ -336,9 +347,14 @@ const Node = union(enum) {
     empty,
     char: u21,
     any,
+    /// `.` with `s` on: a line break is a character like any other.
+    any_all,
     set: u32,
     line_start,
     line_end,
+    /// `^` and `$` with `m` off.
+    text_start,
+    text_end,
     word_boundary,
     not_word_boundary,
     cat: []const *const Node,
@@ -352,11 +368,35 @@ const Group = struct { child: *const Node, index: u8 }; // 0: not capturing
 
 const Count = struct { min: u32, max: ?u32 };
 
+/// The inline flags in force at one point of the pattern. They are decided while parsing (a literal, a set, the dot and the
+/// anchors are already a node when the flag that shapes them is known), so the compiler does not see them.
+const Flags = struct {
+    /// `i`: ASCII case folding. Starts at `Options.ignore_case`.
+    ignore_case: bool = false,
+    /// `s`: the dot matches a line break too. Starts off.
+    dot_all: bool = false,
+    /// `m`: `^` and `$` match at lines. Starts on: an editor searches lines.
+    multiline: bool = true,
+};
+
+/// One flag letter; the value is the bit that says "already named" while a `(?...)` is read.
+const Flag = enum(u3) { i = 1, s = 2, m = 4 };
+
+fn flagOf(c: u8) ?Flag {
+    return switch (c) {
+        'i' => .i,
+        's' => .s,
+        'm' => .m,
+        else => null,
+    };
+}
+
 const Parser = struct {
     pattern: []const u8,
     at: usize = 0,
     arena: std.mem.Allocator,
-    fold: bool,
+    /// The flags in force right here; a group puts them back where it found them.
+    flags: Flags,
     groups: usize = 0,
     sets: std.ArrayList(Set) = .empty,
 
@@ -403,15 +443,15 @@ const Parser = struct {
             },
             '.' => {
                 self.at += 1;
-                return self.newNode(.any);
+                return self.newNode(if (self.flags.dot_all) .any_all else .any);
             },
             '^' => {
                 self.at += 1;
-                return self.newNode(.line_start);
+                return self.newNode(if (self.flags.multiline) .line_start else .text_start);
             },
             '$' => {
                 self.at += 1;
-                return self.newNode(.line_end);
+                return self.newNode(if (self.flags.multiline) .line_end else .text_end);
             },
             '\\' => return self.parseEscape(),
             // A repeat with nothing in front of it, and a '{' that does not repeat the previous item.
@@ -432,9 +472,9 @@ const Parser = struct {
         return cp;
     }
 
-    /// A literal character, folded at compile time when `ignore_case` is on (an ASCII letter becomes a two-codepoint set).
+    /// A literal character, folded at compile time when `i` is on (an ASCII letter becomes a two-codepoint set).
     fn literal(self: *Parser, cp: u21) Error!*const Node {
-        if (self.fold and cp < 0x80 and std.ascii.isAlphabetic(@intCast(cp))) {
+        if (self.flags.ignore_case and cp < 0x80 and std.ascii.isAlphabetic(@intCast(cp))) {
             var b = SetBuilder{ .gpa = self.arena };
             try b.add(cp, cp);
             try self.sets.append(self.arena, try b.finish(false, true));
@@ -443,13 +483,24 @@ const Parser = struct {
         return self.newNode(.{ .char = cp });
     }
 
+    /// A group: `(...)` captures (its number is the count of capturing groups so far), `(?:...)` and `(?flags:...)` do not;
+    /// `(?flags)` only changes the flags of what follows. The flags in force where a group opens are put back after it.
     fn parseGroup(self: *Parser) Error!*const Node {
         self.at += 1; // '('
+        const outer = self.flags;
         var index: u8 = 0;
         if (self.at < self.pattern.len and self.pattern[self.at] == '?') {
-            // only (?:...) exists: no flags, no lookaround
-            if (self.at + 1 >= self.pattern.len or self.pattern[self.at + 1] != ':') return error.Invalid;
-            self.at += 2;
+            self.at += 1;
+            if (try self.parseFlags() == .hold) {
+                // `(?i)` and its friends: zero width, and nothing to repeat.
+                if (self.at < self.pattern.len) {
+                    switch (self.pattern[self.at]) {
+                        '*', '+', '?', '{' => return error.Invalid,
+                        else => {},
+                    }
+                }
+                return self.newNode(.empty);
+            }
         } else {
             if (self.groups >= max_groups) return error.TooBig;
             self.groups += 1;
@@ -458,7 +509,56 @@ const Parser = struct {
         const child = try self.parseAlternation();
         if (self.at >= self.pattern.len or self.pattern[self.at] != ')') return error.Invalid;
         self.at += 1;
+        self.flags = outer;
         return self.newNode(.{ .group = .{ .child = child, .index = index } });
+    }
+
+    /// What a `(?...)` written before a group's body is.
+    const FlagScope = enum { hold, scoped };
+
+    /// Reads the body of `(?`: the flag letters, an optional `-` and more letters, then `:` (`(?i:...)`: the flags hold inside
+    /// the group) or `)` (`(?i)`: the flags hold from here on). `(?:` is the bare `:`. Everything else is `Invalid`: a letter the
+    /// syntax has not got (`x`, lookaround, ...), no letter at all (`(?)`, `(?-)`), a `-` with nothing after it, a letter twice or
+    /// on both sides of the `-`. The flags are applied as they are read, so a repeat is refused rather than applied twice.
+    fn parseFlags(self: *Parser) Error!FlagScope {
+        var named: u3 = 0; // the letters named so far, on either side of the '-'
+        var negated = false;
+        var side_empty = true; // no letter since the `(?` or since the '-'
+        while (true) {
+            if (self.at >= self.pattern.len) return error.Invalid; // `(?i` at the end
+            const c = self.pattern[self.at];
+            switch (c) {
+                ')' => {
+                    if (side_empty) return error.Invalid; // `(?)` and `(?-)`
+                    self.at += 1;
+                    return .hold;
+                },
+                ':' => {
+                    if (negated and side_empty) return error.Invalid; // `(?-:...)` takes nothing back
+                    self.at += 1;
+                    return .scoped;
+                },
+                '-' => {
+                    if (negated) return error.Invalid; // `(?--i)`
+                    negated = true;
+                    side_empty = true;
+                    self.at += 1;
+                },
+                else => {
+                    const f = flagOf(c) orelse return error.Invalid; // `x` and friends, lookaround
+                    const bit: u3 = @backingInt(f);
+                    if (named & bit != 0) return error.Invalid; // `(?ii)` and `(?i-i)`
+                    named |= bit;
+                    side_empty = false;
+                    self.at += 1;
+                    switch (f) {
+                        .i => self.flags.ignore_case = !negated,
+                        .s => self.flags.dot_all = !negated,
+                        .m => self.flags.multiline = !negated,
+                    }
+                },
+            }
+        }
     }
 
     fn parseEscape(self: *Parser) Error!*const Node {
@@ -523,7 +623,7 @@ const Parser = struct {
         var b = SetBuilder{ .gpa = self.arena };
         try b.addClass(kind);
         // classes contain no ASCII letters that folding would add, so folding is a no-op for them
-        try self.sets.append(self.arena, try b.finish(false, self.fold));
+        try self.sets.append(self.arena, try b.finish(false, self.flags.ignore_case));
         return self.newNode(.{ .set = @intCast(self.sets.items.len - 1) });
     }
 
@@ -638,7 +738,7 @@ const Parser = struct {
                 if (!is_range) try b.add(lo_cp, lo_cp);
             }
         }
-        return b.finish(negated, self.fold);
+        return b.finish(negated, self.flags.ignore_case);
     }
 
     /// One element of a set: a single codepoint, or nothing when it was a class (`\d` and friends, already added).
@@ -722,8 +822,11 @@ const Compiler = struct {
             .empty => {},
             .char => |cp| _ = try self.emit(.{ .char = cp }),
             .any => _ = try self.emit(.any),
+            .any_all => _ = try self.emit(.any_all),
             .line_start => _ = try self.emit(.line_start),
             .line_end => _ = try self.emit(.line_end),
+            .text_start => _ = try self.emit(.text_start),
+            .text_end => _ = try self.emit(.text_end),
             .word_boundary => _ = try self.emit(.word_boundary),
             .not_word_boundary => _ = try self.emit(.not_word_boundary),
             .set => |i| {
@@ -907,6 +1010,14 @@ const Vm = struct {
                     if (!(pos == self.hay.len or self.hay[pos] == '\n')) return;
                     pc += 1;
                 },
+                .text_start => {
+                    if (pos != 0) return; // the start of the text, not of the search
+                    pc += 1;
+                },
+                .text_end => {
+                    if (pos != self.hay.len) return;
+                    pc += 1;
+                },
                 .word_boundary => {
                     if (!isBoundary(self.hay, pos)) return;
                     pc += 1;
@@ -936,6 +1047,7 @@ const Vm = struct {
         return switch (self.prog[pc]) {
             .char => |cp| d.valid and d.cp == cp,
             .any => !d.valid or d.cp != '\n',
+            .any_all => true,
             .set => |s| setMatches(self.ranges[s.index..][0..s.len], s.negated, s.invalid, d),
             else => false,
         };

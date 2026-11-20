@@ -245,6 +245,30 @@ design is not a surprise when it comes:
   several; the protocol's `surfaces` already lets a tool list more than one.
 - **Order:** views in the core first (with tests that two views of one text stay consistent through edits and undo), then the terminal's layout, then the window's.
 
+### Before 0.1.0: the real text storage
+
+The buffer's storage is a placeholder today: `Text` is a flat array and `GapText` a gap buffer, both behind the same contract (`text.zig`, held by
+`conformance.zig`), chosen so the rest of the editor could be built and tested first. Inside the buffer there are whole-text scans (line queries that
+count, search and the snapshot's rows that walk text), ASCII-only case mapping, in-place saves and polling for changes. None of that is meant to ship.
+**Version 0.1.0 does not go out until a proper storage has landed.** What "proper" means:
+
+- **A structure built for large files and many edits:** a piece table, a rope or a chunked tree with a line index, picked by measuring against fcod's numbers
+  (`docs/design-large-files.md` and `docs/performance.md` there), not by taste. A file of 1 GiB opens without reading it all into one block, and an edit
+  anywhere costs time that does not grow with the file.
+- **Line queries that do not scan:** `lineCount`, `lineStart`, `lineOf`, column and display-cell queries answer from the index, and stay right after any edit.
+- **No whole-text work on a keystroke:** search, the snapshot's rows, bracket matching, the change marks and the syntax's input read the part they need,
+  through `chunks`, never a copy of the document.
+- **Undo history that is bounded in memory** by what a long session needs, and does not copy the text.
+- **Case mapping, word boundaries and width by Unicode** (not ASCII-only), with text that is not valid UTF-8 still kept byte for byte.
+- **Saves that cannot lose a file:** a write to a temporary file and a rename that keeps the permissions, and a file that changed on disk noticed
+  (watching, not only polling) where the platform allows it.
+- **The seam stays.** The storage is swapped under `Text`; hosts and `src/keymap` never see it (`tests/seam_check.zig`). Views (`docs/design-views.md`)
+  keep their carets as byte offsets mapped through edits, so they do not depend on which storage is behind.
+- **How it is proved:** the new storage passes `conformance.zig` and the fuzz tests against the trivial model on both old storages, a 1 GiB file and a
+  10 MB single line open without a panic, a benchmark in `scripts/` records the numbers, and the old flat and gap storages stay as the model the tests compare with.
+
+The splits work does not wait for this, and does not need to: it only relies on the contract. Open decision 5 below is the choice of structure.
+
 ## Rules
 
 Carried over from fcod, because they held up; changed where fugon differs.
@@ -324,7 +348,7 @@ Documented in gris's `docs/gris-rework.md`; the items that block the desktop int
 2. **How the core runs I/O (decided 2026-11-15: a runtime tier in the core).** The core is two tiers (see "Two tiers inside the core"): a pure one with no I/O, and `Runtime`, which takes `std.Io` from its host and does the files, the root and the watching, still owning no loop (the host ticks `poll`). Hosts do no file I/O, so the core can later be a separate process with nothing changing in them. This replaces the earlier lean to a sans-IO core with a runner in each host. Settled with the first language server (2026-11-16): the language servers' processes and pipes are the runtime's too, and they are **polled on the host's tick with no threads** (as `fcod` did): a zero-timeout `poll` on the pipes in `Runtime.poll`, writes cut to what a pipe takes, so nothing blocks. A reply waits for the next tick (250 ms in both hosts) rather than waking the host; that is the one thing a thread or a watched descriptor would buy, and it can be added without touching a host's code. The debug adapter (M10) goes the same way.
 3. **Syntax (decided 2026-11-16: tree-sitter, ported from `zcod`).** The runtime (vendored, `vendor/tree-sitter`) and a grammar per language, in a module of their own (`src/syntax/`, with the C in it, imported only by the editor's runtime). The parse is sliced by a step budget so no clock is read, the old tree moved through the edits keeps the colours right until the new one is done, and the editor's change log (`Buffer.changesSince`) is what tells it what changed. The queries' own capture names fold into the ten classes the hosts' themes know. This build has Zig, C and JSON; zcod has eighteen, and each more is a grammar dependency in `build.zig.zon`, a line in `build.zig` and one in `src/syntax/`. Markdown, Python and the rest are next. Done for M6: highlighting. Not yet: folds, indent hints and text objects, which are more queries over the same tree.
 4. **Extensions.** With LSP and DAP in the core and the UI pieces in the interfaces, do out-of-process services still have a role (git, project search, AI chat, custom tools), who hosts them, and how does each interface show their output? Blocks M11.
-5. **Text storage.** A flat buffer plus a line index first, with a piece table behind the same API if measurements ask for it, or start from the piece table, given fcod's 1 GiB numbers. Blocks M1.
+5. **Text storage.** A flat buffer plus a line index first, with a piece table behind the same API if measurements ask for it, or start from the piece table, given fcod's 1 GiB numbers. Blocks M1. **Must be decided and done before 0.1.0** (see "Before 0.1.0: the real text storage"): the flat array and the gap buffer are placeholders.
 6. **Keymap and the leader (decided 2026-11-15: the hosts own them).** Key chords, the leader, the chord state machine and the which-key menu belong to each host (the desktop and the terminal interfaces), not to the core. The core exposes commands as data and a catalog of them (id, label, description, whether it takes a parameter) plus queries for which actions are available at the caret (text tools now, LSP code actions later); the host decides which chord runs which command. A chord can equally run a shell action the core knows nothing about (show the file tree, open a picker), so a host's actions are the core's commands plus its own. Resolving chords in the host also means no round trip when the core is a separate process. Done: the default chord tree and its state machine are a small module both hosts import (`src/keymap/`, extracted under rule 3 when the second host needed it; it is not the core), so the hosts' defaults cannot drift. Open: which leader and which fallback in the end (Alt+K with Ctrl+K for now); a plain-text settings file or `.zon` for user bindings. Vim modes stay out of scope; the selection mode is the only mode.
 7. **`zcod` and `fcod` (decided 2026-11-16: ported, not depended on).** `zcod`'s remote repository is empty and a sibling path breaks anyone without that checkout, so the parts that were wanted are copied in with attribution: tree-sitter's predicate matcher, the highlight vocabulary and the parser wrapper from `zcod`, and the Content-Length framing, the process transport and the LSP wire helpers from `fcod`. They are adapted to this core's seams (text read in chunks, edits and spans as byte ranges, no editor types in the modules). Nothing else of either is a dependency.
 8. **What comes next (all three built: the render snapshot, the command catalog in the core, and the host-side chord engine with a which-key menu in both hosts).** The selection model came first: the snapshot exposes selections and carets, and the chords, wherever they are resolved, trigger commands that act on them.

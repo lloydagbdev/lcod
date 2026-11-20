@@ -105,20 +105,12 @@ const Fails = struct {
 //   `lines_test.zig`). Seeds 49, 94, 99, 187.
 // - "Undo all, then redo all, does not give back the text" was a mistake in the test: a sequence can contain `undo`, so the history may end short
 //   of its tip, and redo-all gives the tip. The test now goes to the tip first.
+// - Macro replay failed for 22 seeds (32, 123, ... 204), more each time the catalog grew. The cause was in the test: it undid the whole recording and then
+//   replayed it, so the redo stack was full when the replay started, and a sequence that holds `undo` or `redo` acted on a history the first run never had.
+//   The replay now starts from the loaded text, with no history. (Found on the way, and a real bug, with its own test in `root.zig`: a replay did not
+//   refresh the search matches and the completion list after each command as typing does, so a recorded `search_next` after an edit used stale matches.)
 //
-// Known issues:
-// - Macro replay (`skipMacro`): after the whole sequence is undone and the caret, selection mode, view scroll, search and completion are put back,
-//   replaying the recording still gives a different text for these seeds (32, 123, 134, 142, 211, 230, 232 of 240). The commands near the end of each
-//   include `scroll`, page moves, `search_next`, `insert_sequence` and `indent`. Whether some other state is not restored by the test or the
-//   editor differs between a recording and its replay is not known. (134 and 142 were found by this run; they are in the same class: page moves
-//   depend on how many rows the view has, which the test does not put back. 64 and 225 appeared when four structure actions joined the catalog, which
-//   changes what each seed draws. 64 has none of them in its sequence (it ends with moves, `completion_previous` and `delete_word_back`); 225 has
-//   `goto_pair`, `shrink_selection` and `select_pair`, which a bare buffer ignores, so they cannot differ between a recording and its replay.
-//   Both are of the class above: the cause is not known. 164 appeared the same way when `file.open_settings` joined the catalog.
-//   98 and 226 appeared when `lsp.format` joined the catalog (the same class: the command sequence each seed draws shifted).
-//   126 and 201 appeared when `file.save_all` joined the catalog (the same class again).
-//   48, 81 and 197 appeared when `lsp.format_selection` joined the catalog (the same class; the command is a no-op on a bare buffer, so the shift of what each seed draws is the cause).
-//   70, 111, 183, 190 and 204 appeared when `lsp.code_actions` joined the catalog (the same class again).
+// Known issues: none.
 
 fn skipInvariants(seed: u64) bool {
     return switch (seed) {
@@ -140,7 +132,6 @@ fn skipAgree(seed: u64) bool {
 
 fn skipMacro(seed: u64) bool {
     return switch (seed) {
-        32, 123, 134, 142, 211, 230, 232, 64, 225, 164, 98, 226, 126, 201, 48, 81, 197, 70, 111, 183, 190, 204 => true, // see the known issues above (the last ones appeared when the catalog grew: the same class)
         else => false,
     };
 }
@@ -467,6 +458,8 @@ fn macroSeed(seed: u64) !void {
         try ed.run(.{ .scroll_lines = -1_000_000 });
         try ed.run(.search_clear);
         try ed.run(.completion_dismiss);
+        // Nothing to redo or undo, as when the recording started: the sequence can hold an `undo` or a `redo`, which act on the history.
+        try ed.load(seq.text);
         try ed.run(.replay);
         const rctx = Ctx{ .seed = seed, .storage = label, .phase = "replay", .step = seq.cmds.len, .cmds = seq.cmds };
         if (!try sameText(&ed, expected)) {

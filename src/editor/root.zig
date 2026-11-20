@@ -859,14 +859,25 @@ pub fn BufferOf(comptime Store: type) type {
                     // a copy of the list: running the commands must not see a list that changes under it
                     const commands = try ed.store.gpa.dupe(Command, ed.macro.items);
                     defer ed.store.gpa.free(commands);
-                    for (commands) |c| try ed.exec(c);
-                    ed.view.reveal();
+                    // each one as a live command is: the view revealed, then the matches and the completion list made right for the text it left, so
+                    // the next one (a `search_next`, a page move) sees what it would have seen typed by hand
+                    for (commands) |c| {
+                        try ed.exec(c);
+                        ed.settleView(c);
+                        try ed.refreshSearch();
+                        try ed.refreshCompletion();
+                    }
                     return;
                 },
                 else => {},
             }
             if (ed.recording) try ed.record(cmd);
             try ed.exec(cmd);
+            ed.settleView(cmd);
+        }
+
+        /// What follows a command that ran, live or replayed from a recording: the view shows the caret again, unless the wheel put it where it is.
+        fn settleView(ed: *Self, cmd: Command) void {
             switch (cmd) {
                 .scroll_lines => {}, // the wheel leaves the carets where they are, and the view where the wheel put it
                 else => ed.view.reveal(),
@@ -2040,6 +2051,34 @@ test "a recording replays the commands, and a new recording replaces it" {
     const whole = try ed.text().toOwned(std.testing.allocator);
     defer std.testing.allocator.free(whole);
     try std.testing.expect(std.mem.indexOf(u8, whole, "--") != null);
+}
+
+test "a replay finds the search matches again after each command, as typing does" {
+    const start = "a b a b a";
+    // typed by hand: the first match is replaced by text that holds another one, the next match is found in the text as it is now
+    var live = try make(start);
+    defer live.deinit();
+    try live.run(.{ .search = .{ .query = "a" } });
+    try live.run(.{ .insert = "a a" });
+    try live.run(.search_next);
+    try live.run(.{ .insert = "!" });
+    const want = try live.text().toOwned(std.testing.allocator);
+    defer std.testing.allocator.free(want);
+
+    var rec = try make(start);
+    defer rec.deinit();
+    try rec.run(.{ .search = .{ .query = "a" } });
+    try rec.run(.record_start);
+    try rec.run(.{ .insert = "a a" });
+    try rec.run(.search_next);
+    try rec.run(.{ .insert = "!" });
+    try rec.run(.record_stop);
+    try expectBufferText(&rec, want);
+    // back to where the recording started, and the same again from the recording
+    try rec.load(start);
+    try rec.run(.{ .search = .{ .query = "a" } });
+    try rec.run(.replay);
+    try expectBufferText(&rec, want);
 }
 
 test "what to draw on a line: the selected ranges, the extra carets and the primary caret" {

@@ -226,17 +226,22 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K p` | Command palette | List every action that applies now. | shell |
 | `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
 
-The pane chords are in the shared host code; the terminal editor draws them (the window editor's panes are the next change). In the terminal editor, `Alt+W` (the palette's "Pane mode") puts the keys in a pane
+The pane chords are in the shared host code, and both editors draw the panes (the window's look is below). `Alt+W` (the palette's "Pane mode") puts the keys in a pane
 mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `s` turns on the resize mode, `Shift` and an arrow trade places with
 the neighbour that way, and `Esc` cancels. The mode says this on the status bar and takes the next key, so it is never typed. The resize mode (`Alt+W s`, or the leader's
-`Alt+K w s`) keeps the arrows: each one moves the focused pane's edge that way by 50 thousandths, and `Esc` ends it. The mouse drags a seam between two panes to move it.
+`Alt+K w s`) keeps the arrows: each one moves the focused pane's edge that way (by 50 thousandths in the terminal, a step in the window), and `Esc` ends it. The mouse drags a seam between two panes to move it.
 `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane (nothing at the edge of the window); a click gives the focus to the pane
-under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes. With one pane these keys do nothing.
+under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes in the terminal and 8 in the window. With one pane these keys do nothing.
 
 Each pane has its own status bar, on the row under it and as wide as it: with one pane that is the last row, and panes side by side have their bars on
 that same row. When panes are stacked, the upper pane's bar is the line between them, so there is no separate border there. Only the focused pane's bar
 carries the messages and the `LEADER` badge, and the other panes' bars are dimmer. The vertical lines between panes side by side have the status
 bars' colour, so the bars and the seams read as one frame.
+
+In the window the panes are tiles: a gap between them and round the window, rounded corners and a border (brighter on the focused pane), with the pane's own status bar at its
+bottom (the bar of the pane that has the focus is the brighter one), and the lists and the prompt are drawn over the panes, across the whole window. A pane's divider is dragged with the
+mouse. With one pane the window looks as it always did: no gap, no border. The gap, the corner radius, the border's width and the height of the bar that shows at a pane's top (to grab the pane) are
+settings (`pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, in pixels: section 12).
 
 The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
 
@@ -633,7 +638,7 @@ When none of those variables is set there is no settings file. The file is a Zig
 }
 ```
 
-The fields are `tab_width`, `syntax`, `auto_close`, `format_on_save`, `trim_trailing_whitespace`, `final_newline` and `bindings`. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works. `format_on_save = true` makes a save first ask the language server to format the file, and write the formatted text; it is off at first, needs a ready server for the file (section 8), waits for it at most five seconds, and writes the file at once when there is no server, when the server fails, or when it takes too long. Typing while a save waits cancels that save and says so in the status bar. `trim_trailing_whitespace = true` makes a save take the spaces and tabs off the end of every line, the last one included; it does nothing in Markdown (`.md`, `.markdown`), where two trailing spaces are a line break. `final_newline = true` makes a save add one line break when a non-empty text does not end with one; a text that ends in several blank lines is left as it is. Both are one undo step, made before the bytes are written, so `save`, `save all`, `save as` and format on save all tidy, while a save refused because the file changed on disk tidies nothing.
+The fields are `tab_width`, `syntax`, `auto_close`, `format_on_save`, `trim_trailing_whitespace`, `final_newline`, `pane_gap`, `pane_radius`, `pane_border`, `pane_grab` and `bindings`. The four `pane_` fields are the window editor's, in pixels: `pane_gap` (default 6) is the gap between panes and round the window, `pane_radius` (6) the corner radius of a pane, `pane_border` (1) its border's width, and `pane_grab` (14) the height of the bar that shows at a pane's top when the pointer comes near it; each has a range (`0` to `32`, `0` to `32`, `0` to `8`, `4` to `40`), and a value outside it is a problem the editor says, as for `tab_width`. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works. `format_on_save = true` makes a save first ask the language server to format the file, and write the formatted text; it is off at first, needs a ready server for the file (section 8), waits for it at most five seconds, and writes the file at once when there is no server, when the server fails, or when it takes too long. Typing while a save waits cancels that save and says so in the status bar. `trim_trailing_whitespace = true` makes a save take the spaces and tabs off the end of every line, the last one included; it does nothing in Markdown (`.md`, `.markdown`), where two trailing spaces are a line break. `final_newline = true` makes a save add one line break when a non-empty text does not end with one; a text that ends in several blank lines is left as it is. Both are one undo step, made before the bytes are written, so `save`, `save all`, `save as` and format on save all tidy, while a save refused because the file changed on disk tidies nothing.
 
 `bindings` is a list of leader chords of your own. A *chord* is the letters pressed after the leader (`Alt+K`), one to four lower case letters `a` to `z`: `"xu"` is `Alt+K`, `x`, `u`. An *action* is a catalog id such as `"text.upper"` or `"edit.toggle_comment"`, a shell action written `"shell:<name>"` such as `"shell:find"`, or `"none"`, which takes a built-in chord away. For example, `.bindings = .{ .{ .chord = "xu", .action = "text.upper" }, .{ .chord = "tm", .action = "none" } }` makes `Alt+K x u` uppercase the selection and removes the built-in `Alt+K t m` (toggle comment). A chord whose letters lead into a built-in menu adds to that menu; a longer chord whose first letter is not there yet starts a new menu, labelled with the letters pressed so far in the which-key list; a later entry for the same chord wins over an earlier one. Taking away a chord that is not there is not a problem.
 
@@ -663,7 +668,7 @@ The window editor does not read `NO_COLOR`; its colours are fixed.
 
 These are known gaps in 0.0.1ab, and nothing in this guide should be read as promising them.
 
-- Editor tabs and a file tree. (The terminal editor has split panes; the window editor's are next.)
+- Editor tabs and a file tree.
 - Soft wrap.
 - Themes, and settings beyond the syntax style, auto-close, tab width, format on save, trailing whitespace and a final newline. Each host's colours are fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.

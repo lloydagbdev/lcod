@@ -42,6 +42,12 @@ pub const Settings = struct {
     trim_trailing_whitespace: bool = false,
     /// A save first adds the line break a non-empty text lacks at its end (`runtime_tidy.zig`).
     final_newline: bool = false,
+    /// The window editor's panes (the terminal's are cells), in pixels: the gap between panes and round the window, a pane's corner radius, its border's width, and how high
+    /// the bar is that shows at a pane's top when the pointer comes near it (to grab the pane). `pane_gap_max`, `pane_radius_max`, `pane_border_max`, `pane_grab_min` to `pane_grab_max`.
+    pane_gap: u8 = 6,
+    pane_radius: u8 = 6,
+    pane_border: u8 = 1,
+    pane_grab: u8 = 14,
     /// Leader chords of the user's own (`keymap/user_keys.zig` builds the tree and judges each entry: a bad one is reported and skipped, the rest apply). The strings live in the
     /// parse arena. Not checked here beyond their shape: the core does not know the leader's tree.
     bindings: []const Bind = &.{},
@@ -57,6 +63,12 @@ pub const Bind = struct {
 pub const tab_width_min: u8 = 1;
 /// More than this is not a tab, and the arrays that hold a tab's spaces are this long.
 pub const tab_width_max: u8 = 16;
+
+pub const pane_gap_max: u8 = 32;
+pub const pane_radius_max: u8 = 32;
+pub const pane_border_max: u8 = 8;
+pub const pane_grab_min: u8 = 4;
+pub const pane_grab_max: u8 = 40;
 
 /// What the file is called inside the configuration folder.
 pub const file_name = "settings.zon";
@@ -85,6 +97,13 @@ pub const template =
     \\
     \\    // Saving a file adds the line break a non-empty text lacks at its end.
     \\    // .final_newline = false,
+    \\
+    \\    // The window editor's panes, in pixels: the gap between panes (0 to 32), a pane's corner radius (0 to 32), its border's width (0 to 8), and how high the
+    \\    // bar is that shows at a pane's top when the pointer comes near it, to grab the pane (4 to 40).
+    \\    // .pane_gap = 6,
+    \\    // .pane_radius = 6,
+    \\    // .pane_border = 1,
+    \\    // .pane_grab = 14,
     \\
     \\    // Leader chords of your own: a chord is the letters pressed after Alt+K ("xu" is Alt+K, x, u), and an action is a
     \\    // catalog id ("text.upper"), a shell action as "shell:find", or "none" to take a built-in chord away.
@@ -139,6 +158,19 @@ pub fn parse(gpa: std.mem.Allocator, source: []const u8) error{OutOfMemory}!Outc
         });
         arena.deinit();
         return .{ .bad = problem };
+    }
+    const ranges = [_]struct { name: []const u8, value: u8, lo: u8, hi: u8 }{
+        .{ .name = "pane_gap", .value = parsed.pane_gap, .lo = 0, .hi = pane_gap_max },
+        .{ .name = "pane_radius", .value = parsed.pane_radius, .lo = 0, .hi = pane_radius_max },
+        .{ .name = "pane_border", .value = parsed.pane_border, .lo = 0, .hi = pane_border_max },
+        .{ .name = "pane_grab", .value = parsed.pane_grab, .lo = pane_grab_min, .hi = pane_grab_max },
+    };
+    for (ranges) |r| {
+        if (r.value < r.lo or r.value > r.hi) {
+            const problem = try std.fmt.allocPrint(gpa, "{s}: {s} {d} is outside {d} to {d}", .{ file_name, r.name, r.value, r.lo, r.hi });
+            arena.deinit();
+            return .{ .bad = problem };
+        }
     }
     return .{ .ok = .{ .arena = arena, .settings = parsed } };
 }
@@ -429,4 +461,24 @@ test "bindings: none at first, a list of chords and actions is read, a wrong sha
     try expectBad(".{ .bindings = 3 }", "settings.zon");
     try expectBad(".{ .bindings = .{ .{ .chord = \"x\" } } }", "settings.zon"); // an entry without an action
     try expectBad(".{ .bindings = .{ .{ .chord = \"x\", .action = \"a\", .key = 1 } } }", "settings.zon"); // an unknown field of an entry
+}
+
+test "the pane settings: defaults, values, and the ranges" {
+    var p = try expectOk(".{}");
+    defer p.deinit();
+    try testing.expectEqual(@as(u8, 6), p.settings.pane_gap);
+    try testing.expectEqual(@as(u8, 6), p.settings.pane_radius);
+    try testing.expectEqual(@as(u8, 1), p.settings.pane_border);
+    try testing.expectEqual(@as(u8, 14), p.settings.pane_grab);
+    var q = try expectOk(".{ .pane_gap = 0, .pane_radius = 12, .pane_border = 2, .pane_grab = 20 }");
+    defer q.deinit();
+    try testing.expectEqual(@as(u8, 0), q.settings.pane_gap);
+    try testing.expectEqual(@as(u8, 12), q.settings.pane_radius);
+    try testing.expectEqual(@as(u8, 2), q.settings.pane_border);
+    try testing.expectEqual(@as(u8, 20), q.settings.pane_grab);
+    try expectBad(".{ .pane_gap = 33 }", "pane_gap");
+    try expectBad(".{ .pane_radius = 33 }", "pane_radius");
+    try expectBad(".{ .pane_border = 9 }", "pane_border");
+    try expectBad(".{ .pane_grab = 3 }", "pane_grab");
+    try expectBad(".{ .pane_grab = 41 }", "pane_grab");
 }

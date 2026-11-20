@@ -25,6 +25,10 @@ const cli_env: []const []const u8 = &.{
 
 const colors = struct {
     const bg = gris.Color.rgb(28, 30, 38);
+    /// What shows between panes and round them.
+    const window = gris.Color.rgb(16, 18, 23);
+    const border = gris.Color.rgb(46, 50, 62);
+    const border_focus = gris.Color.rgb(86, 156, 214);
     const gutter = gris.Color.rgb(24, 26, 33);
     const status = gris.Color.rgb(34, 36, 44);
     const popup = gris.Color.rgb(20, 22, 28);
@@ -81,8 +85,8 @@ fn metrics(font: *gris.Font) Metrics {
 }
 
 /// The direct bindings: the editor core's command for a gris key. The interface owns them (and the shortcuts, like
-/// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and
-/// Alt+Down add a caret. Everything else is behind the leader (`src/keymap/`).
+/// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Ctrl+Alt+Up and
+/// Ctrl+Alt+Down add a caret. Everything else is behind the leader (`src/keymap/`).
 fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
     const motion: ?editor.Motion = switch (key) {
         .left => .left,
@@ -100,12 +104,13 @@ fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
         .down => .move_lines_down,
         else => null,
     };
-    if (mods.alt and key == .backspace) return .delete_word_back;
-    if (mods.alt) switch (key) {
-        .up => return .add_cursor_above,
-        .down => return .add_cursor_below,
-        else => return null,
+    if (mods.alt and mods.ctrl) return switch (key) {
+        .up => .add_cursor_above,
+        .down => .add_cursor_below,
+        else => null,
     };
+    if (mods.alt and key == .backspace) return .delete_word_back;
+    if (mods.alt) return null; // Alt+arrows move the focus between panes (`handleKey`)
     if (mods.ctrl) return switch (key) {
         .z => .undo,
         .y => .redo,
@@ -234,8 +239,9 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .editor = "history.redo" }, .keys = "Ctrl+Y" },
     .{ .binding = .{ .editor = "select.all" }, .keys = "Ctrl+A" },
     .{ .binding = .{ .editor = "edit.outdent" }, .keys = "Shift+Tab" },
-    .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Alt+Up" },
-    .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Alt+Down" },
+    .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Ctrl+Alt+Up" },
+    .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Ctrl+Alt+Down" },
+    .{ .binding = .{ .shell = .pane_mode }, .keys = "Alt+W" },
     .{ .binding = .{ .editor = "edit.move_lines_up" }, .keys = "Alt+Shift+Up" },
     .{ .binding = .{ .editor = "edit.move_lines_down" }, .keys = "Alt+Shift+Down" },
     .{ .binding = .{ .editor = "edit.delete_word_back" }, .keys = "Ctrl+Backspace" },
@@ -261,14 +267,16 @@ fn shortcutKey(keys: []const u8) ?struct { key: gris.Key, mods: gris.Mods } {
     const alt: gris.Mods = .{ .alt = true };
     const shift: gris.Mods = .{ .shift = true };
     const alt_shift: gris.Mods = .{ .alt = true, .shift = true };
+    const ctrl_alt: gris.Mods = .{ .ctrl = true, .alt = true };
     const none: gris.Mods = .{};
     const table = [_]struct { keys: []const u8, key: gris.Key, mods: gris.Mods }{
         .{ .keys = "Ctrl+Z", .key = .z, .mods = ctrl },
         .{ .keys = "Ctrl+Y", .key = .y, .mods = ctrl },
         .{ .keys = "Ctrl+A", .key = .a, .mods = ctrl },
         .{ .keys = "Shift+Tab", .key = .tab, .mods = shift },
-        .{ .keys = "Alt+Up", .key = .up, .mods = alt },
-        .{ .keys = "Alt+Down", .key = .down, .mods = alt },
+        .{ .keys = "Ctrl+Alt+Up", .key = .up, .mods = ctrl_alt },
+        .{ .keys = "Ctrl+Alt+Down", .key = .down, .mods = ctrl_alt },
+        .{ .keys = "Alt+W", .key = .w, .mods = alt },
         .{ .keys = "Alt+Shift+Up", .key = .up, .mods = alt_shift },
         .{ .keys = "Alt+Shift+Down", .key = .down, .mods = alt_shift },
         .{ .keys = "Ctrl+Backspace", .key = .backspace, .mods = ctrl },
@@ -308,8 +316,8 @@ test "the window shows the shortcuts everybody expects" {
         .{ .keys = "Ctrl+Y", .binding = .{ .editor = "history.redo" } },
         .{ .keys = "Ctrl+A", .binding = .{ .editor = "select.all" } },
         .{ .keys = "Shift+Tab", .binding = .{ .editor = "edit.outdent" } },
-        .{ .keys = "Alt+Up", .binding = .{ .editor = "cursor.add_above" } },
-        .{ .keys = "Alt+Down", .binding = .{ .editor = "cursor.add_below" } },
+        .{ .keys = "Ctrl+Alt+Up", .binding = .{ .editor = "cursor.add_above" } },
+        .{ .keys = "Ctrl+Alt+Down", .binding = .{ .editor = "cursor.add_below" } },
         .{ .keys = "Alt+Shift+Up", .binding = .{ .editor = "edit.move_lines_up" } },
         .{ .keys = "Alt+Shift+Down", .binding = .{ .editor = "edit.move_lines_down" } },
         .{ .keys = "Ctrl+Backspace", .binding = .{ .editor = "edit.delete_word_back" } },
@@ -357,6 +365,25 @@ fn letterOf(key: gris.Key, char: u21) ?u21 {
     return if (name.len == 1 and std.ascii.isAlphabetic(name[0])) name[0] else null;
 }
 
+/// The direction an arrow key names, for the panes.
+fn paneDirOf(key: gris.Key) ?keymap.panes.Dir {
+    return switch (key) {
+        .left => .left,
+        .right => .right,
+        .up => .up,
+        .down => .down,
+        else => null,
+    };
+}
+
+/// A key in the pane modes (`Ui.paneKey`): an arrow (the shift is the mode's own: `Alt+W`, then Shift+arrow moves the pane), a letter, Esc, or anything else.
+fn paneKeyOf(key: gris.Key, char: u21, mods: gris.Mods) keymap.Ui.PaneKey {
+    if (key == .escape) return .escape;
+    if (paneDirOf(key)) |dir| return .{ .arrow = .{ .dir = dir, .shift = mods.shift } };
+    if (letterOf(key, char)) |letter| return .{ .letter = letter };
+    return .other;
+}
+
 /// The window's own clipboard, which is the system's: reached through the context, which the handlers hand in (`Desktop.bind`).
 const WindowClipboard = struct {
     cx: ?*gris.Context = null,
@@ -398,8 +425,13 @@ fn hoverKey(ui: *keymap.Ui, key: gris.Key, mods: gris.Mods) bool {
 /// One key press, by who has the keys: the prompt or a picker, a chord in progress, or the editor. The pickers, the
 /// prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates gris's keys.
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: gris.Key, char: u21, mods: gris.Mods) !void {
+    // A modifier pressed on its own is a key event of its own, before the key it modifies: it is not a key press for the editor (it must not end the Alt+W mode or a chord).
+    if (key == .shift or key == .ctrl or key == .alt or key == .super) return;
     const was_armed = ui.beginKey(isLeader(key, mods));
-    if (mods.ctrl and key == .q) {
+    if (ui.paneModal()) {
+        // the pane modes take the next key whoever else might: it is not typed, and not a shortcut
+        _ = try ui.paneKey(gpa, rt, paneKeyOf(key, char, mods));
+    } else if (mods.ctrl and key == .q) {
         try ui.quitKey(gpa, rt, was_armed);
     } else if (ui.modal()) {
         // text reaches a picker or the prompt as `.text` events (`handleText`); these are the keys that are not text
@@ -417,6 +449,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         // the completion list took the key
     } else if (ui.hover_visible and hoverKey(ui, key, mods)) {
         // the hover box took the key
+    } else if (mods.alt and !mods.ctrl and !mods.shift and key == .w) {
+        try ui.paneModeBegin(gpa);
     } else if (isLeader(key, mods)) {
         ui.chord.begin();
     } else if (mods.ctrl and key == .space) {
@@ -437,8 +471,10 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try ui.runBinding(gpa, rt, .{ .shell = .palette });
     } else if (key == .f12) {
         try ui.language(gpa, rt, .definition);
-    } else if (mods.alt and key == .left) {
+    } else if (mods.alt and mods.ctrl and key == .left) {
         try ui.language(gpa, rt, .back);
+    } else if (mods.alt and !mods.ctrl and !mods.shift and paneDirOf(key) != null) {
+        try ui.paneAction(gpa, rt, .{ .focus = paneDirOf(key).? });
     } else if (key == .f9) {
         try ui.debug(gpa, rt, .breakpoint);
     } else if (key == .f5) {
@@ -700,9 +736,33 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: *gris.Font, w: f32
     return lay;
 }
 
+/// One window with one pane: everything the window draws is that pane's (the original look: no gap, no border).
+/// `refresh` for any view that has a pane (its own scroll and carets), in the room of `w` by `h`.
+fn refreshView(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, font: *gris.Font, w: f32, h: f32) !Layout {
+    const probe = Layout.compute(w, h, font, 1);
+    const visible: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    _ = try rt.snapshotOf(view, snap, visible, 1);
+    const lay = Layout.compute(w, h, font, snap.total_lines);
+    const cw = metrics(font).cell_width;
+    const cols: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
+    rt.setViewWidthOf(view, cols);
+    _ = try rt.snapshotOf(view, snap, visible, 1);
+    return lay;
+}
+
 fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
-    const chord = &ui.chord;
     const lay = try refresh(rt, snap, font, w, h);
+    try drawContent(canvas, font, rt, snap, ui, frame, lay, w, h, true);
+    if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w, snap.tab_width);
+    // drawn last: it covers a line cut off at the bottom
+    drawBar(canvas, font, ui, snap, lay, w, true, true);
+}
+
+/// A pane's text area: the background, the gutter, the rows with their selections, marks and carets, and, in the pane that has the focus, the completion list and the
+/// hover box. In a window of its own `w` and `h` are the window's; in a split they are the pane's, with the canvas translated to its corner.
+fn drawContent(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, lay: Layout, w: f32, h: f32, focused: bool) !void {
+    _ = rt;
+    const chord = &ui.chord;
     const pos = snap.position;
     const cur_line = pos.line;
 
@@ -730,6 +790,7 @@ fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap
         if (snap_row.primary) |at| drawCaret(canvas, font, snap_row, r, at, colors.caret);
     }
 
+    if (!focused) return;
     if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, font, snap, lay, w);
 
     // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
@@ -753,46 +814,48 @@ fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap
         }
     }
     if (!hovered) ui.hover_visible = false;
+}
 
-    if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w, snap.tab_width);
-
-    // drawn last: it covers a line cut off at the bottom
-    canvas.rect(lay.status, .{ .fill = colors.status });
+/// A pane's status bar, along the bottom of its area. The pane that has the focus has the message and the chord badge and a brighter bar; with `prompt`, an open prompt
+/// takes the row instead (in a window with one pane; in a split the prompt is the window's: `drawPrompt`).
+fn drawBar(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *editor.Snapshot, lay: Layout, w: f32, focused: bool, prompt: bool) void {
+    canvas.rect(lay.status, .{ .fill = if (focused) colors.status else colors.gutter });
     const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
-    if (ui.prompt.open) {
-        // the prompt takes the status row; the caret is drawn in it
-        var head_buf: [64]u8 = undefined;
-        var title_buf: [96]u8 = undefined;
-        const head = std.fmt.bufPrint(&head_buf, "{s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() }) catch "";
-        drawText(canvas, font, head, row, false, colors.dim);
-        const text_rect: gris.Rect = .{ .x = row.x + font.measure(head), .y = row.y, .w = row.w, .h = row.h };
-        drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);
-        const cx = text_rect.x + font.measure(ui.prompt.text()[0..ui.prompt.caret]);
-        canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = row.h - 8 }, .{ .fill = colors.caret });
-    } else {
-        // the words and their tones are the shared module's (`keymap.status`, the terminal draws the same); a tone is a colour here
-        var x = row.x;
-        // built in the frame's own scratch, as the rest of the drawing is, so nothing is allocated per frame (a bar too long for it is not drawn)
-        var scratch: [4096]u8 align(8) = undefined;
-        var fixed = std.heap.FixedBufferAllocator.init(&scratch);
-        const parts = keymap.status.build(fixed.allocator(), snap, ui.message.items, chord.active()) catch &[_]keymap.status.Part{};
-        for (parts) |part| {
-            const width = font.measure(part.text);
-            switch (part.tone) {
-                .badge_select, .badge_carets, .badge_rec, .badge_leader => {
-                    const fill = switch (part.tone) {
-                        .badge_rec => colors.badge_rec,
-                        .badge_leader => colors.badge_leader,
-                        else => colors.badge_select,
-                    };
-                    canvas.rect(.{ .x = x - 4, .y = row.y + 3, .w = width + 8, .h = row.h - 6 }, .{ .fill = fill });
-                    drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = width, .h = row.h }, false, colors.badge_text);
-                },
-                else => drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = row.x + row.w - x, .h = row.h }, false, toneColor(part.tone)),
-            }
-            x += width;
+    if (prompt and ui.prompt.open) return drawPrompt(canvas, font, ui, snap, row);
+    // the words and their tones are the shared module's (`keymap.status`, the terminal draws the same); a tone is a colour here
+    var x = row.x;
+    // built in the frame's own scratch, as the rest of the drawing is, so nothing is allocated per frame (a bar too long for it is not drawn)
+    var scratch: [4096]u8 align(8) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&scratch);
+    const parts = keymap.status.build(fixed.allocator(), snap, if (focused) ui.message.items else "", focused and ui.chord.active()) catch &[_]keymap.status.Part{};
+    for (parts) |part| {
+        const width = font.measure(part.text);
+        switch (part.tone) {
+            .badge_select, .badge_carets, .badge_rec, .badge_leader => {
+                const fill = switch (part.tone) {
+                    .badge_rec => colors.badge_rec,
+                    .badge_leader => colors.badge_leader,
+                    else => colors.badge_select,
+                };
+                canvas.rect(.{ .x = x - 4, .y = row.y + 3, .w = width + 8, .h = row.h - 6 }, .{ .fill = fill });
+                drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = width, .h = row.h }, false, colors.badge_text);
+            },
+            else => drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = row.x + row.w - x, .h = row.h }, false, if (focused) toneColor(part.tone) else colors.dim),
         }
+        x += width;
     }
+}
+
+/// The prompt, in `row`: its title, what is typed, and the caret.
+fn drawPrompt(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *const editor.Snapshot, row: gris.Rect) void {
+    var head_buf: [64]u8 = undefined;
+    var title_buf: [96]u8 = undefined;
+    const head = std.fmt.bufPrint(&head_buf, "{s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() }) catch "";
+    drawText(canvas, font, head, row, false, colors.dim);
+    const text_rect: gris.Rect = .{ .x = row.x + font.measure(head), .y = row.y, .w = row.w, .h = row.h };
+    drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);
+    const cx = text_rect.x + font.measure(ui.prompt.text()[0..ui.prompt.caret]);
+    canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = row.h - 8 }, .{ .fill = colors.caret });
 }
 
 /// A tone of the status bar as a colour (the badges are drawn on a fill, by the caller).
@@ -820,6 +883,107 @@ fn hit(snap: *const editor.Snapshot, font: *gris.Font, w: f32, h: f32, x: f32, y
     return .{ .line = row.line, .cell = cell + snap.left };
 }
 
+// ---- split panes ----
+
+/// One snapshot per view that has a pane, kept between frames: a pane's rows, carets and bar are drawn from its own.
+const PaneSnaps = struct {
+    const Entry = struct { view: editor.ViewId, snap: editor.Snapshot };
+    items: std.ArrayList(Entry) = .empty,
+
+    fn find(s: *const PaneSnaps, view: editor.ViewId) ?*editor.Snapshot {
+        for (s.items.items) |*e| if (e.view == view) return &e.snap;
+        return null;
+    }
+
+    fn get(s: *PaneSnaps, gpa: std.mem.Allocator, view: editor.ViewId) !*editor.Snapshot {
+        if (s.find(view)) |snap| return snap;
+        try s.items.append(gpa, .{ .view = view, .snap = editor.Snapshot.init(gpa) });
+        return &s.items.items[s.items.items.len - 1].snap;
+    }
+
+    /// Frees the snapshots of views that have no pane any more.
+    fn retain(s: *PaneSnaps, gpa: std.mem.Allocator, tiles_: *const panes.Tiles) void {
+        _ = gpa;
+        var i: usize = 0;
+        while (i < s.items.items.len) {
+            if (tiles_.paneOf(s.items.items[i].view) != null) {
+                i += 1;
+                continue;
+            }
+            var gone = s.items.orderedRemove(i);
+            gone.snap.deinit();
+        }
+    }
+
+    fn clear(s: *PaneSnaps) void {
+        for (s.items.items) |*e| e.snap.deinit();
+        s.items.clearRetainingCapacity();
+    }
+
+    fn deinit(s: *PaneSnaps, gpa: std.mem.Allocator) void {
+        s.clear();
+        s.items.deinit(gpa);
+    }
+};
+
+/// The part of a rounded corner a square corner leaves outside the arc, filled with the window's colour: the corner at (`x`, `y`), the arc on the side (`sx`, `sy`) of it.
+fn maskCorner(canvas: *gris.Canvas, x: f32, y: f32, r: f32, sx: f32, sy: f32) void {
+    if (r < 1) return;
+    const k: f32 = 0.5523; // the control distance of a cubic that follows a quarter circle
+    var buf: [1024]u8 align(8) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    const alloc = fixed.allocator();
+    var path: gris.Path = .{};
+    defer path.deinit(alloc);
+    path.moveTo(alloc, x, y) catch return;
+    path.lineTo(alloc, x + sx * r, y) catch return;
+    path.cubicTo(alloc, x + sx * r * (1 - k), y, x, y + sy * r * (1 - k), x, y + sy * r) catch return;
+    path.close(alloc) catch return;
+    canvas.fillPath(&path, colors.window);
+}
+
+/// A window with several panes: the window colour shows between and round them, each pane is drawn in its own rectangle (its own snapshot, its own status bar), with its
+/// corners rounded and a border, brighter on the pane that has the focus. The lists and the prompt belong to the window: over the panes, over the full width.
+fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !void {
+    const tiles_ = &app.tiles.?;
+    const font = g.fonts.mono;
+    const frame = app.frame_arena.allocator();
+    const radius: f32 = @floatFromInt(app.rt.settings.pane_radius);
+    const border: f32 = @floatFromInt(app.rt.settings.pane_border);
+    const focused = app.rt.focusedView();
+    canvas.rect(g.body, .{ .fill = colors.window });
+    const layout = tiles_.layout();
+    for (layout.leafList()) |leaf| {
+        const view = tiles_.viewOf(leaf.pane) orelse continue;
+        const snap = app.snaps.find(view) orelse continue;
+        const r = leaf.rect;
+        const lay = Layout.compute(r.w, r.h, font, snap.total_lines);
+        const here = view == focused;
+        canvas.save();
+        canvas.translate(r.x, r.y);
+        canvas.pushClip(.{ .w = r.w, .h = r.h });
+        try drawContent(canvas, font, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
+        drawBar(canvas, font, app.ui, snap, lay, r.w, here, false);
+        canvas.popClip();
+        canvas.restore();
+        // the corners the square content left outside the rounded pane, then the border
+        maskCorner(canvas, r.x, r.y, radius, 1, 1);
+        maskCorner(canvas, r.x + r.w, r.y, radius, -1, 1);
+        maskCorner(canvas, r.x, r.y + r.h, radius, 1, -1);
+        maskCorner(canvas, r.x + r.w, r.y + r.h, radius, -1, -1);
+        if (border > 0) canvas.rect(r, .{ .stroke = if (here) colors.border_focus else colors.border, .radius = radius, .stroke_width = border });
+    }
+    // the window's own: the list of a chord or the palette, and the prompt, over the panes
+    if (app.snaps.find(focused)) |snap| {
+        const wlay = Layout.compute(g.body.w, g.body.h, font, 1);
+        if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, font, ov, wlay, g.body.w, snap.tab_width);
+        if (app.ui.prompt.open) {
+            canvas.rect(wlay.status, .{ .fill = colors.status });
+            drawPrompt(canvas, font, app.ui, snap, .{ .x = 12, .y = wlay.status.y, .w = g.body.w - 24, .h = wlay.status.h });
+        }
+    }
+}
+
 // ---- the loop ----
 
 /// The desktop editor as a gris app: `gris.run` owns the loop and calls `input` for each event, `update` once a frame and `draw` when the frame changed.
@@ -837,6 +1001,11 @@ const Desktop = struct {
     clip: *WindowClipboard,
     /// A chord is not typing: the text a platform may also report for the key is dropped for the rest of the frame.
     drop_text: bool = false,
+    /// The window's panes: made at the first frame (the shared UI runs the pane commands through `ui.pane_backend`, which is this), and the snapshots of the views that have one.
+    tiles: ?panes.Tiles = null,
+    snaps: PaneSnaps = .{},
+    /// The divider the pointer is dragging, from its press to its release.
+    divider: ?gris.tiles.Layout.Divider = null,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
     failed: ?anyerror = null,
 
@@ -847,6 +1016,68 @@ const Desktop = struct {
     fn fail(app: *Desktop, cx: *gris.Context, err: anyerror) void {
         if (app.failed == null) app.failed = err;
         cx.quit();
+    }
+
+    fn multi(app: *const Desktop) bool {
+        return if (app.tiles) |*t| t.state.tree.count() > 1 else false;
+    }
+
+    fn tuning(app: *const Desktop) gris.tiles.Tuning {
+        const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
+        return .{ .gap = gap, .dock_gap = gap, .min_pane = 80 };
+    }
+
+    /// Makes the tiles at the first frame, and keeps them in step with the core's views (the shared UI does it through `pane_backend`); with several panes each one's
+    /// snapshot is brought up to date for its own rectangle.
+    fn syncPanes(app: *Desktop, cx: *gris.Context) !void {
+        const body = cx.body();
+        if (app.tiles == null) {
+            app.tiles = panes.Tiles.init(app.rt.focusedView(), body, app.tuning());
+            app.ui.pane_backend = app.tiles.?.backend();
+        }
+        const t = &app.tiles.?;
+        t.setBody(body);
+        t.state.tuning = app.tuning();
+        try app.ui.syncPanes(app.gpa, app.rt);
+        t.follow(app.rt.focusedView());
+        if (!app.multi()) {
+            app.snaps.clear();
+            return;
+        }
+        const font = cx.fonts().mono;
+        const layout = t.layout();
+        for (layout.leafList()) |leaf| {
+            const view = t.viewOf(leaf.pane) orelse continue;
+            const snap = try app.snaps.get(app.gpa, view);
+            _ = try refreshView(app.rt, snap, view, font, leaf.rect.w, leaf.rect.h);
+        }
+        app.snaps.retain(app.gpa, t);
+    }
+
+    /// The pane at a point and its rectangle; with one pane that is the whole window.
+    const Spot = struct { view: editor.ViewId, rect: gris.Rect };
+
+    fn paneAt(app: *const Desktop, cx: *const gris.Context, x: f32, y: f32) ?Spot {
+        if (!app.multi()) return .{ .view = app.rt.focusedView(), .rect = cx.body() };
+        const t = &app.tiles.?;
+        const layout = t.layout();
+        const leaf = layout.paneAt(x, y) orelse return null;
+        return .{ .view = t.viewOf(leaf.pane) orelse return null, .rect = leaf.rect };
+    }
+
+    /// The pane of a view: its rectangle (the window's when there is one pane).
+    fn rectOf(app: *const Desktop, cx: *const gris.Context, view: editor.ViewId) gris.Rect {
+        if (!app.multi()) return cx.body();
+        const t = &app.tiles.?;
+        const pane = t.paneOf(view) orelse return cx.body();
+        const layout = t.layout();
+        return layout.rectOf(pane) orelse cx.body();
+    }
+
+    /// The snapshot a view is drawn from: the window's own with one pane, the pane's with several.
+    fn snapOf(app: *Desktop, view: editor.ViewId) !*editor.Snapshot {
+        if (!app.multi()) return app.snap;
+        return app.snaps.get(app.gpa, view);
     }
 
     pub fn input(app: *Desktop, cx: *gris.Context, ev: gris.Input) void {
@@ -875,7 +1106,7 @@ const Desktop = struct {
             .scroll => |s| if (!ui.modal()) {
                 const delta: isize = @intFromFloat(-@round(s.y * 3));
                 var scrolled_box = false;
-                if (ui.hover_visible) {
+                if (ui.hover_visible and !app.multi()) {
                     const p = cx.pointer;
                     const lay = Layout.compute(w, h, font, app.snap.total_lines);
                     const cw = metrics(font).cell_width;
@@ -888,14 +1119,32 @@ const Desktop = struct {
                         scrolled_box = true;
                     }
                 }
+                // the wheel goes to the pane under the pointer, which takes the focus (the core scrolls the focused view)
+                if (app.multi()) if (app.paneAt(cx, cx.pointer.x, cx.pointer.y)) |spot| {
+                    if (spot.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = spot.view } });
+                };
                 if (!scrolled_box) try rt.run(.{ .scroll_lines = delta });
             },
             .button => |b| if (b.button == .left) {
                 if (!b.pressed) {
+                    app.divider = null;
                     app.pointer.release();
                 } else if (!ui.modal()) {
-                    _ = try refresh(rt, app.snap, font, w, h); // the rows as they are now, after the keys in this batch
-                    if (hit(app.snap, font, w, h, b.x, b.y)) |at| {
+                    // a divider between panes is grabbed, not clicked
+                    if (app.multi()) {
+                        const layout = app.tiles.?.layout();
+                        for (layout.dividerList()) |d| {
+                            if (d.rect.inset(-3).contains(b.x, b.y)) {
+                                app.divider = d;
+                                return;
+                            }
+                        }
+                    }
+                    const spot = app.paneAt(cx, b.x, b.y) orelse return;
+                    if (spot.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = spot.view } });
+                    const snap = try app.snapOf(spot.view);
+                    _ = try refreshView(rt, snap, spot.view, font, spot.rect.w, spot.rect.h); // the rows as they are now, after the keys in this batch
+                    if (hit(snap, font, spot.rect.w, spot.rect.h, b.x - spot.rect.x, b.y - spot.rect.y)) |at| {
                         const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
                         try rt.run(app.pointer.press(now_ms, at.line, at.cell, b.mods.shift));
                     }
@@ -914,15 +1163,27 @@ const Desktop = struct {
         const rt = app.rt;
         const ui = app.ui;
         cx.wakeAfter(0.25); // the runtime looks at the disk now and then, with the window idle
+        try app.syncPanes(cx);
         const font = cx.fonts().mono;
-        const body = cx.body();
+
+        // a divider being dragged follows the pointer
+        if (app.divider) |d| {
+            if (app.multi()) {
+                app.tiles.?.state.dragDivider(d, cx.pointer.x, cx.pointer.y);
+                cx.wakeAfter(0.03);
+                cx.requestRedraw();
+            } else app.divider = null;
+        }
 
         // a drag: the loop sends no motion events, but the context says where the pointer is; ask for frames while the button is down
         if (app.pointer.down and !ui.modal()) {
             cx.wakeAfter(0.03);
             cx.requestRedraw();
-            _ = try refresh(rt, app.snap, font, body.w, body.h);
-            if (hit(app.snap, font, body.w, body.h, cx.pointer.x, @min(cx.pointer.y, body.h - 1))) |at| {
+            const view = rt.focusedView();
+            const rect = app.rectOf(cx, view);
+            const snap = try app.snapOf(view);
+            _ = try refreshView(rt, snap, view, font, rect.w, rect.h);
+            if (hit(snap, font, rect.w, rect.h, cx.pointer.x - rect.x, @min(cx.pointer.y - rect.y, rect.h - 1))) |at| {
                 if (app.pointer.drag(at.line, at.cell)) |c| try rt.run(c);
             }
         }
@@ -943,6 +1204,7 @@ const Desktop = struct {
     }
 
     fn paint(app: *const Desktop, g: *const gris.Frame, c: *gris.Canvas) !void {
+        if (app.multi()) return drawPanes(app, g, c);
         try desktopDraw(c, g.fonts.mono, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
     }
 };
@@ -1009,6 +1271,7 @@ pub fn main(init: std.process.Init) !void {
     try ui.reportEvents(gpa, &rt);
 
     var app: Desktop = .{ .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
+    defer app.snaps.deinit(gpa);
     try gris.run(Desktop, &app, init, .{
         .title = "fugon",
         .app_id = "fugon",
@@ -1168,6 +1431,7 @@ const Rig = struct {
 
     fn deinit(rig: *Rig) void {
         rig.driver.deinit();
+        rig.desktop.snaps.deinit(std.testing.allocator);
         rig.snap.deinit();
         rig.arena.deinit();
     }
@@ -2089,4 +2353,119 @@ test "a list in a window too short for any row draws nothing and does not panic 
 
 test {
     _ = panes;
+}
+
+fn pixelAt(pixels: []const u8, width: usize, x: f32, y: f32) [3]u8 {
+    const i = (@as(usize, @intFromFloat(y)) * width + @as(usize, @intFromFloat(x))) * 4;
+    return pixels[i..][0..3].*;
+}
+
+fn rgb(c: gris.Color) [3]u8 {
+    return .{ c.r, c.g, c.b };
+}
+
+test "two panes: the window shows between them, each has its own bar, and the border is brighter on the focused one (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step(); // the first frame makes the tiles
+    try std.testing.expect(!h.desktop.multi());
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    try std.testing.expect(h.desktop.multi());
+    var pixels: [400 * 220 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+
+    const layout = h.desktop.tiles.?.layout();
+    const leaves = layout.leafList();
+    try std.testing.expectEqual(@as(usize, 2), leaves.len);
+    const left = leaves[0].rect;
+    const right = leaves[1].rect;
+    const font = h.font();
+    const lay = Layout.compute(left.w, left.h, font, 2);
+    // between the panes, and round them: the window's colour
+    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, left.right() + (right.x - left.right()) / 2, left.y + left.h / 2));
+    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 1, 1));
+    // text areas: the background, below the two lines
+    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h));
+    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 400, right.x + right.w - 20, right.y + 4 * lay.line_h));
+    // each pane has its bar at its own bottom: the focused pane's brighter (the new pane has the focus)
+    try std.testing.expectEqual(rgb(colors.gutter), pixelAt(&pixels, 400, left.x + left.w - 10, left.y + left.h - 4));
+    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + right.h - 4));
+    // the border, on the top edge in the middle of each pane
+    try std.testing.expectEqual(rgb(colors.border), pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
+    try std.testing.expectEqual(rgb(colors.border_focus), pixelAt(&pixels, 400, right.x + right.w / 2, right.y));
+}
+
+test "the Alt+W mode splits and closes through the real loop, and Alt+arrows move the focus (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step();
+    const first = app.rt.focusedView();
+    h.driver.key(.w, .{ .alt = true });
+    h.driver.key(.right, .{});
+    h.step();
+    try std.testing.expect(h.desktop.multi());
+    const second = app.rt.focusedView();
+    try std.testing.expect(second != first);
+    // Alt+Left: the focus goes to the pane on the left; Alt+Right: back
+    h.driver.key(.left, .{ .alt = true });
+    h.step();
+    try std.testing.expectEqual(first, app.rt.focusedView());
+    h.driver.key(.right, .{ .alt = true });
+    h.step();
+    try std.testing.expectEqual(second, app.rt.focusedView());
+    // a modifier pressed on its own does not end the mode
+    h.driver.key(.w, .{ .alt = true });
+    h.driver.key(.shift, .{ .shift = true });
+    h.driver.key(.s, .{});
+    h.step();
+    try std.testing.expect(app.ui.pane_resize);
+    h.driver.key(.escape, .{});
+    // w closes the focused pane
+    h.driver.key(.w, .{ .alt = true });
+    h.driver.key(.w, .{});
+    h.step();
+    try std.testing.expect(!h.desktop.multi());
+    try std.testing.expectEqual(first, app.rt.focusedView());
+}
+
+test "a click in a pane gives it the focus, and a divider is dragged with the mouse (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step();
+    const first = app.rt.focusedView();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    try std.testing.expect(app.rt.focusedView() != first);
+    const layout = h.desktop.tiles.?.layout();
+    const left = layout.leafList()[0].rect;
+    // a click on the first line of the left pane
+    h.driver.click(left.x + left.w / 2, left.y + 8);
+    h.step();
+    try std.testing.expectEqual(first, app.rt.focusedView());
+    // the divider: press on the gap, move, release: the left pane gets wider
+    const d = layout.dividerList()[0];
+    const before = left.w;
+    h.driver.moveTo(d.rect.center().x, d.rect.center().y);
+    h.driver.press();
+    h.step();
+    h.driver.moveTo(d.rect.center().x + 60, d.rect.center().y);
+    h.step();
+    h.driver.release();
+    h.step();
+    const after = h.desktop.tiles.?.layout().leafList()[0].rect.w;
+    try std.testing.expect(after > before + 40);
+    try std.testing.expectEqual(first, app.rt.focusedView()); // a drag of the divider is not a click in a pane
 }

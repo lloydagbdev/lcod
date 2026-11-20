@@ -258,9 +258,9 @@ document and keeping the buffer's counter steady so drawing one pane does not ma
 Step 3a is done: the pane tree (`src/keymap/panes.zig`) holds the layout of split views, with split, close, placement, directional neighbours,
 resize and exchange as pure geometry (`src/keymap/panes_test.zig`). Step 3b is done too: the shared pane commands are in `src/keymap`
 (`Alt+K w`, the `Alt+W` mode, and the pane tree following the core's views). Step 3c is done: the terminal editor draws the panes (one
-snapshot per pane's view, the seams between them, the focused pane's completion list, hover box, overlay and cursor), and its own keys
-drive them (`Alt+W` then an arrow, `w`, `Shift+arrow` or `Esc`; `Alt+arrows` for the focus; a click and the wheel follow the pane under
-the pointer). The window editor's drawing and keys are next.
+snapshot per pane's view, the seams between them, which the mouse can drag, the focused pane's completion list, hover box, overlay and cursor),
+and its own keys drive them (`Alt+W` then an arrow, `w`, `Shift+arrow` or `Esc`; `Alt+W s` resizes with the arrows; `Alt+arrows` for the focus;
+a click and the wheel follow the pane under the pointer). The window editor's drawing and keys are next.
 
 ### Before 0.1.0: the real text storage
 

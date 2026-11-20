@@ -164,21 +164,50 @@ pub const Layout = struct {
                 }
             },
             .split => |s| {
-                const extent: u32 = if (s.columns) r.w else r.h;
-                const room: u32 = extent -| gap; // the gap may not fit at all
-                const a_len: u32 = @intCast(@as(u64, room) * s.ratio / 1000);
-                // `b` starts after `a` and the gap, but never outside the area (when the gap does not fit, `b` is empty).
-                const b_start: u32 = @intCast(@min(@as(u64, a_len) + gap, @as(u64, extent)));
-                const b_len: u32 = extent - b_start;
-                if (s.columns) {
-                    l.placeFrom(s.a, .{ .x = r.x, .y = r.y, .w = a_len, .h = r.h }, gap, out, n);
-                    l.placeFrom(s.b, .{ .x = r.x +| b_start, .y = r.y, .w = b_len, .h = r.h }, gap, out, n);
-                } else {
-                    l.placeFrom(s.a, .{ .x = r.x, .y = r.y, .w = r.w, .h = a_len }, gap, out, n);
-                    l.placeFrom(s.b, .{ .x = r.x, .y = r.y +| b_start, .w = r.w, .h = b_len }, gap, out, n);
-                }
+                const h = halves(r, gap, s.columns, s.ratio);
+                l.placeFrom(s.a, h.a, gap, out, n);
+                l.placeFrom(s.b, h.b, gap, out, n);
             },
         }
+    }
+
+    /// The two halves of a split of `r`, and the gap between them: the one arithmetic `place`, `seamAt` and `dragSeam` share.
+    const Halves = struct {
+        a: Rect,
+        b: Rect,
+        /// The first cell of the gap along the split's axis, and how many cells of it fit.
+        gap_at: u32,
+        gap_len: u32,
+        /// The split's whole extent on the other axis, which the gap spans.
+        across_at: u32,
+        across_len: u32,
+    };
+
+    fn halves(r: Rect, gap: u32, columns: bool, ratio: u16) Halves {
+        const extent: u32 = if (columns) r.w else r.h;
+        const room: u32 = extent -| gap; // the gap may not fit at all
+        const a_len: u32 = @intCast(@min(@as(u64, room) * ratio / 1000, @as(u64, extent)));
+        // `b` starts after `a` and the gap, but never outside the area (when the gap does not fit, `b` is empty).
+        const b_start: u32 = @intCast(@min(@as(u64, a_len) + gap, @as(u64, extent)));
+        const b_len: u32 = extent - b_start;
+        if (columns) {
+            return .{
+                .a = .{ .x = r.x, .y = r.y, .w = a_len, .h = r.h },
+                .b = .{ .x = r.x +| b_start, .y = r.y, .w = b_len, .h = r.h },
+                .gap_at = r.x +| a_len,
+                .gap_len = b_start - a_len,
+                .across_at = r.y,
+                .across_len = r.h,
+            };
+        }
+        return .{
+            .a = .{ .x = r.x, .y = r.y, .w = r.w, .h = a_len },
+            .b = .{ .x = r.x, .y = r.y +| b_start, .w = r.w, .h = b_len },
+            .gap_at = r.y +| a_len,
+            .gap_len = b_start - a_len,
+            .across_at = r.x,
+            .across_len = r.w,
+        };
     }
 
     /// The pane next to `from` on the side `dir` says: among the panes that start beyond its edge on that side and share some of its extent along the other
@@ -307,14 +336,62 @@ pub const Layout = struct {
 
     /// The seam under (`x`, `y`), if that point is a gap cell between the two halves of a split (not inside a pane, not outside `area`).
     pub fn seamAt(l: *const Layout, area: Rect, gap: u32, x: u32, y: u32) ?Seam {
-        _ = .{ l, area, gap, x, y };
-        @panic("TODO");
+        if (x < area.x or y < area.y or x - area.x >= area.w or y - area.y >= area.h) return null;
+        return l.seamFrom(l.root, area, gap, x, y);
+    }
+
+    fn seamFrom(l: *const Layout, idx: usize, r: Rect, gap: u32, x: u32, y: u32) ?Seam {
+        if (idx >= l.nodes.items.len) return null;
+        const s = switch (l.nodes.items[idx]) {
+            .leaf => return null,
+            .split => |sp| sp,
+        };
+        const h = halves(r, gap, s.columns, s.ratio);
+        const along: u32 = if (s.columns) x else y;
+        const across: u32 = if (s.columns) y else x;
+        if (along >= h.gap_at and along - h.gap_at < h.gap_len and across >= h.across_at and across - h.across_at < h.across_len)
+            return @fromBackingInt(@intCast(idx));
+        return l.seamFrom(s.a, h.a, gap, x, y) orelse l.seamFrom(s.b, h.b, gap, x, y);
     }
 
     /// Moves a seam to (`x`, `y`): the split's ratio becomes the share of its room that the point is from the split's origin along its axis, rounded up (so the
     /// first half is `x - origin` cells wide when it can be), clamped to 50..950 thousandths. A seam that is not (or no longer) a split does nothing.
     pub fn dragSeam(l: *Layout, seam: Seam, area: Rect, gap: u32, x: u32, y: u32) void {
-        _ = .{ l, seam, area, gap, x, y };
-        @panic("TODO");
+        const idx: usize = @backingInt(seam);
+        if (idx >= l.nodes.items.len) return;
+        const s = switch (l.nodes.items[idx]) {
+            .leaf => return,
+            .split => |sp| sp,
+        };
+        var rect: ?Rect = null;
+        l.findSplitRect(l.root, area, gap, idx, &rect);
+        const r = rect orelse return;
+        const extent: u32 = if (s.columns) r.w else r.h;
+        const room: u32 = extent -| gap; // the same room `halves` uses
+        if (room == 0) return; // nothing to share: no division by zero
+        const pos: u32 = if (s.columns) x else y;
+        const origin: u32 = if (s.columns) r.x else r.y;
+        const from: u64 = if (pos >= origin) pos - origin else 0;
+        const ratio_u64 = (from * 1000 + (room - 1)) / room; // rounded up: `x - origin` cells when it can be
+        const ratio: u16 = @intCast(@max(50, @min(950, ratio_u64)));
+        var ns = s;
+        ns.ratio = ratio;
+        l.nodes.items[idx] = .{ .split = ns };
+    }
+
+    /// The rectangle of node `want`, computed from `r` the way `place` does.
+    fn findSplitRect(l: *const Layout, idx: usize, r: Rect, gap: u32, want: usize, out: *?Rect) void {
+        if (out.* != null or idx >= l.nodes.items.len) return;
+        if (idx == want) {
+            out.* = r;
+            return;
+        }
+        const s = switch (l.nodes.items[idx]) {
+            .leaf => return,
+            .split => |sp| sp,
+        };
+        const h = halves(r, gap, s.columns, s.ratio);
+        l.findSplitRect(s.a, h.a, gap, want, out);
+        l.findSplitRect(s.b, h.b, gap, want, out);
     }
 };

@@ -210,6 +210,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K w j` | Split pane down | Show the focused pane's view in a new pane below it; the new pane takes the focus. | shell |
 | `Alt+K w k` | Split pane up | Show the focused pane's view in a new pane above it; the new pane takes the focus. | shell |
 | `Alt+K w l` | Split pane right | Show the focused pane's view in a new pane on the right; the new pane takes the focus. | shell |
+| `Alt+K w s` | Resize panes | Move the focused pane's edges with the arrows until `Esc`. | shell |
 | `Alt+K w f h` | Focus pane left | Give the focus to the pane on the left. | shell |
 | `Alt+K w f j` | Focus pane down | Give the focus to the pane below. | shell |
 | `Alt+K w f k` | Focus pane up | Give the focus to the pane above. | shell |
@@ -225,11 +226,12 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K p` | Command palette | List every action that applies now. | shell |
 | `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
 
-The pane chords are in the shared host code; the terminal editor draws them (the window editor's panes are the next change). In the terminal editor, `Alt+W` puts the keys in a pane mode for one key: an
-arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `Shift` and an arrow trade places with the neighbour that way, and
-`Esc` cancels. The mode says this on the status bar and takes the next key, so it is never typed. `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move
-the focus to the neighbouring pane (nothing at the edge of the window); a click gives the focus to the pane under the pointer, and the wheel scrolls
-the pane under it. There are at most 16 panes. With one pane these keys do nothing.
+The pane chords are in the shared host code; the terminal editor draws them (the window editor's panes are the next change). In the terminal editor, `Alt+W` (the palette's "Pane mode") puts the keys in a pane
+mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `s` turns on the resize mode, `Shift` and an arrow trade places with
+the neighbour that way, and `Esc` cancels. The mode says this on the status bar and takes the next key, so it is never typed. The resize mode (`Alt+W s`, or the leader's
+`Alt+K w s`) keeps the arrows: each one moves the focused pane's edge that way by 50 thousandths, and `Esc` ends it. The mouse drags a seam between two panes to move it.
+`Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane (nothing at the edge of the window); a click gives the focus to the pane
+under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes. With one pane these keys do nothing.
 
 The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
 

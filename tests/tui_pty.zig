@@ -2452,6 +2452,7 @@ test "Alt+W s: the arrows move the seam, Esc ends the mode and the arrows move t
     try s.waitForText("resize:");
     try s.send(key.right ++ key.right ++ key.right); // the focused (right) pane shrinks: the seam goes right
     _ = try waitForSeam(&s, 0, seamRight);
+    try std.testing.expect(try s.screenHas("resize:")); // the hint stays while the mode is on: it is the only sign of it
     try s.send("q"); // swallowed: nothing is typed, the mode stays
     try s.send(key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left);
     _ = try waitForSeam(&s, 0, seamLeft);

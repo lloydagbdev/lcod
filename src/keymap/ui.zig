@@ -816,13 +816,41 @@ pub const Ui = struct {
     /// Turns the `Alt+W` mode on (the message line says what the keys are: it starts with `pane:`).
     pub fn paneModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
         ui.pane_mode = true;
-        try ui.say(gpa, "pane: arrows split, w close, Shift+arrows move, Esc cancel", .{});
+        try ui.say(gpa, "pane: arrows split, w close, s resize, Shift+arrows move, Esc cancel", .{});
     }
 
-    /// A key in the `Alt+W` mode: an arrow splits that way, `w` closes the pane, Shift+arrow exchanges it with its neighbour, Esc cancels, and any other key
-    /// ends the mode and does nothing else. Returns whether the key was the mode's: true for every key while the mode is on (the host must not also type
-    /// it: fcod had that bug), false when it is off.
+    /// A key in the `Alt+W` mode: an arrow splits that way, `w` closes the pane, `s` turns the resize mode on, Shift+arrow exchanges it with its neighbour,
+    /// Esc cancels, and any other key ends the mode and does nothing else. In the resize mode an arrow moves the focused pane's edge that way by 50 thousandths
+    /// (the opposite edge when it has no split on that side), Esc ends it, and every other key is swallowed and the mode stays on. Returns whether the key was
+    /// the modes': true for every key while either is on (the host must not also type it: fcod had that bug), false when both are off.
     pub fn paneKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, key: PaneKey) !bool {
+        if (ui.pane_resize) {
+            switch (key) {
+                .escape => {
+                    ui.pane_resize = false;
+                    ui.message.clearRetainingCapacity();
+                },
+                .arrow => |a| {
+                    if (ui.panes) |*layout| {
+                        const focused = rt.focusedView();
+                        // the edge on that side moves outward; without one there, the opposite edge moves this way (the pane shrinks)
+                        if (!layout.resize(focused, a.dir, 50)) {
+                            const back: keymap.panes.Dir = switch (a.dir) {
+                                .left => .right,
+                                .right => .left,
+                                .up => .down,
+                                .down => .up,
+                            };
+                            _ = layout.resize(focused, back, -50);
+                        }
+                    }
+                },
+                .letter, .other => {},
+            }
+            // every key clears the message (`beginKey`), but the mode is still on: its hint is the only sign of it
+            if (ui.pane_resize) try ui.say(gpa, "resize: arrows move the edges, Esc to end", .{});
+            return true;
+        }
         if (!ui.pane_mode) return false;
         ui.pane_mode = false;
         ui.message.clearRetainingCapacity();
@@ -835,7 +863,11 @@ pub const Ui = struct {
                 }
             },
             .letter => |ch| {
-                if (ch == 'w') try ui.paneAction(gpa, rt, .close);
+                if (ch == 'w') {
+                    try ui.paneAction(gpa, rt, .close);
+                } else if (ch == 's') {
+                    try ui.paneResizeBegin(gpa);
+                }
             },
             .escape, .other => {},
         }
@@ -851,26 +883,30 @@ pub const Ui = struct {
     /// "move the focused pane's edge that way by 50 thousandths": the edge on that side when the pane has a split there, else the opposite edge moves that way (the pane shrinks).
     /// Esc ends the mode; any other key is swallowed and the mode stays.
     pub fn paneResizeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
-        _ = .{ ui, gpa };
-        @panic("TODO");
+        ui.pane_resize = true;
+        ui.pane_mode = false;
+        try ui.say(gpa, "resize: arrows move the edges, Esc to end", .{});
     }
 
     /// A mouse press at (`x`, `y`): true, and the seam is held, when the point is a seam (a gap between panes); false for anything else (the host goes on as for a click).
     pub fn seamPress(ui: *Ui, x: u32, y: u32) bool {
-        _ = .{ ui, x, y };
-        @panic("TODO");
+        const layout = if (ui.panes) |*l| l else return false;
+        ui.pane_seam = layout.seamAt(ui.pane_area, ui.pane_gap, x, y) orelse return false;
+        return true;
     }
 
     /// The pointer moved with the button down: the held seam follows it (nothing when none is held).
     pub fn seamDrag(ui: *Ui, x: u32, y: u32) void {
-        _ = .{ ui, x, y };
-        @panic("TODO");
+        const seam = ui.pane_seam orelse return;
+        const layout = if (ui.panes) |*l| l else return;
+        layout.dragSeam(seam, ui.pane_area, ui.pane_gap, x, y);
     }
 
     /// The button went up: the seam is let go. True when one was held.
     pub fn seamRelease(ui: *Ui) bool {
-        _ = ui;
-        @panic("TODO");
+        const held = ui.pane_seam != null;
+        ui.pane_seam = null;
+        return held;
     }
 
     /// A click at (`x`, `y`) in the host's units: the focus goes to the pane there (nothing when it is on a gap, outside, or on the pane that has it).

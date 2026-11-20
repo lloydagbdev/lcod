@@ -591,6 +591,7 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .editor = "file.save" }, .keys = "Ctrl+S" },
     .{ .binding = .{ .editor = "search.next" }, .keys = "F3" },
     .{ .binding = .{ .editor = "search.previous" }, .keys = "Shift+F3" },
+    .{ .binding = .{ .shell = .pane_mode }, .keys = "Alt+W" },
     .{ .binding = .{ .shell = .copy }, .keys = "Ctrl+C" },
     .{ .binding = .{ .shell = .cut }, .keys = "Ctrl+X" },
     .{ .binding = .{ .shell = .paste }, .keys = "Ctrl+V" },
@@ -636,6 +637,7 @@ fn shortcutKey(keys: []const u8) ?vaxis.Key {
         .{ .keys = "F1", .key = .{ .codepoint = vaxis.Key.f1 } },
         .{ .keys = "F3", .key = .{ .codepoint = vaxis.Key.f3 } },
         .{ .keys = "Shift+F3", .key = .{ .codepoint = vaxis.Key.f3, .mods = shift } },
+        .{ .keys = "Alt+W", .key = .{ .codepoint = 'w', .mods = alt } },
     };
     for (table) |t| if (std.mem.eql(u8, t.keys, keys)) return t.key;
     return null;
@@ -1196,7 +1198,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
     if (key.isModifier()) return;
     const was_armed = ui.beginKey(isLeader(key));
 
-    if (ui.pane_mode) {
+    if (ui.paneModal()) {
         // The mode takes the next key whoever else might: it is not typed, and not a shortcut (an Alt+letter is the mode's too: it is swallowed)
         _ = try ui.paneKey(gpa, rt, paneKeyOf(key));
     } else if (key.matches('q', .{ .ctrl = true })) {
@@ -1484,35 +1486,42 @@ pub const State = struct {
             .mouse => |mouse| {
                 if (mouse.type == .release and mouse.button == .left) {
                     // the button went up, even while a prompt or a list is open: the desktop does the same
+                    _ = st.ui.seamRelease();
                     st.pointer.release();
                 } else if (!st.ui.modal()) {
                     switch (mouse.button) {
                         .wheel_up, .wheel_down => try st.addWheel(mouse),
                         .left => if (mouse.type != .motion and mouse.row >= 0 and mouse.col >= 0) {
-                            const win = st.vx.window();
                             const col: u32 = @intCast(mouse.col);
                             const row: u32 = @intCast(mouse.row);
-                            // A press is in the pane under the pointer, which takes the focus; a seam or the status row is
-                            // nothing. A drag stays in the pane it began in, which is the focused one.
-                            const hit: ?keymap.panes.Rect = if (mouse.type == .press)
-                                try st.ui.focusPaneAt(st.gpa, st.rt, col, row)
-                            else
-                                st.focusedRect(win);
-                            if (hit) |rect| {
-                                if (rect.w > 0 and rect.h > 0) {
-                                    const view = st.rt.focusedView();
-                                    const snap = try st.snaps.get(view);
-                                    try refreshView(st.rt, snap, view, @intCast(rect.w), @intCast(rect.h)); // the rows as they are now, after the keys in this batch
-                                    const x: usize = @intCast(col -| rect.x);
-                                    const rel_row = row -| rect.y;
-                                    // a drag below the text keeps extending to the last row, like a click there
-                                    if (snap.rows().len > 0 and (rel_row < rect.h or mouse.type == .drag)) {
-                                        const gutter: usize = gutterWidth(snap.total_lines);
-                                        const clicked = snap.rows()[@min(@as(usize, rel_row), snap.rows().len - 1)];
-                                        const cell: usize = (if (x >= gutter) x - gutter else 0) + snap.left;
-                                        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(st.rt.io, .awake).nanoseconds, std.time.ns_per_ms));
-                                        const cmd = if (mouse.type == .press) st.pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else st.pointer.drag(clicked.line, cell);
-                                        if (cmd) |c| try st.rt.run(c);
+                            if (mouse.type == .press and st.ui.seamPress(col, row)) {
+                                // the press took a seam: no click, no focus change
+                            } else if (mouse.type == .drag and st.ui.pane_seam != null) {
+                                st.ui.seamDrag(col, row); // the held seam follows the pointer, not the text
+                            } else {
+                                const win = st.vx.window();
+                                // A press is in the pane under the pointer, which takes the focus; a seam or the status row is
+                                // nothing. A drag stays in the pane it began in, which is the focused one.
+                                const hit: ?keymap.panes.Rect = if (mouse.type == .press)
+                                    try st.ui.focusPaneAt(st.gpa, st.rt, col, row)
+                                else
+                                    st.focusedRect(win);
+                                if (hit) |rect| {
+                                    if (rect.w > 0 and rect.h > 0) {
+                                        const view = st.rt.focusedView();
+                                        const snap = try st.snaps.get(view);
+                                        try refreshView(st.rt, snap, view, @intCast(rect.w), @intCast(rect.h)); // the rows as they are now, after the keys in this batch
+                                        const x: usize = @intCast(col -| rect.x);
+                                        const rel_row = row -| rect.y;
+                                        // a drag below the text keeps extending to the last row, like a click there
+                                        if (snap.rows().len > 0 and (rel_row < rect.h or mouse.type == .drag)) {
+                                            const gutter: usize = gutterWidth(snap.total_lines);
+                                            const clicked = snap.rows()[@min(@as(usize, rel_row), snap.rows().len - 1)];
+                                            const cell: usize = (if (x >= gutter) x - gutter else 0) + snap.left;
+                                            const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(st.rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+                                            const cmd = if (mouse.type == .press) st.pointer.press(now_ms, clicked.line, cell, mouse.mods.shift) else st.pointer.drag(clicked.line, cell);
+                                            if (cmd) |c| try st.rt.run(c);
+                                        }
                                     }
                                 }
                             }

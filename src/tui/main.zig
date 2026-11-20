@@ -1372,6 +1372,9 @@ pub fn main(init: std.process.Init) !void {
         (if (s.len > 0) s else null)
     else if (rt.settings.syntax.len > 0) rt.settings.syntax else null);
     defer ui.deinit(gpa);
+    // The user's leader chords. A file that did not parse has no bindings, so this can only have a problem of its own when there was no settings problem.
+    var bindings_problem = try ui.applyBindings(gpa, rt.settings.bindings);
+    defer if (bindings_problem) |p| gpa.free(p);
     var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
     var pasting: ?std.ArrayList(u8) = null; // between a bracketed paste's start and end
     defer if (pasting) |*p| p.deinit(gpa);
@@ -1464,12 +1467,19 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         // The settings problem is the startup message, said once the first frame is on the screen: a message takes the place's line in the status
-        // bar, and the first frame shows the place as usual. The note makes the next tick draw it.
+        // bar, and the first frame shows the place as usual. The note makes the next tick draw it. A bindings problem is the startup message only when
+        // the file itself was read (a file that did not parse has no bindings to complain about).
         if (settings_problem) |problem| {
             if (first_frame and ui.running) {
                 try rt.setNote("{s}", .{problem});
                 gpa.free(problem);
                 settings_problem = null;
+            }
+        } else if (bindings_problem) |problem| {
+            if (first_frame and ui.running) {
+                try rt.setNote("{s}", .{problem});
+                gpa.free(problem);
+                bindings_problem = null;
             }
         }
         const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));

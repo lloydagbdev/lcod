@@ -7,6 +7,7 @@
 const std = @import("std");
 const editor = @import("editor");
 const keymap = @import("root.zig");
+const user_keys = @import("user_keys.zig");
 
 pub const Ui = struct {
     chord: keymap.Chord = .{},
@@ -83,8 +84,20 @@ pub const Ui = struct {
     /// ("settings.zon: bindings: ..." owned by `gpa`), or null when every entry applied; entries without a problem apply either way. Called again it starts from the
     /// built-in tree. A chord in progress is cancelled.
     pub fn applyBindings(ui: *Ui, gpa: std.mem.Allocator, bindings: []const editor.settings.Bind) !?[]u8 {
-        _ = .{ ui, gpa, bindings };
-        return null; // TODO(keybindings)
+        // A fresh arena each time: the new tree is built beside the old one, so a failure leaves the current chords working. The problem lines live in it
+        // too, so the message is made before the arena is handed over.
+        var fresh: std.heap.ArenaAllocator = .init(gpa);
+        errdefer fresh.deinit();
+        const arena = fresh.allocator();
+        var problems: std.ArrayList([]const u8) = .empty;
+        const tree = try user_keys.build(arena, bindings, &problems);
+        const message: ?[]u8 = if (problems.items.len == 0) null else try std.fmt.allocPrint(gpa, "settings.zon: bindings: {s}", .{problems.items[0]});
+
+        if (ui.keys_arena) |*old| old.deinit();
+        ui.keys_arena = fresh;
+        ui.chord.tree = tree;
+        ui.chord.cancel(); // a chord half pressed would walk the old tree's menus
+        return message;
     }
 
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {

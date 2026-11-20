@@ -865,7 +865,14 @@ pub fn main(init: std.process.Init) !void {
     var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     initUi(&ui);
-    if (settings_problem) |problem| try ui.say(gpa, "{s}", .{problem});
+    // The user's leader chords. A file that did not parse has no bindings, so a settings problem wins when both are there: nothing of that file was applied.
+    const bindings_problem = try ui.applyBindings(gpa, rt.settings.bindings);
+    defer if (bindings_problem) |p| gpa.free(p);
+    if (settings_problem) |problem| {
+        try ui.say(gpa, "{s}", .{problem});
+    } else if (bindings_problem) |problem| {
+        try ui.say(gpa, "{s}", .{problem});
+    }
     defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();

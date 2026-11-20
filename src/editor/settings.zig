@@ -18,6 +18,8 @@
 //!     .trim_trailing_whitespace = false,
 //!     // a save adds the line break a non-empty text lacks at its end (default: false)
 //!     .final_newline = false,
+//!     // leader chords of your own: the letters after Alt+K and what they run (an action id, "shell:<name>", or "none")
+//!     .bindings = .{ .{ .chord = "xu", .action = "text.upper" } },
 //! }
 //! ```
 //!
@@ -83,6 +85,10 @@ pub const template =
     \\
     \\    // Saving a file adds the line break a non-empty text lacks at its end.
     \\    // .final_newline = false,
+    \\
+    \\    // Leader chords of your own: a chord is the letters pressed after Alt+K ("xu" is Alt+K, x, u), and an action is a
+    \\    // catalog id ("text.upper"), a shell action as "shell:find", or "none" to take a built-in chord away.
+    \\    // .bindings = .{ .{ .chord = "xu", .action = "text.upper" } },
     \\}
     \\
 ;

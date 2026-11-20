@@ -227,6 +227,27 @@ pub const SortOptions = struct { descending: bool = false };
 /// pointers.
 pub const BufferId = enum(u32) { _ };
 
+/// A view's stable id: a window onto one document with its own carets, scroll and search (`docs/design-views.md`). Handed out by the `Workspace`, never
+/// reused. A buffer on its own has one view, `first_view`.
+pub const ViewId = enum(u32) { _ };
+
+/// The view a buffer has when it is made.
+pub const first_view: ViewId = @fromBackingInt(@intCast(0));
+
+/// The state of a view that does not have the focus: what the `Buffer`'s own fields (`sels`, `primary`, `selecting`, `view`, `search`) hold for the one that does.
+/// Edits made through the focused view move these carets (`mapParked`), so a parked view is always consistent with the text.
+pub const ParkedView = struct {
+    id: ViewId,
+    sels: std.ArrayList(Selection) = .empty,
+    primary: usize = 0,
+    selecting: bool = false,
+    view: Viewport = .{},
+    /// The search the view had, without its matches (they are found again when the view gets the focus); null when it had none.
+    search: ?ParkedSearch = null,
+};
+
+pub const ParkedSearch = struct { query: []u8, case: CaseMode, whole_word: bool, regex: bool };
+
 /// Moving between the open buffers. Run on a `Workspace`; an `Buffer` on its own has no other buffers and ignores them.
 pub const BufferCommand = union(enum) {
     /// A new, empty buffer, made the current one.
@@ -446,6 +467,8 @@ const Transaction = struct {
     after_len: usize,
     primary_before: usize,
     primary_after: usize,
+    /// The view that made the change: undo puts its carets back (see `docs/design-views.md`, decision 2).
+    view: ViewId = first_view,
 };
 
 /// Where the primary caret is, in the terms every interface needs for a status line.
@@ -537,6 +560,9 @@ pub fn BufferOf(comptime Store: type) type {
         change_marks: std.ArrayList(vcs.diff.Mark) = .empty,
         /// The active search, if any.
         search: ?SearchState = null,
+        /// The view whose state the fields above hold, and the views that do not have the focus (`addView`, `activateView`, `dropView`).
+        active_view: ViewId = first_view,
+        parked: std.ArrayList(ParkedView) = .empty,
         /// The changes to the text, oldest first: `change_base` is the sequence number of the first, so a consumer (the syntax
         /// parser, a language server) that remembers the number it has seen up to asks for the rest with `changesSince`.
         changes: std.ArrayList(Change) = .empty,
@@ -1198,6 +1224,61 @@ pub fn BufferOf(comptime Store: type) type {
                 list.shrinkRetainingCapacity(n);
             }
             if (any) ed.version_counter +%= 1;
+        }
+
+        // ---- views ---- (`docs/design-views.md`)
+
+        pub fn activeView(ed: *const Self) ViewId {
+            return ed.active_view;
+        }
+
+        /// How many views the document has: the focused one and the parked ones.
+        pub fn viewCount(ed: *const Self) usize {
+            return 1 + ed.parked.items.len;
+        }
+
+        pub fn hasView(ed: *const Self, id: ViewId) bool {
+            if (id == ed.active_view) return true;
+            for (ed.parked.items) |p| if (p.id == id) return true;
+            return false;
+        }
+
+        /// The carets of a view that does not have the focus; null for the focused view and for an unknown id.
+        pub fn parkedCarets(ed: *const Self, id: ViewId) ?[]const Selection {
+            for (ed.parked.items) |p| if (p.id == id) return p.sels.items;
+            return null;
+        }
+
+        /// The scroll of a view that does not have the focus; null for the focused view and for an unknown id.
+        pub fn parkedViewport(ed: *const Self, id: ViewId) ?Viewport {
+            for (ed.parked.items) |p| if (p.id == id) return p.view;
+            return null;
+        }
+
+        /// A new view of this document, parked: a copy of the focused view's carets, scroll and search. `id` must not be in use (`hasView`).
+        /// Nothing changes if it runs out of memory.
+        pub fn addView(ed: *Self, id: ViewId) !void {
+            _ = .{ ed, id };
+            @panic("TODO");
+        }
+
+        /// Gives the focus to a parked view: its state and the focused view's trade places (the search matches of the one that comes in are
+        /// found again, the completion list is dismissed). Does nothing for the focused view and for an unknown id.
+        pub fn activateView(ed: *Self, id: ViewId) !void {
+            _ = .{ ed, id };
+            @panic("TODO");
+        }
+
+        /// Forgets a parked view. False, and nothing changes, for the focused view and for an unknown id.
+        pub fn dropView(ed: *Self, id: ViewId) bool {
+            _ = .{ ed, id };
+            @panic("TODO");
+        }
+
+        /// Moves every parked view's carets through `edits` (as `mapDecorations` does the decorations) and keeps its scroll inside the text.
+        fn mapParked(ed: *Self, edits: []const Edit) void {
+            _ = .{ ed, edits };
+            @panic("TODO");
         }
 
         // ---- debug marks ---- (moved to buffer_marks.zig)
@@ -1908,5 +1989,6 @@ test {
     _ = @import("search.zig");
     _ = @import("regex.zig");
     _ = @import("runtime_regex_test.zig");
+    _ = @import("views_test.zig");
     _ = @import("fuzz_test.zig");
 }

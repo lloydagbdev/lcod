@@ -101,6 +101,18 @@ pub fn main(init: std.process.Init) !void {
                 const doc = lsp.proto.get(params, "textDocument") orelse continue;
                 const uri = lsp.proto.getString(doc, "uri") orelse continue;
                 try formattingReply(gpa, out, id.?, texts.get(uri) orelse "", utf16);
+            } else if (std.mem.eql(u8, method, "textDocument/rangeFormatting")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                const range = lsp.proto.get(params, "range") orelse continue;
+                const start = lsp.proto.get(range, "start") orelse continue;
+                const end = lsp.proto.get(range, "end") orelse continue;
+                const first: usize = @intCast(lsp.proto.getInt(start, "line") orelse 0);
+                var last: usize = @intCast(lsp.proto.getInt(end, "line") orelse 0);
+                // a range that ends at the start of a line does not include that line
+                if (last > first and (lsp.proto.getInt(end, "character") orelse 0) == 0) last -= 1;
+                try formattingReplyIn(gpa, out, id.?, texts.get(uri) orelse "", utf16, first, last);
             } else if (id) |i| {
                 const reply = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = i, .result = null }, .{});
                 defer gpa.free(reply);
@@ -259,6 +271,11 @@ fn navigationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
 /// server offered UTF-8), and a late `ERROR` word does not matter. A text that holds the word `NOFORMAT` is answered with an error ("formatting is not
 /// supported"), so a test can see how a failing server is shown. An already formatted text is answered with an empty list.
 fn formattingReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, text: []const u8, utf16: bool) !void {
+    return formattingReplyIn(gpa, out, id, text, utf16, 0, std.math.maxInt(usize));
+}
+
+/// The same formatter, for the lines `first` to `last` (inclusive) only: what `textDocument/rangeFormatting` asks for.
+fn formattingReplyIn(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, text: []const u8, utf16: bool, first_line: usize, last_line: usize) !void {
     if (std.mem.indexOf(u8, text, "NOFORMAT") != null) {
         const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32601, .message = "formatting is not supported" } }, .{});
         defer gpa.free(body);
@@ -271,6 +288,7 @@ fn formattingReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
     var lines = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
     while (lines.next()) |l| : (n += 1) {
+        if (n < first_line or n > last_line) continue;
         const kept = std.mem.trimEnd(u8, l, " \t");
         if (kept.len == l.len) continue;
         var from = kept.len;

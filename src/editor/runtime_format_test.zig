@@ -316,3 +316,67 @@ test "a second save while one waits does not write twice" {
     }
     try testing.expectEqual(@as(usize, 1), saved);
 }
+
+fn selectBytes(fx: *Fx, from: usize, to: usize) !void {
+    try fx.rt.run(.{ .move = .{ .to = from } });
+    try fx.rt.run(.{ .extend = .{ .to = to } });
+}
+
+test "format selection is available with a ready server and a selection that selects something, and not otherwise" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try testing.expect(!fx.rt.available(.format_selection)); // no file, no server
+    try fx.open("a.zig", "a  \nb \t\nc  \n", 0);
+    try testing.expect(fx.rt.available(.format));
+    try testing.expect(!fx.rt.available(.format_selection)); // a caret only
+    try selectBytes(&fx, 0, 3);
+    try testing.expect(fx.rt.available(.format_selection));
+    try fx.rt.run(.{ .move = .{ .to = 2 } });
+    try testing.expect(!fx.rt.available(.format_selection)); // the selection is gone
+    try fx.rt.run(.format_selection); // and running it anyway is harmless
+    try testing.expectEqual(@as(?[]const u8, null), fx.rt.takeNote());
+}
+
+test "format selection formats the lines the selection touches and no others, in one undo step" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.zig", "a  \nb \t\nc  \nd  \n", 0);
+    try selectBytes(&fx, 2, 6); // from inside line 1 to inside line 2 ("b \t")
+    try fx.rt.run(.format_selection);
+    try fx.waitDoc("a\nb\nc  \nd  \n");
+    try testing.expect(fx.rt.ws.current().isDirty());
+    try fx.rt.run(.undo);
+    const back = try fx.doc();
+    defer testing.allocator.free(back);
+    try testing.expectEqualStrings("a  \nb \t\nc  \nd  \n", back);
+}
+
+test "format selection: a selection that ends at the start of a line does not include that line, and the other end of a backwards selection works" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.zig", "a  \nb \t\nc  \nd  \n", 0);
+    try selectBytes(&fx, 0, 8); // lines 0 and 1, up to the start of line 2
+    try fx.rt.run(.format_selection);
+    try fx.waitDoc("a\nb\nc  \nd  \n");
+    // now a backwards selection over the last two lines of "a\nb\nc  \nd  \n": c is bytes 4..7, d is 8..11
+    try selectBytes(&fx, 10, 5);
+    try fx.rt.run(.format_selection);
+    try fx.waitDoc("a\nb\nc\nd\n");
+}
+
+test "format selection of lines that are formatted changes nothing and says so" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.zig", "a\nb  \n", 0);
+    try selectBytes(&fx, 0, 1);
+    try fx.rt.run(.format_selection);
+    const note = try fx.waitNote();
+    try testing.expectEqualStrings("already formatted", note);
+    const got = try fx.doc();
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("a\nb  \n", got);
+}

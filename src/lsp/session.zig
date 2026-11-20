@@ -221,6 +221,13 @@ pub const Session = struct {
         return id;
     }
 
+    /// Queues a `textDocument/rangeFormatting` request for the range from (`start_line`, `start_col`) to (`end_line`, `end_col`) (positions as for hover; the end is
+    /// exclusive) and returns its id. The options and the answer are those of `requestFormatting`: take the edits with `takeEdits(id)`.
+    pub fn requestRangeFormatting(s: *Session, uri: []const u8, start_line: usize, start_col: usize, end_line: usize, end_col: usize, tab_size: u8, insert_spaces: bool) !i64 {
+        _ = .{ s, uri, start_line, start_col, end_line, end_col, tab_size, insert_spaces };
+        return error.NotImplemented; // TODO(range-format)
+    }
+
     /// Queues a `textDocument/references` request (position as for hover; the declaration is included) and returns its id. The answer is a list of places, the shape
     /// of a definition's: take it with `takeDefinition(id)`, cancel it with `cancelDefinition(id)`.
     pub fn requestReferences(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {

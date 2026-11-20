@@ -380,6 +380,8 @@ pub const Command = union(enum) {
     /// Formats the whole document as the language server says (`textDocument/formatting`): its edits are applied in one undo step when the
     /// answer comes, if the text has not changed since it was asked. The runtime's, like `hover`.
     format,
+    /// Format only what the selection covers, as the language server does (`textDocument/rangeFormatting`); one undo step. Available with a ready server and a selection that selects something.
+    format_selection,
     /// Asks the language server for every place the name under the caret is used (`textDocument/references`); the answer is a list of places the
     /// runtime hands out once (`Runtime.takeReferences`), for a host to show and open. The runtime's, like `definition`.
     references,
@@ -763,7 +765,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -901,7 +903,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }

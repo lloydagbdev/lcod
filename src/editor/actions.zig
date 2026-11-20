@@ -127,6 +127,7 @@ pub const catalog = [_]Action{
     .{ .id = "lsp.hover", .group = .language, .label = "Hover", .description = "Show what the language server says about the place under the caret.", .command = .hover },
     .{ .id = "lsp.definition", .group = .language, .label = "Go to definition", .description = "Open where the name under the caret is defined.", .command = .definition },
     .{ .id = "lsp.format", .group = .language, .label = "Format document", .description = "Format the whole file as the language server does; one undo step.", .command = .format },
+    .{ .id = "lsp.format_selection", .group = .language, .label = "Format selection", .description = "Format the selected lines as the language server does; one undo step.", .command = .format_selection },
     .{ .id = "lsp.references", .group = .language, .label = "Find references", .description = "List every place the name under the caret is used, to open one.", .command = .references },
     .{ .id = "lsp.back", .group = .language, .label = "Go back", .description = "Return to where the last jump to a definition came from.", .command = .definition_back },
     .{ .id = "lsp.auto_complete", .group = .language, .label = "Toggle completion as you type", .description = "Ask for completions while typing (off at first, not remembered).", .command = .auto_complete },

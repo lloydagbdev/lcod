@@ -254,3 +254,32 @@ test "a rename answer with bad entries keeps the good ones, and one cancelled is
     s.cancelEdits(b);
     try testing.expect(s.takeEdits(b) == null);
 }
+
+test "a range formatting request names the document, the range and the options" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestRangeFormatting("file:///proj/a.zig", 1, 2, 3, 4, 8, false);
+    try expectSent(&s, &.{
+        "\"method\":\"textDocument/rangeFormatting\"", "\"uri\":\"file:///proj/a.zig\"",
+        "\"start\":{\"line\":1,\"character\":2}",      "\"end\":{\"line\":3,\"character\":4}",
+        "\"tabSize\":8",                               "\"insertSpaces\":false",
+    });
+    const id2 = try s.requestRangeFormatting("file:///proj/a.zig", 0, 0, 1, 0, 4, true);
+    try testing.expect(id2 != id);
+}
+
+test "a range formatting answer is the edits for the document asked about, like a formatting answer; it can be cancelled" {
+    var s = try ready();
+    defer s.deinit();
+    const id = try s.requestRangeFormatting("file:///proj/a.zig", 1, 0, 2, 0, 4, true);
+    try reply(&s, id, "[{\"range\":{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":5}},\"newText\":\"x\"}]");
+    var r = s.takeEdits(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), r.files.len);
+    try testing.expectEqualStrings("file:///proj/a.zig", r.files[0].uri);
+    try testing.expectEqual(@as(usize, 1), r.files[0].edits.len);
+    const id2 = try s.requestRangeFormatting("file:///proj/a.zig", 0, 0, 1, 0, 4, true);
+    s.cancelEdits(id2);
+    try reply(&s, id2, "[]");
+    try testing.expect(s.takeEdits(id2) == null);
+}

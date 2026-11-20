@@ -12,7 +12,7 @@ const runtime_search = @import("runtime_search.zig");
 
 /// A completion request that has gone to the server and not come back: which buffer, the id it got, the change-log number the text had
 /// when it was asked, and where the word being completed starts (a byte offset in the text at that time).
-/// A hover, definition, formatting (whole document or a range) or references request in flight.
+/// A hover, definition, formatting (whole document or a range), references, rename or code action request in flight.
 const PendingNav = struct {
     doc: core.BufferId,
     /// The document's language, which says which server's session the id belongs to (for a cancellation).
@@ -36,6 +36,18 @@ const PendingCompletion = struct {
     anchor: usize,
     /// When it was asked (monotonic nanoseconds), so one that never comes back is given up on.
     asked: i96,
+};
+
+/// The code actions the last answer kept: the reply (owned, with its edits) and the items `takeCodeActions` hands to a host, with the
+/// document and change-log number they were made for and the encoding the positions in them are in.
+const CodeActionList = struct {
+    doc: core.BufferId,
+    seq: u64,
+    encoding: lsp.Encoding,
+    reply: lsp.CodeActionReply,
+    items: []core.CodeActionItem,
+    /// Whether `takeCodeActions` has handed the items once.
+    listed: bool = false,
 };
 
 /// One language server (per language), started when the first file of its language is open. `client` is null when it could not
@@ -100,6 +112,10 @@ pub const State = struct {
     references_ready: ?core.SearchHits = null,
     /// The rename request in flight, if any.
     rename: ?PendingNav = null,
+    /// The code action request in flight, if any (a newer one replaces it), and the list its last answer kept (`takeCodeActions`,
+    /// `applyCodeAction`).
+    code_actions: ?PendingNav = null,
+    code_actions_ready: ?CodeActionList = null,
     /// What the server said about the place under the caret, shown until the text or the caret changes: the text (owned, empty for none) and
     /// where it was said (buffer, caret, change-log number).
     hover_text: []u8 = &.{},
@@ -112,6 +128,10 @@ pub const State = struct {
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         gpa.free(self.hover_text);
         if (self.references_ready) |h| runtime_search.freeHits(gpa, h);
+        if (self.code_actions_ready) |*list| {
+            list.reply.deinit(gpa);
+            gpa.free(list.items);
+        }
         self.jumps.deinit(gpa);
         for (self.docs.items) |*d| freeDoc(gpa, d);
         self.docs.deinit(gpa);
@@ -190,6 +210,21 @@ fn cancelRenameRequest(rt: *Runtime, pending: PendingNav) void {
     client.session.cancelEdits(pending.id);
 }
 
+/// Forgets a code action request that was superseded or given up on, in the session of the server it went to.
+fn cancelCodeActionsRequest(rt: *Runtime, pending: PendingNav) void {
+    const client = serverClient(rt, pending.lang) orelse return;
+    client.session.cancelCodeActions(pending.id);
+}
+
+/// Frees the actions the last answer kept and forgets them.
+fn freeCodeActionList(rt: *Runtime) void {
+    if (rt.lsp.code_actions_ready) |*list| {
+        list.reply.deinit(rt.gpa);
+        rt.gpa.free(list.items);
+    }
+    rt.lsp.code_actions_ready = null;
+}
+
 /// Tells the server the buffer's whole text as it is now, as the document's next version. The caller has found that the text
 /// differs from what the server heard; this clears the debounce. False, and nothing sent, when the text is not valid UTF-8: JSON
 /// cannot carry it (`d.invalid` says so until a later text is valid).
@@ -236,6 +271,15 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
                 rt.lsp.format = null;
             }
         }
+        if (rt.lsp.code_actions) |pending| {
+            if (pending.doc == gone) {
+                cancelCodeActionsRequest(rt, pending);
+                rt.lsp.code_actions = null;
+            }
+        }
+        if (rt.lsp.code_actions_ready) |list| {
+            if (list.doc == gone) freeCodeActionList(rt);
+        }
         freeDoc(rt.gpa, d);
         _ = rt.lsp.docs.orderedRemove(k);
         if (rt.lsp.save_after_format == gone) try saveWithoutFormat(rt, gone);
@@ -272,6 +316,9 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
             // made now, unformatted.
             if (rt.lsp.format) |pending| {
                 if (pending.lang == d.lang) rt.lsp.format = null;
+            }
+            if (rt.lsp.code_actions) |pending| {
+                if (pending.lang == d.lang) rt.lsp.code_actions = null; // the client is gone: the session with it
             }
             if (rt.lsp.save_after_format) |waiting| {
                 if (docOf(rt, waiting)) |o| {
@@ -313,6 +360,7 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         try takeFormatReply(rt, d, ed, client);
         try takeReferencesReply(rt, d, ed, client);
         try takeRenameReply(rt, d, ed, client);
+        try takeCodeActionsReply(rt, d, ed, client);
         if (client.session.takePublished(d.uri)) |taken| {
             var p = taken;
             defer p.deinit(rt.gpa);
@@ -1060,8 +1108,30 @@ fn takeRenameReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Clie
     if (r.message.len > 0) return rt.setNote("rename failed: {s}", .{r.message});
     if (r.files.len == 0) return rt.setNote("nothing to rename", .{});
 
+    const outcome = try applyReplyEdits(rt, pending.doc, client.session.encoding, r.files);
+    rt.redraw = true;
+    const plural = if (outcome.files == 1) "" else "s";
+    const unsaved_text = if (outcome.unsaved) " (unsaved)" else "";
+    if (outcome.skipped > 0) {
+        try rt.setNote("renamed {d} places in {d} file{s}{s} ({d} skipped)", .{ outcome.places, outcome.files, plural, unsaved_text, outcome.skipped });
+    } else {
+        try rt.setNote("renamed {d} places in {d} file{s}{s}", .{ outcome.places, outcome.files, plural, unsaved_text });
+    }
+}
+
+/// What applying an answer's edits did: the edits applied, the files they were in, whether a file other than the one asked about
+/// was edited (so it is unsaved), and the files that could not be edited.
+const EditOutcome = struct { places: usize, files: usize, unsaved: bool, skipped: usize };
+
+/// Applies the edits of an answer (`files`, from an `EditReply`, a rename's or a code action's) to the buffers of their files, one
+/// undo step per file, as a rename does. Every plan is built before anything changes. Each file's edits are converted to byte
+/// offsets with `lspOffset` in `encoding`, sorted by start, with one that overlaps the previous dropped, and made in one
+/// transaction (carets kept in the text). `doc` is the document asked about. A URI that is not a file path, a file that cannot be
+/// opened, and an open buffer other than `doc` whose text changed since the server was told about it are skipped. A file that is
+/// not open is opened and left unsaved. The buffer that was current is made current again when the work is done, on every path.
+fn applyReplyEdits(rt: *Runtime, doc: core.BufferId, encoding: lsp.Encoding, files: []const lsp.FileEdits) Runtime.Error!EditOutcome {
     // One plan per file that can be edited, all built before anything changes. Freeing the plans frees the edit arrays, not
-    // the `newText` they point into (that belongs to `r`).
+    // the `newText` they point into (that belongs to the answer).
     const Plan = struct { id: core.BufferId, edits: []core.Edit, count: usize };
     var plans: std.ArrayList(Plan) = .empty;
     defer {
@@ -1072,8 +1142,7 @@ fn takeRenameReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Clie
     const original = rt.ws.currentId();
     defer rt.ws.run(.{ .buffer = .{ .switch_to = original } }) catch {};
 
-    const encoding = client.session.encoding;
-    for (r.files) |f| {
+    for (files) |f| {
         const path = (try lsp.proto.uriToPath(rt.gpa, f.uri)) orelse {
             skipped += 1;
             continue;
@@ -1097,7 +1166,7 @@ fn takeRenameReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Clie
         };
         // Another open buffer: the server's positions are only usable while its text is the text the server was told about.
         // (The document asked about was checked above.)
-        if (id != pending.doc) {
+        if (id != doc) {
             if (docOf(rt, id)) |other| {
                 if (target.changeSeq() != other.sent_seq) {
                     skipped += 1;
@@ -1131,7 +1200,7 @@ fn takeRenameReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Clie
     }
 
     var places: usize = 0;
-    var files: usize = 0;
+    var edited_files: usize = 0;
     var unsaved = false;
     for (plans.items) |p| {
         if (p.count == 0) continue;
@@ -1141,18 +1210,120 @@ fn takeRenameReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Clie
         };
         try target.transact(p.edits[0..p.count], .keep);
         places += p.count;
-        files += 1;
+        edited_files += 1;
         if (p.id != original) unsaved = true;
     }
+    return .{ .places = places, .files = edited_files, .unsaved = unsaved, .skipped = skipped };
+}
 
-    rt.redraw = true;
-    const plural = if (files == 1) "" else "s";
-    const unsaved_text = if (unsaved) " (unsaved)" else "";
-    if (skipped > 0) {
-        try rt.setNote("renamed {d} places in {d} file{s}{s} ({d} skipped)", .{ places, files, plural, unsaved_text, skipped });
-    } else {
-        try rt.setNote("renamed {d} places in {d} file{s}{s}", .{ places, files, plural, unsaved_text });
+/// Called for each document in the server loop, after `takeRenameReply`. When the answer to the code action request in flight is in
+/// (`client.session.takeCodeActions`) and the request is for this document: a request more than 5 seconds old is dropped; an answer
+/// for a text that changed since it was asked sets "text changed while asking: no code actions" and drops the answer; an error sets "code actions failed: <message>"; no action with an edit sets "no code actions";
+/// otherwise the reply is kept in `lsp.code_actions_ready`, with the document, the change-log number it was made for and the
+/// session's encoding, and `takeCodeActions` hands its titles.
+fn takeCodeActionsReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    const pending = rt.lsp.code_actions orelse return;
+    if (pending.doc != d.id) return; // left for that document's turn
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `code_actions` can ask again
+        cancelCodeActionsRequest(rt, pending);
+        rt.lsp.code_actions = null;
+        return;
     }
+    var r = client.session.takeCodeActions(pending.id) orelse return;
+    rt.lsp.code_actions = null;
+
+    var handed = false; // the reply belongs to `lsp.code_actions_ready` once it is made
+    defer if (!handed) r.deinit(rt.gpa);
+    if (ed.changeSeq() != pending.seq) {
+        return rt.setNote("text changed while asking: no code actions", .{});
+    }
+    if (r.message.len > 0) return rt.setNote("code actions failed: {s}", .{r.message});
+    if (r.actions.len == 0) return rt.setNote("no code actions", .{});
+
+    const items = try rt.gpa.alloc(core.CodeActionItem, r.actions.len);
+    errdefer rt.gpa.free(items);
+    for (r.actions, items) |a, *it| it.* = .{ .title = a.title, .kind = a.kind, .preferred = a.preferred };
+
+    freeCodeActionList(rt); // an older list nobody read (a request frees it too)
+    rt.lsp.code_actions_ready = .{
+        .doc = d.id,
+        .seq = pending.seq,
+        .encoding = client.session.encoding,
+        .reply = r,
+        .items = items,
+    };
+    handed = true;
+    rt.redraw = true;
+}
+
+/// `.code_actions`: asks the server of the current document what it can do for the range of the primary selection (an empty range
+/// at the caret when nothing is selected), recording the request in `lsp.code_actions`; the server loop keeps the answer
+/// (`takeCodeActionsReply`). Like `requestFormatFor`: nothing without a ready server, the server is told the text as it is now
+/// first, and a newer request replaces one in flight, cancelling it. A list that came and was not read is freed ("`takeCodeActions`"
+/// hands it once, and `.code_action` needs it to apply).
+pub fn requestCodeActions(rt: *Runtime) Runtime.Error!void {
+    if (!completionReady(rt)) return;
+    const id = rt.ws.currentId();
+    const doc = docOf(rt, id) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+    const ed = rt.ws.bufferOf(id) orelse return;
+
+    // the server must have the text the range is in: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+
+    const text = ed.text();
+    const sel = ed.sels.items[ed.primary];
+    const start = positionOf(text, client.session.encoding, sel.start());
+    const end = positionOf(text, client.session.encoding, sel.end());
+    const asked = try client.session.requestCodeActions(doc.uri, start.line, start.col, end.line, end.col);
+    if (rt.lsp.code_actions) |old| cancelCodeActionsRequest(rt, old); // a newer request replaces it
+    freeCodeActionList(rt); // a list nobody read goes: this request's answer replaces it
+    rt.lsp.code_actions = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = asked,
+        .seq = seq,
+        .caret = sel.start(),
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// See `Runtime.takeCodeActions`: the items of the list the last answer kept, once, or null when there is no new list. They stay
+/// valid until the next `.code_actions` or `.code_action`, which free the list.
+pub fn takeCodeActions(rt: *Runtime) ?[]const core.CodeActionItem {
+    const list = if (rt.lsp.code_actions_ready) |*l| l else return null;
+    if (list.listed) return null;
+    list.listed = true;
+    return list.items;
+}
+
+/// Whether `.code_action` with this index would do something: a list with that many actions.
+pub fn codeActionAvailable(rt: *const Runtime, index: usize) bool {
+    const list = rt.lsp.code_actions_ready orelse return false;
+    return index < list.items.len;
+}
+
+/// `.code_action = index`: applies the action of that index in the list the last `.code_actions` kept, with `applyReplyEdits`
+/// (every file in one undo step; files not open are opened and left unsaved). An index past the end does nothing. A text that
+/// changed since the list was asked for sets "text changed since the actions were listed: not applied" and nothing is applied (the
+/// list is dropped: it can never apply to a later text). The list stays after an action is applied, so a second one from it is
+/// refused with that note too; the next `.code_actions` frees it.
+pub fn applyCodeAction(rt: *Runtime, index: usize) Runtime.Error!void {
+    const list = if (rt.lsp.code_actions_ready) |*l| l else return;
+    if (index >= list.items.len) return;
+    const ed = rt.ws.bufferOf(list.doc) orelse {
+        freeCodeActionList(rt);
+        return;
+    };
+    if (ed.changeSeq() != list.seq) {
+        freeCodeActionList(rt);
+        return rt.setNote("text changed since the actions were listed: not applied", .{});
+    }
+    _ = try applyReplyEdits(rt, list.doc, list.encoding, list.reply.actions[index].files);
+    rt.redraw = true;
 }
 
 /// `.rename`: asks the server to rename the name under the caret (`Session.requestRename`), recorded in `lsp.rename`; the server

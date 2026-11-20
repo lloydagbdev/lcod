@@ -254,5 +254,5 @@ test "an action that is out of range does nothing; text that changed while askin
     try testing.expectEqualStrings("text changed since the actions were listed: not applied", n2);
     const got = try fx.doc();
     defer testing.allocator.free(got);
-    try testing.expectEqualStrings("yxa  \nb\n", got);
+    try testing.expectEqualStrings("xya  \nb\n", got); // both typed at the caret, after the x
 }

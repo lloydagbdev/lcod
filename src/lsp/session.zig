@@ -5,9 +5,9 @@
 //!
 //! What it speaks, for now: the handshake (`initialize`, `initialized`), the document lifecycle with full-text sync (`didOpen`,
 //! `didChange`, `didSave`, `didClose`), diagnostics (`publishDiagnostics`), completion, hover, definition, references, formatting,
-//! and `shutdown` and `exit`. It answers the server's own requests with an empty result, so a server that asks for configuration
-//! or to create a progress token does not wait for us. Code actions are a later step: each needs a place in the
-//! snapshot to be shown.
+//! code actions, and `shutdown` and `exit`. It answers the server's own requests with an empty result, so a server that asks for
+//! configuration or to create a progress token does not wait for us. A code action that is only a command, or that would need
+//! `codeAction/resolve`, is not kept: this client has no way to run or resolve it.
 const std = @import("std");
 const proto = @import("proto.zig");
 
@@ -213,6 +213,9 @@ pub const Session = struct {
     /// Requests that answer with edits (formatting, rename): the id and the document it was asked for (an answer does not name it); the answers not taken yet.
     pending_edits: std.ArrayList(PendingEdit) = .empty,
     edit_replies: std.ArrayList(EditReply) = .empty,
+    /// Code action requests that have not been answered yet, and the answers not taken yet (`takeCodeActions`).
+    pending_code_actions: std.ArrayList(i64) = .empty,
+    code_action_replies: std.ArrayList(CodeActionReply) = .empty,
 
     const PendingEdit = struct { id: i64, uri: []u8 };
     /// A file being built for an `EditReply`, before it becomes a `FileEdits`: several entries for one URI are merged here.
@@ -240,6 +243,9 @@ pub const Session = struct {
         s.pending_edits.deinit(s.gpa);
         for (s.edit_replies.items) |*r| r.deinit(s.gpa);
         s.edit_replies.deinit(s.gpa);
+        s.pending_code_actions.deinit(s.gpa);
+        for (s.code_action_replies.items) |*r| r.deinit(s.gpa);
+        s.code_action_replies.deinit(s.gpa);
     }
 
     /// Queues a `textDocument/formatting` request for the whole document and returns its id. `tab_size` and `insert_spaces` are the formatting options
@@ -282,19 +288,39 @@ pub const Session = struct {
     /// and returns its id. The request carries `context: {diagnostics: []}` (this client does not send the diagnostics yet) and no `only` filter. Take the answer with
     /// `takeCodeActions(id)`, cancel with `cancelCodeActions(id)`.
     pub fn requestCodeActions(s: *Session, uri: []const u8, start_line: usize, start_col: usize, end_line: usize, end_col: usize) !i64 {
-        _ = .{ s, uri, start_line, start_col, end_line, end_col };
-        return error.NotImplemented; // TODO(code-actions)
+        const id = s.next_id;
+        s.next_id += 1;
+        try s.pending_code_actions.append(s.gpa, id);
+        errdefer _ = s.pending_code_actions.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/codeAction", .{
+            .textDocument = .{ .uri = uri },
+            .range = .{
+                .start = .{ .line = start_line, .character = start_col },
+                .end = .{ .line = end_line, .character = end_col },
+            },
+            .context = .{ .diagnostics = &[_]proto.Value{} },
+        }));
+        return id;
     }
 
     /// The answer to code action request `id`, removed from the session; the caller deinits it. Null while it has not come.
     pub fn takeCodeActions(s: *Session, id: i64) ?CodeActionReply {
-        _ = .{ s, id };
-        return null; // TODO(code-actions)
+        for (s.code_action_replies.items, 0..) |r, i| {
+            if (r.id == id) return s.code_action_replies.orderedRemove(i);
+        }
+        return null;
     }
 
     /// Forgets code action request `id`: an answer that comes later is ignored, and one already stored is freed.
     pub fn cancelCodeActions(s: *Session, id: i64) void {
-        _ = .{ s, id }; // TODO(code-actions)
+        if (std.mem.indexOfScalar(i64, s.pending_code_actions.items, id)) |i| {
+            _ = s.pending_code_actions.orderedRemove(i);
+            return;
+        }
+        if (s.takeCodeActions(id)) |taken| {
+            var r = taken;
+            r.deinit(s.gpa);
+        }
     }
 
     /// Queues a `textDocument/references` request (position as for hover; the declaration is included) and returns its id. The answer is a list of places, the shape
@@ -589,6 +615,13 @@ pub const Session = struct {
                 try s.definitions.append(s.gpa, d);
                 return;
             }
+            if (std.mem.indexOfScalar(i64, s.pending_code_actions.items, reply_id.integer)) |i| {
+                var r = try s.parseCodeActions(reply_id.integer, msg);
+                errdefer r.deinit(s.gpa);
+                _ = s.pending_code_actions.orderedRemove(i);
+                try s.code_action_replies.append(s.gpa, r);
+                return;
+            }
             if (pendingEditAt(s, reply_id.integer)) |i| {
                 // the answer does not name the document: the request does
                 const uri = s.pending_edits.items[i].uri;
@@ -826,15 +859,8 @@ pub const Session = struct {
         }
 
         var files: std.ArrayList(PendingFile) = .empty;
-        var moved: usize = 0;
-        errdefer {
-            for (files.items[moved..]) |*f| {
-                s.gpa.free(f.uri);
-                for (f.edits.items) |e| s.gpa.free(e.new_text);
-                f.edits.deinit(s.gpa);
-            }
-            files.deinit(s.gpa);
-        }
+        var handed = false; // `finishFiles` owns the list once it is called
+        errdefer if (!handed) freePendingFiles(s, &files, 0);
         if (proto.get(msg, "result")) |result| {
             switch (result) {
                 .array => try s.appendFileEdits(&files, uri, result),
@@ -843,7 +869,93 @@ pub const Session = struct {
             }
         }
 
-        const out = try s.gpa.alloc(FileEdits, files.items.len);
+        const message = try s.gpa.dupe(u8, "");
+        errdefer s.gpa.free(message);
+        handed = true;
+        const out = try finishFiles(s, &files);
+        return .{ .id = id, .files = out, .message = message };
+    }
+
+    /// The reply `msg` as a `CodeActionReply` whose id is `id`, everything owned. The result is an array of code actions; a `null`
+    /// result, a missing one, an `error`, or a result of any other shape is an answer with no actions.
+    fn parseCodeActions(s: *Session, id: i64, msg: proto.Value) !CodeActionReply {
+        if (proto.get(msg, "error")) |errval| {
+            const text = proto.getString(errval, "message") orelse "";
+            return .{ .id = id, .actions = &.{}, .message = try s.gpa.dupe(u8, text) };
+        }
+
+        var actions: std.ArrayList(CodeAction) = .empty;
+        errdefer {
+            for (actions.items) |*a| a.deinit(s.gpa);
+            actions.deinit(s.gpa);
+        }
+        if (proto.get(msg, "result")) |result| {
+            if (result == .array) {
+                for (result.array.items) |item| try s.appendCodeAction(&actions, item);
+            }
+        }
+        const message = try s.gpa.dupe(u8, "");
+        errdefer s.gpa.free(message);
+        return .{ .id = id, .actions = try actions.toOwnedSlice(s.gpa), .message = message };
+    }
+
+    /// Adds the code action `item` to `actions` when it can be run from its own `edit`: an object with a string `title` and a
+    /// `WorkspaceEdit` `edit` (read as a rename's answer: `appendWorkspaceEdit`). A `Command`-only entry, a bare `Command` (whose
+    /// `command` is a string, not an object) and one without a title are skipped, as is one whose edit names no document.
+    fn appendCodeAction(s: *Session, actions: *std.ArrayList(CodeAction), item: proto.Value) !void {
+        const title = proto.getString(item, "title") orelse return;
+        const edit = proto.get(item, "edit") orelse return;
+        if (edit != .object) return;
+        const kind = proto.getString(item, "kind") orelse "";
+        const preferred = if (proto.get(item, "isPreferred")) |v| v == .bool and v.bool else false;
+
+        var files: std.ArrayList(PendingFile) = .empty;
+        var handed = false; // `finishFiles` owns the list once it is called
+        errdefer if (!handed) freePendingFiles(s, &files, 0);
+        try s.appendWorkspaceEdit(&files, edit);
+        handed = true;
+        const edits = try finishFiles(s, &files);
+        errdefer freeFileEdits(s.gpa, edits);
+
+        const owned_title = try s.gpa.dupe(u8, title);
+        errdefer s.gpa.free(owned_title);
+        const owned_kind = try s.gpa.dupe(u8, kind);
+        errdefer s.gpa.free(owned_kind);
+        try actions.append(s.gpa, .{
+            .title = owned_title,
+            .kind = owned_kind,
+            .preferred = preferred,
+            .files = edits,
+        });
+    }
+
+    /// Frees the pending files `files[from..]` and the list itself.
+    fn freePendingFiles(s: *Session, files: *std.ArrayList(PendingFile), from: usize) void {
+        for (files.items[from..]) |*f| {
+            s.gpa.free(f.uri);
+            for (f.edits.items) |e| s.gpa.free(e.new_text);
+            f.edits.deinit(s.gpa);
+        }
+        files.deinit(s.gpa);
+    }
+
+    /// Frees `files` and everything it owns.
+    fn freeFileEdits(gpa: std.mem.Allocator, files: []FileEdits) void {
+        for (files) |f| {
+            gpa.free(f.uri);
+            for (f.edits) |e| gpa.free(e.new_text);
+            gpa.free(f.edits);
+        }
+        gpa.free(files);
+    }
+
+    /// Turns the files built by `appendFileEdits` into `FileEdits`, which own their URIs and edit arrays. `files` is emptied and
+    /// deinitialized whatever happens: the caller must not free it after this is called.
+    fn finishFiles(s: *Session, files: *std.ArrayList(PendingFile)) ![]FileEdits {
+        const out = s.gpa.alloc(FileEdits, files.items.len) catch |err| {
+            freePendingFiles(s, files, 0);
+            return err;
+        };
         var filled: usize = 0;
         errdefer {
             for (out[0..filled]) |f| {
@@ -852,16 +964,15 @@ pub const Session = struct {
                 s.gpa.free(f.edits);
             }
             s.gpa.free(out);
+            freePendingFiles(s, files, filled);
         }
         for (files.items, 0..) |*f, i| {
             const edits = try f.edits.toOwnedSlice(s.gpa);
             out[i] = .{ .uri = f.uri, .edits = edits };
-            moved += 1;
             filled += 1;
         }
-        const message = try s.gpa.dupe(u8, "");
         files.deinit(s.gpa);
-        return .{ .id = id, .files = out, .message = message };
+        return out;
     }
 
     /// Adds the documents of a `WorkspaceEdit` `result` to `files`: `documentChanges` when it is there (an array of

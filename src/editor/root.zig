@@ -393,7 +393,8 @@ pub const Command = union(enum) {
     /// since it was asked. Takes its text from the moment (the prompt): not in the catalog. The runtime's, like `definition`.
     rename: []const u8,
     /// Asks the language server what it can do at the selection, or at the caret when nothing is selected (`textDocument/codeAction`): quick fixes, refactorings, source actions. The
-    /// actions that carry an edit are kept (`Runtime.takeCodeActions` hands their titles to a host once, to show a list); the runtime's, like `references`.
+    /// actions that carry an edit are kept (`Runtime.takeCodeActions` hands their titles to a host once, to show a list); the runtime's, like `references`. An action
+    /// that is only a command, or that needs `codeAction/resolve` (real servers send those), is not kept: this client has no way to run or resolve one yet.
     code_actions,
     /// Applies the action of that index in the list the last `code_actions` handed over: its edits, in this file and in others, in one undo step per file, as a rename's are. Takes its
     /// index from the moment (the host's list): not in the catalog.

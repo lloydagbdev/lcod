@@ -80,7 +80,8 @@ pub const Event = union(enum) {
     };
 };
 
-/// One code action in the list `Runtime.takeCodeActions` hands over.
+/// One code action in the list `Runtime.takeCodeActions` hands over. The strings are owned by the runtime and stay valid until the
+/// next `.code_actions`, or a `.code_action` that refuses them as out of date (the list is stale after an action is applied).
 pub const CodeActionItem = struct {
     title: []const u8,
     /// `quickfix`, `refactor.extract`, ...; empty when the server gave none.
@@ -450,7 +451,8 @@ pub const Runtime = struct {
             .format => try rt.requestFormat(),
             .format_selection => try rt.requestFormatSelection(),
             .references => try rt.requestReferences(),
-            .code_actions, .code_action => {}, // TODO(code-actions)
+            .code_actions => try rt.requestCodeActions(),
+            .code_action => |i| try rt.applyCodeAction(i),
             .rename => |name| try rt.requestRename(name),
             .definition => try rt.requestDefinition(),
             .definition_back => try rt.jumpBack(),
@@ -483,7 +485,8 @@ pub const Runtime = struct {
             .complete => return rt.completionReady(),
             .format_selection => return rt.formatSelectionReady(),
             .hover, .definition, .format, .references, .rename => return rt.completionReady(), // the same: a server that has the document and is ready
-            .code_actions, .code_action => return false, // TODO(code-actions)
+            .code_actions => return rt.completionReady(), // the same: the answer may have no action, which is a note
+            .code_action => |i| return rt.codeActionAvailable(i),
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete => return true,
             .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
@@ -1060,12 +1063,14 @@ pub const Runtime = struct {
     /// The name under the caret (letters, digits, `_` and non-ASCII bytes around it, also when the caret is right after it), owned by the caller; null when the caret
     /// is not on or next to one, or there is a selection or more than one caret. What a host offers as the old name in a rename prompt.
     pub const wordAtCaret = runtime_lsp.wordAtCaret;
-    /// The titles of the code actions the last `.code_actions` found, once: null when there is no new answer. Valid until the next `.code_actions`, `.code_action` or `takeCodeActions`.
-    /// An answer with no action that can be applied is not a list: it is the note "no code actions". A host shows the list and runs `.code_action` with the index of the one chosen.
-    pub fn takeCodeActions(rt: *Runtime) ?[]const CodeActionItem {
-        _ = rt;
-        return null; // TODO(code-actions)
-    }
+    /// The titles of the code actions the last `.code_actions` found, once: null when there is no new answer. The items are owned by the runtime and valid until
+    /// the next `.code_actions`, or a `.code_action` that refuses them as out of date. An answer with no action that can be applied is not a list: it is the note
+    /// "no code actions". A host shows the list and runs `.code_action` with the index of the one chosen.
+    pub const takeCodeActions = runtime_lsp.takeCodeActions;
+    const requestCodeActions = runtime_lsp.requestCodeActions;
+    const applyCodeAction = runtime_lsp.applyCodeAction;
+    /// Whether `.code_action` with this index would do something: a list with that many actions.
+    const codeActionAvailable = runtime_lsp.codeActionAvailable;
 
     /// The places the last `.references` found, once: null when there is no new answer. The hits are in the order the server sent them, one per place
     /// (`line` and `col` 0-based, `col` in codepoints, `text` the line trimmed as in search in files); free them with `freeHits`. An answer with no

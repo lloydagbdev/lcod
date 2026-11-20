@@ -17,6 +17,11 @@ pub const CompletionItem = @import("session.zig").CompletionItem;
 pub const Hover = @import("session.zig").Hover;
 pub const Place = @import("session.zig").Place;
 pub const Definition = @import("session.zig").Definition;
+pub const TextEdit = @import("session.zig").TextEdit;
+pub const FileEdits = @import("session.zig").FileEdits;
+pub const EditReply = @import("session.zig").EditReply;
+pub const CodeAction = @import("session.zig").CodeAction;
+pub const CodeActionReply = @import("session.zig").CodeActionReply;
 
 test {
     _ = @import("proto.zig");

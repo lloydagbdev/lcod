@@ -19,6 +19,7 @@ src/keymap    host code both interfaces share: chords, pickers, the command pale
               state machine, the hover box layout, the lists drawn at the bottom of the screen (overlay). Depends on `editor` only.
 src/listen    host code both interfaces share for programs that are not the user (agents, scripts): sessions, read-only ops by buffer id, the
               sequence of events, the unix socket under them (Linux). Depends on `editor` (through `Runtime` only) and `protocol`. See docs/design-listen.md.
+src/mcp       `fugon-mcp`: an MCP server for agents, a client of the listener's socket; imports `protocol` only, no editor code. See docs/design-listen.md.
 src/tui       the terminal editor (libvaxis).        src/desktop   the desktop editor (gris).
 src/tiles     the desktop editor's tiling model: the split tree, its pixel layout, drop rules (pure; imports only `gris.Rect`).
 src/syntax    tree-sitter, for one document.          src/vcs       the line diff, finding a git repository, the committed text.

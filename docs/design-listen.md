@@ -2,7 +2,7 @@
 
 Status: built for the terminal editor, read-only (2026-11-20). The code is `src/editor/runtime_read.zig` (read a buffer by its id) and `src/listen/` (the ops, the sessions,
 the event sequence, one connection's protocol as a value, and the socket under it); `src/tui/listening.zig` and `fugon --listen` wire it into the terminal editor. The desktop
-editor does not listen yet, there is no writing, and no adapter for agents exists. Linux only: elsewhere `--listen` says it cannot.
+editor does not listen yet, there is no writing, and the adapter for agents (`fugon-mcp`) is experimental. Linux only: elsewhere `--listen` says it cannot.
 
 ## Why
 
@@ -41,7 +41,32 @@ ls $XDG_RUNTIME_DIR/fugon/                                  # <pid>.sock and <pi
 A client connects to the socket and speaks the protocol: a `hello` request first (the version is checked and the codec named; nothing else is offered), then `ext` requests
 whose `op` is one below and whose payload is the op's MessagePack map; the answer is an `ext` reply with the op's answer map. Errors are the protocol's: `bad_request` (a
 payload that does not read, `no_session`, or an op before `hello`), `denied`, `unsupported` (an op that is not here, or a request that is not `hello` or `ext`) and `failed`
-with the word as text. There is no client program yet; `tests/tui_pty.zig` ("fugon --listen: a peer reads the buffer...") is one, in a few lines.
+with the word as text. The client programs are `fugon-mcp` (below) and the few lines in `tests/tui_pty.zig` ("fugon --listen: a peer reads the buffer...").
+
+## The adapter for agents: `fugon-mcp` (`src/mcp/`)
+
+An MCP server for Claude Code, OpenCode and the like: JSON-RPC on standard input and output (one message per line), and the editor's socket on the other side. It is a client of
+the protocol and imports no editor code (`zig build mcp` builds it into `zig-out/bin`; the default install does not include it yet).
+
+```
+claude mcp add fugon -- /path/to/fugon-mcp          # Claude Code, in the project's directory
+```
+
+For OpenCode the server goes in its config as a local MCP server whose command is `fugon-mcp` (the exact keys are OpenCode's: check its documentation; this one is not tested
+with it). Any client that starts a stdio MCP server works the same way.
+
+- **Which editor:** the one under `$XDG_RUNTIME_DIR/fugon/` whose project root is the working directory or the closest root above it (several with the same root: the newest
+  process); an editor whose pid is gone is not offered. `--root DIR` says another directory, `--socket PATH` skips the search. The editor is looked for at the first tool
+  call, so the adapter starts whether or not one is running, finds one started later, and finds a restarted one (a lost connection is retried once). With none, the tool says
+  `no running fugon editor found. Start one with: fugon --listen <file>`; with editors of other projects, it lists their roots.
+- **Who it says it is:** the MCP client's own name (`clientInfo.name`) is the session's name, kind `agent`, so the editor's `get_workspace` shows who is attached.
+- **Tools** (all read-only): `get_workspace`, `list_buffers`, `read_buffer` (by `path` as `list_buffers` shows it, or `buffer` id, or with neither the buffer the user is in;
+  `from_line`/`line_count` or `from_byte`/`byte_count`), `get_selection`, `get_diagnostics` (`path` or `buffer`, `min_severity`, `limit`) and `get_events` (`since`). The
+  paths are the ones the editor lists, so a name the agent made up is answered with what is open. `read_buffer` answers with two texts: the facts about the read (version,
+  range, `truncated`, `lossy`) as JSON, then the file's text as it is, not escaped. The other tools answer with the editor's answer as JSON.
+- **Errors:** a tool that cannot do its work (no editor, a refusal such as a secret file, a lost connection, an answer that does not read, the editor not answering within ten
+  seconds) answers with `isError` and a sentence the agent can act on. What is not MCP (bad JSON, an unknown method or tool, an argument of the wrong type) is a JSON-RPC error.
+- **MCP versions:** it answers `2025-06-18`, `2025-03-26` or `2024-11-05` when the client asks for one of them, and `2025-06-18` otherwise. Only tools; no resources or prompts yet.
 
 ## The transport (`transport.zig`, `conn.zig`)
 
@@ -118,7 +143,8 @@ and `payload.max_payload_fields`. Any bytes in give an error and no panic (a tes
 - A leader action to start and stop listening from inside a running editor (it needs a catalog entry, and so both interfaces).
 - A way to find the editor of a project: the `.info` files are there, nothing reads them but a person.
 - Writing: a replace by buffer and version, the author of each change, undo per author, proposals the user accepts. Nothing here edits.
-- The adapter for agents (MCP, or ACP), as a separate small program that speaks these ops.
+- ACP (the editor as the agent's client, Zed's protocol), and MCP resources (each buffer as a resource, with change notifications from `get_events`).
+- `fugon-mcp` on macOS and Windows (it looks for editors by a pid and a unix socket; the transport itself is Linux only so far).
 - Selections of every view, and each peer's own view; `branch` in `workspace`; the language of a buffer in `buffers`; `source` and `code` of a diagnostic.
 - `src/tui/embed_core.zig` has a private copy of the payload reader that `src/listen/payload.zig` copies. When both stay, one of them goes.
 

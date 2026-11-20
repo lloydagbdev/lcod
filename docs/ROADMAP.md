@@ -255,6 +255,9 @@ while `buffer.close` keeps every pane (`src/editor/workspace_views_test.zig`). S
 `Snapshot` of any of them (`focusedView`, `views`, `viewBuffer`, `snapshotOf`, `setViewWidthOf`), swapping a parked view in and out of the
 document and keeping the buffer's counter steady so drawing one pane does not make the others look changed (`src/editor/runtime_views_test.zig`).
 
+Step 3a is done: the pane tree (`src/keymap/panes.zig`) holds the layout of split views, with split, close, placement, directional neighbours,
+resize and exchange as pure geometry (`src/keymap/panes_test.zig`); the hosts' drawing and chords are next.
+
 ### Before 0.1.0: the real text storage
 
 The buffer's storage is a placeholder today: `Text` is a flat array and `GapText` a gap buffer, both behind the same contract (`text.zig`, held by

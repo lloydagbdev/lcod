@@ -21,6 +21,8 @@ pub const Error = error{ OutOfMemory, UnknownView, DuplicateView, TooManyPanes, 
 pub const Layout = struct {
     gpa: std.mem.Allocator,
     nodes: std.ArrayList(Node) = .empty,
+    /// Slots of `nodes` no live node uses: a closed pane leaves two of them behind, and a split fills them again before growing the list.
+    free: std.ArrayList(usize) = .empty,
     root: usize = 0,
 
     const Node = union(enum) {
@@ -29,68 +31,274 @@ pub const Layout = struct {
         split: struct { columns: bool, a: usize, b: usize, ratio: u16 },
     };
 
+    /// The deepest path has every node of a full tree on it; a slot for each node is always enough.
+    const Path = [2 * max_panes]usize;
+
     /// One pane, showing `first`.
     pub fn init(gpa: std.mem.Allocator, first: editor.ViewId) Error!Layout {
-        _ = .{ gpa, first };
-        @panic("TODO");
+        var l: Layout = .{ .gpa = gpa };
+        errdefer l.deinit();
+        try l.nodes.append(gpa, .{ .leaf = first });
+        l.root = 0;
+        return l;
     }
 
     pub fn deinit(l: *Layout) void {
-        _ = l;
-        @panic("TODO");
+        l.nodes.deinit(l.gpa);
+        l.free.deinit(l.gpa);
     }
 
     /// How many panes.
     pub fn count(l: *const Layout) usize {
-        _ = l;
-        @panic("TODO");
+        return l.countFrom(l.root);
+    }
+
+    fn countFrom(l: *const Layout, idx: usize) usize {
+        if (idx >= l.nodes.items.len) return 0;
+        return switch (l.nodes.items[idx]) {
+            .leaf => 1,
+            .split => |s| l.countFrom(s.a) + l.countFrom(s.b),
+        };
     }
 
     pub fn contains(l: *const Layout, view: editor.ViewId) bool {
-        _ = .{ l, view };
-        @panic("TODO");
+        return l.findLeaf(view) != null;
+    }
+
+    fn findLeaf(l: *const Layout, view: editor.ViewId) ?usize {
+        return l.findFrom(l.root, view);
+    }
+
+    fn findFrom(l: *const Layout, idx: usize, view: editor.ViewId) ?usize {
+        if (idx >= l.nodes.items.len) return null;
+        return switch (l.nodes.items[idx]) {
+            .leaf => |v| if (v == view) idx else null,
+            .split => |s| l.findFrom(s.a, view) orelse l.findFrom(s.b, view),
+        };
+    }
+
+    /// The nodes from the root down to `view`'s leaf, into `path`; the depth, or null for an unknown view.
+    fn pathTo(l: *const Layout, view: editor.ViewId, path: *Path) ?usize {
+        return l.pathFrom(l.root, view, path, 0);
+    }
+
+    fn pathFrom(l: *const Layout, idx: usize, view: editor.ViewId, path: *Path, depth: usize) ?usize {
+        if (idx >= l.nodes.items.len or depth >= path.len) return null;
+        path[depth] = idx;
+        return switch (l.nodes.items[idx]) {
+            .leaf => |v| if (v == view) depth + 1 else null,
+            .split => |s| l.pathFrom(s.a, view, path, depth + 1) orelse l.pathFrom(s.b, view, path, depth + 1),
+        };
     }
 
     /// Puts a new pane showing `new` beside `target`, on the side `dir` says, taking half of its place (a ratio of 500). `UnknownView` when `target` is not
     /// in the layout, `DuplicateView` when `new` is, `TooManyPanes` at `max_panes`; nothing changes on an error.
     pub fn split(l: *Layout, target: editor.ViewId, dir: Dir, new: editor.ViewId) Error!void {
-        _ = .{ l, target, dir, new };
-        @panic("TODO");
+        const at = l.findLeaf(target) orelse return error.UnknownView;
+        if (l.contains(new)) return error.DuplicateView;
+        if (l.count() >= max_panes) return error.TooManyPanes;
+        // The two leaves take free slots when there are some; else room is made first, so nothing below can fail.
+        const ready = @min(l.free.items.len, 2);
+        if (ready < 2) try l.nodes.ensureUnusedCapacity(l.gpa, 2 - ready);
+        var kids: [2]usize = undefined;
+        var k: usize = 0;
+        while (k < ready) : (k += 1) kids[k] = l.free.pop().?;
+        while (k < 2) : (k += 1) {
+            kids[k] = l.nodes.items.len;
+            l.nodes.appendAssumeCapacity(.{ .leaf = target }); // filled below
+        }
+        // `left` and `up` put the new pane in `a`, the other sides in `b`.
+        const new_first = dir == .left or dir == .up;
+        l.nodes.items[kids[0]] = .{ .leaf = if (new_first) new else target };
+        l.nodes.items[kids[1]] = .{ .leaf = if (new_first) target else new };
+        l.nodes.items[at] = .{ .split = .{
+            .columns = dir == .left or dir == .right,
+            .a = kids[0],
+            .b = kids[1],
+            .ratio = 500,
+        } };
     }
 
     /// Takes a pane out: the one it was split from takes its place (the sibling subtree is put where the pair was). `LastPane` for the only pane.
     pub fn close(l: *Layout, view: editor.ViewId) Error!void {
-        _ = .{ l, view };
-        @panic("TODO");
+        var path: Path = undefined;
+        const depth = l.pathTo(view, &path) orelse return error.UnknownView;
+        if (depth < 2) return error.LastPane;
+        // The free list must take both slots; asking first keeps the error path from changing anything.
+        try l.free.ensureUnusedCapacity(l.gpa, 2);
+        const leaf = path[depth - 1];
+        const parent = path[depth - 2];
+        const s = l.nodes.items[parent].split;
+        const sibling = if (s.a == leaf) s.b else s.a;
+        if (depth == 2) {
+            l.root = sibling;
+        } else {
+            const grand = path[depth - 3];
+            var g = l.nodes.items[grand].split;
+            if (g.a == parent) g.a = sibling else g.b = sibling;
+            l.nodes.items[grand] = .{ .split = g };
+        }
+        l.free.appendAssumeCapacity(leaf);
+        l.free.appendAssumeCapacity(parent);
     }
 
     /// Where every pane is, for a window of `area` with `gap` units between panes: in the order of the tree (left to right, top to bottom), into `out`, and
     /// the part of it that was filled. A split's `a` side gets `(extent - gap) * ratio / 1000` rounded down, `b` gets the rest, and `b` starts after `a` and the
     /// gap. Panes never overlap and always lie inside `area`; an area too small for the gaps gives panes of size 0, never a negative size or a panic.
     pub fn place(l: *const Layout, area: Rect, gap: u32, out: *[max_panes]Placed) []Placed {
-        _ = .{ l, area, gap, out };
-        @panic("TODO");
+        var n: usize = 0;
+        l.placeFrom(l.root, area, gap, out, &n);
+        return out[0..n];
+    }
+
+    fn placeFrom(l: *const Layout, idx: usize, r: Rect, gap: u32, out: *[max_panes]Placed, n: *usize) void {
+        if (idx >= l.nodes.items.len) return;
+        switch (l.nodes.items[idx]) {
+            .leaf => |view| {
+                if (n.* < out.len) {
+                    out[n.*] = .{ .view = view, .rect = r };
+                    n.* += 1;
+                }
+            },
+            .split => |s| {
+                const extent: u32 = if (s.columns) r.w else r.h;
+                const room: u32 = extent -| gap; // the gap may not fit at all
+                const a_len: u32 = @intCast(@as(u64, room) * s.ratio / 1000);
+                // `b` starts after `a` and the gap, but never outside the area (when the gap does not fit, `b` is empty).
+                const b_start: u32 = @intCast(@min(@as(u64, a_len) + gap, @as(u64, extent)));
+                const b_len: u32 = extent - b_start;
+                if (s.columns) {
+                    l.placeFrom(s.a, .{ .x = r.x, .y = r.y, .w = a_len, .h = r.h }, gap, out, n);
+                    l.placeFrom(s.b, .{ .x = r.x +| b_start, .y = r.y, .w = b_len, .h = r.h }, gap, out, n);
+                } else {
+                    l.placeFrom(s.a, .{ .x = r.x, .y = r.y, .w = r.w, .h = a_len }, gap, out, n);
+                    l.placeFrom(s.b, .{ .x = r.x, .y = r.y +| b_start, .w = r.w, .h = b_len }, gap, out, n);
+                }
+            },
+        }
     }
 
     /// The pane next to `from` on the side `dir` says: among the panes that start beyond its edge on that side and share some of its extent along the other
     /// axis, the nearest; the one that holds the middle of `from`'s side if there is such a pane, else the one that shares most of it. Null at the edge of the
     /// window and for an unknown view.
     pub fn neighbour(l: *const Layout, from: editor.ViewId, dir: Dir, area: Rect, gap: u32) ?editor.ViewId {
-        _ = .{ l, from, dir, area, gap };
-        @panic("TODO");
+        var buf: [max_panes]Placed = undefined;
+        const placed = l.place(area, gap, &buf);
+        var here: ?Rect = null;
+        for (placed) |p| if (p.view == from) {
+            here = p.rect;
+        };
+        const f = here orelse return null;
+        // The coordinate of the middle of the side asked: what a pane across the seam should hold to be the natural choice.
+        const mid: u32 = switch (dir) {
+            .left, .right => f.y +| f.h / 2,
+            .up, .down => f.x +| f.w / 2,
+        };
+        var best: ?editor.ViewId = null;
+        var best_dist: u32 = 0;
+        var best_mid = false;
+        var best_share: u32 = 0;
+        for (placed) |p| {
+            if (p.view == from) continue;
+            const pr = p.rect;
+            var dist: u32 = undefined;
+            var share: u32 = undefined;
+            var holds_mid: bool = undefined;
+            switch (dir) {
+                .left => {
+                    const edge = pr.x +| pr.w;
+                    if (edge > f.x) continue;
+                    dist = f.x - edge;
+                    share = overlap(f.y, f.h, pr.y, pr.h);
+                    holds_mid = mid >= pr.y and mid < pr.y +| pr.h;
+                },
+                .right => {
+                    const edge = f.x +| f.w;
+                    if (pr.x < edge) continue;
+                    dist = pr.x - edge;
+                    share = overlap(f.y, f.h, pr.y, pr.h);
+                    holds_mid = mid >= pr.y and mid < pr.y +| pr.h;
+                },
+                .up => {
+                    const edge = pr.y +| pr.h;
+                    if (edge > f.y) continue;
+                    dist = f.y - edge;
+                    share = overlap(f.x, f.w, pr.x, pr.w);
+                    holds_mid = mid >= pr.x and mid < pr.x +| pr.w;
+                },
+                .down => {
+                    const edge = f.y +| f.h;
+                    if (pr.y < edge) continue;
+                    dist = pr.y - edge;
+                    share = overlap(f.x, f.w, pr.x, pr.w);
+                    holds_mid = mid >= pr.x and mid < pr.x +| pr.w;
+                },
+            }
+            if (share == 0) continue; // it only touches a corner: not next to `from`
+            const better = if (best == null)
+                true
+            else if (dist != best_dist)
+                dist < best_dist
+            else if (holds_mid != best_mid)
+                holds_mid
+            else
+                share > best_share;
+            if (better) {
+                best = p.view;
+                best_dist = dist;
+                best_mid = holds_mid;
+                best_share = share;
+            }
+        }
+        return best;
+    }
+
+    /// How much of two spans on the same axis is shared.
+    fn overlap(a_start: u32, a_len: u32, b_start: u32, b_len: u32) u32 {
+        const start = @max(a_start, b_start);
+        const end = @min(a_start +| a_len, b_start +| b_len);
+        return if (end > start) end - start else 0;
     }
 
     /// Moves the edge of `view`'s pane on the side `dir` says by `delta` thousandths of the split that edge belongs to (positive: the pane grows that way,
     /// negative: it shrinks), keeping both sides at least 50 thousandths. False, and nothing changes, when the pane has no split on that side (it is at
     /// the border of the window) and for an unknown view.
     pub fn resize(l: *Layout, view: editor.ViewId, dir: Dir, delta: i32) bool {
-        _ = .{ l, view, dir, delta };
-        @panic("TODO");
+        var path: Path = undefined;
+        const depth = l.pathTo(view, &path) orelse return false;
+        var child = path[depth - 1];
+        var i = depth - 1;
+        while (i > 0) : (i -= 1) {
+            const parent = path[i - 1];
+            const s = switch (l.nodes.items[parent]) {
+                .split => |sp| sp,
+                .leaf => continue, // an inner node is never a leaf
+            };
+            const columns = dir == .left or dir == .right;
+            // `right` and `down` grow when the seam moves away from the pane's start: it is the `a` side of the split.
+            const is_a = dir == .right or dir == .down;
+            if (s.columns == columns and (if (is_a) s.a == child else s.b == child)) {
+                const grown: i64 = if (is_a) @as(i64, s.ratio) + delta else @as(i64, s.ratio) - delta;
+                const ratio: u16 = @intCast(@max(50, @min(950, grown)));
+                var ns = s;
+                ns.ratio = ratio;
+                l.nodes.items[parent] = .{ .split = ns };
+                return true;
+            }
+            child = parent;
+        }
+        return false;
     }
 
     /// Exchanges the pane with its `neighbour` on the side `dir` says: the two views trade places, and the shape of the layout stays. False when there is none.
     pub fn exchange(l: *Layout, view: editor.ViewId, dir: Dir, area: Rect, gap: u32) bool {
-        _ = .{ l, view, dir, area, gap };
-        @panic("TODO");
+        const other = l.neighbour(view, dir, area, gap) orelse return false;
+        const a = l.findLeaf(view) orelse return false;
+        const b = l.findLeaf(other) orelse return false;
+        const va = l.nodes.items[a].leaf;
+        const vb = l.nodes.items[b].leaf;
+        l.nodes.items[a] = .{ .leaf = vb };
+        l.nodes.items[b] = .{ .leaf = va };
+        return true;
     }
 };

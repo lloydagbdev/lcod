@@ -28,6 +28,8 @@ pub const overlay = @import("overlay.zig");
 /// The hover text in a box: wrapping, placing, scrolling.
 pub const hover = @import("hover.zig");
 /// The left mouse button: clicks, double and triple clicks, drags.
+/// The tree of panes: where each view is drawn, who is next to whom, split, close, resize, exchange (pure geometry; both editors use it).
+pub const panes = @import("panes.zig");
 pub const Mouse = @import("mouse.zig").Mouse;
 /// The direct keys of a host, as data the menus show beside an action: see `shortcuts.zig`.
 pub const shortcuts = @import("shortcuts.zig");
@@ -838,4 +840,8 @@ test {
     _ = @import("overlay.zig");
     _ = @import("shortcuts.zig");
     _ = @import("hover.zig");
+}
+
+test {
+    _ = @import("panes_test.zig");
 }

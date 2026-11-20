@@ -971,16 +971,29 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
         maskCorner(canvas, r.x + r.w, r.y, radius, -1, 1);
         maskCorner(canvas, r.x, r.y + r.h, radius, 1, -1);
         maskCorner(canvas, r.x + r.w, r.y + r.h, radius, -1, -1);
-        if (border > 0) canvas.rect(r, .{ .stroke = if (here) colors.border_focus else colors.border, .radius = radius, .stroke_width = border });
+        if (border > 0) canvas.rect(r, .{ .stroke = if (here and app.rt.settings.pane_focus_border) colors.border_focus else colors.border, .radius = radius, .stroke_width = border });
+        // a pane without the focus is dimmed towards the window's colour (the setting's percent), border and corners included
+        const dim = app.rt.settings.pane_dim;
+        if (!here and dim > 0) {
+            var veil = colors.window;
+            veil.a = @intCast(@as(u32, dim) * 255 / 100);
+            canvas.rect(r, .{ .fill = veil, .radius = radius });
+        }
     }
-    // the window's own: the list of a chord or the palette, and the prompt, over the panes
+    // the window's own: the list of a chord or the palette, and the prompt, over the panes: inside the window's margin and above the bars of the panes at the bottom
     if (app.snaps.find(focused)) |snap| {
-        const wlay = Layout.compute(g.body.w, g.body.h, font, 1);
-        if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, font, ov, wlay, g.body.w, snap.tab_width);
+        const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
+        const room_w = @max(0, g.body.w - 2 * gap);
+        const room_h = @max(0, g.body.h - gap);
+        const wlay = Layout.compute(room_w, room_h, font, 1);
+        canvas.save();
+        canvas.translate(gap, 0);
+        if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, font, ov, wlay, room_w, snap.tab_width);
         if (app.ui.prompt.open) {
             canvas.rect(wlay.status, .{ .fill = colors.status });
-            drawPrompt(canvas, font, app.ui, snap, .{ .x = 12, .y = wlay.status.y, .w = g.body.w - 24, .h = wlay.status.h });
+            drawPrompt(canvas, font, app.ui, snap, .{ .x = 12, .y = wlay.status.y, .w = room_w - 24, .h = wlay.status.h });
         }
+        canvas.restore();
     }
 }
 
@@ -2364,7 +2377,17 @@ fn rgb(c: gris.Color) [3]u8 {
     return .{ c.r, c.g, c.b };
 }
 
-test "two panes: the window shows between them, each has its own bar, and the border is brighter on the focused one (headless)" {
+/// A colour as it looks under a dimming of `percent` towards the window's colour, give or take a unit of rounding.
+fn expectDimmed(want: gris.Color, percent: u8, got: [3]u8) !void {
+    const w = rgb(colors.window);
+    const c = rgb(want);
+    for (0..3) |i| {
+        const expected: i32 = @divTrunc(@as(i32, c[i]) * (100 - percent) + @as(i32, w[i]) * percent, 100);
+        try std.testing.expect(@abs(expected - @as(i32, got[i])) <= 1);
+    }
+}
+
+test "two panes: the window shows between them, each has its own bar, and the one without the focus is dimmed (headless)" {
     var app: App = undefined;
     try app.init("t", "abc\ndef");
     defer app.deinit();
@@ -2389,15 +2412,63 @@ test "two panes: the window shows between them, each has its own bar, and the bo
     // between the panes, and round them: the window's colour
     try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, left.right() + (right.x - left.right()) / 2, left.y + left.h / 2));
     try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 1, 1));
-    // text areas: the background, below the two lines
-    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h));
+    // text areas, below the two lines: the focused pane (the new one) as it is, the other dimmed by the setting's 30 percent
     try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 400, right.x + right.w - 20, right.y + 4 * lay.line_h));
-    // each pane has its bar at its own bottom: the focused pane's brighter (the new pane has the focus)
-    try std.testing.expectEqual(rgb(colors.gutter), pixelAt(&pixels, 400, left.x + left.w - 10, left.y + left.h - 4));
+    try expectDimmed(colors.bg, 30, pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h));
+    // each pane has its bar at its own bottom (the dimmed one's is dimmer: its own colour, then dimmed)
     try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + right.h - 4));
-    // the border, on the top edge in the middle of each pane
-    try std.testing.expectEqual(rgb(colors.border), pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
+    try expectDimmed(colors.gutter, 30, pixelAt(&pixels, 400, left.x + left.w - 10, left.y + left.h - 4));
+    // the borders are the plain colour: the focus is told by the dimming, not by a highlighted border
+    try std.testing.expectEqual(rgb(colors.border), pixelAt(&pixels, 400, right.x + right.w / 2, right.y));
+    try expectDimmed(colors.border, 30, pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
+}
+
+test "the focus settings: no dimming, and a highlighted border for the focused pane (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    app.rt.settings.pane_dim = 0;
+    app.rt.settings.pane_focus_border = true;
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    var pixels: [400 * 220 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    const layout = h.desktop.tiles.?.layout();
+    const left = layout.leafList()[0].rect;
+    const right = layout.leafList()[1].rect;
+    const lay = Layout.compute(left.w, left.h, h.font(), 2);
+    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h)); // not dimmed
     try std.testing.expectEqual(rgb(colors.border_focus), pixelAt(&pixels, 400, right.x + right.w / 2, right.y));
+    try std.testing.expectEqual(rgb(colors.border), pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
+}
+
+test "the list of a chord sits above the panes' bars and inside the window's margin (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 300);
+    defer h.deinit();
+    h.step();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    app.ui.chord.begin();
+    h.step();
+    var pixels: [400 * 300 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    const layout = h.desktop.tiles.?.layout();
+    const right = layout.leafList()[1].rect;
+    const lay = Layout.compute(right.w, right.h, h.font(), 2);
+    // the focused pane's bar is whole: the top rows of the bar are not covered by the list
+    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + lay.status.y + 1));
+    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + lay.status.y + 3));
+    // and the list is there, in the row just above the bar (the popup colour, at a point no glyph reaches)
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, right.x + right.w * 0.7, right.y + lay.status.y - 3));
+    // inside the margin: the list does not reach the window's edge
+    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 1, right.y + lay.status.y - 3));
 }
 
 test "the Alt+W mode splits and closes through the real loop, and Alt+arrows move the focus (headless)" {

@@ -226,7 +226,7 @@ Still to do, in the order they are meant to be taken:
 6. **Looking and checking.** A look at the terminal editor in real terminals and at the window (everything so far was seen through `zig build screen` and the
    pseudo-terminal tests); the known gaps of `--embed` are closed: events are a core op, an answer over the frame limit is a `failed` reply ("too big") instead of
    an internal error, `NO_COLOR` is read from the environment, and clicks and scroll are tested. Nothing is left in the embed list. Format, references and rename
-   are also tested against the real `zls` (`zig build test-zls`); the real `clangd` has no automated test.
+   are also tested against the real `zls` (`zig build test-zls`); the real `clangd` has `zig build test-clangd` (one syntax-error test, skipped without `clangd`; written on a machine without it, so it has never been seen to pass).
 
 Items 5 and 6 may move to 0.0.1b.
 

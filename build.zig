@@ -270,6 +270,16 @@ pub fn build(b: *std.Build) void {
     }));
     b.step("test-zls", "Run the editor against the real zls (skipped when it is not installed)").dependOn(&run_zls.step);
 
+    // the same against the real clangd (opt-in, skipped when it is not installed)
+    const run_clangd = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/clangd_real.zig"),
+            .target = target,
+            .imports = &.{.{ .name = "editor", .module = editor }},
+        }),
+    }));
+    b.step("test-clangd", "Run the editor against the real clangd (skipped when it is not installed)").dependOn(&run_clangd.step);
+
     // the editor's debugging against the real lldb-dap (opt-in, like test-zls), on a program built with debug info
     const debuggee = b.addExecutable(.{
         .name = "debuggee",

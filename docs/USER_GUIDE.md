@@ -233,6 +233,11 @@ the neighbour that way, and `Esc` cancels. The mode says this on the status bar 
 `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane (nothing at the edge of the window); a click gives the focus to the pane
 under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes. With one pane these keys do nothing.
 
+Each pane has its own status bar, on the row under it and as wide as it: with one pane that is the last row, and panes side by side have their bars on
+that same row. When panes are stacked, the upper pane's bar is the line between them, so there is no separate border there. Only the focused pane's bar
+carries the messages and the `LEADER` badge, and the other panes' bars are dimmer. The vertical lines between panes side by side have the status
+bars' colour, so the bars and the seams read as one frame.
+
 The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
 
 ### Changed chords since 0.0.1a

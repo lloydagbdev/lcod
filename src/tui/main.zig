@@ -767,7 +767,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         return;
     }
 
-    const text_h: u16 = win.height - 1; // the last row is the status bar
+    const text_h: u16 = win.height - 1; // the last row is where the bars of the panes at the bottom are
     ui.setPaneArea(.{ .x = 0, .y = 0, .w = win.width, .h = text_h }, 1);
     try ui.syncPanes(snaps.gpa, rt);
 
@@ -800,7 +800,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         try drawText(pane_win, snap, frame, look);
     }
 
-    drawSeams(win, placed, focused_pane.rect, look);
+    drawSeams(win, placed, look);
 
     // What has the pane to itself: its completion list, its hover box and its caret, all counted from its own cells.
     const pane_win = win.child(.{
@@ -816,7 +816,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
 
     if (snap.completion_open and !ui.modal() and !chord.active()) try drawCompletion(pane_win, snap, gutter, pane_h, frame);
 
-    // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
+    // the hover box: after the text, before the bars and the lists; a list, the prompt or the completion list wins
     var hovered = false;
     if (!ui.modal() and !chord.active() and !snap.completion_open) {
         var caret: ?struct { x: usize, y: usize } = null;
@@ -835,23 +835,17 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     }
     if (!hovered) ui.hover_visible = false;
 
-    const status = win.child(.{ .y_off = text_h, .height = 1 });
-    const reverse: vaxis.Style = .{ .reverse = true };
-    const base = statusBase(look);
-    status.fill(.{ .style = base });
-    // The words and their tones are the shared module's (`keymap.status`, the window draws the same); a tone is a style here.
-    var bar: std.ArrayList(vaxis.Segment) = .empty;
-    for (try keymap.status.build(frame, snap, ui.message.items, chord.active())) |part| {
-        try bar.append(frame, .{ .text = part.text, .style = toneStyle(part.tone, base, look) });
-    }
-    _ = status.print(bar.items, .{ .wrap = .none });
+    // one status bar per pane, on the row under its rectangle: the same words as the one bar, for that pane's view
+    try drawBars(win, placed, focused, snaps, ui, frame, look);
 
     if (ui.prompt.open) {
-        // the prompt takes the status row; the caret is the terminal's cursor
-        status.fill(.{ .style = reverse });
+        // the prompt takes the last row over the panes' bars; the caret is the terminal's cursor
+        const reverse: vaxis.Style = .{ .reverse = true };
+        const last_row = win.child(.{ .y_off = text_h, .height = 1 });
+        last_row.fill(.{ .style = reverse });
         var title_buf: [96]u8 = undefined;
         const head = try std.fmt.allocPrint(frame, " {s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() });
-        _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
+        _ = last_row.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
         win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
     } else if (try ui.overlay(frame, rt)) |ov| {
         try drawOverlay(win, ov, text_h); // the lists belong to the window, not to a pane: the whole width, over the panes
@@ -932,44 +926,108 @@ fn paneCovers(placed: []const keymap.panes.Placed, x: u32, y: u32) bool {
     return false;
 }
 
-/// The seam glyph of the gap cell (`x`, `y`): `│` between panes side by side (a pane on its left or right on the same row),
-/// `─` between stacked ones; where both meet, the vertical one.
-fn seamGlyph(placed: []const keymap.panes.Placed, x: u32, y: u32) []const u8 {
-    if ((x > 0 and paneCovers(placed, x - 1, y)) or paneCovers(placed, x + 1, y)) return "│";
-    if ((y > 0 and paneCovers(placed, x, y - 1)) or paneCovers(placed, x, y + 1)) return "─";
-    return "│";
+/// Whether a pane's status bar covers cell (`x`, `y`): the bar is the row under the pane (`rect.y + rect.h`), as wide as the pane. A pane
+/// with no width or height has no bar (it would sit on its own first row, or overwrite the pane under it).
+fn barCovers(placed: []const keymap.panes.Placed, x: u32, y: u32) bool {
+    for (placed) |p| {
+        if (p.rect.w == 0 or p.rect.h == 0) continue;
+        if (y != p.rect.y +| p.rect.h) continue;
+        if (x >= p.rect.x and x < p.rect.x +| p.rect.w) return true;
+    }
+    return false;
 }
 
-/// Whether cell (`x`, `y`) touches rectangle `r` (one of the four sides, not a corner).
-fn touches(r: keymap.panes.Rect, x: u32, y: u32) bool {
-    const in_x = x >= r.x and x < r.x +| r.w;
-    const in_y = y >= r.y and y < r.y +| r.h;
-    return (in_y and (x +| 1 == r.x or x == r.x +| r.w)) or
-        (in_x and (y +| 1 == r.y or y == r.y +| r.h));
+/// Whether row `y` is a status row: the row under a pane, where that pane's bar is drawn.
+fn isStatusRow(placed: []const keymap.panes.Placed, y: u32) bool {
+    for (placed) |p| {
+        if (p.rect.w == 0 or p.rect.h == 0) continue;
+        if (y == p.rect.y +| p.rect.h) return true;
+    }
+    return false;
+}
+
+/// The seam glyph of the gap cell (`x`, `y`): `│`. A gap between stacked panes is a status row (the upper pane's bar), so there is no
+/// horizontal seam anywhere.
+fn seamGlyph(placed: []const keymap.panes.Placed, x: u32, y: u32) []const u8 {
+    _ = placed;
+    _ = x;
+    _ = y;
+    return "│";
 }
 
 /// How a seam cell looks: the colour of the status bars' background, so the seams and the bars read as one frame; dim when the terminal's colours are not known
 /// (and with `mono`).
 fn seamStyle(look: chrome.Look) vaxis.Style {
-    if (!look.mono) if (look.tints) |t| return .{ .fg = rgbOf(t.dim) };
+    if (!look.mono) if (look.tints) |t| return .{ .fg = rgbOf(t.status) };
     return .{ .dim = true };
 }
 
-/// The seams between the panes: every cell of the pane area no pane covers (the gap `setPaneArea` left), drawn dim except the
-/// ones that touch the focused pane (the accent). One pane covers the whole area: no cell is a seam.
-fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, focused: keymap.panes.Rect, look: chrome.Look) void {
-    _ = focused;
-    const text_h: u16 = win.height - 1;
+/// The seams between the panes: every cell of the window no pane and no bar covers (the gap `setPaneArea` left) is a vertical line.
+/// The gap cells of a status row are blank in the bars' base colour instead, so the bars of panes side by side join into one strip; the
+/// corner where a seam meets a bar row is the blank cell below it. One pane covers the whole area: no cell is a seam.
+fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, look: chrome.Look) void {
+    const base = statusBase(look);
     var y: u32 = 0;
-    while (y < text_h) : (y += 1) {
+    while (y < win.height) : (y += 1) {
+        const status_row = isStatusRow(placed, y);
         var x: u32 = 0;
         while (x < win.width) : (x += 1) {
-            if (paneCovers(placed, x, y)) continue;
+            if (paneCovers(placed, x, y) or barCovers(placed, x, y)) continue;
+            if (status_row) {
+                win.writeCell(@intCast(x), @intCast(y), .{ .char = .{ .grapheme = " " }, .style = base });
+                continue;
+            }
             win.writeCell(@intCast(x), @intCast(y), .{
                 .char = .{ .grapheme = seamGlyph(placed, x, y) },
                 .style = seamStyle(look),
             });
         }
+    }
+}
+
+/// One part of a pane's bar: its tone over the bar's base, dimmed when the pane has no focus (the focused pane is the one whose bar is not).
+fn barToneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look, focused: bool) vaxis.Style {
+    var style = toneStyle(tone, base, look);
+    if (!focused) style.dim = true;
+    return style;
+}
+
+/// One status bar per pane, on the row under its rectangle, as wide as the pane: for a pane at the bottom that is the window's last row,
+/// for one with another pane under it the gap row between them (so a stacked split's seam is the upper pane's bar). Each bar says what the
+/// one bar said, for that pane's view; the message and the chord badge are the focused pane's alone. A bar of a pane without the focus is
+/// dimmed (the whole row and its parts carry the dim attribute), and the focused pane is the one whose bar is not.
+fn drawBars(
+    win: vaxis.Window,
+    placed: []const keymap.panes.Placed,
+    focused: editor.ViewId,
+    snaps: *Snaps,
+    ui: *keymap.Ui,
+    frame: std.mem.Allocator,
+    look: chrome.Look,
+) !void {
+    const base = statusBase(look);
+    for (placed) |pane| {
+        if (pane.rect.w == 0 or pane.rect.h == 0) continue;
+        const row = pane.rect.y +| pane.rect.h;
+        if (row >= win.height or pane.rect.x >= win.width) continue;
+        const here = pane.view == focused;
+        const bar = win.child(.{
+            .x_off = @intCast(pane.rect.x),
+            .y_off = @intCast(row),
+            .width = @intCast(@min(pane.rect.w, win.width - pane.rect.x)),
+            .height = 1,
+        });
+        var fill = base;
+        if (!here) fill.dim = true;
+        bar.fill(.{ .style = fill });
+        // The words and their tones are the shared module's (`keymap.status`, the window draws the same); a tone is a style here.
+        const snap = try snaps.get(pane.view);
+        var parts: std.ArrayList(vaxis.Segment) = .empty;
+        const message: []const u8 = if (here) ui.message.items else "";
+        for (try keymap.status.build(frame, snap, message, here and ui.chord.active())) |part| {
+            try parts.append(frame, .{ .text = part.text, .style = barToneStyle(part.tone, base, look, here) });
+        }
+        _ = bar.print(parts.items, .{ .wrap = .none });
     }
 }
 

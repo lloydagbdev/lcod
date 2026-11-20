@@ -93,6 +93,20 @@ pub const Shell = enum {
     syntax_next_variant,
     /// A picker over every syntax style, with what each colours; the choice is applied when picked.
     syntax_pick,
+    /// Panes (split views): a new pane on that side of the focused one, the focus to the neighbouring pane on that side, and the focused pane trading places
+    /// with its neighbour there. The host's layout is `keymap.panes`; the editor's views are the core's (`docs/design-views.md`).
+    pane_split_left,
+    pane_split_right,
+    pane_split_up,
+    pane_split_down,
+    pane_focus_left,
+    pane_focus_right,
+    pane_focus_up,
+    pane_focus_down,
+    pane_exchange_left,
+    pane_exchange_right,
+    pane_exchange_up,
+    pane_exchange_down,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -219,6 +233,27 @@ pub const root: []const Entry = &.{
         .{ .key = 's', .node = .{ .run = .{ .editor = "macro.stop" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "macro.replay" } } },
     } } },
+    .{ .key = 'w', .label = "panes", .node = .{ .menu = &.{
+        .{ .key = 'h', .label = "split left", .node = .{ .run = .{ .shell = .pane_split_left } } },
+        .{ .key = 'j', .label = "split down", .node = .{ .run = .{ .shell = .pane_split_down } } },
+        .{ .key = 'k', .label = "split up", .node = .{ .run = .{ .shell = .pane_split_up } } },
+        .{ .key = 'l', .label = "split right", .node = .{ .run = .{ .shell = .pane_split_right } } },
+        .{ .key = 'f', .label = "focus", .node = .{ .menu = &.{
+            .{ .key = 'h', .label = "left", .node = .{ .run = .{ .shell = .pane_focus_left } } },
+            .{ .key = 'j', .label = "down", .node = .{ .run = .{ .shell = .pane_focus_down } } },
+            .{ .key = 'k', .label = "up", .node = .{ .run = .{ .shell = .pane_focus_up } } },
+            .{ .key = 'l', .label = "right", .node = .{ .run = .{ .shell = .pane_focus_right } } },
+        } } },
+        .{ .key = 'm', .label = "move (exchange)", .node = .{ .menu = &.{
+            .{ .key = 'h', .label = "left", .node = .{ .run = .{ .shell = .pane_exchange_left } } },
+            .{ .key = 'j', .label = "down", .node = .{ .run = .{ .shell = .pane_exchange_down } } },
+            .{ .key = 'k', .label = "up", .node = .{ .run = .{ .shell = .pane_exchange_up } } },
+            .{ .key = 'l', .label = "right", .node = .{ .run = .{ .shell = .pane_exchange_right } } },
+        } } },
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "view.close" } } },
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "view.next" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "view.previous" } } },
+    } } },
     .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
     .{ .key = 'p', .label = "command palette", .node = .{ .run = .{ .shell = .palette } } },
     .{ .key = 'q', .label = "quit", .node = .{ .run = .{ .shell = .quit } } },
@@ -251,6 +286,18 @@ pub fn shellLabel(s: Shell) []const u8 {
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
         .syntax_pick => "Syntax colours...",
+        .pane_split_left => "Split pane left",
+        .pane_split_right => "Split pane right",
+        .pane_split_up => "Split pane up",
+        .pane_split_down => "Split pane down",
+        .pane_focus_left => "Focus pane left",
+        .pane_focus_right => "Focus pane right",
+        .pane_focus_up => "Focus pane up",
+        .pane_focus_down => "Focus pane down",
+        .pane_exchange_left => "Exchange pane left",
+        .pane_exchange_right => "Exchange pane right",
+        .pane_exchange_up => "Exchange pane up",
+        .pane_exchange_down => "Exchange pane down",
     };
 }
 
@@ -281,6 +328,18 @@ pub fn shellDescription(s: Shell) []const u8 {
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
         .syntax_pick => "Pick how much the terminal editor colours and which hues, from a list that says what each colours.",
+        .pane_split_left => "Show the current buffer in a new pane on the left of this one.",
+        .pane_split_right => "Show the current buffer in a new pane on the right of this one.",
+        .pane_split_up => "Show the current buffer in a new pane on the up of this one.",
+        .pane_split_down => "Show the current buffer in a new pane on the down of this one.",
+        .pane_focus_left => "Give the focus to the pane on the left of this one.",
+        .pane_focus_right => "Give the focus to the pane on the right of this one.",
+        .pane_focus_up => "Give the focus to the pane on the up of this one.",
+        .pane_focus_down => "Give the focus to the pane on the down of this one.",
+        .pane_exchange_left => "Trade places with the pane on the left of this one.",
+        .pane_exchange_right => "Trade places with the pane on the right of this one.",
+        .pane_exchange_up => "Trade places with the pane on the up of this one.",
+        .pane_exchange_down => "Trade places with the pane on the down of this one.",
     };
 }
 
@@ -731,6 +790,21 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "rr", .runs = "macro.record" },
     .{ .chord = "rs", .runs = "macro.stop" },
     .{ .chord = "rp", .runs = "macro.replay" },
+    .{ .chord = "wh", .runs = "shell:pane_split_left" },
+    .{ .chord = "wj", .runs = "shell:pane_split_down" },
+    .{ .chord = "wk", .runs = "shell:pane_split_up" },
+    .{ .chord = "wl", .runs = "shell:pane_split_right" },
+    .{ .chord = "wfh", .runs = "shell:pane_focus_left" },
+    .{ .chord = "wfj", .runs = "shell:pane_focus_down" },
+    .{ .chord = "wfk", .runs = "shell:pane_focus_up" },
+    .{ .chord = "wfl", .runs = "shell:pane_focus_right" },
+    .{ .chord = "wmh", .runs = "shell:pane_exchange_left" },
+    .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
+    .{ .chord = "wmk", .runs = "shell:pane_exchange_up" },
+    .{ .chord = "wml", .runs = "shell:pane_exchange_right" },
+    .{ .chord = "wc", .runs = "view.close" },
+    .{ .chord = "wn", .runs = "view.next" },
+    .{ .chord = "wp", .runs = "view.previous" },
     .{ .chord = "v", .runs = "select.toggle_mode" },
     .{ .chord = "p", .runs = "shell:palette" },
     .{ .chord = "q", .runs = "shell:quit" },
@@ -783,7 +857,7 @@ test "the leader tree is exactly the golden chord map, in both directions" {
 test "the top menu is in this order, and its menus are named" {
     var keys: [32]u8 = undefined;
     for (root, 0..) |e, i| keys[i] = e.key;
-    try std.testing.expectEqualStrings("fbetsglcdhrvpq", keys[0..root.len]);
+    try std.testing.expectEqualStrings("fbetsglcdhrwvpq", keys[0..root.len]);
     const names = [_]struct { key: u8, label: []const u8 }{
         .{ .key = 'f', .label = "files" },
         .{ .key = 'b', .label = "buffers" },
@@ -791,6 +865,7 @@ test "the top menu is in this order, and its menus are named" {
         .{ .key = 't', .label = "text" },
         .{ .key = 's', .label = "search" },
         .{ .key = 'g', .label = "go to line..." },
+        .{ .key = 'w', .label = "panes" },
     };
     for (names) |n| {
         for (root) |e| {
@@ -844,4 +919,5 @@ test {
 
 test {
     _ = @import("panes_test.zig");
+    _ = @import("ui_panes_test.zig");
 }

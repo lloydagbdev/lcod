@@ -50,6 +50,18 @@ pub const Ui = struct {
     /// The syntax colours the terminal editor draws with, and whether the host has any (the window does not: its colours are its own).
     syntax_style: keymap.SyntaxStyle = .{},
     syntax_supported: bool = false,
+    /// The panes (split views): the tree of which view is drawn where (`keymap.panes`), made on the first `syncPanes`. The host says how big the place for
+    /// the panes is (`setPaneArea`) and draws each of `placedPanes`; the core's views are what `syncPanes` follows.
+    panes: ?keymap.panes.Layout = null,
+    pane_area: keymap.panes.Rect = .{},
+    pane_gap: u32 = 1,
+    /// Which side of the focused pane the next new pane goes on: set by the `Alt+W` mode and the split actions, `.right` for a split that came from
+    /// the core's own command (the palette's "Split view").
+    pane_split_dir: keymap.panes.Dir = .right,
+    /// The view that had the focus at the last `syncPanes`: a new view goes beside it.
+    pane_last_focus: ?editor.ViewId = null,
+    /// The `Alt+W` mode is on: the next key is a pane command (`paneKey`).
+    pane_mode: bool = false,
 
     /// The keys a picker or a prompt understands, whichever host they came from.
     pub const Nav = union(enum) {
@@ -101,6 +113,7 @@ pub const Ui = struct {
     }
 
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
+        if (ui.panes) |*p| p.deinit();
         if (ui.keys_arena) |*a| a.deinit();
         ui.hideFinder(gpa);
         ui.finder_bindings.deinit(gpa);
@@ -633,8 +646,90 @@ pub const Ui = struct {
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
+                .pane_split_left => try ui.paneAction(gpa, rt, .{ .split = .left }),
+                .pane_split_right => try ui.paneAction(gpa, rt, .{ .split = .right }),
+                .pane_split_up => try ui.paneAction(gpa, rt, .{ .split = .up }),
+                .pane_split_down => try ui.paneAction(gpa, rt, .{ .split = .down }),
+                .pane_focus_left => try ui.paneAction(gpa, rt, .{ .focus = .left }),
+                .pane_focus_right => try ui.paneAction(gpa, rt, .{ .focus = .right }),
+                .pane_focus_up => try ui.paneAction(gpa, rt, .{ .focus = .up }),
+                .pane_focus_down => try ui.paneAction(gpa, rt, .{ .focus = .down }),
+                .pane_exchange_left => try ui.paneAction(gpa, rt, .{ .exchange = .left }),
+                .pane_exchange_right => try ui.paneAction(gpa, rt, .{ .exchange = .right }),
+                .pane_exchange_up => try ui.paneAction(gpa, rt, .{ .exchange = .up }),
+                .pane_exchange_down => try ui.paneAction(gpa, rt, .{ .exchange = .down }),
             },
         }
+    }
+
+    // ---- panes (split views) ----
+
+    /// What a pane command is, whichever way it came (a chord, the `Alt+W` mode, a key).
+    pub const PaneAction = union(enum) {
+        /// A new pane on that side of the focused one, showing a copy of its view; it takes the focus. Refused at `keymap.panes.max_panes`.
+        split: keymap.panes.Dir,
+        /// The focus goes to the neighbouring pane on that side; nothing at the window's edge.
+        focus: keymap.panes.Dir,
+        /// The focused pane and its neighbour on that side trade places (the focus stays with the same view).
+        exchange: keymap.panes.Dir,
+        /// Closes the focused pane (its view; the file stays open). Says so, and does nothing, when it is the only pane.
+        close,
+    };
+
+    /// A key while the `Alt+W` mode is on, as the host reads it.
+    pub const PaneKey = union(enum) {
+        arrow: struct { dir: keymap.panes.Dir, shift: bool },
+        letter: u21,
+        escape,
+        other,
+    };
+
+    /// How big the place for the panes is, in the host's units (cells, or pixels), and the gap between panes (where the host draws a seam). Call it
+    /// when the window is laid out, before `syncPanes` and `placedPanes`.
+    pub fn setPaneArea(ui: *Ui, area: keymap.panes.Rect, gap: u32) void {
+        _ = .{ ui, area, gap };
+        @panic("TODO");
+    }
+
+    /// Makes the pane tree follow the core's views: the first call makes it with one pane for the focused view; a view the tree does not have goes
+    /// beside `pane_last_focus` on the side `pane_split_dir` says (then it goes back to `.right`); a pane whose view is gone is closed. When the tree is
+    /// full (`max_panes`) a view that has no pane is closed in the core again and the message says so. Call it after every command and each frame.
+    pub fn syncPanes(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        _ = .{ ui, gpa, rt };
+        @panic("TODO");
+    }
+
+    /// Where each pane is, in the order of the tree, for the area `setPaneArea` gave: what a host draws. Empty before the first `syncPanes`.
+    pub fn placedPanes(ui: *const Ui, out: *[keymap.panes.max_panes]keymap.panes.Placed) []keymap.panes.Placed {
+        _ = .{ ui, out };
+        @panic("TODO");
+    }
+
+    /// Runs a pane command (see `PaneAction`), and keeps the tree following the views (`syncPanes`).
+    pub fn paneAction(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, action: PaneAction) !void {
+        _ = .{ ui, gpa, rt, action };
+        @panic("TODO");
+    }
+
+    /// Turns the `Alt+W` mode on (the message line says what the keys are: it starts with `pane:`).
+    pub fn paneModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
+        _ = .{ ui, gpa };
+        @panic("TODO");
+    }
+
+    /// A key in the `Alt+W` mode: an arrow splits that way, `w` closes the pane, Shift+arrow exchanges it with its neighbour, Esc cancels, and any other key
+    /// ends the mode and does nothing else. Returns whether the key was the mode's: true for every key while the mode is on (the host must not also type
+    /// it: fcod had that bug), false when it is off.
+    pub fn paneKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, key: PaneKey) !bool {
+        _ = .{ ui, gpa, rt, key };
+        @panic("TODO");
+    }
+
+    /// A click at (`x`, `y`) in the host's units: the focus goes to the pane there (nothing when it is on a gap, outside, or on the pane that has it).
+    /// Returns the pane's rectangle when the point is in a pane, so the host can make the click local to it.
+    pub fn focusPaneAt(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, x: u32, y: u32) !?keymap.panes.Rect {
+        _ = .{ ui, gpa, rt, x, y };
+        @panic("TODO");
     }
 
     /// The syntax style's next density or variant, and the message that says what it is now (`syntax colours: rich:2`). With `none` a next

@@ -1558,6 +1558,38 @@ test "a language server's diagnostic is underlined in the terminal and told in w
     try std.testing.expect(!try s.screenHas("fake error"));
 }
 
+test "Alt+K l x lists the server's code actions; Enter applies the chosen one, Esc applies none" {
+    var d = try Dir.init(&.{.{ "a.zig", "const a = 1;   \nconst b = 2;  \n" }});
+    defer d.deinit();
+    const fake = try fakeServerPath(std.testing.allocator);
+    defer std.testing.allocator.free(fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    defer s.deinit();
+    // the server needs a moment to start, so ask until the list is there
+    const deadline = Session.nowMs() + 8000;
+    while (!try s.screenHas("Code actions")) {
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.NoCodeActionList;
+        }
+        try s.send(key.leader ++ "lx");
+        _ = try s.pump(300);
+    }
+    try s.waitForText("Remove trailing whitespace on line 1");
+    try s.waitForText("Remove all trailing whitespace");
+    try std.testing.expect(!try s.screenHas("Run the formatter")); // a command-only action is not offered
+    try s.send(key.escape);
+    try s.send(key.end);
+    try s.waitForText("Col 16"); // nothing was applied: the line is still 15 bytes and the blanks
+    // again, and take the second: every line is trimmed
+    try s.send(key.leader ++ "lx");
+    try s.waitForText("Remove all trailing whitespace");
+    try s.send(key.down);
+    try s.send("\r");
+    try s.send(key.end);
+    try s.waitForText("Col 13"); // "const a = 1;"
+}
+
 test "a .zig file without a language server configured is edited as usual (they are off in these sessions)" {
     var d = try Dir.init(&.{.{ "a.zig", "const y = ERROR;\n" }});
     defer d.deinit();

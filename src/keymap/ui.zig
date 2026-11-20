@@ -78,7 +78,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions };
 
     /// Puts the user's chords into the leader tree (`user_keys.build`): from now on a chord walks the merged tree. Returns the first problem as one message
     /// ("settings.zon: bindings: ..." owned by `gpa`), or null when every entry applied; entries without a problem apply either way. Called again it starts from the
@@ -815,6 +815,15 @@ pub const Ui = struct {
         ui.finder_hits = hits.items;
     }
 
+    /// Shows the code actions the runtime handed over (`Runtime.takeCodeActions`) in the fuzzy list under "Code actions": a row is the action's title, its kind (when it has one)
+    /// dimmed after it as the detail, and the word `preferred` in the keys column for the one the server marks as the one to take. The rows keep the server's order and each row's
+    /// `value` is the action's index in the runtime's list, whatever narrowing the user does. Enter closes the list and runs `.code_action` with that index. Nothing to show (no
+    /// items) does nothing. A list must not throw away what the user is typing: while a prompt or a picker has the keys it is dropped and the status bar says
+    /// `code actions: close the prompt first`. TODO(code-actions-ui)
+    pub fn showCodeActions(ui: *Ui, gpa: std.mem.Allocator, items: []const editor.CodeActionItem) !void {
+        _ = .{ ui, gpa, items };
+    }
+
     /// The references list the runtime handed over. A list must not throw away what the user is typing: while a prompt or a picker has
     /// the keys it is dropped and the status bar says so.
     fn showReferences(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits) !void {
@@ -867,6 +876,7 @@ pub const Ui = struct {
                         ui.hideFinder(gpa);
                         _ = try rt.open(path);
                     },
+                    .code_actions => ui.hideFinder(gpa), // TODO(code-actions-ui): run `.code_action` with `item.value`
                     .syntax_style => {
                         const style = keymap.syntax_choices[item.value];
                         ui.syntax_style = style;
@@ -971,6 +981,7 @@ pub const Ui = struct {
         defer rt.clearEvents();
         if (rt.takeNote()) |note| try ui.say(gpa, "{s}", .{note}); // a word the runtime has for the user: no definition found, ...
         if (rt.takeReferences()) |hits| try ui.showReferences(gpa, hits); // the places of a name: no places is the note above
+        if (rt.takeCodeActions()) |items| try ui.showCodeActions(gpa, items); // what the server can do here: no actions is the note above
         if (rt.events().len == 0) return;
         const infos = try rt.buffers(gpa);
         defer gpa.free(infos);
@@ -2165,4 +2176,79 @@ test "replace in files over more files than the limit says so and changes nothin
     const expected = try std.fmt.bufPrint(&want, "more than {d} files have matches: narrow the search", .{editor.Runtime.replace_files_max});
     try std.testing.expectEqualStrings(expected, fx.ui.message.items);
     try fx.expectBuffer("m0.txt", "needle\n");
+}
+
+const code_action_items = [_]editor.CodeActionItem{
+    .{ .title = "Remove trailing whitespace on line 1", .kind = "quickfix", .preferred = true },
+    .{ .title = "Remove all trailing whitespace", .kind = "source.fixAll", .preferred = false },
+    .{ .title = "Extract", .kind = "", .preferred = false },
+};
+
+test "showCodeActions lists the titles in the server's order, with the kind as the detail and the preferred one marked" {
+    const gpa = std.testing.allocator;
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ui.showCodeActions(gpa, &code_action_items);
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqualStrings("Code actions", ui.finder.title);
+    try std.testing.expectEqual(@as(usize, 3), ui.finder.count());
+    try std.testing.expectEqualStrings("Remove trailing whitespace on line 1", ui.finder.at(0).?.label);
+    try std.testing.expectEqualStrings("quickfix", ui.finder.at(0).?.detail);
+    try std.testing.expectEqualStrings("preferred", ui.finder.at(0).?.keys);
+    try std.testing.expectEqualStrings("", ui.finder.at(1).?.keys);
+    try std.testing.expectEqualStrings("", ui.finder.at(2).?.detail);
+    for (0..3) |i| try std.testing.expectEqual(i, ui.finder.at(i).?.value);
+}
+
+test "typing narrows the code actions, and a row's value is still its index in the runtime's list" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, "/", "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ui.showCodeActions(gpa, &code_action_items);
+    try ui.finder.typeText(gpa, "extract");
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    try std.testing.expectEqual(@as(usize, 2), ui.finder.chosen().?.value);
+    _ = try ui.modalKey(gpa, &rt, .enter); // runs the action (this runtime has no server: nothing happens) and closes the list
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expectEqual(@as(usize, 0), ui.finder_bindings.items.len);
+}
+
+test "Escape closes the code action list and nothing else" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, "/", "t", "abc");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ui.showCodeActions(gpa, &code_action_items);
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try std.testing.expect(!ui.finder.open);
+    const text = try rt.documentText(gpa);
+    defer gpa.free(text);
+    try std.testing.expectEqualStrings("abc", text);
+}
+
+test "no code actions show nothing; a list that arrives while a prompt is open is dropped with a word" {
+    const gpa = std.testing.allocator;
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ui.showCodeActions(gpa, &.{});
+    try std.testing.expect(!ui.finder.open);
+    try ui.prompt.show(gpa, .open_path, "");
+    try ui.showCodeActions(gpa, &code_action_items);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(ui.prompt.open); // what the user was typing is still there
+    try std.testing.expectEqualStrings("code actions: close the prompt first", ui.message.items);
+    ui.prompt.hide(gpa);
+    try ui.showCodeActions(gpa, &code_action_items);
+    try std.testing.expect(ui.finder.open);
+}
+
+test "Alt+K l x is the code actions chord, and the palette has the action" {
+    var c: keymap.Chord = .{};
+    c.begin();
+    try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('l'));
+    try std.testing.expectEqualStrings("lsp.code_actions", c.press('x').run.editor);
+    try std.testing.expect(editor.actions.byId("lsp.code_actions") != null);
 }

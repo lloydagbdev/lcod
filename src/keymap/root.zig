@@ -709,6 +709,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "lh", .runs = "lsp.hover" },
     .{ .chord = "ld", .runs = "lsp.definition" },
     .{ .chord = "lf", .runs = "lsp.format" },
+    .{ .chord = "lx", .runs = "lsp.code_actions" },
     .{ .chord = "lv", .runs = "lsp.format_selection" },
     .{ .chord = "lr", .runs = "lsp.references" },
     .{ .chord = "ln", .runs = "shell:rename" },

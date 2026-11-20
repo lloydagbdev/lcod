@@ -344,3 +344,88 @@ test "stopping with peers connected returns promptly and the peers see the conne
     fx.t = try transport.Transport.start(testing.allocator, testing.io, fx.root, fx.root, .{ .ctx = &fx.rung, .call = ring });
     fx.deinit();
 }
+
+/// One peer that asks `count` times, after the hello and the session, for `op` with `args`.
+fn flood(w: *mp.Writer, count: usize, op: []const u8, args: anytype) !void {
+    try support.requestBytes(w, 1, null, .{});
+    try support.requestBytes(w, 2, "session", .{ .name = "flood", .kind = "script" });
+    for (0..count) |i| try support.requestBytes(w, @intCast(3 + i), op, args);
+}
+
+test "a flood from every connection costs a turn of the editor's loop a bounded amount of work, and everyone is still answered" {
+    if (!transport.supported) return;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const per_peer = 150;
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try flood(&w, per_peer, "buffers", .{});
+    var peers: [transport.max_connections]Scripted = undefined;
+    var threads: [transport.max_connections]std.Thread = undefined;
+    for (&peers) |*p| p.* = Scripted.init(fx.t.socketPath(), w.bytes(), per_peer + 2);
+    defer for (&peers) |*p| p.deinit();
+    for (&peers, &threads) |*p, *th| th.* = try std.Thread.spawn(.{}, Scripted.run, .{p});
+
+    var turns: usize = 0;
+    var most_requests: usize = 0;
+    var longest_ns: i96 = 0;
+    while (true) : (turns += 1) {
+        if (turns > 20_000) return error.TimedOut;
+        var all_done = true;
+        for (&peers) |*p| {
+            if (!p.done.load(.acquire)) all_done = false;
+        }
+        if (all_done) break;
+        const began = std.Io.Clock.awake.now(testing.io).nanoseconds;
+        fx.t.serve(&fx.hub, &fx.rt);
+        longest_ns = @max(longest_ns, std.Io.Clock.awake.now(testing.io).nanoseconds - began);
+        most_requests = @max(most_requests, fx.t.last_turn_requests);
+        testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+    for (&threads) |*th| th.join();
+    // no turn did more than its budget, and none was long: a keystroke waits for at most that
+    try testing.expect(most_requests <= transport.max_requests_per_turn);
+    try testing.expect(most_requests > 0);
+    try testing.expect(longest_ns < 200 * std.time.ns_per_ms);
+    // and nobody was starved: every peer got every answer
+    for (&peers) |*p| {
+        try testing.expectEqual(@as(?[]const u8, null), p.failure);
+        try testing.expectEqual(@as(usize, per_peer + 2), p.replies.len);
+    }
+    try testing.expectEqual(@as(u64, transport.max_connections * (per_peer + 2)), fx.t.served_total);
+}
+
+test "answers that carry a lot of text are paid for in bytes, so a few of them fill a turn" {
+    if (!transport.supported) return;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const text = try testing.allocator.alloc(u8, 3 * 1024 * 1024);
+    defer testing.allocator.free(text);
+    @memset(text, 'x');
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "big.txt", .data = text });
+    const id = (try fx.rt.open("big.txt")) orelse return error.NotOpened;
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try flood(&w, 8, "read", .{ .buffer = id }); // eight answers of a megabyte each
+    var peer = Scripted.init(fx.t.socketPath(), w.bytes(), 10);
+    defer peer.deinit();
+    const th = try std.Thread.spawn(.{}, Scripted.run, .{&peer});
+    var turns_with_work: usize = 0;
+    var most_bytes: usize = 0;
+    var spins: usize = 0;
+    while (!peer.done.load(.acquire)) : (spins += 1) {
+        if (spins > 20_000) return error.TimedOut;
+        fx.t.serve(&fx.hub, &fx.rt);
+        if (fx.t.last_turn_requests > 0) turns_with_work += 1;
+        most_bytes = @max(most_bytes, fx.t.last_turn_bytes);
+        testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+    }
+    th.join();
+    try testing.expectEqual(@as(?[]const u8, null), peer.failure);
+    try testing.expectEqual(@as(usize, 10), peer.replies.len);
+    // a turn stops taking requests once it has produced the budget: at most one answer more than that
+    try testing.expect(most_bytes <= transport.max_answer_bytes_per_turn + 2 * 1024 * 1024);
+    try testing.expect(turns_with_work >= 4); // eight megabytes did not go in one or two turns
+}

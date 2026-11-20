@@ -88,6 +88,10 @@ a cost too small to show in the run's own accounting. Any client that starts a s
   a doorbell. The terminal editor turns the ring into one `.remote` event of its loop (at most one is waiting) and, on its own thread, takes the bytes, runs them through
   `Connection.feed` and queues the replies. It also serves on every tick, in case a doorbell was dropped. The editor's thread never waits on a socket: a peer that sends half
   a frame, or asks and does not read, only holds its own two threads (tests do both).
+- **A turn's budget:** one turn of the editor's loop answers at most `max_requests_per_turn` (8) requests, one per connection in turn, and stops once their answers made
+  `max_answer_bytes_per_turn` (2 MiB; a `read` is up to a megabyte). What is left waits for the next turn, which the transport asks for at once. A turn is what a keystroke waits
+  behind, so no peer can make it long, and a peer that floods does not starve the others (a test floods 16 connections and checks both). The editor's thread holds at most 256 KiB
+  per connection that it has not answered; past that the socket thread stops taking bytes and the peer waits.
 - **Limits:** `max_connections` (16; the next is closed on arrival), a request frame of at most 64 KiB (more ends the connection), 8 MiB of replies waiting for a peer that
   does not read (more ends it), 64 KiB of received bytes not yet taken. Stopping shuts every socket and waits up to two seconds for the threads.
 - **`hub.observe`** is called where the editor reports the runtime's events (`reportEvents` in `src/tui/main.zig`), before `Ui.reportEvents` clears them, and nowhere else. It

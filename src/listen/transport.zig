@@ -30,6 +30,16 @@ const read_chunk: usize = 16 * 1024;
 /// not given memory.
 const max_inbox_bytes: usize = 4 * conn_mod.max_request_frame;
 
+/// The most bytes the editor's thread holds for a connection between taking them from its socket thread and answering them. With the inbox, this is what a peer that sends faster
+/// than the editor answers can make the editor keep: past it the socket thread stops taking bytes (a peer that sends faster than the editor takes waits there).
+const max_carry_bytes: usize = max_inbox_bytes;
+
+/// What one turn of the editor's loop does for the peers, over all of them: at most this many requests, and no more once their answers made this many bytes (a `read`
+/// answers up to a megabyte). A turn is what a keystroke waits behind, so the most it costs is bounded, whatever the peers do; the rest waits for the next turn, which the
+/// transport asks for. Connections are served in turn, one request each, so a peer that floods does not starve the others.
+pub const max_requests_per_turn: usize = 8;
+pub const max_answer_bytes_per_turn: usize = 2 * 1024 * 1024;
+
 /// How long a reader waits for room in a full inbox before looking again.
 const inbox_wait_ms: i64 = 2;
 
@@ -79,6 +89,12 @@ const Slot = struct {
     /// The editor's thread only.
     conn: ?*conn_mod.Connection = null,
     retired: bool = false,
+    /// Bytes taken from the inbox and not yet offered to the connection.
+    carry: std.ArrayList(u8) = .empty,
+    /// The peer had left when the inbox was last taken: everything it sent is in `carry` or the connection.
+    eof_seen: bool = false,
+    /// The last request the connection was asked for in this turn was answered, so another may be waiting.
+    last_served: bool = false,
 };
 
 pub const Transport = struct {
@@ -100,6 +116,12 @@ pub const Transport = struct {
     accept_thread: ?std.Thread = null,
     /// A list `serve` swaps a connection's inbox into, so the bytes are read outside the mutex.
     scratch: std.ArrayList(u8) = .empty,
+    /// Where the next turn starts looking for a connection to serve, so no connection is always last.
+    cursor: usize = 0,
+    /// What the last turn did, and how many requests were answered in all: for tests and a status line.
+    last_turn_requests: usize = 0,
+    last_turn_bytes: usize = 0,
+    served_total: u64 = 0,
 
     /// Starts listening under `runtime_dir` (an absolute path: `$XDG_RUNTIME_DIR`) and writes what a client needs to find it. `root` is the project the editor works in.
     pub fn start(gpa: std.mem.Allocator, io: std.Io, runtime_dir: []const u8, root: []const u8, wake: Wake) StartError!*Transport {
@@ -150,6 +172,7 @@ pub const Transport = struct {
         t.fresh.clearRetainingCapacity();
         t.mutex.unlock(t.io);
 
+        // what arrived, and the connections that are over and gone
         var i: usize = 0;
         while (i < t.slots.items.len) {
             const slot = t.slots.items[i];
@@ -158,26 +181,84 @@ pub const Transport = struct {
                 _ = t.slots.orderedRemove(i);
                 continue;
             }
-            t.serveSlot(slot, hub, rt);
+            t.intake(slot);
             i += 1;
         }
+
+        // the work, within the turn's budget, one request per connection in turn
+        var requests_left: usize = max_requests_per_turn;
+        var bytes_left: usize = max_answer_bytes_per_turn;
+        t.last_turn_requests = 0;
+        t.last_turn_bytes = 0;
+        const n = t.slots.items.len;
+        var visited: usize = 0;
+        var idle: usize = 0; // visits in a row that found nothing to do: every connection has been asked
+        while (n > 0 and requests_left > 0 and bytes_left > 0 and idle < n) {
+            const slot = t.slots.items[(t.cursor + visited) % n];
+            visited += 1;
+            switch (t.stepSlot(slot, hub, rt)) {
+                .served => |bytes| {
+                    requests_left -= 1;
+                    bytes_left -|= bytes;
+                    t.last_turn_requests += 1;
+                    t.last_turn_bytes += bytes;
+                    t.served_total += 1;
+                    idle = 0;
+                },
+                else => idle += 1,
+            }
+        }
+        if (n > 0) t.cursor = (t.cursor + visited) % n;
+
+        // the replies, and the connections that are over
+        for (t.slots.items) |slot| t.flush(slot, hub);
+        // a turn that ran out of budget leaves work: ask for the next one now, not at the next tick
+        if (requests_left == 0 or bytes_left == 0) t.wake.ring();
     }
 
-    fn serveSlot(t: *Transport, slot: *Slot, hub: *hub_mod.Hub, rt: *editor.Runtime) void {
-        if (slot.retired) return;
+    /// Takes what the connection's reader thread has put in its inbox, as long as the editor's thread holds no more than it may.
+    fn intake(t: *Transport, slot: *Slot) void {
+        if (slot.retired or slot.carry.items.len >= max_carry_bytes) return;
         // `eof` first: the reader puts what it read in the inbox before it says the peer left, so what is taken after seeing it is everything there will be
         const eof = slot.eof.load(.acquire);
         slot.mutex.lockUncancelable(t.io);
         std.mem.swap(std.ArrayList(u8), &slot.inbox, &t.scratch);
         slot.mutex.unlock(t.io);
         defer t.scratch.clearRetainingCapacity();
+        slot.carry.appendSlice(t.gpa, t.scratch.items) catch {
+            slot.eof_seen = true; // no memory to hold it: the connection ends, rather than lose bytes in the middle of a frame
+            slot.carry.clearRetainingCapacity();
+            return;
+        };
+        slot.eof_seen = eof;
+    }
 
-        if (slot.conn == null and (t.scratch.items.len > 0)) {
+    /// One request of the connection, if it has a whole one.
+    fn stepSlot(t: *Transport, slot: *Slot, hub: *hub_mod.Hub, rt: *editor.Runtime) conn_mod.Connection.Step {
+        slot.last_served = false;
+        if (slot.retired) return .none;
+        if (slot.conn == null) {
+            if (slot.carry.items.len == 0) return .none;
             slot.conn = conn_mod.Connection.create(t.gpa) catch null;
-            if (slot.conn == null) return t.retire(slot, hub);
+            if (slot.conn == null) {
+                t.retire(slot, hub);
+                return .none;
+            }
         }
+        const c = slot.conn.?;
+        if (slot.carry.items.len > 0) {
+            const taken = c.accept(slot.carry.items);
+            slot.carry.replaceRangeAssumeCapacity(0, taken, &.{});
+        }
+        const result = c.step(hub, rt);
+        slot.last_served = result == .served;
+        return result;
+    }
+
+    /// Queues what the connection answered for its writer, and ends the connection when it is over: it broke the rules, or the peer left and everything it sent is answered.
+    fn flush(t: *Transport, slot: *Slot, hub: *hub_mod.Hub) void {
+        if (slot.retired) return;
         if (slot.conn) |c| {
-            if (t.scratch.items.len > 0) c.feed(hub, rt, t.scratch.items);
             const out = c.output();
             if (out.len > 0) {
                 slot.mutex.lockUncancelable(t.io);
@@ -192,7 +273,8 @@ pub const Transport = struct {
             }
             if (c.closed) return t.retire(slot, hub);
         }
-        if (eof) t.retire(slot, hub);
+        const more = slot.carry.items.len > 0 or slot.last_served;
+        if (slot.eof_seen and !more) t.retire(slot, hub);
     }
 
     /// The connection is over (the peer left, or it broke the rules): its session ends, what was queued is written, and the sockets are shut.
@@ -225,6 +307,7 @@ pub const Transport = struct {
         if (slot.conn) |c| c.destroy(hub);
         slot.inbox.deinit(t.gpa);
         slot.outbox.deinit(t.gpa);
+        slot.carry.deinit(t.gpa);
         t.gpa.destroy(slot);
         _ = t.live.fetchSub(1, .acq_rel);
     }

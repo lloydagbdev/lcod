@@ -246,3 +246,54 @@ test "any bytes in: random and damaged frames never panic, and the connection en
         }
     }
 }
+
+test "step answers one request at a time, so the loop that owns the editor can spend a budget on a connection" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try support.requestBytes(&w, 1, null, .{});
+    try support.requestBytes(&w, 2, "session", .{ .name = "t" });
+    for (3..8) |id| try support.requestBytes(&w, @intCast(id), "buffers", .{});
+    try testing.expectEqual(w.bytes().len, fx.conn.accept(w.bytes())); // everything fits, and nothing is answered yet
+    try testing.expectEqual(@as(usize, 0), fx.conn.output().len);
+
+    var served: usize = 0;
+    var bytes: usize = 0;
+    while (true) {
+        switch (fx.conn.step(&fx.hub, &fx.rt)) {
+            .served => |n| {
+                served += 1;
+                bytes += n;
+                try testing.expectEqual(bytes, fx.conn.output().len); // exactly the replies so far, and the count says how much this one added
+            },
+            .none => break,
+            .closed => return error.Closed,
+        }
+    }
+    try testing.expectEqual(@as(usize, 7), served);
+    const got = try fx.replies();
+    try testing.expectEqual(@as(usize, 7), got.len);
+
+    // a frame that cannot be carried ends the connection through `step` too
+    var head: [8]u8 = undefined;
+    std.mem.writeInt(u32, head[0..4], conn_mod.max_request_frame, .big);
+    std.mem.writeInt(u32, head[4..8], 0, .big);
+    _ = fx.conn.accept(&head);
+    try testing.expect(fx.conn.step(&fx.hub, &fx.rt) == .closed);
+    try testing.expect(fx.conn.closed);
+}
+
+test "accept takes what fits and says how much, and what is left is the caller's to offer again" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const big = try testing.allocator.alloc(u8, conn_mod.max_request_frame * 2);
+    defer testing.allocator.free(big);
+    @memset(big, 0);
+    // zeros are not a frame (a length of 0 and channel 0 is an empty body): what matters here is how much was taken
+    const took = fx.conn.accept(big);
+    try testing.expect(took > 0 and took <= conn_mod.max_request_frame);
+    try testing.expect(took < big.len);
+}

@@ -46,25 +46,69 @@ pub const Connection = struct {
         c.gpa.destroy(c);
     }
 
-    /// Takes the bytes a peer sent, in any pieces, and answers every request they complete into the output. A frame that cannot be carried (too large, not whole in the
-    /// reader's storage) or an output past `max_output_bytes` sets `closed`.
+    /// What `step` did.
+    pub const Step = union(enum) {
+        /// Nothing whole is held: offer more bytes.
+        none,
+        /// One request was answered; the reply bytes it added to the output.
+        served: usize,
+        /// The connection cannot go on (a frame that cannot be carried, or too many replies waiting); what is queued is still to be written.
+        closed,
+    };
+
+    /// Takes as many of the bytes a peer sent as fit, and says how many (the rest is the caller's to offer again). Answers nothing: that is `step`.
+    pub fn accept(c: *Connection, bytes: []const u8) usize {
+        if (c.closed or bytes.len == 0) return 0;
+        const room = c.reader.spare();
+        const n = @min(room.len, bytes.len);
+        if (n > 0) {
+            @memcpy(room[0..n], bytes[0..n]);
+            c.reader.filled(n);
+        }
+        return n;
+    }
+
+    /// Answers one request, if a whole one is held, into the output. The loop that owns the editor calls it as often as its budget allows (`transport.zig`): a connection
+    /// that sends faster than that waits, and the others are not made to.
+    pub fn step(c: *Connection, hub: *hub_mod.Hub, rt: *editor.Runtime) Step {
+        if (c.closed) return .closed;
+        // the arrays of a request are built here: a request is a name and a small map, so this is plenty, and a message that does not fit is `unreadable`
+        var scratch: [16 * 1024]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&scratch);
+        var handler: Handler = .{ .c = c, .hub = hub, .rt = rt };
+        const before = c.out.bytes().len;
+        switch (c.reader.next(fba.allocator())) {
+            .message => |m| handler.message(m.channel, m.msg),
+            .unreadable => |u| handler.unreadable(u.channel, u.id, u.err),
+            .need_more => return .none,
+            .end => {
+                c.closed = true;
+                return .closed;
+            },
+        }
+        if (handler.failed or c.out.bytes().len > max_output_bytes) c.closed = true;
+        if (c.closed) return .closed;
+        return .{ .served = c.out.bytes().len - before };
+    }
+
+    /// Takes the bytes a peer sent, in any pieces, and answers every request they complete into the output: `accept` and `step` until nothing is left. For a caller with no
+    /// budget to keep (the tests). A frame that cannot be carried or an output past `max_output_bytes` sets `closed`.
     pub fn feed(c: *Connection, hub: *hub_mod.Hub, rt: *editor.Runtime, bytes: []const u8) void {
         var rest = bytes;
-        while (rest.len > 0 and !c.closed) {
-            const room = c.reader.spare();
-            if (room.len == 0) {
+        while (!c.closed) {
+            const n = c.accept(rest);
+            rest = rest[n..];
+            var progressed = n > 0;
+            while (true) switch (c.step(hub, rt)) {
+                .served => progressed = true,
+                .none => break,
+                .closed => return,
+            };
+            if (rest.len == 0) return;
+            if (!progressed) { // the storage is full of something that is not a frame, and nothing was taken
                 c.closed = true;
                 return;
             }
-            const n = @min(room.len, rest.len);
-            @memcpy(room[0..n], rest[0..n]);
-            c.reader.filled(n);
-            rest = rest[n..];
-            // the arrays of a request are built here: a request is a name and a small map, so this is plenty, and a message that does not fit is `unreadable`
-            var scratch: [16 * 1024]u8 = undefined;
-            var handler: Handler = .{ .c = c, .hub = hub, .rt = rt };
-            if (c.reader.drain(&scratch, &handler) != null) c.closed = true;
-            if (handler.failed or c.out.bytes().len > max_output_bytes) c.closed = true;
         }
     }
 

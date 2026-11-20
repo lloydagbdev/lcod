@@ -852,7 +852,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         _ = status.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
         win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
     } else if (try ui.overlay(frame, rt)) |ov| {
-        try drawOverlay(pane_win, ov, pane_h);
+        try drawOverlay(win, ov, text_h); // the lists belong to the window, not to a pane: the whole width, over the panes
         win.hideCursor();
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
@@ -1191,6 +1191,9 @@ fn hoverKey(ui: *keymap.Ui, key: vaxis.Key) bool {
 /// One key press, by who has the keys: the prompt, the file picker, the buffer picker, a chord in progress, or the editor.
 /// The pickers, the prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates libvaxis's keys.
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: vaxis.Key) !void {
+    // A terminal with the kitty keyboard protocol reports a modifier pressed on its own (Shift, Alt, Ctrl...) as a key of its own, before the key it modifies.
+    // It is not a key press for the editor: it must not end the Alt+W mode or a chord, clear the message or disarm the quit.
+    if (key.isModifier()) return;
     const was_armed = ui.beginKey(isLeader(key));
 
     if (ui.pane_mode) {

@@ -40,6 +40,10 @@ const key = struct {
     const alt_up = "\x1b[1;3A";
     const alt_down = "\x1b[1;3B";
     const shift_right = "\x1b[1;2C";
+    const shift_left = "\x1b[1;2D";
+    /// A terminal with the kitty keyboard protocol sends the modifier keys themselves as events: Shift pressed (left shift is 57441), before the key it modifies.
+    const shift_pressed = "\x1b[57441;2u";
+    const alt_pressed = "\x1b[57443;3u";
     const f5 = "\x1b[15~";
     const f1 = "\x1bOP";
     const ctrl_p = "\x10";
@@ -2309,4 +2313,96 @@ test "the panes follow a resize" {
     try s.resize(12, 50);
     try waitForRowCount(&s, 0, "alpha", 2);
     try s.waitForText("\u{2502}");
+}
+
+test "the leader's list and the palette span the whole window, not the focused pane" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try std.testing.expect(try rowCount(&s, 22, "\u{2502}") == 1); // the seam reaches the last text row
+    try s.send(key.leader);
+    try s.waitForText("files"); // the which-key list
+    // it is drawn over the full width, so the seam is gone from the rows it covers
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 22, "\u{2502}"));
+    try s.send(key.escape);
+    try waitForRowCount(&s, 22, "\u{2502}", 1);
+    try s.send(key.f1); // the palette
+    try s.waitForText("Up/Down, Enter, Esc"); // the palette is open
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 22, "\u{2502}"));
+    // a command run from the list acts on the focused pane's view: the chord closes the focused (right) pane
+    try s.send(key.escape);
+    try s.send(key.leader ++ "wc");
+    try waitForRowCount(&s, 0, "alpha", 1);
+}
+
+test "Alt+W then Shift+arrow moves the pane, and selects nothing" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.leader ++ "bc"); // the right pane shows a new buffer
+    try waitForRowCount(&s, 0, "alpha", 1);
+    try s.send("hello");
+    try s.waitForText("hello");
+    const before = try s.rowText(0);
+    defer s.gpa.free(before);
+    try std.testing.expect(std.mem.indexOf(u8, before, "alpha").? < std.mem.indexOf(u8, before, "hello").?); // alpha on the left
+    try s.send(key.alt_w ++ key.shift_left);
+    // the right pane's view moved to the left: hello now comes first
+    const deadline = Session.nowMs() + 8000;
+    while (true) {
+        const now = try s.rowText(0);
+        defer s.gpa.free(now);
+        const h = std.mem.indexOf(u8, now, "hello");
+        const a = std.mem.indexOf(u8, now, "alpha");
+        if (h != null and a != null and h.? < a.?) break;
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.PaneNotMoved;
+        }
+        _ = try s.pump(50);
+    }
+    // nothing was selected: typing goes in at the caret and replaces nothing
+    try s.send("!");
+    try s.waitForText("hello!");
+    try std.testing.expect(!try s.screenHas("selecting"));
+}
+
+test "a modifier key pressed on its own (kitty protocol terminals send it) does not end the Alt+W mode or a chord" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    // the leader, then Shift on its own, then the chord's letters
+    try s.send(key.leader ++ key.shift_pressed ++ "wl");
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.leader ++ "bc");
+    try waitForRowCount(&s, 0, "alpha", 1);
+    try s.send("hello");
+    try s.waitForText("hello");
+    // the mode, then Shift on its own, then Shift+Left: the pane moves, nothing is selected
+    try s.send(key.alt_w ++ key.shift_pressed ++ key.shift_left);
+    const deadline = Session.nowMs() + 8000;
+    while (true) {
+        const now = try s.rowText(0);
+        defer s.gpa.free(now);
+        const h = std.mem.indexOf(u8, now, "hello");
+        const a = std.mem.indexOf(u8, now, "alpha");
+        if (h != null and a != null and h.? < a.?) break;
+        if (Session.nowMs() > deadline) {
+            s.dump();
+            return error.PaneNotMoved;
+        }
+        _ = try s.pump(50);
+    }
+    try s.send("!");
+    try s.waitForText("hello!");
+    // Alt pressed on its own, then W: the mode begins
+    try s.send(key.alt_pressed ++ key.alt_w);
+    try s.waitForText("pane:");
 }

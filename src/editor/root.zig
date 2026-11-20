@@ -594,6 +594,11 @@ pub fn BufferOf(comptime Store: type) type {
             for (&ed.decos.values) |*list| list.deinit(gpa);
             ed.change_marks.deinit(gpa);
             if (ed.search) |*st| st.deinit(gpa);
+            for (ed.parked.items) |*p| {
+                p.sels.deinit(gpa);
+                if (p.search) |ps| gpa.free(ps.query);
+            }
+            ed.parked.deinit(gpa);
             ed.changes.deinit(gpa);
             ed.completion.deinit();
             ed.store.deinit();
@@ -1258,27 +1263,125 @@ pub fn BufferOf(comptime Store: type) type {
         /// A new view of this document, parked: a copy of the focused view's carets, scroll and search. `id` must not be in use (`hasView`).
         /// Nothing changes if it runs out of memory.
         pub fn addView(ed: *Self, id: ViewId) !void {
-            _ = .{ ed, id };
-            @panic("TODO");
+            if (ed.hasView(id)) return; // the ids are the workspace's and never reused: a stale one adds nothing
+            const gpa = ed.store.gpa;
+            var sels: std.ArrayList(Selection) = .empty;
+            errdefer sels.deinit(gpa);
+            try sels.appendSlice(gpa, ed.sels.items);
+            var parked_search: ?ParkedSearch = null;
+            if (ed.search) |st| parked_search = .{ .query = try gpa.dupe(u8, st.query), .case = st.case, .whole_word = st.whole_word, .regex = st.regex };
+            errdefer if (parked_search) |ps| gpa.free(ps.query);
+            try ed.parked.ensureUnusedCapacity(gpa, 1);
+            ed.parked.appendAssumeCapacity(.{
+                .id = id,
+                .sels = sels,
+                .primary = ed.primary,
+                .selecting = ed.selecting,
+                .view = ed.view,
+                .search = parked_search,
+            });
+            ed.version_counter +%= 1;
         }
 
         /// Gives the focus to a parked view: its state and the focused view's trade places (the search matches of the one that comes in are
         /// found again, the completion list is dismissed). Does nothing for the focused view and for an unknown id.
         pub fn activateView(ed: *Self, id: ViewId) !void {
-            _ = .{ ed, id };
-            @panic("TODO");
+            if (id == ed.active_view) return;
+            const idx = ed.parkedIndex(id) orelse return;
+            const gpa = ed.store.gpa;
+            // the search that comes in: the parked query and options, its matches found again. Everything it allocates is made before
+            // anything changes, so a failure leaves the buffer as it was.
+            var incoming: ?SearchState = null;
+            if (ed.parked.items[idx].search) |ps| {
+                var st: SearchState = .{ .query = try gpa.dupe(u8, ps.query), .case = ps.case, .whole_word = ps.whole_word, .regex = ps.regex };
+                errdefer st.deinit(gpa);
+                try ed.findInto(&st);
+                incoming = st;
+            }
+            // from here the two states trade places; only the decorations of the incoming search can still fail to be made
+            const p = &ed.parked.items[idx];
+            var outgoing: ?ParkedSearch = null;
+            if (ed.search) |*st| {
+                // its query moves to the parked view (the matches are not kept), so no copy can fail
+                outgoing = .{ .query = st.query, .case = st.case, .whole_word = st.whole_word, .regex = st.regex };
+                st.matches.deinit(gpa);
+            }
+            if (p.search) |ps| gpa.free(ps.query);
+            p.search = outgoing;
+            std.mem.swap(std.ArrayList(Selection), &ed.sels, &p.sels);
+            std.mem.swap(usize, &ed.primary, &p.primary);
+            std.mem.swap(bool, &ed.selecting, &p.selecting);
+            std.mem.swap(Viewport, &ed.view, &p.view);
+            std.mem.swap(ViewId, &ed.active_view, &p.id); // the view that had the focus is the parked one now
+            ed.search = incoming;
+            ed.closeCompletion(); // the one the focused view had was about its own caret
+            if (ed.search) |*st| st.current = SearchOf(Self).matchFrom(st, ed.sels.items[ed.primary].start());
+            try ed.publishSearch();
+            ed.version_counter +%= 1;
         }
 
         /// Forgets a parked view. False, and nothing changes, for the focused view and for an unknown id.
         pub fn dropView(ed: *Self, id: ViewId) bool {
-            _ = .{ ed, id };
-            @panic("TODO");
+            if (id == ed.active_view) return false;
+            const idx = ed.parkedIndex(id) orelse return false;
+            const gpa = ed.store.gpa;
+            var gone = ed.parked.orderedRemove(idx);
+            gone.sels.deinit(gpa);
+            if (gone.search) |ps| gpa.free(ps.query);
+            ed.version_counter +%= 1;
+            return true;
+        }
+
+        fn parkedIndex(ed: *const Self, id: ViewId) ?usize {
+            for (ed.parked.items, 0..) |p, i| if (p.id == id) return i;
+            return null;
         }
 
         /// Moves every parked view's carets through `edits` (as `mapDecorations` does the decorations) and keeps its scroll inside the text.
         fn mapParked(ed: *Self, edits: []const Edit) void {
-            _ = .{ ed, edits };
-            @panic("TODO");
+            for (ed.parked.items) |*p| {
+                ed.mapSelections(p.sels.items, edits);
+                ed.clampViewport(&p.view);
+            }
+        }
+
+        /// Maps `sels` through `edits` in place, keeping each selection's direction and its goal column: the same arithmetic the focused view
+        /// gets in `transact`. An empty selection (a caret) is a point, so both ends go where `mapStart` puts them: after text inserted at it,
+        /// and at the start of a range that was replaced around it.
+        fn mapSelections(ed: *Self, sels: []Selection, edits: []const Edit) void {
+            for (sels) |*s| {
+                if (s.isEmpty()) {
+                    const at = mapStart(edits, s.head);
+                    s.anchor = at;
+                    s.head = at;
+                } else {
+                    const lo = mapStart(edits, s.start());
+                    const hi = mapEnd(edits, s.end());
+                    const forward = s.anchor <= s.head;
+                    s.anchor = if (forward) lo else hi;
+                    s.head = if (forward) hi else lo;
+                }
+                s.goal_col = ed.cellAt(s.head);
+            }
+        }
+
+        /// Keeps a viewport inside the text as it is now: the first line is a line that exists, and the first cell is one a visible line has.
+        fn clampViewport(ed: *const Self, v: *Viewport) void {
+            const lines = ed.store.lineCount();
+            v.top = @min(v.top, lines -| 1);
+            if (v.cols == 0) {
+                v.left = 0; // no width: the view cannot scroll sideways (as `Viewport.update` keeps it)
+                return;
+            }
+            const tab = clampTabWidth(ed.tab_width);
+            var widest: usize = 0;
+            var l = v.top;
+            const end = @min(v.top +| v.visible, lines);
+            while (l < end) : (l += 1) {
+                const line = ed.store.line(l);
+                widest = @max(widest, width.cellOf(line, line.len, tab));
+            }
+            v.left = @min(v.left, widest);
         }
 
         // ---- debug marks ---- (moved to buffer_marks.zig)
@@ -1424,6 +1527,7 @@ pub fn BufferOf(comptime Store: type) type {
 
             ed.text_version +%= 1;
             ed.mapDecorations(edits);
+            ed.mapParked(edits);
             var net: isize = 0;
             for (edits) |e| net += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.end - e.start));
             ed.noteChange(first, last_end, @intCast(@as(isize, @intCast(last_end)) + net), first_pt, last_end_pt);
@@ -1434,6 +1538,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .after_len = ed.sels.items.len,
                 .primary_before = primary_before,
                 .primary_after = ed.primary,
+                .view = ed.active_view,
             });
             for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
             ed.redo_stack.clearRetainingCapacity();
@@ -1469,10 +1574,16 @@ pub fn BufferOf(comptime Store: type) type {
             const gpa = ed.store.gpa;
             if (ed.undo_stack.items.len == 0) return;
             const t = ed.undo_stack.items[ed.undo_stack.items.len - 1];
+            // the view that made the change has the focus: its carets go back as they were. Another view has it: that view's carets are
+            // moved through the undo like any edit, and the carets the change started from go back to the parked view that made it
+            // (`docs/design-views.md`, decision 2). A view that is gone restores nothing.
+            const same_view = t.view == ed.active_view;
+            const owner = if (same_view) null else ed.parkedIndex(t.view);
             var growth: usize = 0;
             for (t.edits) |r| growth += r.removed.len -| r.inserted.len;
             try ed.store.reserve(growth);
-            try ed.sels.ensureTotalCapacity(gpa, t.before.len);
+            if (same_view) try ed.sels.ensureTotalCapacity(gpa, t.before.len);
+            if (owner) |oi| try ed.parked.items[oi].sels.ensureTotalCapacity(gpa, t.before.len);
             try ed.redo_stack.ensureUnusedCapacity(gpa, 1);
             try ed.changes.ensureUnusedCapacity(gpa, 1);
             // the undo as edits of the text as it is now, to move the decorations and describe the change
@@ -1496,11 +1607,18 @@ pub fn BufferOf(comptime Store: type) type {
                 const at = postStart(t.edits, i);
                 ed.store.replace(at, at + t.edits[i].inserted.len, t.edits[i].removed) catch unreachable;
             }
-            ed.sels.clearRetainingCapacity();
-            ed.sels.appendSliceAssumeCapacity(t.before);
-            ed.primary = t.primary_before;
+            if (same_view) {
+                ed.sels.clearRetainingCapacity();
+                ed.sels.appendSliceAssumeCapacity(t.before);
+                ed.primary = t.primary_before;
+            }
             ed.text_version +%= 1;
             ed.mapDecorations(maps);
+            ed.mapParked(maps);
+            if (!same_view) {
+                ed.mapSelections(ed.sels.items, maps);
+                if (owner) |oi| ed.restoreParked(oi, t.before, t.primary_before);
+            }
             ed.noteChange(first, last_end, @intCast(@as(isize, @intCast(last_end)) + net), first_pt, last_end_pt);
             ed.redo_stack.appendAssumeCapacity(t);
         }
@@ -1509,10 +1627,13 @@ pub fn BufferOf(comptime Store: type) type {
             const gpa = ed.store.gpa;
             if (ed.redo_stack.items.len == 0) return;
             const t = ed.redo_stack.items[ed.redo_stack.items.len - 1];
+            const same_view = t.view == ed.active_view;
+            const owner = if (same_view) null else ed.parkedIndex(t.view);
             var growth: usize = 0;
             for (t.edits) |r| growth += r.inserted.len -| r.removed.len;
             try ed.store.reserve(growth);
-            try ed.sels.ensureTotalCapacity(gpa, t.after_len);
+            if (same_view) try ed.sels.ensureTotalCapacity(gpa, t.after_len);
+            if (owner) |oi| try ed.parked.items[oi].sels.ensureTotalCapacity(gpa, t.after_len);
             try ed.undo_stack.ensureUnusedCapacity(gpa, 1);
             try ed.changes.ensureUnusedCapacity(gpa, 1);
             const maps = try gpa.alloc(Edit, t.edits.len);
@@ -1533,13 +1654,29 @@ pub fn BufferOf(comptime Store: type) type {
                 const r = t.edits[i];
                 ed.store.replace(r.pre_start, r.pre_start + r.removed.len, r.inserted) catch unreachable;
             }
-            ed.sels.clearRetainingCapacity();
-            ed.sels.appendSliceAssumeCapacity(t.after[0..t.after_len]);
-            ed.primary = t.primary_after;
+            if (same_view) {
+                ed.sels.clearRetainingCapacity();
+                ed.sels.appendSliceAssumeCapacity(t.after[0..t.after_len]);
+                ed.primary = t.primary_after;
+            }
             ed.text_version +%= 1;
             ed.mapDecorations(maps);
+            ed.mapParked(maps);
+            if (!same_view) {
+                ed.mapSelections(ed.sels.items, maps);
+                if (owner) |oi| ed.restoreParked(oi, t.after[0..t.after_len], t.primary_after);
+            }
             ed.noteChange(first, last_end, @intCast(@as(isize, @intCast(last_end)) + net), first_pt, last_end_pt);
             ed.undo_stack.appendAssumeCapacity(t);
+        }
+
+        /// Puts the carets a transaction started (undo) or ended (redo) with back on a parked view: the view that made the change.
+        /// Its capacity was made before the text changed, so this cannot fail.
+        fn restoreParked(ed: *Self, idx: usize, sels: []const Selection, primary: usize) void {
+            const p = &ed.parked.items[idx];
+            p.sels.clearRetainingCapacity();
+            p.sels.appendSliceAssumeCapacity(sels);
+            p.primary = @min(primary, p.sels.items.len - 1);
         }
 
         /// Where edit `i` of a transaction starts in the text after the transaction.

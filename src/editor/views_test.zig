@@ -43,7 +43,7 @@ fn copySuite(comptime B: type) !void {
         try testing.expect(ed.hasView(a_view));
         try testing.expect(!ed.hasView(b_view));
         try testing.expectEqual(core.first_view, ed.activeView()); // adding does not move the focus
-        try testing.expectEqual(@as(usize, 10), parkedHead(&ed, a_view));
+        try testing.expectEqual(@as(usize, 16), parkedHead(&ed, a_view)); // the search selected its first match after 10: 15..16
         try testing.expectEqual(ed.viewport().top, ed.parkedViewport(a_view).?.top);
         try testing.expect(ed.parkedCarets(core.first_view) == null); // the focused view is not parked
         try testing.expect(ed.parkedCarets(b_view) == null);
@@ -120,7 +120,7 @@ fn activateSuite(comptime B: type) !void {
         try ed.activateView(core.first_view);
         try testing.expect(ed.searchStatus().active);
         try testing.expectEqual(@as(usize, 3), ed.searchStatus().count); // "xx" again, found again
-        try ed.run(.{ .insert = "xx " }); // the matches follow the text
+        try ed.run(.{ .insert = "xx xx" }); // over the selected match: the matches follow the text
         try testing.expectEqual(@as(usize, 4), ed.searchStatus().count);
     }
 }
@@ -275,7 +275,7 @@ fn parkedSuite(comptime B: type) !void {
     try ed.run(.{ .insert = "-" });
     try ed.run(.record_stop);
     try ed.activateView(a_view);
-    try goto(&ed, 3);
+    try goto(&ed, 4); // the second word, after the "-" the first view typed
     try ed.run(.replay);
     try core.expectText(ed.text(), "-ab -ab");
 }

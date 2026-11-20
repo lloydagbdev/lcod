@@ -245,6 +245,10 @@ design is not a surprise when it comes:
   several; the protocol's `surfaces` already lets a tool list more than one.
 - **Order:** views in the core first (with tests that two views of one text stay consistent through edits and undo), then the terminal's layout, then the window's.
 
+Step 1 is done: views in a buffer. `Buffer` holds the focused view's carets, scroll and search in its own fields and parks the rest
+(`addView`, `activateView`, `dropView`); edits, undo and redo move the parked carets and keep their scroll inside the text, so the two
+views of one document stay consistent (`src/editor/views_test.zig`, on both storages; the decisions are in `docs/design-views.md`).
+
 ### Before 0.1.0: the real text storage
 
 The buffer's storage is a placeholder today: `Text` is a flat array and `GapText` a gap buffer, both behind the same contract (`text.zig`, held by

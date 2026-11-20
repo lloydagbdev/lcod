@@ -52,15 +52,22 @@ the protocol and imports no editor code (`zig build mcp` builds it into `zig-out
 claude mcp add fugon -- /path/to/fugon-mcp          # Claude Code, in the project's directory
 ```
 
-For OpenCode the server goes in its config as a local MCP server whose command is `fugon-mcp` (the exact keys are OpenCode's: check its documentation; this one is not tested
-with it). Any client that starts a stdio MCP server works the same way.
+For OpenCode it goes in the global config (`~/.config/opencode/opencode.jsonc`, or `opencode mcp add --global fugon -- /path/to/fugon-mcp`) as a local server:
+`"fugon": { "type": "local", "command": ["/path/to/fugon-mcp"], "enabled": true }`, and `opencode reload` (the background service keeps the old process otherwise). A project-local
+`opencode.json` did not make the server visible to the model in OpenCode 2.3.0 (`opencode debug config` lists the file, `mcp list` and the model do not), so use the global one.
+Tried with OpenCode 2.3.0 and `opencode-go/deepseek-v4.1-flash` (`opencode run`): every tool answered correctly (unsaved text, `zls` diagnostics, a `.env` that is not there), at
+a cost too small to show in the run's own accounting. Any client that starts a stdio MCP server works the same way.
 
-- **Which editor:** the one under `$XDG_RUNTIME_DIR/fugon/` whose project root is the working directory or the closest root above it (several with the same root: the newest
-  process); an editor whose pid is gone is not offered. `--root DIR` says another directory, `--socket PATH` skips the search. The editor is looked for at the first tool
-  call, so the adapter starts whether or not one is running, finds one started later, and finds a restarted one (a lost connection is retried once). With none, the tool says
-  `no running fugon editor found. Start one with: fugon --listen <file>`; with editors of other projects, it lists their roots.
+- **Which editor** (the first that applies): with `--socket`, that socket; with `--root DIR`, the editor of that directory (both are *fixed*: nothing below overrides them);
+  the `project` argument the agent gives a tool call (an absolute directory, any tool); the roots the MCP client lists (`roots/list`, asked once at the first tool call and
+  again when the client says they changed, for clients that declare the capability); the working directory the server was started in. The editor chosen is the one under
+  `$XDG_RUNTIME_DIR/fugon/` whose project root is that directory or the closest root above it (several with the same root: the newest process); an editor whose pid is gone is
+  not offered. **Why so many:** Claude Code starts the server in the project directory, but OpenCode starts every MCP server once, in `/tmp`, whichever project a session is in,
+  and its `roots/list` answer is `file:///tmp` too (found by tracing its traffic). So an agent in such a client has to say where it is: when no editor matches, the error lists
+  the roots of the editors that are running and says to call again with `project` set, and a model does (a flash model did, from the tool's schema alone). The editor is looked
+  for at the first tool call, so the adapter starts whether or not one is running, finds one started later, and finds a restarted one (a lost connection is retried once).
 - **Who it says it is:** the MCP client's own name (`clientInfo.name`) is the session's name, kind `agent`, so the editor's `get_workspace` shows who is attached.
-- **Tools** (all read-only): `get_workspace`, `list_buffers`, `read_buffer` (by `path` as `list_buffers` shows it, or `buffer` id, or with neither the buffer the user is in;
+- **Tools** (all read-only, all taking `project`): `get_workspace`, `list_buffers`, `read_buffer` (by `path` as `list_buffers` shows it, or `buffer` id, or with neither the buffer the user is in;
   `from_line`/`line_count` or `from_byte`/`byte_count`), `get_selection`, `get_diagnostics` (`path` or `buffer`, `min_severity`, `limit`) and `get_events` (`since`). The
   paths are the ones the editor lists, so a name the agent made up is answered with what is open. `read_buffer` answers with two texts: the facts about the read (version,
   range, `truncated`, `lossy`) as JSON, then the file's text as it is, not escaped. The other tools answer with the editor's answer as JSON.

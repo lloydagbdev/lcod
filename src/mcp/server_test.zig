@@ -16,6 +16,13 @@ const Fake = struct {
     broken: ?[]const u8 = null,
     calls: std.ArrayList([]u8) = .empty, // "op" then the payload, alternating
     client_name: ?[]u8 = null,
+    /// What the server told the backend its roots are (each time), and what the hook is to answer.
+    roots_told: std.ArrayList([]u8) = .empty,
+    roots_asked: usize = 0,
+    roots_answer: []const []const u8 = &.{},
+    roots_fail: bool = false,
+    /// The `project` argument each tool call carried (null when it had none), newest last.
+    projects: std.ArrayList(?[]u8) = .empty,
 
     fn deinit(f: *Fake) void {
         f.gpa.free(f.buffers);
@@ -24,10 +31,40 @@ const Fake = struct {
         for (f.calls.items) |c| f.gpa.free(c);
         f.calls.deinit(f.gpa);
         if (f.client_name) |n| f.gpa.free(n);
+        for (f.roots_told.items) |r| f.gpa.free(r);
+        f.roots_told.deinit(f.gpa);
+        for (f.projects.items) |p| if (p) |x| f.gpa.free(x);
+        f.projects.deinit(f.gpa);
+    }
+
+    fn setProject(ctx: *anyopaque, project: ?[]const u8) void {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        const copy: ?[]u8 = if (project) |p| (f.gpa.dupe(u8, p) catch null) else null;
+        f.projects.append(f.gpa, copy) catch {};
+    }
+
+    fn rootsHook(f: *Fake) server_mod.RootsHook {
+        return .{ .ctx = f, .ask = askRoots };
+    }
+
+    fn askRoots(ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8 {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        f.roots_asked += 1;
+        if (f.roots_fail) return error.NoAnswer;
+        const out = try gpa.alloc([]u8, f.roots_answer.len);
+        for (f.roots_answer, out) |r, *o| o.* = try gpa.dupe(u8, r);
+        return out;
+    }
+
+    fn setRoots(ctx: *anyopaque, paths: []const []const u8) void {
+        const f: *Fake = @ptrCast(@alignCast(ctx));
+        for (f.roots_told.items) |r| f.gpa.free(r);
+        f.roots_told.clearRetainingCapacity();
+        for (paths) |p| f.roots_told.append(f.gpa, f.gpa.dupe(u8, p) catch return) catch return;
     }
 
     fn backend(f: *Fake) server_mod.Backend {
-        return .{ .ctx = f, .call = call, .why = why, .client = client };
+        return .{ .ctx = f, .call = call, .why = why, .client = client, .roots = setRoots, .project = setProject };
     }
 
     fn call(ctx: *anyopaque, gpa: std.mem.Allocator, op: []const u8, payload: []const u8) anyerror![]u8 {
@@ -111,6 +148,7 @@ const Fx = struct {
     fn init(fx: *Fx) !void {
         fx.fake = try fake();
         fx.server = .{ .gpa = testing.allocator, .backend = fx.fake.backend(), .version = "9.9.9" };
+        fx.server.roots_hook = fx.fake.rootsHook();
         fx.arena = .init(testing.allocator);
     }
 
@@ -361,4 +399,70 @@ test "any bytes in: random lines never panic, and what comes back is one line of
             parsed.deinit();
         }
     }
+}
+
+test "a client that offers roots is asked for them once, before the first tool runs, and again when they change" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.fake.roots_answer = &.{ "/work/proj", "/work/other" };
+    _ = try fx.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"roots\":{}},\"clientInfo\":{\"name\":\"opencode\"}}}");
+    try testing.expectEqual(@as(usize, 0), fx.fake.roots_asked); // not at initialize: the client answers requests only once it is initialized
+    _ = try fx.callTool("get_workspace", "{}");
+    try testing.expectEqual(@as(usize, 1), fx.fake.roots_asked);
+    try testing.expectEqual(@as(usize, 2), fx.fake.roots_told.items.len);
+    try testing.expectEqualStrings("/work/proj", fx.fake.roots_told.items[0]);
+    // the backend knew the roots when it was first asked for the editor (the told roots are in before the call)
+    try testing.expectEqualStrings("workspace", fx.fake.calls.items[0]);
+    _ = try fx.callTool("list_buffers", "{}");
+    try testing.expectEqual(@as(usize, 1), fx.fake.roots_asked); // cached
+
+    fx.fake.roots_answer = &.{"/work/moved"};
+    try testing.expect((try fx.ask("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/roots/list_changed\"}")) == null);
+    _ = try fx.callTool("list_buffers", "{}");
+    try testing.expectEqual(@as(usize, 2), fx.fake.roots_asked);
+    try testing.expectEqual(@as(usize, 1), fx.fake.roots_told.items.len);
+    try testing.expectEqualStrings("/work/moved", fx.fake.roots_told.items[0]);
+}
+
+test "a client that does not offer roots is never asked, and one that cannot answer does not stop the tools" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.fake.roots_answer = &.{"/work/proj"};
+    _ = try fx.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"plain\"}}}");
+    _ = try fx.callTool("get_workspace", "{}");
+    try testing.expectEqual(@as(usize, 0), fx.fake.roots_asked);
+    try testing.expectEqual(@as(usize, 0), fx.fake.roots_told.items.len);
+
+    var other: Fx = undefined;
+    try other.init();
+    defer other.deinit();
+    other.fake.roots_fail = true; // the client declared roots and did not answer
+    _ = try other.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{\"roots\":{}}}}");
+    const r = try field(try other.callTool("list_buffers", "{}"), "result");
+    try testing.expect(!(try field(r, "isError")).bool); // the tool still asked the editor
+    try testing.expectEqual(@as(usize, 1), other.fake.roots_asked);
+    _ = try other.callTool("list_buffers", "{}");
+    try testing.expectEqual(@as(usize, 1), other.fake.roots_asked); // and does not ask again for every call
+}
+
+test "every tool takes a project, the directory the editor works in, and passes it on with the call; none given is passed as none" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    // the schema of each tool says so
+    const listed = (try fx.ask("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")).?;
+    for ((try field(try field(listed, "result"), "tools")).array.items) |tool| {
+        const props = try field(try field(tool, "inputSchema"), "properties");
+        try testing.expectEqualStrings("string", (try field(try field(props, "project"), "type")).string);
+    }
+    _ = try fx.callTool("list_buffers", "{\"project\":\"/work/proj\"}");
+    _ = try fx.callTool("read_buffer", "{\"path\":\"a.txt\"}");
+    try testing.expectEqual(@as(usize, 2), fx.fake.projects.items.len);
+    try testing.expectEqualStrings("/work/proj", fx.fake.projects.items[0].?);
+    try testing.expect(fx.fake.projects.items[1] == null);
+    // a project that is not a string is a wrong argument
+    const bad = try fx.callTool("list_buffers", "{\"project\":4}");
+    try testing.expectEqual(@as(i64, -32602), (try field(try field(bad, "error"), "code")).integer);
 }

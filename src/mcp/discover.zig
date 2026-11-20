@@ -76,13 +76,18 @@ pub fn list(gpa: std.mem.Allocator, io: std.Io, runtime_dir: []const u8) ![]Edit
     return found.toOwnedSlice(gpa);
 }
 
+/// Whether `dir` is `root` or inside it. `/` holds everything.
+pub fn contains(root: []const u8, dir: []const u8) bool {
+    if (std.mem.eql(u8, root, dir)) return true;
+    if (!std.mem.startsWith(u8, dir, root)) return false;
+    return root.len == 1 or (dir.len > root.len and dir[root.len] == '/');
+}
+
 /// The editor for work done in `cwd`: the one whose root is `cwd` or the closest root above it. Of several with the same root, the newest process (the highest pid).
 pub fn pick(editors: []const Editor, cwd: []const u8) ?*const Editor {
     var best: ?*const Editor = null;
     for (editors) |*e| {
-        const inside = std.mem.eql(u8, e.root, cwd) or
-            (std.mem.startsWith(u8, cwd, e.root) and (e.root.len == 1 or (cwd.len > e.root.len and cwd[e.root.len] == '/')));
-        if (!inside) continue;
+        if (!contains(e.root, cwd)) continue;
         const b = best orelse {
             best = e;
             continue;

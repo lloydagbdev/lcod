@@ -167,3 +167,104 @@ test "an editor that works in another project is not used" {
     try testing.expect(std.mem.indexOf(u8, text(r, 0), "/somewhere/else") != null);
     try testing.expect(std.mem.indexOf(u8, text(r, 0), root) != null); // it says which editors there are
 }
+
+test "the editor is found by the roots the MCP client gives, not by where the server was started; an explicit --root is not overridden" {
+    if (!listen.transport.supported) return;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var rt = try editor.Runtime.init(testing.allocator, testing.io, root, "scratch", "typed");
+    defer rt.deinit();
+    var hub = listen.Hub.init(testing.allocator);
+    defer hub.deinit();
+    const t = try listen.Transport.start(testing.allocator, testing.io, root, root, .{ .call = ring });
+    var loop: Loop = .{ .t = t, .hub = &hub, .rt = &rt };
+    try loop.start();
+    defer {
+        loop.halt();
+        t.stop(&hub);
+    }
+
+    // started in /tmp (as OpenCode starts servers): the working directory says nothing, the client's roots do
+    var live = try client.Live.init(testing.allocator, testing.io, .{ .cwd = "/tmp", .runtime_dir = root });
+    defer live.deinit();
+    var srv: server.Server = .{ .gpa = testing.allocator, .backend = live.backend(), .version = "t" };
+    const lost = try call(arena, &srv, "get_workspace", "{}");
+    try testing.expect(lost.object.get("isError").?.bool); // no roots told yet: /tmp has no editor
+    const roots = [_][]const u8{ "/not/a/project", root };
+    live.backend().roots(live.backend().ctx, &roots);
+    const found = try call(arena, &srv, "get_workspace", "{}");
+    try testing.expect(!found.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(found, 0), root) != null);
+
+    // a root with no editor is told as the place asked for
+    var other = try client.Live.init(testing.allocator, testing.io, .{ .cwd = root, .runtime_dir = root });
+    defer other.deinit();
+    var srv2: server.Server = .{ .gpa = testing.allocator, .backend = other.backend(), .version = "t" };
+    const elsewhere = [_][]const u8{"/not/a/project"};
+    other.backend().roots(other.backend().ctx, &elsewhere);
+    const none = try call(arena, &srv2, "get_workspace", "{}");
+    try testing.expect(none.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(none, 0), "/not/a/project") != null);
+
+    // `--root` on the command line is fixed: the client's roots do not replace it
+    var fixed = try client.Live.init(testing.allocator, testing.io, .{ .cwd = root, .runtime_dir = root, .fixed = true });
+    defer fixed.deinit();
+    var srv3: server.Server = .{ .gpa = testing.allocator, .backend = fixed.backend(), .version = "t" };
+    fixed.backend().roots(fixed.backend().ctx, &elsewhere);
+    const kept = try call(arena, &srv3, "get_workspace", "{}");
+    try testing.expect(!kept.object.get("isError").?.bool);
+}
+
+test "when the working directory and the roots say nothing, the agent can name its project, and the editor is found; a fixed --root is not overridden" {
+    if (!listen.transport.supported) return;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var rt = try editor.Runtime.init(testing.allocator, testing.io, root, "scratch", "typed");
+    defer rt.deinit();
+    var hub = listen.Hub.init(testing.allocator);
+    defer hub.deinit();
+    const t = try listen.Transport.start(testing.allocator, testing.io, root, root, .{ .call = ring });
+    var loop: Loop = .{ .t = t, .hub = &hub, .rt = &rt };
+    try loop.start();
+    defer {
+        loop.halt();
+        t.stop(&hub);
+    }
+    var live = try client.Live.init(testing.allocator, testing.io, .{ .cwd = "/tmp", .runtime_dir = root });
+    defer live.deinit();
+    var srv: server.Server = .{ .gpa = testing.allocator, .backend = live.backend(), .version = "t" };
+
+    // the error says which editors there are, which is what a model needs to try again
+    const lost = try call(arena, &srv, "get_workspace", "{}");
+    try testing.expect(lost.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(lost, 0), root) != null);
+    try testing.expect(std.mem.indexOf(u8, text(lost, 0), "project") != null); // and how to say it
+
+    const inside = try std.fmt.allocPrint(arena, "{{\"project\":\"{s}/src/deeper\"}}", .{root});
+    const found = try call(arena, &srv, "get_workspace", inside);
+    try testing.expect(!found.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(found, 0), root) != null);
+    // the next call with no project keeps the editor it has
+    const again = try call(arena, &srv, "list_buffers", "{}");
+    try testing.expect(!again.object.get("isError").?.bool);
+    // a project with no editor is an error that says so, and the old connection is not used for it
+    const wrong = try call(arena, &srv, "list_buffers", "{\"project\":\"/not/a/project\"}");
+    try testing.expect(wrong.object.get("isError").?.bool);
+    try testing.expect(std.mem.indexOf(u8, text(wrong, 0), "/not/a/project") != null);
+
+    var fixed = try client.Live.init(testing.allocator, testing.io, .{ .cwd = root, .runtime_dir = root, .fixed = true });
+    defer fixed.deinit();
+    var srv2: server.Server = .{ .gpa = testing.allocator, .backend = fixed.backend(), .version = "t" };
+    const kept = try call(arena, &srv2, "get_workspace", "{\"project\":\"/not/a/project\"}");
+    try testing.expect(!kept.object.get("isError").?.bool); // what the user fixed stands
+}

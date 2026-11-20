@@ -9,9 +9,11 @@ const std = @import("std");
 const build_options = @import("build_options");
 const client = @import("client.zig");
 const server = @import("server.zig");
+const roots = @import("roots.zig");
 
 test {
     _ = @import("convert.zig");
+    _ = @import("roots.zig");
     _ = @import("discover.zig");
     _ = @import("server_test.zig");
 }
@@ -93,42 +95,103 @@ pub fn main(init: std.process.Init) !void {
         .socket = parsed.socket,
         .cwd = cwd,
         .runtime_dir = init.environ_map.get("XDG_RUNTIME_DIR"),
+        .fixed = parsed.root != null or parsed.socket != null,
     });
     defer live.deinit();
     var srv: server.Server = .{ .gpa = gpa, .backend = live.backend(), .version = build_options.version };
 
-    const stdin = std.Io.File.stdin();
-    const stdout = std.Io.File.stdout();
-    var pending: std.ArrayList(u8) = .empty;
-    defer pending.deinit(gpa);
-    var chunk: [64 * 1024]u8 = undefined;
-    while (true) {
-        var data = [_][]u8{&chunk};
-        const n = stdin.readStreaming(io, &data) catch return;
-        if (n == 0) return; // the client closed our input: it is done with us
-        try pending.appendSlice(gpa, chunk[0..n]);
-        while (std.mem.indexOfScalar(u8, pending.items, '\n')) |end| {
-            try answerLine(gpa, io, &srv, stdout, pending.items[0..end]);
-            pending.replaceRangeAssumeCapacity(0, end + 1, &.{});
-        }
-        if (pending.items.len > max_line_bytes) {
-            var err = std.Io.File.stderr().writerStreaming(io, &buf);
-            try err.interface.writeAll("fugon-mcp: a message is too long\n");
-            try err.flush();
-            return;
-        }
+    var stdio: Stdio = .{ .gpa = gpa, .io = io, .stdin = std.Io.File.stdin(), .stdout = std.Io.File.stdout() };
+    defer stdio.deinit();
+    srv.roots_hook = .{ .ctx = &stdio, .ask = Stdio.askRoots };
+    while (try stdio.nextLine(null)) |line| {
+        defer gpa.free(line);
+        try answerLine(gpa, &srv, &stdio, line);
     }
 }
 
-fn answerLine(gpa: std.mem.Allocator, io: std.Io, srv: *server.Server, stdout: std.Io.File, line: []const u8) !void {
+/// Standard input and output as MCP lines. The server may ask the client something (`roots/list`) in the middle of a request, and the lines that arrive while it waits for the
+/// answer are kept, in order, for the loop to handle after.
+const Stdio = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    stdin: std.Io.File,
+    stdout: std.Io.File,
+    /// Bytes read, not yet a whole line.
+    pending: std.ArrayList(u8) = .empty,
+    /// Whole lines read while waiting for an answer, oldest first. Owned.
+    kept: std.ArrayList([]u8) = .empty,
+    asked: u32 = 0,
+
+    fn deinit(s: *Stdio) void {
+        s.pending.deinit(s.gpa);
+        for (s.kept.items) |l| s.gpa.free(l);
+        s.kept.deinit(s.gpa);
+    }
+
+    /// The next line (owned, without its newline): a kept one first, then from the pipe. Null at the end of input. With `wait_ms`, `error.TimedOut` when nothing whole comes in
+    /// that time (the lines read before stay for later).
+    fn nextLine(s: *Stdio, wait_ms: ?i32) !?[]u8 {
+        if (s.kept.items.len > 0) return s.kept.orderedRemove(0);
+        return s.fresh(wait_ms);
+    }
+
+    /// A line from the pipe only.
+    fn fresh(s: *Stdio, wait_ms: ?i32) !?[]u8 {
+        var chunk: [64 * 1024]u8 = undefined;
+        while (true) {
+            if (std.mem.indexOfScalar(u8, s.pending.items, '\n')) |end| {
+                const line = try s.gpa.dupe(u8, s.pending.items[0..end]);
+                s.pending.replaceRangeAssumeCapacity(0, end + 1, &.{});
+                return line;
+            }
+            if (s.pending.items.len > max_line_bytes) return error.LineTooLong;
+            if (wait_ms) |ms| {
+                var fds = [_]std.posix.pollfd{.{ .fd = s.stdin.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+                if ((try std.posix.poll(&fds, ms)) == 0) return error.TimedOut;
+            }
+            var data = [_][]u8{&chunk};
+            const n = s.stdin.readStreaming(s.io, &data) catch return null;
+            if (n == 0) return null; // the client closed our input: it is done with us
+            try s.pending.appendSlice(s.gpa, chunk[0..n]);
+        }
+    }
+
+    fn write(s: *Stdio, bytes: []const u8) !void {
+        try s.stdout.writeStreamingAll(s.io, bytes);
+        try s.stdout.writeStreamingAll(s.io, "\n");
+    }
+
+    /// `roots/list` to the client, and its answer: the project directories it works in. Gives up after `roots_wait_ms`.
+    fn askRoots(ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8 {
+        const s: *Stdio = @ptrCast(@alignCast(ctx));
+        s.asked += 1;
+        var id_buf: [32]u8 = undefined;
+        const id = try std.fmt.bufPrint(&id_buf, "fugon-roots-{d}", .{s.asked});
+        const req = try roots.request(gpa, id);
+        defer gpa.free(req);
+        try s.write(req);
+        while (true) {
+            const line = (try s.fresh(roots_wait_ms)) orelse return error.NoAnswer;
+            if (try roots.parseResponse(gpa, line, id)) |paths| {
+                gpa.free(line);
+                return paths;
+            }
+            try s.kept.append(s.gpa, line); // not the answer: for the loop, in order
+        }
+    }
+};
+
+/// How long the client has to answer `roots/list`: a client that declared the capability answers at once; one that cannot is not waited on for long.
+const roots_wait_ms: i32 = 5000;
+
+fn answerLine(gpa: std.mem.Allocator, srv: *server.Server, stdio: *Stdio, line: []const u8) !void {
     const reply = srv.handle(line) catch |e| switch (e) {
         // out of memory, or an answer too large to frame: the request is not answered, so the client is told and does not wait
         else => try gpa.dupe(u8, "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"internal error\"}}"),
     };
     const out = reply orelse return;
     defer gpa.free(out);
-    try stdout.writeStreamingAll(io, out);
-    try stdout.writeStreamingAll(io, "\n");
+    try stdio.write(out);
 }
 
 test "the command line: nothing, --root and --socket, help, version, and what is not ours" {

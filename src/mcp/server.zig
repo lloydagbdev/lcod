@@ -20,6 +20,17 @@ pub const Backend = struct {
     call: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator, op: []const u8, payload: []const u8) anyerror![]u8,
     why: *const fn (ctx: *anyopaque) []const u8,
     client: *const fn (ctx: *anyopaque, name: []const u8) void,
+    /// The project directories the MCP client works in (`roots.zig`), when it says so: the editor to use is the one for them.
+    roots: *const fn (ctx: *anyopaque, paths: []const []const u8) void,
+    /// The `project` argument of the tool call about to run (null when it had none): the directory whose editor is wanted, as the agent says it. Told before every call.
+    project: *const fn (ctx: *anyopaque, project: ?[]const u8) void,
+};
+
+/// How the server asks the MCP client for its roots (a request to the client, answered on the same pipes: the program that owns them does it). Returns the paths, owned by the
+/// caller; an error when the client does not answer, which only means the working directory is used.
+pub const RootsHook = struct {
+    ctx: *anyopaque,
+    ask: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8,
 };
 
 const Kind = enum { workspace, buffers, read, selections, diagnostics, events };
@@ -33,7 +44,11 @@ const Tool = struct {
     schema: []const u8,
 };
 
-const no_arguments = "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";
+/// Every tool takes this one: where the client cannot say which project it works in (OpenCode starts MCP servers in /tmp, whichever project the session is in), the agent can.
+const project_argument = "\"project\":{\"type\":\"string\",\"description\":\"The project directory (absolute path) whose editor to use. Only needed when a tool says no editor works " ++
+    "in your directory: then give your own working directory (the answer lists the editors that are running).\"}";
+
+const no_arguments = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "},\"additionalProperties\":false}";
 
 const buffer_arguments =
     "\"path\":{\"type\":\"string\",\"description\":\"The buffer's file, as list_buffers shows it (relative to the project root).\"}," ++
@@ -63,7 +78,7 @@ pub const tools = [_]Tool{
         .description = "Reads a buffer's text exactly as the editor holds it, with unsaved changes. Name it by path or buffer id; with neither, the buffer the user is in. " ++
             "Reads the whole buffer up to a limit, or lines (from_line, line_count; 0-based) or bytes (from_byte, byte_count). The answer gives the version, " ++
             "the range read, whether it was cut at the limit (read again from to_byte), and whether text that is not UTF-8 was replaced.",
-        .schema = "{\"type\":\"object\",\"properties\":{" ++ buffer_arguments ++
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "," ++ buffer_arguments ++
             ",\"from_line\":{\"type\":\"integer\",\"minimum\":0},\"line_count\":{\"type\":\"integer\",\"minimum\":0}" ++
             ",\"from_byte\":{\"type\":\"integer\",\"minimum\":0},\"byte_count\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false}",
     },
@@ -80,7 +95,7 @@ pub const tools = [_]Tool{
         .kind = .diagnostics,
         .description = "What the language server says about the open buffers (all of them, or one by path or buffer id): severity, range and message, with positions as " ++
             "line, column and byte offset (columns are bytes).",
-        .schema = "{\"type\":\"object\",\"properties\":{" ++ buffer_arguments ++
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "," ++ buffer_arguments ++
             ",\"min_severity\":{\"type\":\"string\",\"enum\":[\"error\",\"warning\",\"info\",\"hint\"]},\"limit\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false}",
     },
     .{
@@ -89,12 +104,13 @@ pub const tools = [_]Tool{
         .kind = .events,
         .description = "What happened in the editor since an event number: buffers opened, closed, changed or saved, new diagnostics. Pass the `next` of the last answer " ++
             "as since (0 for everything held). `dropped` true means events were lost: read again what you care about.",
-        .schema = "{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false}",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ ",\"since\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false}",
     },
 };
 
 /// What a tool call may carry: every argument of every tool; a tool reads the ones it knows and the others are ignored.
 const Args = struct {
+    project: ?[]const u8 = null,
     path: ?[]const u8 = null,
     buffer: ?u64 = null,
     from_line: ?u64 = null,
@@ -121,6 +137,7 @@ const Call = struct {
 const Init = struct {
     protocolVersion: ?[]const u8 = null,
     clientInfo: ?struct { name: ?[]const u8 = null } = null,
+    capabilities: ?struct { roots: ?std.json.Value = null } = null,
 };
 
 /// JSON-RPC's error codes.
@@ -133,6 +150,12 @@ pub const Server = struct {
     gpa: std.mem.Allocator,
     backend: Backend,
     version: []const u8,
+    /// Set by the program that owns the pipes; without it roots are never asked for.
+    roots_hook: ?RootsHook = null,
+    /// The client said it can list its roots.
+    client_roots: bool = false,
+    /// They have been asked for, and the answer (or its absence) stands until the client says they changed.
+    roots_asked: bool = false,
 
     pub const Error = std.mem.Allocator.Error || mp.WriteError;
 
@@ -150,6 +173,10 @@ pub const Server = struct {
         const method = env.method orelse return if (env.id != null) try s.failure(env.id, invalid_request, "no method") else null;
 
         if (std.mem.eql(u8, method, "initialize")) return try s.initialize(env);
+        if (std.mem.eql(u8, method, "notifications/roots/list_changed")) {
+            s.roots_asked = false; // asked again at the next tool call
+            return null;
+        }
         if (std.mem.startsWith(u8, method, "notifications/")) return null;
         if (std.mem.eql(u8, method, "ping")) return if (env.id) |id| try s.success(id, "{}") else null;
         if (std.mem.eql(u8, method, "tools/list")) return if (env.id) |id| try s.toolList(id) else null;
@@ -191,6 +218,8 @@ pub const Server = struct {
                 if (init.value.clientInfo) |info| if (info.name) |n| {
                     if (n.len > 0) name = n;
                 };
+                s.client_roots = if (init.value.capabilities) |c| c.roots != null else false;
+                s.roots_asked = false;
             } else |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {},
@@ -203,7 +232,7 @@ pub const Server = struct {
             s.gpa,
             "{{\"protocolVersion\":\"{s}\",\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}}," ++
                 "\"serverInfo\":{{\"name\":\"fugon\",\"version\":{s}}}," ++
-                "\"instructions\":\"Read-only access to a running fugon editor (started with fugon --listen): its open buffers with unsaved text, the user's selection, and the language server's diagnostics. Nothing here edits.\"}}",
+                "\"instructions\":\"Read-only access to a running fugon editor (started with fugon --listen): its open buffers with unsaved text, the user's selection, and the language server's diagnostics. Nothing here edits. If a tool says no editor works in your directory, call it again with project set to your project directory.\"}}",
             .{ asked, version_json },
         );
         defer s.gpa.free(result);
@@ -258,8 +287,27 @@ pub const Server = struct {
             for (texts.items) |t| s.gpa.free(t);
             texts.deinit(s.gpa);
         }
+        try s.learnRoots();
+        s.backend.project(s.backend.ctx, args.project);
         const ok = try s.run(chosen, args, &texts);
         return s.toolResult(id, texts.items, !ok);
+    }
+
+    /// Asks the client for its roots the first time a tool is used (and again after it said they changed), and tells the backend. The client is asked here and not at
+    /// `initialize`: it answers requests only once it has sent `notifications/initialized`.
+    fn learnRoots(s: *Server) Error!void {
+        if (!s.client_roots or s.roots_asked) return;
+        s.roots_asked = true;
+        const hook = s.roots_hook orelse return;
+        const paths = hook.ask(hook.ctx, s.gpa) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return, // the working directory is what there is
+        };
+        defer {
+            for (paths) |p| s.gpa.free(p);
+            s.gpa.free(paths);
+        }
+        s.backend.roots(s.backend.ctx, paths);
     }
 
     /// Does the tool's work; its output (one or two texts) or the sentence that says why it could not is in `texts`. False when it could not.

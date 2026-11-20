@@ -211,6 +211,8 @@ pub const Where = struct {
     cwd: []const u8,
     /// `$XDG_RUNTIME_DIR`.
     runtime_dir: ?[]const u8,
+    /// `--root` or `--socket` was given: what the user said stands, and the MCP client's roots are not looked at.
+    fixed: bool = false,
 };
 
 /// The MCP server's `Backend` over a real editor.
@@ -222,17 +224,26 @@ pub const Live = struct {
     /// The last thing that went wrong, as a sentence.
     problem: [768]u8 = undefined,
     problem_len: usize = 0,
+    /// What the MCP client said its roots are, when it did (`rootsFn`).
+    roots: std.ArrayList([]u8) = .empty,
+    /// The `project` argument of the call being made (`projectFn`), and the root of the editor connected to.
+    project: ?[]u8 = null,
+    connected_root: ?[]u8 = null,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, where: Where) std.mem.Allocator.Error!Live {
         return .{ .gpa = gpa, .io = io, .where = where, .client = try Client.init(gpa, io, "mcp") };
     }
 
     pub fn deinit(l: *Live) void {
+        for (l.roots.items) |r| l.gpa.free(r);
+        l.roots.deinit(l.gpa);
+        if (l.project) |p| l.gpa.free(p);
+        if (l.connected_root) |r| l.gpa.free(r);
         l.client.deinit();
     }
 
     pub fn backend(l: *Live) server.Backend {
-        return .{ .ctx = l, .call = callFn, .why = whyFn, .client = clientFn };
+        return .{ .ctx = l, .call = callFn, .why = whyFn, .client = clientFn, .roots = rootsFn, .project = projectFn };
     }
 
     fn whyFn(ctx: *anyopaque) []const u8 {
@@ -243,6 +254,34 @@ pub const Live = struct {
     fn clientFn(ctx: *anyopaque, name: []const u8) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         l.client.setName(name) catch {};
+    }
+
+    /// The directory the agent says its project is, for the call about to run. An editor already connected that does not hold it is left for the one that does, unless the user
+    /// fixed one (`--root`, `--socket`).
+    fn projectFn(ctx: *anyopaque, project: ?[]const u8) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (l.project) |old| l.gpa.free(old);
+        l.project = null;
+        if (l.where.fixed) return;
+        const p = project orelse return;
+        l.project = l.gpa.dupe(u8, p) catch null;
+        if (l.project != null and l.connected_root != null and !discover.contains(l.connected_root.?, p)) l.client.close();
+    }
+
+    /// The MCP client's project directories: the editor is looked for by them before the working directory. A new list means the editor may be another one.
+    fn rootsFn(ctx: *anyopaque, paths: []const []const u8) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (l.where.fixed) return;
+        for (l.roots.items) |r| l.gpa.free(r);
+        l.roots.clearRetainingCapacity();
+        for (paths) |p| {
+            const copy = l.gpa.dupe(u8, p) catch return;
+            l.roots.append(l.gpa, copy) catch {
+                l.gpa.free(copy);
+                return;
+            };
+        }
+        l.client.close(); // it was found for other directories
     }
 
     fn say(l: *Live, comptime fmt: []const u8, args: anytype) void {
@@ -289,7 +328,22 @@ pub const Live = struct {
             for (editors) |e| e.deinit(l.gpa);
             l.gpa.free(editors);
         }
-        const chosen = discover.pick(editors, l.where.cwd) orelse {
+        // the client's own project directories first (the working directory of a server it started elsewhere says nothing), then the working directory
+        var asked: []const u8 = l.where.cwd;
+        var chosen_editor: ?*const discover.Editor = null;
+        if (l.project) |p| {
+            // the agent said which project: nothing else is guessed for it
+            asked = p;
+            chosen_editor = discover.pick(editors, p);
+        } else for (l.roots.items) |root| {
+            if (discover.pick(editors, root)) |e| {
+                chosen_editor = e;
+                break;
+            }
+        }
+        if (l.project == null and chosen_editor == null and l.roots.items.len == 0) chosen_editor = discover.pick(editors, l.where.cwd);
+        if (l.project == null and l.roots.items.len > 0) asked = l.roots.items[0];
+        const chosen = chosen_editor orelse {
             if (editors.len == 0) {
                 l.say("no running fugon editor found. Start one with: fugon --listen <file>", .{});
             } else {
@@ -299,11 +353,14 @@ pub const Live = struct {
                     if (roots.items.len > 0) roots.appendSlice(l.gpa, ", ") catch {};
                     roots.appendSlice(l.gpa, e.root) catch {};
                 }
-                l.say("no running fugon editor works in {s}. Editors running: {s}. Start one here with: fugon --listen <file>", .{ l.where.cwd, roots.items });
+                l.say("no running fugon editor works in {s}. Editors running: {s}. If your project is one of them, call the tool again with project set to its directory; " ++
+                    "otherwise start one here with: fugon --listen <file>", .{ asked, roots.items });
             }
             return error.NotRunning;
         };
         l.client.connect(chosen.socket) catch |e| return l.fail(e);
+        if (l.connected_root) |old| l.gpa.free(old);
+        l.connected_root = l.gpa.dupe(u8, chosen.root) catch null;
     }
 };
 

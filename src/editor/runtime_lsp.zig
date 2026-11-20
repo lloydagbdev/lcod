@@ -12,7 +12,7 @@ const runtime_search = @import("runtime_search.zig");
 
 /// A completion request that has gone to the server and not come back: which buffer, the id it got, the change-log number the text had
 /// when it was asked, and where the word being completed starts (a byte offset in the text at that time).
-/// A hover, definition, formatting or references request in flight.
+/// A hover, definition, formatting (whole document or a range) or references request in flight.
 const PendingNav = struct {
     doc: core.BufferId,
     /// The document's language, which says which server's session the id belongs to (for a cancellation).
@@ -86,7 +86,8 @@ pub const State = struct {
     /// The hover and definition requests in flight (a newer one replaces it).
     hover: ?PendingNav = null,
     definition: ?PendingNav = null,
-    /// The formatting request in flight, if any (a newer one replaces it).
+    /// The formatting request in flight, if any (a newer one replaces it): `.format` (the whole document) and `.format_selection`
+    /// (a range) share it, and the answer is applied the same way (`takeFormatReply`).
     format: ?PendingNav = null,
     /// The buffer whose `file.save` waits for the formatting request in flight: the write is made when the answer is in, and not
     /// before (`formatThenSave`, `takeFormatReply`). One save waits at a time: the format request it waits for is one too.
@@ -322,6 +323,13 @@ pub fn completionReady(rt: *const Runtime) bool {
     return client.session.state == .ready;
 }
 
+/// Whether `.format_selection` would do something: `completionReady`, and the current buffer has a selection that selects something.
+pub fn formatSelectionReady(rt: *const Runtime) bool {
+    if (!completionReady(rt)) return false;
+    const ed = rt.ws.bufferOf(rt.ws.currentId()) orelse return false;
+    return firstSelection(ed) != null;
+}
+
 /// `.complete`: asks the server for completions at the primary caret of the current buffer. Nothing when `completionReady` is
 /// false or the buffer has more than one caret. The server must have the text as it is now: when the buffer has changed since
 /// the server was last told (the debounce has not run out), it is told at once, before the request. The word being completed
@@ -347,11 +355,8 @@ pub fn requestCompletion(rt: *Runtime, trigger: ?u8) Runtime.Error!void {
     while (anchor > line_start and completion.isWordByte(text.byteAt(anchor - 1))) anchor -= 1;
 
     // the column counts what the session negotiated (UTF-16 is the protocol's default)
-    const col = switch (client.session.encoding) {
-        .utf8 => caret - line_start,
-        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
-    };
-    const id = try client.session.requestCompletion(doc.uri, line, col, trigger);
+    const at = positionOf(text, client.session.encoding, caret);
+    const id = try client.session.requestCompletion(doc.uri, at.line, at.col, trigger);
     if (rt.lsp.completion) |old| cancelCompletionRequest(rt, old); // a newer request replaces it
     rt.lsp.completion = .{
         .doc = doc.id,
@@ -461,6 +466,22 @@ fn lspOffset(text: anytype, encoding: lsp.Encoding, line: usize, col: usize) usi
     return start + within;
 }
 
+/// The LSP position of the byte offset `at` in `text`: its line and its column in the session's encoding. This is how a caret goes to
+/// hover, definition, completion, references and rename, and how a selection's ends go to range formatting; the offset is clamped to
+/// the text.
+const Position = struct { line: usize, col: usize };
+
+fn positionOf(text: anytype, encoding: lsp.Encoding, at: usize) Position {
+    const off = @min(at, text.len());
+    const line = text.lineOf(off);
+    const line_start = text.lineStart(line);
+    const col = switch (encoding) {
+        .utf8 => off - line_start,
+        .utf16 => lsp.proto.utf16Col(text.line(line), off - line_start),
+    };
+    return .{ .line = line, .col = col };
+}
+
 /// Forgets the hover text (the user dismissed the box): asking again shows it again.
 pub fn clearHover(rt: *Runtime) void {
     rt.gpa.free(rt.lsp.hover_text);
@@ -498,13 +519,8 @@ pub fn requestHover(rt: *Runtime) Runtime.Error!void {
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
-    const line = text.lineOf(caret);
-    const line_start = text.lineStart(line);
-    const col = switch (client.session.encoding) {
-        .utf8 => caret - line_start,
-        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
-    };
-    const id = try client.session.requestHover(doc.uri, line, col);
+    const at = positionOf(text, client.session.encoding, caret);
+    const id = try client.session.requestHover(doc.uri, at.line, at.col);
     if (rt.lsp.hover) |old| cancelNavRequest(rt, old, .hover); // a newer request replaces it
     rt.lsp.hover = .{
         .doc = doc.id,
@@ -530,13 +546,8 @@ pub fn requestDefinition(rt: *Runtime) Runtime.Error!void {
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
-    const line = text.lineOf(caret);
-    const line_start = text.lineStart(line);
-    const col = switch (client.session.encoding) {
-        .utf8 => caret - line_start,
-        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
-    };
-    const id = try client.session.requestDefinition(doc.uri, line, col);
+    const at = positionOf(text, client.session.encoding, caret);
+    const id = try client.session.requestDefinition(doc.uri, at.line, at.col);
     if (rt.lsp.definition) |old| cancelNavRequest(rt, old, .definition); // a newer request replaces it
     rt.lsp.definition = .{
         .doc = doc.id,
@@ -616,11 +627,11 @@ fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *ls
 }
 
 /// Called for each document in the server loop, after `takeNavigationReplies`. When the answer to the formatting request in flight
-/// is in (`client.session.takeEdits`) and the request is for this document: a request more than 5 seconds old is dropped; an error
-/// sets the note "formatting failed: <message>"; an answer for a text that has changed since it was asked sets "text changed while
-/// formatting: not formatted" and nothing is applied; no edits sets "already formatted"; otherwise each edit's positions are
-/// converted with `lspOffset` (the session's encoding), the edits are sorted by start and one that overlaps the previous is skipped,
-/// and all the rest are applied in one transaction (one undo step, carets kept in the text).
+/// (`.format` or `.format_selection`: one slot) is in (`client.session.takeEdits`) and the request is for this document: a request more
+/// than 5 seconds old is dropped; an error sets the note "formatting failed: <message>"; an answer for a text that has changed since it
+/// was asked sets "text changed while formatting: not formatted" and nothing is applied; no edits sets "already formatted"; otherwise
+/// each edit's positions are converted with `lspOffset` (the session's encoding), the edits are sorted by start and one that overlaps the
+/// previous is skipped, and all the rest are applied in one transaction (one undo step, carets kept in the text).
 /// A save that waited for this answer (`lsp.save_after_format`) is made after the usual handling: the buffer is written as it is
 /// then (formatted, or as it was for a server error or "already formatted"), so the note stays. A text that changed while the
 /// request was out is not saved ("text changed while formatting: not saved"), and a request more than 5 seconds old is saved
@@ -743,28 +754,66 @@ pub fn autoCompleteAfter(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
 /// `.format`: asks the document's server to format it (`Session.requestFormatting`, with the buffer's tab width and spaces), recorded in `lsp.format`; the answer is
 /// applied by the server loop (see `takeFormatReply`).
 pub fn requestFormat(rt: *Runtime) Runtime.Error!void {
-    _ = try requestFormatFor(rt, rt.ws.currentId());
+    _ = try requestFormatFor(rt, rt.ws.currentId(), .document);
 }
 
-/// Asks the server of the document `id` to format it, recording the request in `lsp.format`. False, with nothing asked, when there
-/// is no document, the server has not been told about it, or the server is not ready (the test `.format` uses). A save that waited
-/// for another buffer's formatting is made before its request is replaced, so no save is lost.
-fn requestFormatFor(rt: *Runtime, id: core.BufferId) Runtime.Error!bool {
+/// `.format_selection`: the same for the text of the first selection of the current buffer that selects something (a plain caret is
+/// skipped): the range's start and end as LSP positions in the session's encoding, as hover and rename convert a caret, with a backwards
+/// selection normalised. Nothing when `formatSelectionReady` is false. The answer is applied exactly as `.format`'s (`takeFormatReply`); a
+/// save never waits for it (`lsp.save_after_format` is not involved: a save-time format is always the whole document).
+pub fn requestFormatSelection(rt: *Runtime) Runtime.Error!void {
+    const id = rt.ws.currentId();
+    const ed = rt.ws.bufferOf(id) orelse return;
+    const sel = firstSelection(ed) orelse return;
+    _ = try requestFormatFor(rt, id, .{ .range = .{ .start = sel.start(), .end = sel.end() } });
+}
+
+/// The first selection of `ed` that selects something (its ends differ), or null when every selection is a plain caret.
+fn firstSelection(ed: *const core.Buffer) ?core.Selection {
+    for (ed.sels.items) |s| {
+        if (!s.isEmpty()) return s;
+    }
+    return null;
+}
+
+/// What a formatting request asks for: the whole document, or a byte range in it (a selection).
+const FormatScope = union(enum) {
+    document,
+    range: struct { start: usize, end: usize },
+};
+
+/// Asks the server of the document `id` to format it (or the byte range in `scope`), recording the request in `lsp.format`. False, with
+/// nothing asked, when there is no document, the server has not been told about it, or the server is not ready (the test `.format` uses).
+/// A save that waited for another buffer's formatting is made before its request is replaced, so no save is lost; a range request is not
+/// the whole-document format a save waits for, so a save that waited for this buffer's is made now too, unformatted.
+fn requestFormatFor(rt: *Runtime, id: core.BufferId, scope: FormatScope) Runtime.Error!bool {
     if (!rt.lsp.enabled) return false;
     const doc = docOf(rt, id) orelse return false;
     if (!doc.opened) return false;
     const client = serverClient(rt, doc.lang) orelse return false;
     if (client.session.state != .ready) return false;
     const ed = rt.ws.bufferOf(id) orelse return false;
+    const whole_document = switch (scope) {
+        .document => true,
+        .range => false,
+    };
     if (rt.lsp.save_after_format) |waiting| {
-        if (waiting != id) try saveWithoutFormat(rt, waiting);
+        if (!whole_document or waiting != id) try saveWithoutFormat(rt, waiting);
     }
 
     // the server must format the text as it is now: the debounce does not stand in the way here
     const seq = ed.changeSeq();
     if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
 
-    const fid = try client.session.requestFormatting(doc.uri, ed.tab_width, true);
+    const fid = switch (scope) {
+        .document => try client.session.requestFormatting(doc.uri, ed.tab_width, true),
+        .range => |r| blk: {
+            const text = ed.text();
+            const start = positionOf(text, client.session.encoding, r.start);
+            const end = positionOf(text, client.session.encoding, r.end);
+            break :blk try client.session.requestRangeFormatting(doc.uri, start.line, start.col, end.line, end.col, ed.tab_width, true);
+        },
+    };
     if (rt.lsp.format) |old| cancelFormatRequest(rt, old); // a newer request replaces it
     rt.lsp.format = .{
         .doc = doc.id,
@@ -790,7 +839,7 @@ pub fn formatThenSave(rt: *Runtime) Runtime.Error!bool {
     if (rt.lsp.save_after_format) |waiting| try saveWithoutFormat(rt, waiting); // its request is about to be replaced
     rt.lsp.save_after_format = id;
     errdefer rt.lsp.save_after_format = null;
-    if (!(try requestFormatFor(rt, id))) {
+    if (!(try requestFormatFor(rt, id, .document))) {
         rt.lsp.save_after_format = null;
         return false;
     }
@@ -821,13 +870,8 @@ pub fn requestReferences(rt: *Runtime) Runtime.Error!void {
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
-    const line = text.lineOf(caret);
-    const line_start = text.lineStart(line);
-    const col = switch (client.session.encoding) {
-        .utf8 => caret - line_start,
-        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
-    };
-    const id = try client.session.requestReferences(doc.uri, line, col);
+    const at = positionOf(text, client.session.encoding, caret);
+    const id = try client.session.requestReferences(doc.uri, at.line, at.col);
     if (rt.lsp.references) |old| cancelNavRequest(rt, old, .references); // a newer request replaces it
     if (rt.lsp.references_ready) |old| { // a list nobody read goes: this request's answer replaces it
         runtime_search.freeHits(rt.gpa, old);
@@ -1113,13 +1157,8 @@ pub fn requestRename(rt: *Runtime, new_name: []const u8) Runtime.Error!void {
 
     const text = ed.text();
     const caret = ed.sels.items[ed.primary].head;
-    const line = text.lineOf(caret);
-    const line_start = text.lineStart(line);
-    const col = switch (client.session.encoding) {
-        .utf8 => caret - line_start,
-        .utf16 => lsp.proto.utf16Col(text.line(line), caret - line_start),
-    };
-    const id = try client.session.requestRename(doc.uri, line, col, new_name);
+    const at = positionOf(text, client.session.encoding, caret);
+    const id = try client.session.requestRename(doc.uri, at.line, at.col, new_name);
     if (rt.lsp.rename) |old| cancelRenameRequest(rt, old); // a newer request replaces it
     rt.lsp.rename = .{
         .doc = doc.id,

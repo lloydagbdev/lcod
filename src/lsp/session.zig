@@ -224,8 +224,21 @@ pub const Session = struct {
     /// Queues a `textDocument/rangeFormatting` request for the range from (`start_line`, `start_col`) to (`end_line`, `end_col`) (positions as for hover; the end is
     /// exclusive) and returns its id. The options and the answer are those of `requestFormatting`: take the edits with `takeEdits(id)`.
     pub fn requestRangeFormatting(s: *Session, uri: []const u8, start_line: usize, start_col: usize, end_line: usize, end_col: usize, tab_size: u8, insert_spaces: bool) !i64 {
-        _ = .{ s, uri, start_line, start_col, end_line, end_col, tab_size, insert_spaces };
-        return error.NotImplemented; // TODO(range-format)
+        const id = s.next_id;
+        s.next_id += 1;
+        const owned_uri = try s.gpa.dupe(u8, uri);
+        errdefer s.gpa.free(owned_uri);
+        try s.pending_edits.append(s.gpa, .{ .id = id, .uri = owned_uri });
+        errdefer _ = s.pending_edits.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/rangeFormatting", .{
+            .textDocument = .{ .uri = uri },
+            .range = .{
+                .start = .{ .line = start_line, .character = start_col },
+                .end = .{ .line = end_line, .character = end_col },
+            },
+            .options = .{ .tabSize = tab_size, .insertSpaces = insert_spaces },
+        }));
+        return id;
     }
 
     /// Queues a `textDocument/references` request (position as for hover; the declaration is included) and returns its id. The answer is a list of places, the shape

@@ -186,6 +186,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'd', .node = .{ .run = .{ .editor = "lsp.definition" } } },
         .{ .key = 'b', .node = .{ .run = .{ .editor = "lsp.back" } } },
         .{ .key = 'f', .node = .{ .run = .{ .editor = "lsp.format" } } },
+        .{ .key = 'v', .node = .{ .run = .{ .editor = "lsp.format_selection" } } },
         .{ .key = 'r', .node = .{ .run = .{ .editor = "lsp.references" } } },
         .{ .key = 'n', .label = "rename symbol...", .node = .{ .run = .{ .shell = .rename } } },
         .{ .key = 'a', .node = .{ .run = .{ .editor = "lsp.auto_complete" } } },

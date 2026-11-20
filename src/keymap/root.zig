@@ -95,6 +95,9 @@ pub const Shell = enum {
     syntax_pick,
     /// Panes (split views): a new pane on that side of the focused one, the focus to the neighbouring pane on that side, and the focused pane trading places
     /// with its neighbour there. The host's layout is `keymap.panes`; the editor's views are the core's (`docs/design-views.md`).
+    /// The `Alt+W` mode, and the mode where arrows move the seams (resize). The window and the terminal have both.
+    pane_mode,
+    pane_resize,
     pane_split_left,
     pane_split_right,
     pane_split_up,
@@ -250,6 +253,7 @@ pub const root: []const Entry = &.{
             .{ .key = 'k', .label = "up", .node = .{ .run = .{ .shell = .pane_exchange_up } } },
             .{ .key = 'l', .label = "right", .node = .{ .run = .{ .shell = .pane_exchange_right } } },
         } } },
+        .{ .key = 's', .label = "resize", .node = .{ .run = .{ .shell = .pane_resize } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "view.close" } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "view.next" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "view.previous" } } },
@@ -286,6 +290,8 @@ pub fn shellLabel(s: Shell) []const u8 {
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
         .syntax_pick => "Syntax colours...",
+        .pane_mode => "Pane mode",
+        .pane_resize => "Resize panes",
         .pane_split_left => "Split pane left",
         .pane_split_right => "Split pane right",
         .pane_split_up => "Split pane up",
@@ -328,6 +334,8 @@ pub fn shellDescription(s: Shell) []const u8 {
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
         .syntax_pick => "Pick how much the terminal editor colours and which hues, from a list that says what each colours.",
+        .pane_mode => "Pane commands, one key each: an arrow splits that way, w closes, s resizes, Shift+arrow moves, Esc cancels.",
+        .pane_resize => "Resize the panes: arrows move the focused pane's edges, Esc ends. The mouse drags a seam.",
         .pane_split_left => "Show the current buffer in a new pane on the left of this one.",
         .pane_split_right => "Show the current buffer in a new pane on the right of this one.",
         .pane_split_up => "Show the current buffer in a new pane on the up of this one.",
@@ -802,6 +810,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
     .{ .chord = "wmk", .runs = "shell:pane_exchange_up" },
     .{ .chord = "wml", .runs = "shell:pane_exchange_right" },
+    .{ .chord = "ws", .runs = "shell:pane_resize" },
     .{ .chord = "wc", .runs = "view.close" },
     .{ .chord = "wn", .runs = "view.next" },
     .{ .chord = "wp", .runs = "view.previous" },

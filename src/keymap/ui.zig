@@ -62,6 +62,10 @@ pub const Ui = struct {
     pane_last_focus: ?editor.ViewId = null,
     /// The `Alt+W` mode is on: the next key is a pane command (`paneKey`).
     pane_mode: bool = false,
+    /// The resize mode (`Alt+W s`, or the leader's `w s`): arrows move the focused pane's edges until Esc.
+    pane_resize: bool = false,
+    /// The seam the mouse is dragging, from `seamPress` to `seamRelease`.
+    pane_seam: ?keymap.panes.Seam = null,
 
     /// The keys a picker or a prompt understands, whichever host they came from.
     pub const Nav = union(enum) {
@@ -646,6 +650,8 @@ pub const Ui = struct {
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
+                .pane_mode => try ui.paneModeBegin(gpa),
+                .pane_resize => try ui.paneResizeBegin(gpa),
                 .pane_split_left => try ui.paneAction(gpa, rt, .{ .split = .left }),
                 .pane_split_right => try ui.paneAction(gpa, rt, .{ .split = .right }),
                 .pane_split_up => try ui.paneAction(gpa, rt, .{ .split = .up }),
@@ -834,6 +840,37 @@ pub const Ui = struct {
             .escape, .other => {},
         }
         return true;
+    }
+
+    /// True while a pane mode is on (the `Alt+W` mode or the resize mode): the host gives every key to `paneKey`.
+    pub fn paneModal(ui: *const Ui) bool {
+        return ui.pane_mode or ui.pane_resize;
+    }
+
+    /// Turns the resize mode on, from the `Alt+W` mode's `s` or the leader: the message starts with `resize:` and names the keys (arrows, Esc). In it `paneKey` takes an arrow as
+    /// "move the focused pane's edge that way by 50 thousandths": the edge on that side when the pane has a split there, else the opposite edge moves that way (the pane shrinks).
+    /// Esc ends the mode; any other key is swallowed and the mode stays.
+    pub fn paneResizeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
+        _ = .{ ui, gpa };
+        @panic("TODO");
+    }
+
+    /// A mouse press at (`x`, `y`): true, and the seam is held, when the point is a seam (a gap between panes); false for anything else (the host goes on as for a click).
+    pub fn seamPress(ui: *Ui, x: u32, y: u32) bool {
+        _ = .{ ui, x, y };
+        @panic("TODO");
+    }
+
+    /// The pointer moved with the button down: the held seam follows it (nothing when none is held).
+    pub fn seamDrag(ui: *Ui, x: u32, y: u32) void {
+        _ = .{ ui, x, y };
+        @panic("TODO");
+    }
+
+    /// The button went up: the seam is let go. True when one was held.
+    pub fn seamRelease(ui: *Ui) bool {
+        _ = ui;
+        @panic("TODO");
     }
 
     /// A click at (`x`, `y`) in the host's units: the focus goes to the pane there (nothing when it is on a gap, outside, or on the pane that has it).

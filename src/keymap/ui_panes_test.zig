@@ -273,3 +273,93 @@ test "every pane action has a label and a description in the palette" {
         try testing.expect(keymap.shellDescription(s).len > 0);
     }
 }
+
+fn widthOf(ui: *const Ui, view: editor.ViewId) !u32 {
+    return (try rectOf(ui, view)).w;
+}
+
+test "the resize mode: arrows move the focused pane's edges, Esc ends it, other keys are swallowed" {
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ready(&ui, &rt);
+    const left = rt.focusedView();
+    try ui.paneAction(gpa, &rt, .{ .split = .right });
+    const right = rt.focusedView();
+    const left_w = try widthOf(&ui, left);
+    const right_w = try widthOf(&ui, right);
+    // from the pane mode, `s` enters the resize mode (and the pane mode is over)
+    try ui.paneModeBegin(gpa);
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = 's' }));
+    try testing.expect(ui.pane_resize and !ui.pane_mode);
+    try testing.expect(ui.paneModal());
+    try testing.expect(messageHas(&ui, "resize:"));
+    // the focused pane is the right one: it has no split on its right, so Right moves its left edge right (it shrinks); Left grows it
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .right, .shift = false } }));
+    try testing.expect(ui.pane_resize); // the mode stays
+    try testing.expect((try widthOf(&ui, right)) < right_w);
+    try testing.expect((try widthOf(&ui, left)) > left_w);
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .left, .shift = false } }));
+    try testing.expectEqual(right_w, try widthOf(&ui, right));
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .left, .shift = false } })); // the edge on its left, outward: grows
+    try testing.expect((try widthOf(&ui, right)) > right_w);
+    // up and down: no split on that axis, nothing moves, the mode stays
+    const w_now = try widthOf(&ui, right);
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .up, .shift = false } }));
+    try testing.expectEqual(w_now, try widthOf(&ui, right));
+    try testing.expect(ui.pane_resize);
+    // other keys are swallowed and the mode stays
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = 'x' }));
+    try testing.expect(try ui.paneKey(gpa, &rt, .other));
+    try testing.expect(ui.pane_resize);
+    // Esc ends it
+    try testing.expect(try ui.paneKey(gpa, &rt, .escape));
+    try testing.expect(!ui.pane_resize and !ui.paneModal());
+    try testing.expect(!messageHas(&ui, "resize:"));
+    try testing.expect(!try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .left, .shift = false } })); // back to the host's keys
+    try testing.expectEqual(w_now, try widthOf(&ui, right));
+}
+
+test "the pane mode and the resize mode are shell actions too (the palette, the leader)" {
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ready(&ui, &rt);
+    try ui.runBinding(gpa, &rt, .{ .shell = .pane_mode });
+    try testing.expect(ui.pane_mode and !ui.pane_resize);
+    _ = try ui.paneKey(gpa, &rt, .escape);
+    try ui.runBinding(gpa, &rt, .{ .shell = .pane_resize });
+    try testing.expect(ui.pane_resize and !ui.pane_mode);
+    _ = try ui.paneKey(gpa, &rt, .escape);
+    var c: keymap.Chord = .{};
+    c.begin();
+    _ = c.press('w');
+    try testing.expectEqual(keymap.Shell.pane_resize, c.press('s').run.shell);
+    try testing.expect(keymap.shellLabel(.pane_mode).len > 0 and keymap.shellDescription(.pane_resize).len > 0);
+}
+
+test "the mouse drags a seam: press on it, move, let go" {
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ready(&ui, &rt);
+    try testing.expect(!ui.seamPress(49, 5)); // one pane: no seam
+    const left = rt.focusedView();
+    try ui.paneAction(gpa, &rt, .{ .split = .right });
+    try testing.expect(!ui.seamPress(10, 5)); // inside a pane: an ordinary click
+    try testing.expect(ui.pane_seam == null);
+    try testing.expect(ui.seamPress(49, 5));
+    try testing.expect(ui.pane_seam != null);
+    ui.seamDrag(70, 5);
+    try testing.expectEqual(@as(u32, 70), try widthOf(&ui, left));
+    ui.seamDrag(30, 20);
+    try testing.expectEqual(@as(u32, 30), try widthOf(&ui, left));
+    try testing.expect(ui.seamRelease());
+    try testing.expect(ui.pane_seam == null);
+    try testing.expect(!ui.seamRelease()); // nothing held
+    ui.seamDrag(80, 5); // nothing held: nothing moves
+    try testing.expectEqual(@as(u32, 30), try widthOf(&ui, left));
+}

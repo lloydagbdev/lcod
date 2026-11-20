@@ -2406,3 +2406,95 @@ test "a modifier key pressed on its own (kitty protocol terminals send it) does 
     try s.send(key.alt_pressed ++ key.alt_w);
     try s.waitForText("pane:");
 }
+
+/// The column (in characters) of the seam `│` in a row, or null.
+fn seamColumn(s: *Session, row: usize) !?usize {
+    const text = try s.rowText(row);
+    defer s.gpa.free(text);
+    var col: usize = 0;
+    var it = (try std.unicode.Utf8View.init(text)).iterator();
+    while (it.nextCodepoint()) |cp| : (col += 1) {
+        if (cp == 0x2502) return col;
+    }
+    return null;
+}
+
+fn waitForSeam(s: *Session, row: usize, pred: *const fn (usize) bool) !usize {
+    const deadline = Session.nowMs() + 8000;
+    while (Session.nowMs() < deadline) {
+        if (try seamColumn(s, row)) |c| if (pred(c)) return c;
+        if (!try s.pump(50)) break;
+    }
+    s.dump();
+    return error.SeamNeverThere;
+}
+
+fn seamRight(c: usize) bool {
+    return c > 45;
+}
+fn seamLeft(c: usize) bool {
+    return c < 36;
+}
+fn seamNear(c: usize) bool {
+    return c >= 59 and c <= 61;
+}
+
+test "Alt+W s: the arrows move the seam, Esc ends the mode and the arrows move the caret again" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    const start = (try seamColumn(&s, 0)).?;
+    try std.testing.expect(start >= 38 and start <= 41); // about the middle of 80 columns
+    try s.send(key.alt_w ++ "s");
+    try s.waitForText("resize:");
+    try s.send(key.right ++ key.right ++ key.right); // the focused (right) pane shrinks: the seam goes right
+    _ = try waitForSeam(&s, 0, seamRight);
+    try s.send("q"); // swallowed: nothing is typed, the mode stays
+    try s.send(key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left);
+    _ = try waitForSeam(&s, 0, seamLeft);
+    try s.send(key.escape);
+    _ = try s.pump(200);
+    try std.testing.expect(!try s.screenHas("resize:"));
+    try s.send(key.down);
+    try s.waitForText("Ln 2, Col 1"); // the arrows are the caret's again
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 0, "q"));
+}
+
+test "the mouse drags a seam" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    const col = (try seamColumn(&s, 0)).?; // 0-based
+    var press: [32]u8 = undefined;
+    var drag: [32]u8 = undefined;
+    var release: [32]u8 = undefined;
+    const p = try std.fmt.bufPrint(&press, "\x1b[<0;{d};5M", .{col + 1});
+    const m = try std.fmt.bufPrint(&drag, "\x1b[<32;{d};5M", .{61});
+    const r = try std.fmt.bufPrint(&release, "\x1b[<0;{d};5m", .{61});
+    try s.send(p);
+    try s.send(m);
+    try s.send(r);
+    _ = try waitForSeam(&s, 0, seamNear);
+    // the focus did not move and nothing was selected: typing goes in the caret
+    try s.send("z");
+    try s.waitForText("zalpha");
+}
+
+test "Alt+W is in the palette, and so are the panes' own actions" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.f1);
+    try s.send("pane mode");
+    try s.waitForText("Pane mode");
+    try s.waitForText("Alt+W"); // its direct key
+    try s.send("\r");
+    try s.waitForText("pane:"); // Enter runs it
+}

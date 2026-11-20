@@ -16,6 +16,9 @@ pub const Rect = struct { x: u32 = 0, y: u32 = 0, w: u32 = 0, h: u32 = 0 };
 
 pub const Placed = struct { view: editor.ViewId, rect: Rect };
 
+/// One seam: the gap between the two halves of a split, as a handle that stays good until the tree changes shape (a split or a close).
+pub const Seam = enum(usize) { _ };
+
 pub const Error = error{ OutOfMemory, UnknownView, DuplicateView, TooManyPanes, LastPane };
 
 pub const Layout = struct {
@@ -300,5 +303,18 @@ pub const Layout = struct {
         l.nodes.items[a] = .{ .leaf = vb };
         l.nodes.items[b] = .{ .leaf = va };
         return true;
+    }
+
+    /// The seam under (`x`, `y`), if that point is a gap cell between the two halves of a split (not inside a pane, not outside `area`).
+    pub fn seamAt(l: *const Layout, area: Rect, gap: u32, x: u32, y: u32) ?Seam {
+        _ = .{ l, area, gap, x, y };
+        @panic("TODO");
+    }
+
+    /// Moves a seam to (`x`, `y`): the split's ratio becomes the share of its room that the point is from the split's origin along its axis, rounded up (so the
+    /// first half is `x - origin` cells wide when it can be), clamped to 50..950 thousandths. A seam that is not (or no longer) a split does nothing.
+    pub fn dragSeam(l: *Layout, seam: Seam, area: Rect, gap: u32, x: u32, y: u32) void {
+        _ = .{ l, seam, area, gap, x, y };
+        @panic("TODO");
     }
 };

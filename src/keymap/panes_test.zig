@@ -241,3 +241,47 @@ test "random layouts: panes lie inside the area, never overlap, and every neighb
         }
     }
 }
+
+test "a seam is found on a gap cell between two halves, and nowhere else" {
+    var l = try Layout.init(testing.allocator, v(1));
+    defer l.deinit();
+    try testing.expect(l.seamAt(area, 1, 5, 5) == null); // one pane: no seam
+    try l.split(v(1), .right, v(2)); // panes 0..48 and 50..99, the gap at x = 49
+    const seam = l.seamAt(area, 1, 49, 0).?;
+    try testing.expectEqual(seam, l.seamAt(area, 1, 49, 39).?); // the same seam all the way down
+    try testing.expect(l.seamAt(area, 1, 48, 5) == null);
+    try testing.expect(l.seamAt(area, 1, 50, 5) == null);
+    try testing.expect(l.seamAt(area, 1, 49, 40) == null); // below the area
+    try testing.expect(l.seamAt(area, 1, 200, 5) == null);
+    try testing.expect(l.seamAt(area, 0, 49, 5) == null); // no gap, no seam
+}
+
+test "dragging a seam moves the edge to the pointer, within limits" {
+    var l = try Layout.init(testing.allocator, v(1));
+    defer l.deinit();
+    try l.split(v(1), .right, v(2));
+    const seam = l.seamAt(area, 1, 49, 5).?;
+    l.dragSeam(seam, area, 1, 70, 5);
+    try expectRect(.{ .x = 0, .y = 0, .w = 70, .h = 40 }, try rectOf(&l, v(1), area, 1));
+    try expectRect(.{ .x = 71, .y = 0, .w = 29, .h = 40 }, try rectOf(&l, v(2), area, 1));
+    try testing.expectEqual(seam, l.seamAt(area, 1, 70, 5).?); // it is where the pointer is, and still the same seam
+    l.dragSeam(seam, area, 1, 0, 5); // never to nothing
+    try testing.expectEqual(@as(u32, 4), (try rectOf(&l, v(1), area, 1)).w); // 50 thousandths of 99
+    l.dragSeam(seam, area, 1, 99, 5);
+    try testing.expectEqual(@as(u32, 94), (try rectOf(&l, v(1), area, 1)).w); // 950 thousandths
+    l.dragSeam(seam, area, 1, 30, 39); // only the axis counts: y does nothing here
+    try testing.expectEqual(@as(u32, 30), (try rectOf(&l, v(1), area, 1)).w);
+}
+
+test "a seam inside a column moves with y, and the other seam stays" {
+    var l = try threePanes(); // 1 | (2 above 3)
+    defer l.deinit();
+    const across = l.seamAt(area, 1, 49, 5).?;
+    const between = l.seamAt(area, 1, 60, 19).?; // the gap row between 2 and 3
+    try testing.expect(across != between);
+    l.dragSeam(between, area, 1, 60, 30);
+    try expectRect(.{ .x = 50, .y = 0, .w = 50, .h = 30 }, try rectOf(&l, v(2), area, 1));
+    try expectRect(.{ .x = 50, .y = 31, .w = 50, .h = 9 }, try rectOf(&l, v(3), area, 1));
+    try expectRect(.{ .x = 0, .y = 0, .w = 49, .h = 40 }, try rectOf(&l, v(1), area, 1)); // the left pane is as it was
+    try testing.expectEqual(between, l.seamAt(area, 1, 60, 30).?);
+}

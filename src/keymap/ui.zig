@@ -819,9 +819,27 @@ pub const Ui = struct {
     /// dimmed after it as the detail, and the word `preferred` in the keys column for the one the server marks as the one to take. The rows keep the server's order and each row's
     /// `value` is the action's index in the runtime's list, whatever narrowing the user does. Enter closes the list and runs `.code_action` with that index. Nothing to show (no
     /// items) does nothing. A list must not throw away what the user is typing: while a prompt or a picker has the keys it is dropped and the status bar says
-    /// `code actions: close the prompt first`. TODO(code-actions-ui)
+    /// `code actions: close the prompt first`.
     pub fn showCodeActions(ui: *Ui, gpa: std.mem.Allocator, items: []const editor.CodeActionItem) !void {
-        _ = .{ ui, gpa, items };
+        if (items.len == 0) return;
+        // what the user is typing keeps the keys: the list is dropped, not shown over it
+        if (ui.modal()) return ui.say(gpa, "code actions: close the prompt first", .{});
+
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        defer rows.deinit(gpa);
+        try rows.ensureTotalCapacity(gpa, items.len);
+        for (items, 0..) |item, i| {
+            rows.appendAssumeCapacity(.{
+                .label = item.title,
+                .detail = item.kind,
+                .keys = if (item.preferred) "preferred" else "",
+                .value = i,
+            });
+        }
+
+        ui.hideFinder(gpa); // the list that was open, and what it stood for
+        ui.finder_kind = .code_actions;
+        try ui.finder.show(gpa, "Code actions", rows.items); // copies the title and the rows
     }
 
     /// The references list the runtime handed over. A list must not throw away what the user is typing: while a prompt or a picker has
@@ -876,7 +894,11 @@ pub const Ui = struct {
                         ui.hideFinder(gpa);
                         _ = try rt.open(path);
                     },
-                    .code_actions => ui.hideFinder(gpa), // TODO(code-actions-ui): run `.code_action` with `item.value`
+                    .code_actions => {
+                        const index = item.value;
+                        ui.hideFinder(gpa); // first: the runtime frees the list when it applies the action
+                        try rt.run(.{ .code_action = index });
+                    },
                     .syntax_style => {
                         const style = keymap.syntax_choices[item.value];
                         ui.syntax_style = style;

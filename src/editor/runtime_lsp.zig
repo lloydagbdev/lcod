@@ -1271,7 +1271,7 @@ pub fn requestCodeActions(rt: *Runtime) Runtime.Error!void {
 
     // the server must have the text the range is in: the debounce does not stand in the way here
     const seq = ed.changeSeq();
-    if (seq != doc.sent_seq) try sendText(rt, doc, ed, client);
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
 
     const text = ed.text();
     const sel = ed.sels.items[ed.primary];

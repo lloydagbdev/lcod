@@ -1625,3 +1625,29 @@ test "documentText, selections and primarySelection say what the current buffer 
     defer testing.allocator.free(empty);
     try testing.expectEqualStrings("", empty);
 }
+
+test "commentPrefixFor knows the languages the editor highlights or opens every day" {
+    const T = Runtime;
+    try testing.expectEqualStrings("//", T.commentPrefixFor("a.jsx"));
+    try testing.expectEqualStrings("//", T.commentPrefixFor("a.tsx"));
+    try testing.expectEqualStrings("//", T.commentPrefixFor("a.mjs"));
+    try testing.expectEqualStrings("//", T.commentPrefixFor("a.dart"));
+    try testing.expectEqualStrings("//", T.commentPrefixFor("a.scala"));
+    try testing.expectEqualStrings("//", T.commentPrefixFor("a.php"));
+    try testing.expectEqualStrings("#", T.commentPrefixFor("a.pl"));
+    try testing.expectEqualStrings("#", T.commentPrefixFor("a.r"));
+    try testing.expectEqualStrings("#", T.commentPrefixFor("Dockerfile"));
+    try testing.expectEqualStrings("#", T.commentPrefixFor("CMakeLists.txt"));
+    try testing.expectEqualStrings("#", T.commentPrefixFor("Makefile"));
+    try testing.expectEqualStrings("#", T.commentPrefixFor(".gitignore"));
+    try testing.expectEqualStrings(";", T.commentPrefixFor("a.el"));
+    try testing.expectEqualStrings(";", T.commentPrefixFor("a.lisp"));
+    try testing.expectEqualStrings(";", T.commentPrefixFor("a.clj"));
+    try testing.expectEqualStrings("--", T.commentPrefixFor("a.elm"));
+    try testing.expectEqualStrings("%", T.commentPrefixFor("a.tex"));
+    try testing.expectEqualStrings("//", T.commentPrefixFor("src/x/A.ZIG")); // case does not matter
+    try testing.expectEqualStrings("", T.commentPrefixFor("a.md")); // markdown has no line comment
+    try testing.expectEqualStrings("", T.commentPrefixFor("a.json")); // and neither has json
+    try testing.expectEqualStrings("", T.commentPrefixFor("a.txt"));
+    try testing.expectEqualStrings("", T.commentPrefixFor("CMakeLists.txt.bak"));
+}

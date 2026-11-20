@@ -55,6 +55,7 @@ const key = struct {
     const alt_backspace = "\x1b\x7f";
     const ctrl_delete = "\x1b[3;5~";
     const shift_tab = "\x1b[Z";
+    const shift_down = "\x1b[1;2B";
     const alt_shift_down = "\x1b[1;4B";
     const alt_shift_up = "\x1b[1;4A";
     const ctrl_slash = "\x1f";
@@ -1843,6 +1844,38 @@ test "Alt+Shift+Down and Up move the line, Shift+Tab takes the indentation off, 
         try s.send(key.shift_tab);
         try s.waitForText("    x");
         try std.testing.expect(!try s.screenHas("        x"));
+    }
+}
+
+test "Ctrl+/ and the leader's comment chord toggle every line a selection touches, blank ones left alone" {
+    var d = try Dir.init(&.{ .{ "a.zig", "a\n  b\n\nc\nd\n" }, .{ "a.py", "x\ny\n" } });
+    defer d.deinit();
+    {
+        var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+        defer s.deinit();
+        try s.send(key.shift_down);
+        try s.send(key.shift_down);
+        try s.send(key.shift_down);
+        try s.send(key.shift_down);
+        try s.send(key.ctrl_slash);
+        try s.waitForText("// c"); // the selection reaches the start of "d": c is taken, d is not
+        try expectRow(&s, 0, "// a");
+        try expectRow(&s, 1, "//   b");
+        try std.testing.expect(!try s.screenHas("// d")); // the line the selection only reaches the start of is left out
+        try s.send(key.ctrl_slash);
+        try s.waitForText("1 a");
+        try std.testing.expect(!try s.screenHas("//"));
+    }
+    {
+        // the leader's chord, for a terminal that does not send Ctrl+/ (Alt+K t m), on a file with another comment
+        var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.py"});
+        defer s.deinit();
+        try s.send(key.shift_down);
+        try s.send(key.shift_down); // to the start of the empty last line: x and y are both taken
+        try s.send(key.leader);
+        try s.send("tm");
+        try s.waitForText("# x");
+        try expectRow(&s, 1, "# y");
     }
 }
 

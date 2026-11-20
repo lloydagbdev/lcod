@@ -330,3 +330,53 @@ test "the lifetime rule is for Rust files only" {
     try fx.type_("'");
     try fx.expect("a&''", 3);
 }
+
+test "a backtick pairs only where it is a quote: markdown, scripts and the web, not in code where it is plain" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    for ([_][]const u8{ "a.md", "a.markdown", "a.js", "a.ts", "a.tsx", "a.go", "a.sh", "a.sql" }) |name| {
+        try fx.open(name, "x ", 2);
+        try fx.type_("`");
+        try fx.expect("x ``", 3);
+    }
+    for ([_][]const u8{ "a.zig", "a.c", "a.h", "a.cpp", "a.rs", "a.java", "a.py", "a.json", "a.toml" }) |name| {
+        try fx.open(name, "x ", 2);
+        try fx.type_("`");
+        try fx.expect("x `", 3);
+    }
+    // a file of no known kind keeps pairing it (the text file test above), and so does a selection: wrapping is asked for
+    try fx.open("a.zig", "one", 0);
+    try fx.rt.run(.{ .extend = .{ .to = 3 } });
+    try fx.type_("`");
+    try fx.expectDoc("`one`");
+}
+
+test "in prose and in languages where a single quote is not a string, it does not pair" {
+    var fx: Fixture = undefined;
+    try fx.init();
+    defer fx.deinit();
+    for ([_][]const u8{ "a.md", "a.markdown", "a.el", "a.lisp", "a.scm", "a.clj", "a.ml", "a.hs" }) |name| {
+        try fx.open(name, "x ", 2);
+        try fx.type_("'");
+        try fx.expect("x '", 3);
+    }
+    // the double quote is still a pair there, and the single quote still pairs in code and in files of no known kind
+    try fx.open("a.md", "x ", 2);
+    try fx.type_("\"");
+    try fx.expect("x \"\"", 3);
+    try fx.open("a.py", "x ", 2);
+    try fx.type_("'");
+    try fx.expect("x ''", 3);
+    try fx.open("a.txt", "x ", 2);
+    try fx.type_("'");
+    try fx.expect("x ''", 3);
+    // a quote that is already there is still stepped over, and wrapping a selection still wraps, in markdown too
+    try fx.open("a.md", "x ''", 3);
+    try fx.type_("'");
+    try fx.expect("x ''", 4);
+    try fx.open("a.md", "one", 0);
+    try fx.rt.run(.{ .extend = .{ .to = 3 } });
+    try fx.type_("'");
+    try fx.expectDoc("'one'");
+}

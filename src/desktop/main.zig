@@ -981,6 +981,16 @@ const App = struct {
         app.ui.clipboard = app.clipboard.clipboard();
     }
 
+    /// A window on a real file in `root` (a directory that exists), so the buffer has a kind: its comment prefix and syntax come from the name.
+    fn initFile(app: *App, root: []const u8, file: []const u8) !void {
+        app.* = .{
+            .rt = try editor.Runtime.init(std.testing.allocator, std.testing.io, root, "scratch", ""),
+            .clipboard = .init(std.testing.allocator),
+        };
+        app.ui.clipboard = app.clipboard.clipboard();
+        _ = try app.rt.open(file);
+    }
+
     fn deinit(app: *App) void {
         app.clipboard.deinit();
         app.ui.deinit(std.testing.allocator);
@@ -1019,6 +1029,26 @@ const App = struct {
         _ = try app.rt.snapshot(snap, 10, 0);
     }
 };
+
+test "the leader's comment chord toggles every line the selection touches (a window has no Ctrl+/)" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.zig", .data = "a\n  b\n\nc\n" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    var app: App = undefined;
+    try app.initFile(root, "a.zig");
+    defer app.deinit();
+    try app.rt.run(.select_all);
+    try app.chord("tm");
+    try app.expectText("// a\n//   b\n\n// c\n");
+    try app.chord("tm");
+    try app.expectText("a\n  b\n\nc\n");
+    // and the palette entry exists with the chord shown (the shortcuts test above covers the key table)
+    try app.rt.run(.{ .move = .{ .to = 0 } });
+    try app.chord("tm");
+    try app.expectText("// a\n  b\n\nc\n");
+}
 
 fn headless(gpa: std.mem.Allocator, w: u32, h: u32) !struct { window: gris.Window, gpu: gris.Gpu, fonts: gris.Fonts, font: gris.Font } {
     var window = gris.Window.init(gpa, .{ .headless = true, .size = .{ .w = w, .h = h } }) catch return error.SkipZigTest;

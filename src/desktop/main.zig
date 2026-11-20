@@ -72,6 +72,13 @@ const colors = struct {
     }
 };
 
+/// What the layout needs to know of a face: the new gris's `Font` has these as fields.
+const Metrics = struct { line_height: f32, ascent: f32, descent: f32, cell_width: f32 };
+
+fn metrics(font: *gris.Font) Metrics {
+    return .{ .line_height = font.line_height, .ascent = font.ascent, .descent = font.descent, .cell_width = font.cell_width };
+}
+
 /// The direct bindings: the editor core's command for a gris key. The interface owns them (and the shortcuts, like
 /// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Alt+Up and
 /// Alt+Down add a caret. Everything else is behind the leader (`src/keymap/`).
@@ -131,8 +138,8 @@ const Layout = struct {
     text: gris.Rect,
     line_h: f32,
 
-    fn compute(win_w: f32, win_h: f32, font: gris.Font, lines: usize) Layout {
-        const m = font.metrics();
+    fn compute(win_w: f32, win_h: f32, font: *gris.Font, lines: usize) Layout {
+        const m = metrics(font);
         const line_h = m.line_height;
         const digits: f32 = @floatFromInt(@max(3, std.fmt.count("{d}", .{lines})));
         const gutter_w = m.cell_width * (digits + 2);
@@ -152,15 +159,15 @@ const Layout = struct {
 
 /// Where display cell `cell` of a row starts, in pixels: the view is a grid of cells (the editor's, see `width.zig`), so
 /// nothing about the text is measured.
-fn cellX(font: gris.Font, r: gris.Rect, cell: usize) f32 {
-    return r.x + @as(f32, @floatFromInt(cell)) * font.metrics().cell_width;
+fn cellX(font: *gris.Font, r: gris.Rect, cell: usize) f32 {
+    return r.x + @as(f32, @floatFromInt(cell)) * metrics(font).cell_width;
 }
 
 /// A row's text, in the pieces where a syntax class or a mark starts or ends: colored by class, with a background for a
 /// search match and an underline for a diagnostic, each piece at its cell with the tabs drawn as spaces. A piece that starts
 /// left of the view loses its hidden cells (`editor.dropCells`) and starts at the text area's edge. (The selection is drawn
 /// behind, by the caller.)
-fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.Rect) void {
+fn drawRowText(canvas: *gris.Canvas, font: *gris.Font, row: editor.Row, r: gris.Rect) void {
     var scratch: [8192]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
     var segs: std.ArrayList(editor.Segment) = .empty;
@@ -175,7 +182,7 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
         return;
     };
     if (segs.items.len == 0) return;
-    const m = font.metrics();
+    const m = metrics(font);
     for (segs.items) |seg| {
         const start_cell = row.cell(seg.start);
         var shown: std.ArrayList(u8) = .empty;
@@ -212,10 +219,10 @@ fn drawRowText(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.R
 
 /// A caret at byte `at` of the row, drawn on the row's rectangle `r`, at its column from the view's left edge. One left of
 /// the view or past the text area is not drawn.
-fn drawCaret(canvas: *gris.Canvas, font: gris.Font, row: editor.Row, r: gris.Rect, at: usize, color: gris.Color) void {
+fn drawCaret(canvas: *gris.Canvas, font: *gris.Font, row: editor.Row, r: gris.Rect, at: usize, color: gris.Color) void {
     if (row.cell(at) < row.left) return;
     const col = row.col(at);
-    if (@as(f32, @floatFromInt(col)) * font.metrics().cell_width >= r.w) return;
+    if (@as(f32, @floatFromInt(col)) * metrics(font).cell_width >= r.w) return;
     canvas.rect(.{ .x = cellX(font, r, col), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
 }
 
@@ -349,9 +356,9 @@ fn letterOf(key: gris.Key, char: u21) ?u21 {
     return if (name.len == 1 and std.ascii.isAlphabetic(name[0])) name[0] else null;
 }
 
-/// The window's own clipboard, which is the system's.
+/// The window's own clipboard, which is the system's: reached through the context, which the handlers hand in (`Desktop.bind`).
 const WindowClipboard = struct {
-    window: *gris.Window,
+    cx: ?*gris.Context = null,
     gpa: std.mem.Allocator,
 
     fn clipboard(c: *WindowClipboard) keymap.Clipboard {
@@ -360,16 +367,16 @@ const WindowClipboard = struct {
 
     fn get(ctx: ?*anyopaque, gpa: std.mem.Allocator) ?[]u8 {
         const c: *WindowClipboard = @ptrCast(@alignCast(ctx.?));
-        const text = c.window.clipboard() orelse return null;
+        const cx = c.cx orelse return null;
+        const text = cx.clipboard() orelse return null;
         if (text.len == 0) return null;
         return gpa.dupe(u8, text) catch null;
     }
 
     fn set(ctx: ?*anyopaque, text: []const u8) void {
         const c: *WindowClipboard = @ptrCast(@alignCast(ctx.?));
-        const z = c.gpa.dupeSentinel(u8, text, 0) catch return;
-        defer c.gpa.free(z);
-        c.window.setClipboard(z); // the platform keeps its own copy
+        const cx = c.cx orelse return;
+        cx.setClipboard(text); // the context copies it into the platform's form
     }
 };
 
@@ -505,7 +512,7 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
 /// the selected one on `colors.selection`, a `.dim` row in `colors.dim`, an `.emphasis` row in `colors.caret`, the rest `colors.text`,
 /// each row's detail two spaces after the text in `colors.dim`; with no rows, the note `ov.empty` on the first row after the header,
 /// in `colors.dim`. The rows scroll so the selected one is shown. Height: the rows plus the header, at most the text area's.
-fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32, tab_width: u8) void {
+fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32, tab_width: u8) void {
     const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
     const rows = ov.height(fit);
     if (rows == 0) return; // no room even for the header
@@ -522,7 +529,7 @@ fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay
     }
     const visible = rows - 1;
     const first = ov.first(visible);
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     for (ov.rows[first..], first..) |row, i| {
         const r = i - first;
         if (r >= visible) break;
@@ -551,10 +558,10 @@ fn drawOverlay(canvas: *gris.Canvas, font: gris.Font, ov: keymap.overlay.Overlay
 /// when there is a detail, two spaces and the detail; clipped to the window's right edge. The box is `colors.popup`; the selected row
 /// (`snap.completion_selected`) is `colors.selection`; the text is `colors.text` (the detail `colors.dim`), one `cell_width` in from the
 /// left edge.
-fn drawCompletion(canvas: *gris.Canvas, font: gris.Font, snap: *const editor.Snapshot, lay: Layout, w: f32) void {
+fn drawCompletion(canvas: *gris.Canvas, font: *gris.Font, snap: *const editor.Snapshot, lay: Layout, w: f32) void {
     const rows = snap.completion_rows;
     if (rows.len == 0) return;
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
 
     // The widest row's text in characters: the label, then two spaces and the detail when there is one.
     var longest: usize = 0;
@@ -601,11 +608,11 @@ fn drawExecutionLine(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: 
 /// row and horizontally at `cell_width` from the window's left edge, in `colors.breakpoint`; the line the debugger is stopped at
 /// (`snap_row.execution`) gets the same square in `colors.execution_mark`, over the breakpoint's if it has one. A line with a diagnostic and
 /// no debugger mark gets a smaller square (`r.h / 3`) in the diagnostic's colour, in the same place. Nothing for other rows.
-fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: editor.Row) void {
+fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, r: gris.Rect, snap_row: editor.Row) void {
     if (!snap_row.breakpoint and !snap_row.execution) {
         const kind = keymap.status.strongestDiagnostic(snap_row.decorations) orelse return;
         const side = r.h / 3;
-        const small: gris.Rect = .{ .x = font.metrics().cell_width - side / 2, .y = r.y + r.h / 2 - side / 2, .w = side, .h = side };
+        const small: gris.Rect = .{ .x = metrics(font).cell_width - side / 2, .y = r.y + r.h / 2 - side / 2, .w = side, .h = side };
         canvas.rect(small, .{ .fill = switch (kind) {
             .diagnostic_error => colors.diag_error,
             .diagnostic_warning => colors.diag_warning,
@@ -615,7 +622,7 @@ fn drawLineMarks(canvas: *gris.Canvas, font: gris.Font, r: gris.Rect, snap_row: 
     }
     const side = r.h / 2;
     const mark: gris.Rect = .{
-        .x = font.metrics().cell_width - side / 2,
+        .x = metrics(font).cell_width - side / 2,
         .y = r.y + r.h / 2 - side / 2,
         .w = side,
         .h = side,
@@ -641,10 +648,10 @@ fn drawChangeBar(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: edit
 /// The hover box at `view.spot` (cells and rows of the text area, in the grid): a cell of padding on each side, `colors.popup` behind,
 /// the lines in `colors.text`; when the text is longer than the box, a thin bar at the right edge of the box, its size and place from
 /// `first`, `lines.len` and `total`.
-fn drawHover(canvas: *gris.Canvas, font: gris.Font, view: keymap.hover.View, lay: Layout) void {
+fn drawHover(canvas: *gris.Canvas, font: *gris.Font, view: keymap.hover.View, lay: Layout) void {
     const spot = view.spot;
     if (spot.w == 0 or spot.h == 0) return;
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     const x = lay.text.x + @as(f32, @floatFromInt(spot.x)) * cw;
     const y = @as(f32, @floatFromInt(spot.y)) * lay.line_h;
     const width = @as(f32, @floatFromInt(spot.w)) * cw;
@@ -669,30 +676,30 @@ fn drawHover(canvas: *gris.Canvas, font: gris.Font, view: keymap.hover.View, lay
     }
 }
 
-fn drawText(canvas: *gris.Canvas, font: gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
-    const m = font.metrics();
+fn drawText(canvas: *gris.Canvas, font: *gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
+    const m = metrics(font);
     const baseline = r.y + (r.h - (m.ascent + m.descent)) / 2 + m.ascent;
     const x = if (right) r.x + r.w - font.measure(s) else r.x;
-    _ = canvas.text(font, s, .{ .x = x, .y = baseline }, color);
+    canvas.textAt(font, s, x, baseline, color);
 }
 
 /// Lays the view out for this window and brings the snapshot up to date: the rows that fit, and one more that shows
 /// in part. The gutter's width depends on the number of lines, which the snapshot knows, so the rows are counted first;
 /// and the text area's width in cells is what lets the view follow the caret sideways, so the snapshot is built again
 /// once the layout is known (cheap when nothing else moved).
-fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: gris.Font, w: f32, h: f32) !Layout {
+fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: *gris.Font, w: f32, h: f32) !Layout {
     const probe = Layout.compute(w, h, font, 1);
     const visible: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
     _ = try rt.snapshot(snap, visible, 1);
     const lay = Layout.compute(w, h, font, snap.total_lines);
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     const cols: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
     rt.setViewWidth(cols);
     _ = try rt.snapshot(snap, visible, 1);
     return lay;
 }
 
-fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
+fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
     const chord = &ui.chord;
     const lay = try refresh(rt, snap, font, w, h);
     const pos = snap.position;
@@ -709,7 +716,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
         drawExecutionLine(canvas, lay, r, snap_row, w);
         drawChangeBar(canvas, lay, r, snap_row);
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
-        drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - font.metrics().cell_width, .h = r.h }, true, if (n == cur_line) colors.text_bright else colors.dim);
+        drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - metrics(font).cell_width, .h = r.h }, true, if (n == cur_line) colors.text_bright else colors.dim);
         drawLineMarks(canvas, font, r, snap_row);
         for (snap_row.ranges) |range| {
             if (snap_row.cell(range.end) <= snap_row.left) continue; // wholly left of the view
@@ -727,7 +734,7 @@ fn draw(canvas: *gris.Canvas, font: gris.Font, rt: *editor.Runtime, snap: *edito
     // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
     var hovered = false;
     if (!ui.modal() and !chord.active() and !snap.completion_open) {
-        const cw = font.metrics().cell_width;
+        const cw = metrics(font).cell_width;
         var caret: ?struct { x: usize, y: usize } = null;
         for (snap.rows(), 0..) |snap_row, row| {
             if (snap_row.primary) |at| {
@@ -804,15 +811,140 @@ fn toneColor(tone: keymap.status.Tone) gris.Color {
 /// The line and display cell a click at `(x, y)` lands on: the cell that covers the point (the editor decides which side of a
 /// wide character or a tab it is), counted from the line's start, so the view's left edge is added to the cell the pointer
 /// is over.
-fn hit(snap: *const editor.Snapshot, font: gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, cell: usize } {
+fn hit(snap: *const editor.Snapshot, font: *gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, cell: usize } {
     const lay = Layout.compute(w, h, font, snap.total_lines);
     if (y >= lay.text.h or y < 0 or snap.rows().len == 0) return null;
     const row = snap.rows()[@min(@as(usize, @intFromFloat(y / lay.line_h)), snap.rows().len - 1)];
-    const cell: usize = if (x <= lay.text.x) 0 else @intFromFloat(@floor((x - lay.text.x) / font.metrics().cell_width));
+    const cell: usize = if (x <= lay.text.x) 0 else @intFromFloat(@floor((x - lay.text.x) / metrics(font).cell_width));
     return .{ .line = row.line, .cell = cell + snap.left };
 }
 
 // ---- the loop ----
+
+/// The desktop editor as a gris app: `gris.run` owns the loop and calls `input` for each event, `update` once a frame and `draw` when the frame changed.
+/// The state is the runtime and the shared UI, which `main` makes and this only points at (`draw` gets a `*const` app, so what it writes through these
+/// pointers is the layout's feedback to the UI: where the hover box was drawn).
+const Desktop = struct {
+    gpa: std.mem.Allocator,
+    rt: *editor.Runtime,
+    ui: *keymap.Ui,
+    snap: *editor.Snapshot,
+    /// The left button: clicks and drags.
+    pointer: *keymap.Mouse,
+    /// The strings of the frame's list (the overlay) are allocated here and given back when the frame is over.
+    frame_arena: *std.heap.ArenaAllocator,
+    clip: *WindowClipboard,
+    /// A chord is not typing: the text a platform may also report for the key is dropped for the rest of the frame.
+    drop_text: bool = false,
+    /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
+    failed: ?anyerror = null,
+
+    fn bind(app: *Desktop, cx: *gris.Context) void {
+        app.clip.cx = cx;
+    }
+
+    fn fail(app: *Desktop, cx: *gris.Context, err: anyerror) void {
+        if (app.failed == null) app.failed = err;
+        cx.quit();
+    }
+
+    pub fn input(app: *Desktop, cx: *gris.Context, ev: gris.Input) void {
+        app.bind(cx);
+        app.handle(cx, ev) catch |err| app.fail(cx, err);
+        cx.requestRedraw();
+    }
+
+    fn handle(app: *Desktop, cx: *gris.Context, ev: gris.Input) !void {
+        const gpa = app.gpa;
+        const rt = app.rt;
+        const ui = app.ui;
+        const font = cx.fonts().mono;
+        const body = cx.body();
+        const w = body.w;
+        const h = body.h;
+        switch (ev) {
+            .close => {}, // the window goes; the run ends with it
+            .key => |k| if (k.action != .release) {
+                // a chord is not typing: drop the text a platform may also report for it
+                const in_chord = ui.chord.active();
+                try handleKey(gpa, rt, ui, k.key, k.char, k.mods);
+                if (in_chord or ui.chord.active() or k.mods.ctrl or k.mods.alt) app.drop_text = true;
+            },
+            .text => |cp| if (!app.drop_text) try handleText(gpa, rt, ui, cp),
+            .scroll => |s| if (!ui.modal()) {
+                const delta: isize = @intFromFloat(-@round(s.y * 3));
+                var scrolled_box = false;
+                if (ui.hover_visible) {
+                    const p = cx.pointer;
+                    const lay = Layout.compute(w, h, font, app.snap.total_lines);
+                    const cw = metrics(font).cell_width;
+                    const x0 = lay.text.x + @as(f32, @floatFromInt(ui.hover_spot.x)) * cw;
+                    const y0 = @as(f32, @floatFromInt(ui.hover_spot.y)) * lay.line_h;
+                    const x1 = x0 + @as(f32, @floatFromInt(ui.hover_spot.w)) * cw;
+                    const y1 = y0 + @as(f32, @floatFromInt(ui.hover_spot.h)) * lay.line_h;
+                    if (p.x >= x0 and p.x < x1 and p.y >= y0 and p.y < y1) {
+                        ui.hoverScroll(delta);
+                        scrolled_box = true;
+                    }
+                }
+                if (!scrolled_box) try rt.run(.{ .scroll_lines = delta });
+            },
+            .button => |b| if (b.button == .left) {
+                if (!b.pressed) {
+                    app.pointer.release();
+                } else if (!ui.modal()) {
+                    _ = try refresh(rt, app.snap, font, w, h); // the rows as they are now, after the keys in this batch
+                    if (hit(app.snap, font, w, h, b.x, b.y)) |at| {
+                        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+                        try rt.run(app.pointer.press(now_ms, at.line, at.cell, b.mods.shift));
+                    }
+                }
+            },
+            .focus => |f| if (!f) app.pointer.release(), // the release may never arrive once focus is gone
+        }
+    }
+
+    pub fn update(app: *Desktop, cx: *gris.Context) void {
+        app.bind(cx);
+        app.step(cx) catch |err| app.fail(cx, err);
+    }
+
+    fn step(app: *Desktop, cx: *gris.Context) !void {
+        const rt = app.rt;
+        const ui = app.ui;
+        cx.wakeAfter(0.25); // the runtime looks at the disk now and then, with the window idle
+        const font = cx.fonts().mono;
+        const body = cx.body();
+
+        // a drag: the loop sends no motion events, but the context says where the pointer is; ask for frames while the button is down
+        if (app.pointer.down and !ui.modal()) {
+            cx.wakeAfter(0.03);
+            cx.requestRedraw();
+            _ = try refresh(rt, app.snap, font, body.w, body.h);
+            if (hit(app.snap, font, body.w, body.h, cx.pointer.x, @min(cx.pointer.y, body.h - 1))) |at| {
+                if (app.pointer.drag(at.line, at.cell)) |c| try rt.run(c);
+            }
+        }
+
+        try rt.poll();
+        // something the runtime did on its own that is worth showing: a message, or colours that arrived
+        const changed = rt.events().len > 0 or rt.takeRedraw();
+        try ui.reportEvents(app.gpa, rt);
+        if (!ui.running) cx.quit();
+        if (rt.busy()) cx.wakeAfter(0); // a parse left unfinished: the next slice does not wait
+        if (changed) cx.requestRedraw();
+        app.drop_text = false;
+    }
+
+    pub fn draw(app: *const Desktop, g: *const gris.Frame, c: *gris.Canvas) void {
+        _ = app.frame_arena.reset(.retain_capacity);
+        paint(app, g, c) catch |err| std.log.err("drawing a frame failed: {s}", .{@errorName(err)});
+    }
+
+    fn paint(app: *const Desktop, g: *const gris.Frame, c: *gris.Canvas) !void {
+        try desktopDraw(c, g.fonts.mono, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
+    }
+};
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
@@ -847,14 +979,6 @@ pub fn main(init: std.process.Init) !void {
         .run => |files| files,
     };
 
-    var window = try gris.Window.init(gpa, .{ .title = "fugon", .size = .{ .w = 800, .h = 520 } });
-    defer window.deinit();
-    var gpu = try gris.Gpu.init(gpa, &window);
-    defer gpu.deinit();
-    var fonts = try gris.Fonts.init(gpa);
-    defer fonts.deinit();
-    const font = try fonts.load(.{ .family = "monospace", .size = 13 });
-
     // with no file the first buffer is an empty untitled one; the first file on the command line replaces it
     var rt = try editor.Runtime.init(gpa, init.io, ".", "untitled", "");
     defer rt.deinit();
@@ -862,7 +986,7 @@ pub fn main(init: std.process.Init) !void {
     const settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
     rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
-    var window_clipboard: WindowClipboard = .{ .window = &window, .gpa = gpa };
+    var window_clipboard: WindowClipboard = .{ .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     initUi(&ui);
     // The user's leader chords. A file that did not parse has no bindings, so a settings problem wins when both are there: nothing of that file was applied.
@@ -876,106 +1000,45 @@ pub fn main(init: std.process.Init) !void {
     defer ui.deinit(gpa);
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
-    var pointer: keymap.Mouse = .{}; // the left button: clicks and drags
-    // the strings of the frame's list (the overlay) are allocated here and given back when the frame is over
+    var pointer: keymap.Mouse = .{};
     var frame_arena = std.heap.ArenaAllocator.init(gpa);
     defer frame_arena.deinit();
-    const frame_alloc = frame_arena.allocator();
 
     for (files) |path| _ = try rt.open(path);
     try ui.reportEvents(gpa, &rt);
 
-    while (window.nextFrame()) |frame| {
-        window.requestFrameAfter(0.25); // the runtime looks at the disk now and then, with the window idle
-        const w = frame.bounds.w;
-        const h = frame.bounds.h;
-        var drop_text = false;
-        for (frame.events) |ev| switch (ev) {
-            .close => window.close(),
-            .key => |k| if (k.action != .release) {
-                // a chord is not typing: drop the text a platform may also report for it
-                const in_chord = ui.chord.active();
-                try handleKey(gpa, &rt, &ui, k.key, k.char, k.mods);
-                if (in_chord or ui.chord.active() or k.mods.ctrl or k.mods.alt) drop_text = true;
-            },
-            .text => |cp| if (!drop_text) try handleText(gpa, &rt, &ui, cp),
-            .scroll => |s| if (!ui.modal()) {
-                const delta: isize = @intFromFloat(-@round(s.delta.y * 3));
-                var scrolled_box = false;
-                if (ui.hover_visible) if (frame.pointer) |p| {
-                    const lay = Layout.compute(w, h, font, snap.total_lines);
-                    const cw = font.metrics().cell_width;
-                    const x0 = lay.text.x + @as(f32, @floatFromInt(ui.hover_spot.x)) * cw;
-                    const y0 = @as(f32, @floatFromInt(ui.hover_spot.y)) * lay.line_h;
-                    const x1 = x0 + @as(f32, @floatFromInt(ui.hover_spot.w)) * cw;
-                    const y1 = y0 + @as(f32, @floatFromInt(ui.hover_spot.h)) * lay.line_h;
-                    if (p.x >= x0 and p.x < x1 and p.y >= y0 and p.y < y1) {
-                        ui.hoverScroll(delta);
-                        scrolled_box = true;
-                    }
-                };
-                if (!scrolled_box) try rt.run(.{ .scroll_lines = delta });
-            },
-            .button => |b| if (b.button == .left) {
-                if (!b.pressed) {
-                    pointer.release();
-                } else if (!ui.modal()) {
-                    _ = try refresh(&rt, &snap, font, w, h); // the rows as they are now, after the keys in this batch
-                    if (hit(&snap, font, w, h, b.pos.x, b.pos.y)) |at| {
-                        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
-                        try rt.run(pointer.press(now_ms, at.line, at.cell, b.mods.shift));
-                    }
-                }
-            },
-            .preedit => {},
-            .focus => |f| if (!f) pointer.release(), // the release may never arrive once focus is gone
-        };
-
-        // a drag: gris sends no motion events, but the frame says where the pointer is; ask for frames while the button is down
-        if (pointer.down and !ui.modal() and frame.pointer != null) {
-            window.requestFrameAfter(0.03);
-            if (frame.pointer) |p| {
-                _ = try refresh(&rt, &snap, font, w, h);
-                if (hit(&snap, font, w, h, p.x, @min(p.y, h - 1))) |at| {
-                    if (pointer.drag(at.line, at.cell)) |c| try rt.run(c);
-                }
-            }
-        }
-
-        try rt.poll();
-        // something the runtime did on its own that is worth showing: a message, or colours that arrived
-        const changed = rt.events().len > 0 or rt.takeRedraw();
-        try ui.reportEvents(gpa, &rt);
-        if (!ui.running) window.close();
-        if (rt.busy()) window.requestFrameAfter(0); // a parse left unfinished: the next slice does not wait
-
-        // a timer tick with nothing new: nothing to draw
-        const r = frame.reason;
-        if (r.timer and !r.input and !r.expose and !r.resize and !r.requested and !r.woken and !changed) continue;
-
-        var canvas = gpu.begin(&window) orelse continue;
-        defer canvas.end();
-        _ = frame_arena.reset(.retain_capacity);
-        try draw(&canvas, font, &rt, &snap, &ui, frame_alloc, w, h);
-    }
+    var app: Desktop = .{ .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
+    try gris.run(Desktop, &app, init, .{
+        .title = "fugon",
+        .app_id = "fugon",
+        .env_prefix = "FUGON",
+        .width = 800,
+        .height = 520,
+        .mono = .{ .family = "monospace", .px = 13 },
+    });
+    if (app.failed) |err| return err;
 }
 
 test "typing arrives as events in a headless window, and what is drawn can be read back" {
-    var window = gris.Window.init(std.testing.allocator, .{ .headless = true, .size = .{ .w = 64, .h = 48 } }) catch return error.SkipZigTest;
-    defer window.deinit();
-    var gpu = gris.Gpu.init(std.testing.allocator, &window) catch return error.SkipZigTest;
-    defer gpu.deinit();
-
-    window.inject(.{ .text = 'a' });
-    const frame = window.nextFrame() orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u21, 'a'), frame.events[0].text);
-
-    var canvas = gpu.begin(&window) orelse return error.TestUnexpectedResult;
-    canvas.rect(frame.bounds, .{ .fill = gris.Color.rgb(1, 2, 3) });
-    canvas.end();
-
+    const Probe = struct {
+        text: u21 = 0,
+        pub fn input(app: *@This(), cx: *gris.Context, ev: gris.Input) void {
+            _ = cx;
+            if (ev == .text) app.text = ev.text;
+        }
+        pub fn draw(app: *const @This(), g: *const gris.Frame, c: *gris.Canvas) void {
+            _ = app;
+            c.rect(g.body, .{ .fill = gris.Color.rgb(1, 2, 3) });
+        }
+    };
+    var probe: Probe = .{};
+    var d = try gris.testing.Driver(Probe).init(&probe, 64, 48);
+    defer d.deinit();
+    d.text("a");
+    d.step();
+    try std.testing.expectEqual(@as(u21, 'a'), probe.text);
     var pixels: [64 * 48 * 4]u8 = undefined;
-    try gpu.readPixels(&window, &pixels);
+    try d.e.readPixels(&pixels);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 255 }, pixels[0..4]);
 }
 
@@ -1062,48 +1125,96 @@ test "the leader's comment chord toggles every line the selection touches (a win
     try app.expectText("// a\n  b\n\nc\n");
 }
 
-fn headless(gpa: std.mem.Allocator, w: u32, h: u32) !struct { window: gris.Window, gpu: gris.Gpu, fonts: gris.Fonts, font: gris.Font } {
-    var window = gris.Window.init(gpa, .{ .headless = true, .size = .{ .w = w, .h = h } }) catch return error.SkipZigTest;
-    errdefer window.deinit();
-    var gpu = gris.Gpu.init(gpa, &window) catch return error.SkipZigTest;
-    errdefer gpu.deinit();
-    var fonts = gris.Fonts.init(gpa) catch return error.SkipZigTest;
-    errdefer fonts.deinit();
-    const font = fonts.load(.{ .family = "monospace", .size = 13 }) catch return error.SkipZigTest;
-    return .{ .window = window, .gpu = gpu, .fonts = fonts, .font = font };
-}
+/// A headless app that draws what a test gives it over the plain background: for the pieces of painting (a popup, a list) that a test checks without the
+/// editor around them. `paint` is called with the test's own state.
+const Painter = struct {
+    state: *anyopaque,
+    paint: ?*const fn (state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void = null,
+
+    pub fn draw(app: *const Painter, g: *const gris.Frame, c: *gris.Canvas) void {
+        c.rect(g.body, .{ .fill = colors.bg });
+        if (app.paint) |f| f(app.state, c, g);
+    }
+};
+
+/// The desktop app as a headless test drives it: a `Desktop` over the test's runtime and UI, with its own pointer, snapshot and frame
+/// arena, stepped through the real loop (`gris.testing.Driver`). A test that has no window or no font is skipped.
+const Rig = struct {
+    desktop: Desktop,
+    snap: editor.Snapshot,
+    pointer: keymap.Mouse = .{},
+    arena: std.heap.ArenaAllocator,
+    clip: WindowClipboard,
+    driver: gris.testing.Driver(Desktop),
+    width: f32,
+    height: f32,
+
+    fn init(rig: *Rig, app: *App, w: c_int, h: c_int) !void {
+        rig.* = .{
+            .desktop = undefined,
+            .snap = editor.Snapshot.init(std.testing.allocator),
+            .arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+            .clip = .{ .gpa = std.testing.allocator },
+            .driver = undefined,
+            .width = @floatFromInt(w),
+            .height = @floatFromInt(h),
+        };
+        errdefer rig.snap.deinit();
+        errdefer rig.arena.deinit();
+        rig.desktop = .{ .gpa = std.testing.allocator, .rt = &app.rt, .ui = &app.ui, .snap = &rig.snap, .pointer = &rig.pointer, .frame_arena = &rig.arena, .clip = &rig.clip };
+        rig.driver = gris.testing.Driver(Desktop).init(&rig.desktop, w, h) catch return error.SkipZigTest;
+    }
+
+    fn deinit(rig: *Rig) void {
+        rig.driver.deinit();
+        rig.snap.deinit();
+        rig.arena.deinit();
+    }
+
+    /// One turn of the loop: the events injected, `update`, and a draw.
+    fn step(rig: *Rig) void {
+        rig.driver.step();
+    }
+
+    fn font(rig: *Rig) *gris.Font {
+        return rig.driver.cx().fonts().mono;
+    }
+
+    /// The window, as the old frame said it (`frame.bounds`).
+    fn frame(rig: *const Rig) struct { bounds: gris.Rect } {
+        return .{ .bounds = .{ .w = rig.width, .h = rig.height } };
+    }
+
+    /// What the last draw left on the screen, as RGBA rows.
+    fn pixels(rig: *Rig, out: []u8) !void {
+        try rig.driver.e.readPixels(out);
+    }
+};
 
 test "a selection and the carets are drawn in their own colors (headless)" {
-    const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 120);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
-
     var app: App = undefined;
     try app.init("t", "abcdef\nabcdef");
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
     try app.rt.run(.{ .move = .right });
     try app.rt.run(.{ .extend = .right });
     try app.rt.run(.{ .extend = .right }); // "bc" selected on line 1, its head after the c
     try app.rt.run(.add_cursor_below); // the primary caret goes to line 2, after the c
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
-    canvas.end();
+    h.step();
+    const frame = h.frame();
 
     var pixels: [320 * 120 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try h.pixels(&pixels);
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 2);
     const first = lay.lineRect(0);
     const second = lay.lineRect(1);
 
     // the middle of the selected "bc", on the row's top edge (no glyph reaches it)
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     const mid = first.x + 2 * cw; // the middle of cells 1 and 2, the selected "bc"
     try expectPixel(&pixels, mid, first.y + 1, colors.selection);
     // the extra caret, at the head of the selection, and the primary caret on the next line
@@ -1118,49 +1229,43 @@ fn expectPixel(pixels: []const u8, x: f32, y: f32, want: gris.Color) !void {
 
 test "a search match is drawn behind its text, from the editor's decorations (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 120);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "abcdef");
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
     const id = (try app.rt.buffers(gpa));
     const buffer = id[0].id;
     gpa.free(id);
     try app.rt.setDecorations(buffer, .search, &.{.{ .start = 2, .end = 4, .kind = .match }});
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
-    canvas.end();
+    h.step();
+    const frame = h.frame();
     var pixels: [320 * 120 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try h.pixels(&pixels);
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
     const r = lay.lineRect(0);
     // on the row's top edge, in the middle of "cd" (no glyph reaches it), and outside the match
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     try expectPixel(&pixels, r.x + 3 * cw, r.y + 1, colors.match); // the middle of cells 2 and 3, "cd"
     try expectPixel(&pixels, r.x + 5 * cw + 1, r.y + 1, colors.current_line);
 }
 
 test "a click in a scrolled view counts from the line's start, not the view's (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 120);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var line: [200]u8 = undefined;
     for (&line, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 26));
     var app: App = undefined;
     try app.init("t", &line);
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
 
@@ -1169,45 +1274,39 @@ test "a click in a scrolled view counts from the line's start, not the view's (h
     _ = try refresh(&app.rt, &snap, font, 320, 120);
     try std.testing.expect(snap.left > 0); // the caret at the end scrolled the view
 
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     const here = hit(&snap, font, 320, 120, lay.text.x + 2 * cw + 1, lay.line_h / 2).?;
     try std.testing.expectEqual(@as(usize, snap.left + 2), here.cell);
 }
 
 test "a scrolled row is drawn from the view's left edge (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 120);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var line: [200]u8 = undefined;
     for (&line, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 26));
     var app: App = undefined;
     try app.init("t", &line);
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
     const id = try app.rt.buffers(gpa);
     const buffer = id[0].id;
     gpa.free(id);
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
 
-    const lay = try refresh(&app.rt, &snap, font, 320, 120);
+    const lay = try refresh(&app.rt, &h.snap, font, 320, 120);
     try app.rt.run(.{ .move = .line_end });
-    _ = try refresh(&app.rt, &snap, font, 320, 120);
-    try std.testing.expect(snap.left > 2); // a few cells left of the view, and the match over some of them
+    _ = try refresh(&app.rt, &h.snap, font, 320, 120);
+    try std.testing.expect(h.snap.left > 2); // a few cells left of the view, and the match over some of them
     // a match wholly right of the left edge, wherever the scroll landed
-    try app.rt.setDecorations(buffer, .search, &.{.{ .start = snap.left + 2, .end = snap.left + 6, .kind = .match }});
+    try app.rt.setDecorations(buffer, .search, &.{.{ .start = h.snap.left + 2, .end = h.snap.left + 6, .kind = .match }});
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
-    canvas.end();
+    h.step();
     var pixels: [320 * 120 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try h.pixels(&pixels);
     const r = lay.lineRect(0);
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     // cells 2 to 5 of the view: the top edge of the row, where no glyph reaches
     try expectPixel(&pixels, r.x + 4 * cw, r.y + 1, colors.match);
     // and the cells left of the match are not painted by it
@@ -1216,31 +1315,26 @@ test "a scrolled row is drawn from the view's left edge (headless)" {
 
 test "the bracket pair next to the caret is a bar under each delimiter, from the editor's decorations (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 120);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "abcdef");
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
     const id = (try app.rt.buffers(gpa));
     const buffer = id[0].id;
     gpa.free(id);
     try app.rt.setDecorations(buffer, .pair, &.{ .{ .start = 1, .end = 2, .kind = .pair }, .{ .start = 4, .end = 5, .kind = .pair } });
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
-    canvas.end();
+    h.step();
+    const frame = h.frame();
     var pixels: [320 * 120 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try h.pixels(&pixels);
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
     const r = lay.lineRect(0);
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     // the bottom edge of the row (no glyph reaches it): coloured under cells 1 and 4, and not under 2
     try expectPixel(&pixels, r.x + cw + cw / 2, r.y + r.h - 1, colors.pair);
     try expectPixel(&pixels, r.x + 4 * cw + cw / 2, r.y + r.h - 1, colors.pair);
@@ -1249,15 +1343,14 @@ test "the bracket pair next to the caret is a bar under each delimiter, from the
 
 test "a selection is drawn over a search match under it, and a diagnostic marks its line in the gutter (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 120);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "abcdef\nxyz");
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
     const id = (try app.rt.buffers(gpa));
     const buffer = id[0].id;
     gpa.free(id);
@@ -1267,16 +1360,12 @@ test "a selection is drawn over a search match under it, and a diagnostic marks 
     try app.rt.setDecorations(buffer, .search, &.{.{ .start = 1, .end = 3, .kind = .match }}); // the same cells
     try app.rt.setDecorations(buffer, .diagnostics, &.{.{ .start = 7, .end = 8, .kind = .diagnostic_error }}); // the "x" on line 2
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
-    canvas.end();
+    h.step();
+    const frame = h.frame();
     var pixels: [320 * 120 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try h.pixels(&pixels);
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 2);
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     const first = lay.lineRect(0);
     const second = lay.lineRect(1);
     try expectPixel(&pixels, first.x + 2 * cw, first.y + 1, colors.selection); // not the match's colour
@@ -1377,19 +1466,19 @@ test "arrows walk the which-key list and Enter goes in or runs, without moving t
 
 test "the which-key list is drawn over the text while the leader is open (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 420);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "abc");
     defer app.deinit();
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    var h: Rig = undefined;
+    try h.init(&app, 320, 420);
+    defer h.deinit();
+    const font = h.font();
+    const frame = h.frame();
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
-    // a point at the far right of the third popup row: no glyph reaches it, and it is not the selected row
-    const x = frame.bounds.w - 4;
+    // a point in the third popup row where no glyph reaches (the text is at the row's ends, and the new rasterizer's anti-aliasing bleeds a pixel or two
+    // beyond a glyph), and it is not the selected row
+    const x = frame.bounds.w * 0.62;
     // the list is a header row and one row per entry, bottom-aligned above the status bar
     const y = lay.text.h - @as(f32, @floatFromInt(keymap.root.len + 1)) * lay.line_h + 2.5 * lay.line_h;
 
@@ -1400,10 +1489,8 @@ test "the which-key list is drawn over the text while the leader is open (headle
     defer arena.deinit();
     for ([_]bool{ false, true }) |open| {
         if (open) app.ui.chord.begin();
-        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-        try draw(&canvas, font, &app.rt, &snap, &app.ui, arena.allocator(), frame.bounds.w, frame.bounds.h);
-        canvas.end();
-        try h.gpu.readPixels(&h.window, &pixels);
+        h.step();
+        try h.pixels(&pixels);
         const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
         const want = if (open) colors.popup else colors.bg;
         try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
@@ -1587,31 +1674,22 @@ test "quitting with unsaved changes asks twice, with Ctrl+Q or through the leade
 }
 
 test "the file picker and the prompt are drawn (headless)" {
-    const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 220);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
-
     var fx: FileFixture = undefined;
     try fx.init(&.{.{ "a.txt", "" }});
     defer fx.deinit();
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    var h: Rig = undefined;
+    try h.init(&fx.app, 320, 220);
+    defer h.deinit();
+    const font = h.font();
+    const frame = h.frame();
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
 
     var pixels: [320 * 220 * 4]u8 = undefined;
     const x = frame.bounds.w - 4; // the far right of a popup row: no glyph reaches it
     for ([_]bool{ false, true }) |open| {
         if (open) try fx.app.key(.o, 0, .{ .ctrl = true });
-        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-        try draw(&canvas, font, &fx.app.rt, &snap, &fx.app.ui, arena.allocator(), frame.bounds.w, frame.bounds.h);
-        canvas.end();
-        try h.gpu.readPixels(&h.window, &pixels);
+        h.step();
+        try h.pixels(&pixels);
         const row_y = lay.text.h - 3 * lay.line_h + 1.5 * lay.line_h; // header, `..`, a.txt: the `..` row
         const i = (@as(usize, @intFromFloat(row_y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
         const want = if (open) colors.selection else colors.bg; // `..` is the selected row
@@ -1646,19 +1724,18 @@ test "Ctrl+C, Ctrl+X and Ctrl+V go through the clipboard, and the edit chords do
 
 test "a click lands by display cell: the left half of a wide character is before it, the right half after" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 120);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "a日b\tc");
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
     var snap = editor.Snapshot.init(gpa);
     defer snap.deinit();
     const lay = try refresh(&app.rt, &snap, font, 320, 120);
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     const y = lay.line_h / 2;
     const x_of = struct {
         fn at(l: Layout, w: f32, cell: f32) f32 {
@@ -1718,22 +1795,31 @@ test "Ctrl+F finds as it is typed, F3 steps, Ctrl+R replaces, and Esc ends the s
 }
 
 test "the completion list is drawn under the word with the selected row highlighted, or above it when there is no room (headless)" {
-    const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 220);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
-    const cw = font.metrics().cell_width;
+    const Shown = struct {
+        snap: *editor.Snapshot,
+        draw: bool = true,
+        fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
+            const self: *@This() = @ptrCast(@alignCast(state));
+            if (!self.draw) return;
+            const lay = Layout.compute(g.body.w, g.body.h, g.fonts.mono, 1);
+            drawCompletion(c, g.fonts.mono, self.snap, lay, g.body.w);
+        }
+    };
 
     const rows = [_]editor.CompletionRow{
         .{ .label = "alpha", .detail = "fn", .kind = 3 },
         .{ .label = "alphabet", .detail = "", .kind = 6 },
     };
-    var snap = editor.Snapshot.init(gpa);
+    var snap = editor.Snapshot.init(std.testing.allocator);
     defer snap.deinit();
+    var shown: Shown = .{ .snap = &snap };
+    var painter: Painter = .{ .state = &shown, .paint = Shown.paint };
+    var d = try gris.testing.Driver(Painter).init(&painter, 320, 220);
+    defer d.deinit();
+    const font = d.cx().fonts().mono;
+    const frame: struct { bounds: gris.Rect } = .{ .bounds = .{ .w = 320, .h = 220 } };
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+    const cw = metrics(font).cell_width;
     snap.completion_open = true;
     snap.completion_rows = &rows;
     snap.completion_selected = 1;
@@ -1744,11 +1830,8 @@ test "the completion list is drawn under the word with the selected row highligh
     // under the word: the anchor is on the first row, so the box starts on the second
     {
         snap.completion_line = 0;
-        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-        canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
-        drawCompletion(&canvas, font, &snap, lay, frame.bounds.w);
-        canvas.end();
-        try h.gpu.readPixels(&h.window, &pixels);
+        d.step();
+        try d.e.readPixels(&pixels);
         const x0 = lay.text.x + 4 * cw;
         const y1 = lay.line_h; // the first row of the box
         const width = (@as(f32, "alpha  fn".len) + 2) * cw; // the longest row text is `alpha  fn`
@@ -1764,11 +1847,8 @@ test "the completion list is drawn under the word with the selected row highligh
     {
         const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
         snap.completion_line = fit - 1;
-        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-        canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
-        drawCompletion(&canvas, font, &snap, lay, frame.bounds.w);
-        canvas.end();
-        try h.gpu.readPixels(&h.window, &pixels);
+        d.step();
+        try d.e.readPixels(&pixels);
         const x0 = lay.text.x + 4 * cw;
         const top = @as(f32, @floatFromInt(fit - 3)) * lay.line_h; // two rows, ending where the word's line starts
         try expectPixel(&pixels, x0 + 1, top + 1, colors.popup);
@@ -1777,34 +1857,40 @@ test "the completion list is drawn under the word with the selected row highligh
     }
     // closed: nothing is drawn
     {
-        snap.completion_open = false;
-        var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-        canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
-        canvas.end();
-        try h.gpu.readPixels(&h.window, &pixels);
+        shown.draw = false;
+        d.step();
+        try d.e.readPixels(&pixels);
         try expectPixel(&pixels, lay.text.x + 4 * cw + 1, lay.line_h + 1, colors.bg);
     }
 }
 
 test "the hover box is drawn at the caret in the popup colour, and Ctrl+Down and Esc scroll and dismiss it (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 160);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "one\ntwo\n");
     defer app.deinit();
+    const Shown = struct {
+        view: ?keymap.hover.View = null,
+        fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
+            const self: *@This() = @ptrCast(@alignCast(state));
+            const view = self.view orelse return;
+            drawHover(c, g.fonts.mono, view, Layout.compute(g.body.w, g.body.h, g.fonts.mono, 2));
+        }
+    };
+    var shown: Shown = .{};
+    var painter: Painter = .{ .state = &shown, .paint = Shown.paint };
+    var d = try gris.testing.Driver(Painter).init(&painter, 320, 160);
+    defer d.deinit();
+    const font = d.cx().fonts().mono;
 
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(gpa);
     for (0..20) |i| try text.print(gpa, "hover line {d}\n", .{i});
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
+    const frame: struct { bounds: gris.Rect } = .{ .bounds = .{ .w = 320, .h = 160 } };
     const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 2);
-    const cw = font.metrics().cell_width;
+    const cw = metrics(font).cell_width;
     const area_w: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
     const area_h: usize = @intFromFloat(@max(0, @floor(lay.text.h / lay.line_h)));
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -1812,12 +1898,10 @@ test "the hover box is drawn at the caret in the popup colour, and Ctrl+Down and
     const view = (try app.ui.hoverView(arena.allocator(), text.items, 2, 0, area_w, area_h)).?;
     const spot = view.spot;
 
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
-    drawHover(&canvas, font, view, lay);
-    canvas.end();
+    shown = .{ .view = view };
+    d.step();
     var pixels: [320 * 160 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try d.e.readPixels(&pixels);
 
     // the first cell of the padding at the box's top left, and just past its right edge
     const box_x = lay.text.x + @as(f32, @floatFromInt(spot.x)) * cw;
@@ -1839,15 +1923,14 @@ test "the hover box is drawn at the caret in the popup colour, and Ctrl+Down and
 
 test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinted row, and the debugger's words are in the status (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 160);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "one\ntwo\nthree\nfour\n");
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 160);
+    defer h.deinit();
+    const font = h.font();
     // breakpoints on lines 2 and 3, and the program stopped at line 3 (line marks: the first byte of each line)
     const infos = try app.rt.buffers(gpa);
     const buffer = infos[0].id;
@@ -1859,16 +1942,12 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     });
     app.rt.dap.message = try gpa.dupe(u8, "stopped at breakpoint in main (a.zig:3)"); // the runtime frees it
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
-    canvas.end();
+    h.step();
+    const frame = h.frame();
     var pixels: [320 * 160 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
-    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, snap.total_lines);
-    const cw = font.metrics().cell_width;
+    try h.pixels(&pixels);
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, h.snap.total_lines);
+    const cw = metrics(font).cell_width;
     const r1 = lay.lineRect(1); // line 2: a breakpoint
     const r2 = lay.lineRect(2); // line 3: a breakpoint, and where it is stopped
     const r3 = lay.lineRect(3); // line 4: nothing
@@ -1879,39 +1958,34 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     // the stopped line is tinted from the gutter's edge on, the others are not
     try expectPixel(&pixels, lay.gutter_w + 3 * cw, r2.y + 1, colors.execution_line);
     try expectPixel(&pixels, lay.gutter_w + 3 * cw, r1.y + 1, colors.bg);
-    try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", snap.debug_message);
+    try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", h.snap.debug_message);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const bar = try keymap.status.build(arena.allocator(), &snap, "", false);
+    const bar = try keymap.status.build(arena.allocator(), &h.snap, "", false);
     try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", bar[bar.len - 1].text);
 }
 
 test "the change marks are bars in the gutter, and the branch follows the name in the status (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 160);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
 
     var app: App = undefined;
     try app.init("t", "one\ntwo\nthree\nfour\n");
     defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 160);
+    defer h.deinit();
+    const font = h.font();
     const infos = try app.rt.buffers(gpa);
     const buffer = infos[0].id;
     gpa.free(infos);
     // line 2 added, line 3 modified, line 4 removed; line 1 as committed
     try app.rt.setChangeMarks(buffer, &.{ .none, .added, .modified, .removed });
 
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    var snap = editor.Snapshot.init(gpa);
-    defer snap.deinit();
-    try draw(&canvas, font, &app.rt, &snap, &app.ui, gpa, frame.bounds.w, frame.bounds.h);
-    canvas.end();
+    h.step();
+    const frame = h.frame();
     var pixels: [320 * 160 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
-    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, snap.total_lines);
+    try h.pixels(&pixels);
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, h.snap.total_lines);
     const r0 = lay.lineRect(0); // line 1: none
     const r1 = lay.lineRect(1); // line 2: added
     const r2 = lay.lineRect(2); // line 3: modified
@@ -1927,26 +2001,18 @@ test "the change marks are bars in the gutter, and the branch follows the name i
     try expectPixel(&pixels, lay.gutter_w - 7, r3.y + 1, colors.vcs_removed);
     try expectPixel(&pixels, bar_x, r3.y + 5, colors.gutter);
     // the breakpoint dot's column is untouched
-    try expectPixel(&pixels, font.metrics().cell_width, r1.y + r1.h / 2, colors.gutter);
+    try expectPixel(&pixels, metrics(font).cell_width, r1.y + r1.h / 2, colors.gutter);
 
-    try app.meta(&snap);
-    _ = try snap.setBranch("main");
+    try app.meta(&h.snap);
+    _ = try h.snap.setBranch("main");
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const bar = try keymap.status.build(arena.allocator(), &snap, "", false);
+    const bar = try keymap.status.build(arena.allocator(), &h.snap, "", false);
     try std.testing.expectEqualStrings(" (main)", bar[2].text); // right after the name
 }
 
 test "the fuzzy list is a bar and rows at the bottom of the text area, the selected row highlighted (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 220);
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
-
     var finder: keymap.Finder = .{};
     defer finder.hide(gpa);
     try finder.show(gpa, "Run", &.{
@@ -1956,15 +2022,27 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
     });
     finder.move(1); // `Find...`
 
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const ov = try keymap.overlay.finder(arena.allocator(), &finder);
-    drawOverlay(&canvas, font, ov, lay, frame.bounds.w, editor.default_tab_width);
-    canvas.end();
+    const Shown = struct {
+        ov: keymap.overlay.Overlay,
+        fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
+            const self: *@This() = @ptrCast(@alignCast(state));
+            const lay = Layout.compute(g.body.w, g.body.h, g.fonts.mono, 1);
+            drawOverlay(c, g.fonts.mono, self.ov, lay, g.body.w, editor.default_tab_width);
+        }
+    };
+    var shown: Shown = .{ .ov = ov };
+    var painter: Painter = .{ .state = &shown, .paint = Shown.paint };
+    var d = try gris.testing.Driver(Painter).init(&painter, 320, 220);
+    defer d.deinit();
+    const font = d.cx().fonts().mono;
+    const frame: struct { bounds: gris.Rect } = .{ .bounds = .{ .w = 320, .h = 220 } };
+    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
+    d.step();
     var pixels: [320 * 220 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try d.e.readPixels(&pixels);
 
     const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
     const rows = ov.height(fit); // the bar and the fuzzy list's fixed number of rows (`finder_rows`), as many as fit
@@ -1981,28 +2059,29 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
 
 test "a list in a window too short for any row draws nothing and does not panic (headless)" {
     const gpa = std.testing.allocator;
-    var h = try headless(gpa, 320, 20); // less than the status bar: no text area at all
-    defer h.window.deinit();
-    defer h.gpu.deinit();
-    defer h.fonts.deinit();
-    const font = h.font;
-    const frame = h.window.nextFrame() orelse return error.TestUnexpectedResult;
-    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
-    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
-    try std.testing.expectEqual(@as(usize, 0), fit);
-
     var finder: keymap.Finder = .{};
     defer finder.hide(gpa);
     try finder.show(gpa, "Run", &.{ .{ .label = "Select all" }, .{ .label = "Quit" } });
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const ov = try keymap.overlay.finder(arena.allocator(), &finder);
-
-    var canvas = h.gpu.begin(&h.window) orelse return error.TestUnexpectedResult;
-    canvas.rect(.{ .w = frame.bounds.w, .h = frame.bounds.h }, .{ .fill = colors.bg });
-    drawOverlay(&canvas, font, ov, lay, frame.bounds.w, editor.default_tab_width); // used to underflow at `rows - 1`
-    canvas.end();
+    const Shown = struct {
+        ov: keymap.overlay.Overlay,
+        fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
+            const self: *@This() = @ptrCast(@alignCast(state));
+            const lay = Layout.compute(g.body.w, g.body.h, g.fonts.mono, 1);
+            drawOverlay(c, g.fonts.mono, self.ov, lay, g.body.w, editor.default_tab_width); // used to underflow at `rows - 1`
+        }
+    };
+    var shown: Shown = .{ .ov = ov };
+    var painter: Painter = .{ .state = &shown, .paint = Shown.paint };
+    var d = try gris.testing.Driver(Painter).init(&painter, 320, 20); // less than the status bar: no text area at all
+    defer d.deinit();
+    const lay = Layout.compute(320, 20, d.cx().fonts().mono, 1);
+    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    try std.testing.expectEqual(@as(usize, 0), fit);
+    d.step();
     var pixels: [320 * 20 * 4]u8 = undefined;
-    try h.gpu.readPixels(&h.window, &pixels);
+    try d.e.readPixels(&pixels);
     try expectPixel(&pixels, 1, 1, colors.bg);
 }

@@ -4,10 +4,7 @@
     .fingerprint = 0x8946c3ccb883971b,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        .gris = .{
-            .url = "git+https://code.nukli.dev/fugon-dev/fugon-gris.git#b9e9e9c7e3a572092f84aa96b2010763cd042834",
-            .hash = "gris-0.0.0-ihXWqQ1UCADWKnZlaA7qxkVpIcsWXhpRJTF1QyiGs1FP",
-        },
+        .gris = .{ .path = "../fgn/gris" }, // WIP: the reworked gris from the fgn checkout; to be pinned by URL once it is published
         .vaxis = .{
             .url = "git+https://github.com/rockorager/libvaxis.git#25b4bd7371cc3c32049e103ab292a525a1ecb7a7",
             .hash = "vaxis-0.6.0-BWNV_G8gDgCNWI48cFKWal2NROjTRQXumw3ssMDeD6jt",

@@ -71,6 +71,15 @@ pub const Service = struct {
 
     /// An editor with `files` opened (relative to `root`), not attached to any size yet. The service lives at the address it is created
     /// at: the editor's state points into it.
+    /// The most events the core level keeps for a client that does not ask: when more come, the oldest go and are counted (`events`' `dropped`).
+    pub const max_events: usize = 256;
+
+    /// Whether the client's terminal may be sent colours (`NO_COLOR`): with `on` the chrome is plain reverse video whatever colours the client says its terminal has
+    /// (`State.look`'s `mono`, which the terminal editor takes from the same variable). `run` calls it from the environment. TODO(embed-gaps)
+    pub fn setNoColor(self: *Service, on: bool) void {
+        _ = .{ self, on };
+    }
+
     pub fn create(gpa: std.mem.Allocator, io: std.Io, root: []const u8, files: []const []const u8) !*Service {
         const self = try gpa.create(Service);
         errdefer gpa.destroy(self);

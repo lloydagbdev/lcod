@@ -599,3 +599,188 @@ test "core: a payload that is not the map the op reads is a bad request, and an 
     try pairStr(&w, "later", "version");
     _ = try core(&c, a, "insert", w.bytes());
 }
+
+// ---- the gaps the documentation named ----
+
+fn expectErr(r: protocol.Result, code: protocol.ErrorCode, text_has: []const u8) !void {
+    switch (r) {
+        .err => |e| {
+            try testing.expectEqual(code, e.code);
+            try testing.expect(std.mem.indexOf(u8, e.text, text_has) != null);
+        },
+        .ok => return error.ExpectedError,
+    }
+}
+
+/// What `events` answered: the events as "kind" or "kind:op:reason" strings, in order (owned by `out`'s allocator), and `dropped`.
+const Events = struct { items: std.ArrayList([]const u8) = .empty, dropped: u64 = 0 };
+
+fn readEvents(a: std.mem.Allocator, bytes: []const u8) !Events {
+    var ev: Events = .{};
+    var cur = mp.Cursor.init(bytes);
+    const n = try cur.readMapLen();
+    for (0..n) |_| {
+        const k = try cur.readStr();
+        if (std.mem.eql(u8, k, "dropped")) {
+            ev.dropped = try cur.readUint();
+        } else if (std.mem.eql(u8, k, "events")) {
+            const count = try cur.readArrayLen();
+            for (0..count) |_| {
+                var kind: []const u8 = "";
+                var op: []const u8 = "";
+                var reason: []const u8 = "";
+                var has_id = false;
+                const fields = try cur.readMapLen();
+                for (0..fields) |_| {
+                    const fk = try cur.readStr();
+                    if (std.mem.eql(u8, fk, "kind")) {
+                        kind = try cur.readStr();
+                    } else if (std.mem.eql(u8, fk, "op")) {
+                        op = try cur.readStr();
+                    } else if (std.mem.eql(u8, fk, "reason")) {
+                        reason = try cur.readStr();
+                    } else if (std.mem.eql(u8, fk, "id")) {
+                        _ = try cur.readUint();
+                        has_id = true;
+                    } else try cur.skip();
+                }
+                try testing.expect(has_id); // every event names its buffer
+                try ev.items.append(a, if (op.len == 0) kind else try std.fmt.allocPrint(a, "{s}:{s}:{s}", .{ kind, op, reason }));
+            }
+        } else try cur.skip();
+    }
+    return ev;
+}
+
+fn insertText(c: *Client, a: std.mem.Allocator, s: []const u8) !void {
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 1);
+    try pairStr(&w, "text", s);
+    _ = try core(c, a, "insert", w.bytes());
+}
+
+fn runAction(c: *Client, a: std.mem.Allocator, id: []const u8) !void {
+    var w: mp.Writer = .{ .gpa = testing.allocator };
+    defer w.deinit();
+    try mapOf(&w, 1);
+    try pairStr(&w, "action", id);
+    _ = try core(c, a, "run", w.bytes());
+}
+
+test "core: events says what the editor reported since it was last asked: a save, and a save that could not be made" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\n" }});
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const none = try readEvents(a, try core(&c, a, "events", empty_map));
+    try testing.expectEqual(@as(usize, 0), none.items.items.len);
+    try testing.expectEqual(@as(u64, 0), none.dropped);
+
+    try insertText(&c, a, "x");
+    try runAction(&c, a, "file.save");
+    const saved = try readEvents(a, try core(&c, a, "events", empty_map));
+    try testing.expectEqual(@as(usize, 1), saved.items.items.len);
+    try testing.expectEqualStrings("saved", saved.items.items[0]);
+    const again = try readEvents(a, try core(&c, a, "events", empty_map)); // taken once
+    try testing.expectEqual(@as(usize, 0), again.items.items.len);
+
+    // the file changes on disk under an unsaved edit: the save is refused, and the event says why
+    try c.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = "changed elsewhere\n" });
+    try insertText(&c, a, "y");
+    try runAction(&c, a, "file.save");
+    const failed = try readEvents(a, try core(&c, a, "events", empty_map));
+    try testing.expectEqual(@as(usize, 1), failed.items.items.len);
+    try testing.expectEqualStrings("failed:save:changed_on_disk", failed.items.items[0]);
+}
+
+test "core: events are what a host level turn reported too, and a client that never asks loses the oldest ones, counted" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "x\n" }});
+    defer c.deinit();
+    try c.attach(10, 40);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const limit = embed.Service.max_events;
+    for (0..limit + 44) |_| {
+        try insertText(&c, a, "z");
+        try runAction(&c, a, "file.save");
+        try c.send(null); // a host level turn: it reports (and clears) the runtime's events for the status line, which must not lose them for the client
+    }
+    const ev = try readEvents(a, try core(&c, a, "events", empty_map));
+    try testing.expectEqual(limit, ev.items.items.len);
+    try testing.expectEqual(@as(u64, 44), ev.dropped);
+    const after = try readEvents(a, try core(&c, a, "events", empty_map));
+    try testing.expectEqual(@as(usize, 0), after.items.items.len);
+    try testing.expectEqual(@as(u64, 0), after.dropped); // `dropped` counts since the last answer
+}
+
+test "core: a text too big for one frame is an error reply, and the editor goes on" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.txt", .data = "" }});
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const chunk = try testing.allocator.alloc(u8, 9 * 1024 * 1024);
+    defer testing.allocator.free(chunk);
+    @memset(chunk, 'a');
+    try insertText(&c, a, chunk);
+    try insertText(&c, a, chunk); // 18 MiB in the buffer, over the frame limit of 16 MiB
+    const r = try c.ask(a, .{ .ext = .{ .op = "text", .payload = empty_map } });
+    try expectErr(r, .failed, "too big");
+    // the editor still answers: a smaller question, and a picture
+    const snap = try core(&c, a, "snapshot", empty_map);
+    try testing.expect(snap.len > 0);
+    try c.attach(10, 40);
+}
+
+test "NO_COLOR: the chrome stays plain reverse video even when the client says what its terminal looks like" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\n" }});
+    defer c.deinit();
+    c.svc.setNoColor(true);
+    try c.attach(10, 40);
+    const bar = 9;
+
+    var payload: mp.Writer = .{ .gpa = testing.allocator };
+    defer payload.deinit();
+    try payload.map(2);
+    try payload.str("fg");
+    try payload.uint(0x657b83);
+    try payload.str("bg");
+    try payload.uint(0xfdf6e3);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    _ = try c.ask(arena.allocator(), .{ .ext = .{ .op = "terminal", .payload = payload.bytes() } });
+    try c.send(null);
+
+    var reverse = false;
+    var tinted = false;
+    for (0..c.screen.runCount(bar)) |j| {
+        const look = c.screen.classLook(c.screen.run(bar, j).class) orelse continue;
+        if (look.reverse) reverse = true;
+        if (look.bg != null) tinted = true;
+    }
+    try testing.expect(reverse);
+    try testing.expect(!tinted);
+    try c.send(.{ .text = .{ .utf8 = "x" } }); // typing still works
+    try c.expectBody(0, "xfn f() void {}");
+}
+
+test "a click puts the caret under it, and the wheel scrolls without moving it" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.txt", .data = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n" }});
+    defer c.deinit();
+    try c.attach(6, 40); // five text rows and the status bar
+    try c.send(.{ .click = .{ .row = 2, .col = @intCast(gutter + 3), .offset = @intCast(gutter + 3), .button = .left } });
+    try c.cursorAt(2, @intCast(gutter + 3)); // the end of "three"
+    try c.send(.{ .scroll = 3 });
+    try c.expectBody(0, "four"); // a wheel step is three lines
+    try c.send(.{ .scroll = -10 });
+    try c.expectBody(0, "one");
+}

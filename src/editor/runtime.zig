@@ -693,15 +693,35 @@ pub const Runtime = struct {
 
     // ---- comments ----
 
-    /// What starts a line comment in a file of this name, by its extension; "" for one with no known kind (the buffer then has nothing to toggle).
+    /// What starts a line comment in a file of this name, by its extension (compared without case) or by its whole base name (`Makefile`,
+    /// `CMakeLists.txt`); "" for one with no known kind (the buffer then has nothing to toggle).
     pub fn commentPrefixFor(path: []const u8) []const u8 {
-        const ext = std.fs.path.extension(std.fs.path.basename(path));
-        const slashes = [_][]const u8{ ".zig", ".zon", ".c", ".h", ".cc", ".cpp", ".hpp", ".rs", ".go", ".js", ".ts", ".java", ".cs", ".swift", ".kt", ".jsonc" };
-        const hashes = [_][]const u8{ ".py", ".sh", ".bash", ".toml", ".yml", ".yaml", ".rb", ".nix", ".conf", ".mk" };
-        const dashes = [_][]const u8{ ".lua", ".sql", ".hs" };
-        for (slashes) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return "//";
-        for (hashes) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return "#";
-        for (dashes) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return "--";
+        // One row per prefix: the extensions and the whole base names that use it. Names are compared as they are, since `Dockerfile` and
+        // `DOCKERFILE` need not be the same file; the extension carries the kind, and case is not part of it.
+        const kinds = [_]struct { prefix: []const u8, exts: []const u8, names: []const u8 }{
+            // The C-like languages, the JavaScript and TypeScript family, and the other web and mobile kinds.
+            .{
+                .prefix = "//",
+                .exts = ".zig .zon .c .h .cc .cpp .hpp .rs .go .js .jsx .ts .tsx .mjs .java .cs .swift .kt .dart .scala .php .jsonc",
+                .names = "",
+            },
+            // Python, Ruby, Nix, the shell family and its config formats, Perl and R; and the build and ignore files a project root has.
+            .{ .prefix = "#", .exts = ".py .sh .bash .toml .yml .yaml .rb .nix .conf .mk .pl .r", .names = "Dockerfile Makefile CMakeLists.txt .gitignore" },
+            // The Lisp and Emacs family.
+            .{ .prefix = ";", .exts = ".el .lisp .clj", .names = "" },
+            // Lua and SQL, and the line comment Haskell and Elm share.
+            .{ .prefix = "--", .exts = ".lua .sql .hs .elm", .names = "" },
+            // TeX.
+            .{ .prefix = "%", .exts = ".tex", .names = "" },
+        };
+        const base = std.fs.path.basename(path);
+        const ext = std.fs.path.extension(base);
+        for (kinds) |kind| {
+            var exts = std.mem.tokenizeScalar(u8, kind.exts, ' ');
+            while (exts.next()) |e| if (std.ascii.eqlIgnoreCase(e, ext)) return kind.prefix;
+            var names = std.mem.tokenizeScalar(u8, kind.names, ' ');
+            while (names.next()) |n| if (std.mem.eql(u8, n, base)) return kind.prefix;
+        }
         return "";
     }
 

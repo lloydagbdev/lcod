@@ -15,6 +15,11 @@
 //! - typed `"`, `'`, backtick: `.step` when `next` is the same byte (whatever the tree says); else `.pair` when open after, not in a comment or a
 //!   string, `prev` is not a word byte (ASCII letter, digit, `_`, or any byte >= 0x80: so `don't` and `a'` stay single) and `prev` is not the same quote
 //!   (no pair after a pair: `""` then `"` is plain); else plain.
+//! - which quotes are quotes at all depends on the file's kind, read from its extension (`quoteRules`, the tables there say why each group):
+//!   a backtick pairs (and is stepped over) only in `.md .markdown .js .jsx .mjs .cjs .ts .tsx .go .sh .bash .sql`; in the other known code kinds
+//!   (`.zig .zon .c .h .cc .cpp .hpp .rs .java .cs .py .json .jsonc .toml .yml .yaml .rb .lua .swift .kt`) it is the plain insert. A single quote
+//!   does not pair in `.md .markdown .el .lisp .scm .clj .ml .hs`, but a quote already after the caret is still stepped over there. A file of an
+//!   unknown kind, `.txt`, a buffer with no path and a selection (`.wrap`) keep the rules as written, in every kind.
 //! - typed `'` in a Rust file (its path ends in `.rs`): plain when `prev` is `<` or `&`, where it opens a lifetime (`fn f<'a>`, `&'static str`) and a
 //!   char literal cannot be meant; the other rules apply as written (`<'` then `'` still steps over, and a char literal still pairs).
 //! - typed `)`, `]`, `}`: `.step` when `next` is that byte, the text before the caret on its line is not only blanks, and `brackets.openerBefore`
@@ -48,7 +53,7 @@ pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
     }
     const auto_close = rt.settings.auto_close;
     const id = rt.ws.currentId();
-    const rust = is_quote and isRustPath(rt.ws.pathOf(id));
+    const rules = quoteRules(rt.ws.pathOf(id));
     const ed = rt.ws.current();
     const tree = runtime_syntax.treeOf(rt, id, ed);
     var arena: std.heap.ArenaAllocator = .init(rt.gpa);
@@ -80,11 +85,11 @@ pub fn typed(rt: *Runtime, text: []const u8) Runtime.Error!void {
             if (auto_close) {
                 if (!s.isEmpty()) {
                     act.* = .{ .wrap = ch };
-                } else if (next != null and next.? == ch) {
+                } else if (next != null and next.? == ch and (ch != '`' or rules.backtick_pairs)) {
                     act.* = .step;
-                } else if (ch == '\'' and rust and isLifetimePrefix(prev)) {
+                } else if (ch == '\'' and rules.rust and isLifetimePrefix(prev)) {
                     // a lifetime, not a char literal: the plain insert
-                } else if (openAfter(next) and !quoted and !isWordByte(prev) and prev != ch) {
+                } else if (pairsAtCaret(rules, ch) and openAfter(next) and !quoted and !isWordByte(prev) and prev != ch) {
                     act.* = .{ .pair = ch };
                 }
             }
@@ -164,11 +169,55 @@ fn isWordByte(byte: ?u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
 }
 
-/// Whether a buffer's file is Rust by its extension (as `Runtime.commentPrefixFor` reads a name), where a single quote can open a lifetime.
-fn isRustPath(path: ?[]const u8) bool {
-    const p = path orelse return false;
+/// What the file's kind says about the two quotes whose rules differ by language (the two tables below say why each group).
+const QuoteRules = struct {
+    /// Whether a backtick is a string quote there, and so pairs at all.
+    backtick_pairs: bool = true,
+    /// Whether a single quote is a string quote there, and so pairs at all.
+    apostrophe_pairs: bool = true,
+    /// Whether the file is Rust, where `'` after `<` or `&` opens a lifetime.
+    rust: bool = false,
+};
+
+/// The kinds where a backtick is not a string quote: the languages that have no backtick string (Zig, the C family, Java, C#, Swift, Kotlin,
+/// Rust), the scripting ones where it never delimits text (Python, Ruby, Lua) and the data formats, whose only string quote is `"` (JSON, JSONC,
+/// TOML, YAML). Every other known kind with a backtick string pairs it (markdown, the JavaScript family, Go, shell, SQL: see the module comment);
+/// a file of an unknown kind, and a buffer with no path, is not in any table and keeps pairing, as it always has.
+const backtick_plain_kinds = [_][]const u8{
+    ".zig", ".zon",  ".c",     ".h",    ".cc",  ".cpp",  ".hpp", ".rs",  ".java",  ".cs",
+    ".py",  ".json", ".jsonc", ".toml", ".yml", ".yaml", ".rb",  ".lua", ".swift", ".kt",
+};
+
+/// The kinds where a single quote is punctuation or a symbol, not the start of a string: markdown's prose (an apostrophe, `don't`), the Lisp
+/// family (`'expr` quotes a form) and OCaml and Haskell (`'a` is a type variable; a prime ends an identifier).
+const apostrophe_plain_kinds = [_][]const u8{ ".md", ".markdown", ".el", ".lisp", ".scm", ".clj", ".ml", ".hs" };
+
+/// The quote rules of a file, from the extension of its path (read as `Runtime.commentPrefixFor` reads a name); a file of no known kind, and a
+/// buffer with no path, keep the defaults of `QuoteRules`.
+fn quoteRules(path: ?[]const u8) QuoteRules {
+    const p = path orelse return .{};
     const ext = std.fs.path.extension(std.fs.path.basename(p));
-    return std.ascii.eqlIgnoreCase(ext, ".rs");
+    if (ext.len == 0) return .{};
+    return .{
+        .backtick_pairs = !isOneOf(&backtick_plain_kinds, ext),
+        .apostrophe_pairs = !isOneOf(&apostrophe_plain_kinds, ext),
+        .rust = std.ascii.eqlIgnoreCase(ext, ".rs"),
+    };
+}
+
+/// Whether a typed quote pairs at the caret in a file of this kind; the rules above say when it does not.
+fn pairsAtCaret(rules: QuoteRules, ch: u8) bool {
+    return switch (ch) {
+        '`' => rules.backtick_pairs,
+        '\'' => rules.apostrophe_pairs,
+        else => true,
+    };
+}
+
+/// Whether an extension is one of `kinds`, compared without case, as every kind lookup here does.
+fn isOneOf(kinds: []const []const u8, ext: []const u8) bool {
+    for (kinds) |k| if (std.ascii.eqlIgnoreCase(ext, k)) return true;
+    return false;
 }
 
 /// Whether a byte before a typed `'` in Rust starts a lifetime: `<` (`fn f<'a>`) or `&` (`&'static str`).

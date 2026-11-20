@@ -198,7 +198,9 @@ and `docs/RELEASE_0.0.1ab.md` lists what changed since 0.0.1a. Done on `dev-agen
 - The leader tree and the palette, chrome that follows the terminal's colours, syntax styles (quiet, rich, none, six variants each), bracket pairs, expand/shrink
   selection and tree-based Enter, the electric closer, `fugon --embed` (`docs/EMBED.md`) and the screen tool.
 - Typing: auto-closing brackets and quotes (wrapping a selection, stepping over a closer, Backspace in an empty pair; in a Rust file `'` after `<` or `&` is
-  a lifetime and does not pair).
+  a lifetime and does not pair), per language kind: a backtick pairs only where it is a quote, a single quote not in markdown or the Lisp and ML family.
+- Comments: toggle comment over the lines a multi-line selection touches, in both editors, with the prefix of the file's kind (`//`, `#`, `;`, `--`, `%`
+  and the build and ignore file names).
 - Files: atomic save (a temporary file next to the target replaces it in one step; permissions are kept, a link is followed), "Save all" (`Alt+K f l`).
 - A settings file (`settings.zon`: syntax style, auto-close, tab width, format on save), opened from the editor (`Alt+K f c`, which creates it from a template).
 - Search: regular expressions (a small engine without backtracking, `regex.zig`) in the find bar, in replacements (`$1`..`$9`) and in search in files; replace
@@ -209,8 +211,8 @@ and `docs/RELEASE_0.0.1ab.md` lists what changed since 0.0.1a. Done on `dev-agen
 
 Still to do, in the order they are meant to be taken:
 
-1. **Typing code, the edges.** Per-language auto-close beyond the Rust lifetime heuristic, toggle comment over a multi-line selection checked in both editors,
-   trailing whitespace and a final newline on save as options.
+1. **Typing code, the edges.** Trailing whitespace and a final newline on save, as options. (Per-language auto-close and the multi-line comment toggle
+   are in 0.0.1ab, above.)
 2. **Saving safely.** Files with invalid bytes (refused today).
 3. **The settings file.** Key bindings.
 4. **Finding things.** Regex flags (`(?i)`, `(?s)`, `(?m)`, the `-` forms and `(?i:...)`) are done; lookaround and backreferences are ruled out by design (the engine never backtracks), pending your word.

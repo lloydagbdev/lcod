@@ -102,6 +102,10 @@ pub const catalog = [_]Action{
     .{ .id = "buffer.close", .group = .buffer, .label = "Close buffer", .description = "Close the current buffer; the last one is replaced by an empty one.", .command = .{ .buffer = .close } },
     .{ .id = "buffer.next", .group = .buffer, .label = "Next buffer", .description = "Switch to the next buffer, in the order they were opened.", .command = .{ .buffer = .next } },
     .{ .id = "buffer.previous", .group = .buffer, .label = "Previous buffer", .description = "Switch to the previous buffer, in the order they were opened.", .command = .{ .buffer = .previous } },
+    .{ .id = "view.split", .group = .buffer, .label = "Split view", .description = "Show the current buffer in a new view, a copy of this one, which takes the focus.", .command = .{ .view = .split } },
+    .{ .id = "view.close", .group = .buffer, .label = "Close view", .description = "Close the focused view; the buffer stays open.", .command = .{ .view = .close } },
+    .{ .id = "view.next", .group = .buffer, .label = "Next view", .description = "Give the focus to the next view, in the order they were made.", .command = .{ .view = .next } },
+    .{ .id = "view.previous", .group = .buffer, .label = "Previous view", .description = "Give the focus to the previous view, in the order they were made.", .command = .{ .view = .previous } },
 
     // files (on a Runtime)
     .{ .id = "file.save", .group = .file, .label = "Save", .description = "Write the current buffer to its file; refuses if the file changed on disk.", .command = .{ .file = .save } },

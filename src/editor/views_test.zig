@@ -327,3 +327,38 @@ test "views: the macro is the document's, on the flat storage" {
 test "views: the macro is the document's, on the gap buffer" {
     try parkedSuite(core.BufferOf(core.GapText));
 }
+
+fn renameSuite(comptime B: type) !void {
+    var ed = try made(B, "0123456789");
+    defer ed.deinit();
+    try goto(&ed, 3);
+    try ed.addView(a_view);
+    try goto(&ed, 7);
+    // a parked view: same state, other id
+    try testing.expect(ed.renameView(a_view, b_view));
+    try testing.expect(!ed.hasView(a_view));
+    try testing.expect(ed.hasView(b_view));
+    try testing.expectEqual(@as(usize, 3), parkedHead(&ed, b_view));
+    // the focused view: the state stays in the fields, the id changes
+    try testing.expect(ed.renameView(core.first_view, a_view));
+    try testing.expectEqual(a_view, ed.activeView());
+    try testing.expectEqual(@as(usize, 7), caret(&ed));
+    try testing.expect(ed.parkedCarets(a_view) == null);
+    // an unknown id, and an id in use: nothing changes
+    try testing.expect(!ed.renameView(@fromBackingInt(@intCast(99)), @fromBackingInt(@intCast(100))));
+    try testing.expect(!ed.renameView(a_view, b_view));
+    try testing.expectEqual(a_view, ed.activeView());
+    try testing.expectEqual(@as(usize, 2), ed.viewCount());
+    // an edit still moves the renamed parked view
+    try goto(&ed, 0);
+    try ed.run(.{ .insert = "ab" });
+    try testing.expectEqual(@as(usize, 5), parkedHead(&ed, b_view));
+}
+
+test "views: renaming a view, on the flat storage" {
+    try renameSuite(core.BufferOf(core.Text));
+}
+
+test "views: renaming a view, on the gap buffer" {
+    try renameSuite(core.BufferOf(core.GapText));
+}

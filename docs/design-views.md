@@ -57,6 +57,27 @@ Giving the focus to a view of another document is what `buffer.switch_to` does t
 5. **`--embed` and the protocol:** a view is a surface.
 6. Session restore of the layout (later).
 
+## Step 2: the workspace and its views
+
+The `Workspace` keeps a list of views, each `{id, document, hidden}`, and the focused one. What a host sees: `focusedView`, `views` (the shown ones, in the order they
+were made: `{id, buffer, focused}`), `viewBuffer(id)`. `Workspace.current()` stays what it is: the document of the focused view, so everything that uses it
+keeps working. Giving the focus to a view makes its document current and gives that view the focus inside the document (`activateView`).
+
+Rules:
+
+1. **Every document has at least one view.** A view that no pane shows is *hidden*: it keeps the document's carets, scroll and search, so coming back to the file
+   finds them where they were. Hosts never see hidden views (`views` leaves them out, `focus` refuses them).
+2. **A pane keeps its `ViewId` when it shows another file.** `buffer.switch_to`, `next`, `previous`, `new` and `open` act on the focused view: it is
+   *retargeted*. The document it leaves loses it (it becomes the document's hidden view when it was the last one: `renameView` to a fresh id); the
+   document it goes to gives it a state: its hidden view, if it has one (adopted: `renameView` to this id), else a copy of its focused view (`addView`).
+   So a host maps panes to `ViewId`s once and asks `views` which file each shows.
+3. **`view.split`** makes a copy of the focused view (decision 4) of the same document, shown, and gives it the focus. **`view.close`** closes the focused
+   view (the document stays open, and becomes hidden-viewed if that was its last one); the focus goes to the view that had it before. Both need two or
+   more shown views to close: there is always a shown view. **`view.focus`** takes a shown view's id. **`view.next`/`previous`** go round the shown views in the order they were made.
+4. **`buffer.close`** closes the focused view's document. The other views of that document (the ones other panes show) are retargeted, like the focused one,
+   to the most recently used remaining document (the last document is replaced by an empty one, as today). A host never loses a pane to it.
+5. **The ids are never reused** (`Workspace.next_view`).
+
 ## Keys
 
 - `Alt+arrows`: focus the neighbouring pane. They replace three keys that are moved: add caret above and below go to `Ctrl+Alt+Up` and `Ctrl+Alt+Down`

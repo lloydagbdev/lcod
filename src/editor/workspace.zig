@@ -33,13 +33,24 @@ pub const Info = struct {
 /// What a file looked like when it was last read or written. A change in either means it changed on disk.
 pub const Disk = struct { mtime_ns: i96, size: u64 };
 
+/// What a host needs to know about one shown view: which pane's `ViewId` shows which buffer, and which has the focus.
+pub const ViewInfo = struct { id: core.ViewId, buffer: core.BufferId, focused: bool };
+
 pub const Workspace = struct {
     gpa: std.mem.Allocator,
     entries: std.ArrayList(Entry) = .empty,
+    /// Every view of every document, in the order they were made; the hidden ones keep a document's state while no pane shows it
+    /// (`docs/design-views.md`, "Step 2").
+    views_list: std.ArrayList(ViewEntry) = .empty,
+    /// The view that has the focus: the document it shows is the current one.
+    focused: core.ViewId = core.first_view,
+    next_view: u32 = 0,
     /// Index of the current buffer in `entries`.
     cur: usize = 0,
     next_id: u32 = 1,
     clock: u64 = 0,
+
+    const ViewEntry = struct { id: core.ViewId, doc: core.BufferId, hidden: bool, last_used: u64 };
 
     const Entry = struct {
         id: core.BufferId,
@@ -231,6 +242,32 @@ pub const Workspace = struct {
     fn indexOf(ws: *const Workspace, id: core.BufferId) ?usize {
         for (ws.entries.items, 0..) |e, i| if (e.id == id) return i;
         return null;
+    }
+
+    // ---- views ----
+
+    /// The view that has the focus.
+    pub fn focusedView(ws: *const Workspace) core.ViewId {
+        _ = ws;
+        @panic("TODO");
+    }
+
+    /// How many views are shown (the hidden ones are not counted).
+    pub fn viewCount(ws: *const Workspace) usize {
+        _ = ws;
+        @panic("TODO");
+    }
+
+    /// The shown views, in the order they were made.
+    pub fn views(ws: *const Workspace, gpa: std.mem.Allocator) ![]ViewInfo {
+        _ = .{ ws, gpa };
+        @panic("TODO");
+    }
+
+    /// The buffer a shown view shows; null for an unknown or a hidden view.
+    pub fn viewBuffer(ws: *const Workspace, id: core.ViewId) ?core.BufferId {
+        _ = .{ ws, id };
+        @panic("TODO");
     }
 
     // ---- doing ----

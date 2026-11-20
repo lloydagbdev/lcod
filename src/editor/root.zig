@@ -50,6 +50,8 @@ pub const BufferInfo = @import("workspace.zig").Info;
 pub const Viewport = @import("viewport.zig").Viewport;
 /// Several open buffers: a registry with stable ids, and the commands to move between them. The runtime owns one.
 pub const Workspace = @import("workspace.zig").Workspace;
+/// What a host needs to know about one shown view (`Workspace.views`).
+pub const ViewInfo = @import("workspace.zig").ViewInfo;
 
 // ---- text ----
 
@@ -248,6 +250,19 @@ pub const ParkedView = struct {
 
 pub const ParkedSearch = struct { query: []u8, case: CaseMode, whole_word: bool, regex: bool };
 
+/// Views of the open documents (`docs/design-views.md`). Run on a `Workspace`; a `Buffer` on its own ignores them.
+pub const ViewCommand = union(enum) {
+    /// A new view of the focused view's document, a copy of it, which takes the focus.
+    split,
+    /// Closes the focused view; the document stays open. Needs two or more shown views.
+    close,
+    /// The next and the previous shown view, in the order they were made, round.
+    next,
+    previous,
+    /// The shown view with this id. Not in the catalog: the id comes from the moment, a host's choice of pane.
+    focus: ViewId,
+};
+
 /// Moving between the open buffers. Run on a `Workspace`; an `Buffer` on its own has no other buffers and ignores them.
 pub const BufferCommand = union(enum) {
     /// A new, empty buffer, made the current one.
@@ -433,6 +448,9 @@ pub const Command = union(enum) {
 
     /// Opening, closing and switching buffers: the workspace's.
     buffer: BufferCommand,
+
+    /// Views of the documents: the workspace's.
+    view: ViewCommand,
 
     /// Loading, saving, reloading and the root directory: the runtime's.
     file: FileCommand,
@@ -806,7 +824,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -955,7 +973,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -1329,6 +1347,13 @@ pub fn BufferOf(comptime Store: type) type {
             if (ed.search) |*st| st.current = SearchOf(Self).matchFrom(st, ed.sels.items[ed.primary].start());
             try ed.publishSearch();
             ed.version_counter +%= 1;
+        }
+
+        /// Gives a view another id (the focused one or a parked one), keeping everything else. False, and nothing changes, for an unknown `old` and for a `new`
+        /// that is already in use.
+        pub fn renameView(ed: *Self, old: ViewId, new: ViewId) bool {
+            _ = .{ ed, old, new };
+            @panic("TODO");
         }
 
         /// Forgets a parked view. False, and nothing changes, for the focused view and for an unknown id.
@@ -2166,5 +2191,6 @@ test {
     _ = @import("regex.zig");
     _ = @import("runtime_regex_test.zig");
     _ = @import("views_test.zig");
+    _ = @import("workspace_views_test.zig");
     _ = @import("fuzz_test.zig");
 }

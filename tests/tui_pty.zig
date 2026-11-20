@@ -2514,6 +2514,8 @@ test "each pane has its own status row: side by side they share the last row, ea
     try waitForRow(&s, status_row, "Ln 2, Col 1"); // the focused (right) pane
     try expectRow(&s, status_row, "Ln 1, Col 1"); // the left pane's own
     try std.testing.expectEqual(@as(usize, 2), try rowCount(&s, status_row, "Ln "));
+    // the bars do not cross the seam: it goes through the status row too
+    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, status_row, "\u{2502}"));
     // and the text rows reach the row above the status rows, not the status row
     try expectRow(&s, status_row - 1, "\u{2502}");
     // the message and the mode's hint are the focused pane's: said once

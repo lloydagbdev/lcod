@@ -5,6 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("options");
+const protocol = @import("protocol");
 
 extern "c" fn forkpty(amaster: *c_int, name: ?[*]u8, termp: ?*const anyopaque, winp: ?*const std.posix.winsize) c_int;
 extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
@@ -2558,4 +2559,237 @@ test "a prompt takes the last row over the panes' bars, and they come back" {
     try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, status_row, "Ln "));
     try s.send(key.escape);
     try waitForRowCount(&s, status_row, "Ln ", 2);
+}
+
+// ---- fugon --listen: a program that is not the user reads the running editor over its socket ----
+
+const mp = protocol.msgpack;
+
+/// A peer of the editor's socket, driven from the test: it sends a request and pumps the editor's terminal while it waits for the reply (an editor whose terminal nobody reads
+/// would block in its own drawing and serve nobody).
+const Peer = struct {
+    stream: std.Io.net.Stream,
+    raw: std.ArrayList(u8) = .empty,
+    next_id: u32 = 1,
+
+    fn connect(path: []const u8) !Peer {
+        const address = try std.Io.net.UnixAddress.init(path);
+        return .{ .stream = try address.connect(std.testing.io) };
+    }
+
+    fn close(p: *Peer, gpa: std.mem.Allocator) void {
+        p.raw.deinit(gpa);
+        p.stream.close(std.testing.io);
+    }
+
+    /// One request, `ext` with `op` and the MessagePack map `payload`, or the hello when `op` is null. The answer's payload (the hello has none), owned by the caller.
+    fn call(p: *Peer, s: *Session, op: ?[]const u8, payload: []const u8) ![]u8 {
+        const gpa = s.gpa;
+        var w: mp.Writer = .{ .gpa = gpa };
+        defer w.deinit();
+        const id = p.next_id;
+        p.next_id += 1;
+        const body: protocol.Body = if (op) |name| .{ .ext = .{ .op = name, .payload = payload } } else .{ .hello = .{ .client = "pty-test" } };
+        try protocol.codec.encode(.msgpack, &w, .{ .request = .{ .id = id, .body = body } });
+        var wbuf: [1024]u8 = undefined;
+        var out = p.stream.writer(std.testing.io, &wbuf);
+        try out.interface.writeAll(w.bytes());
+        try out.interface.flush();
+
+        const deadline = Session.nowMs() + 8000;
+        while (Session.nowMs() < deadline) {
+            _ = try s.pump(10);
+            if (try p.take(gpa, id)) |answer| return answer;
+            var fds = [_]std.c.pollfd{.{ .fd = p.stream.socket.handle, .events = std.c.POLL.IN, .revents = 0 }};
+            if (std.c.poll(&fds, 1, 0) <= 0) continue;
+            var chunk: [4096]u8 = undefined;
+            var data = [_][]u8{&chunk};
+            const n = try p.stream.read(std.testing.io, &data);
+            if (n == 0) return error.PeerClosed;
+            try p.raw.appendSlice(gpa, chunk[0..n]);
+        }
+        return error.NoReply;
+    }
+
+    /// The reply with `id` among the bytes read, if it is all there.
+    fn take(p: *Peer, gpa: std.mem.Allocator, id: u32) !?[]u8 {
+        switch (protocol.codec.next(p.raw.items)) {
+            .need_more => return null,
+            .too_large => return error.FrameTooLarge,
+            .frame => |f| {
+                var arena: std.heap.ArenaAllocator = .init(gpa);
+                defer arena.deinit();
+                const msg = try protocol.codec.decode(.msgpack, f.body, arena.allocator());
+                const answer: []u8 = switch (msg) {
+                    .reply => |r| blk: {
+                        if (r.id != id) return error.UnexpectedReply;
+                        switch (r.result) {
+                            .ok => |ok| switch (ok) {
+                                .ext => |e| break :blk try gpa.dupe(u8, e.payload),
+                                else => break :blk try gpa.dupe(u8, ""),
+                            },
+                            .err => |e| {
+                                std.debug.print("the editor refused: {s} {s}\n", .{ @tagName(e.code), e.text });
+                                return error.Refused;
+                            },
+                        }
+                    },
+                    else => return error.UnexpectedMessage,
+                };
+                p.raw.replaceRangeAssumeCapacity(0, f.used, &.{});
+                return answer;
+            },
+        }
+    }
+};
+
+/// A MessagePack map of the given pairs: a string value for each name that has one, else a number.
+fn packMap(gpa: std.mem.Allocator, pairs: anytype) ![]u8 {
+    var w: mp.Writer = .{ .gpa = gpa };
+    defer w.deinit();
+    try w.map(pairs.len);
+    inline for (pairs) |pair| {
+        try w.str(pair[0]);
+        switch (@typeInfo(@TypeOf(pair[1]))) {
+            .pointer => try w.str(pair[1]),
+            else => try w.uint(pair[1]),
+        }
+    }
+    return gpa.dupe(u8, w.bytes());
+}
+
+/// The first value under `name`, anywhere in the MessagePack `payload` (maps and arrays are searched), as a number.
+fn findUint(payload: []const u8, name: []const u8) ?u64 {
+    var cur = mp.Cursor.init(payload);
+    return searchUint(&cur, name) catch null;
+}
+
+fn searchUint(cur: *mp.Cursor, name: []const u8) mp.Error!?u64 {
+    switch (try cur.peek()) {
+        .map => {
+            const n = try cur.readMapLen();
+            for (0..n) |_| {
+                const k = try cur.readStr();
+                if (std.mem.eql(u8, k, name) and (try cur.peek()) == .uint) return try cur.readUint();
+                if (try searchUint(cur, name)) |found| return found;
+            }
+        },
+        .array => {
+            const n = try cur.readArrayLen();
+            for (0..n) |_| if (try searchUint(cur, name)) |found| return found;
+        },
+        else => try cur.skip(),
+    }
+    return null;
+}
+
+/// The first string under `name`, anywhere in `payload`.
+fn findStr(payload: []const u8, name: []const u8) ?[]const u8 {
+    var cur = mp.Cursor.init(payload);
+    return searchStr(&cur, name) catch null;
+}
+
+fn searchStr(cur: *mp.Cursor, name: []const u8) mp.Error!?[]const u8 {
+    switch (try cur.peek()) {
+        .map => {
+            const n = try cur.readMapLen();
+            for (0..n) |_| {
+                const k = try cur.readStr();
+                if (std.mem.eql(u8, k, name) and (try cur.peek()) == .str) return try cur.readStr();
+                if (try searchStr(cur, name)) |found| return found;
+            }
+        },
+        .array => {
+            const n = try cur.readArrayLen();
+            for (0..n) |_| if (try searchStr(cur, name)) |found| return found;
+        },
+        else => try cur.skip(),
+    }
+    return null;
+}
+
+/// Where the running editor listens: the `socket=` line of the one `.info` file in `<runtime>/fugon`.
+fn socketOf(gpa: std.mem.Allocator, runtime: []const u8) ![]u8 {
+    const dir_path = try std.fmt.allocPrint(gpa, "{s}/fugon", .{runtime});
+    defer gpa.free(dir_path);
+    var dir = try std.Io.Dir.cwd().openDir(std.testing.io, dir_path, .{ .iterate = true });
+    defer dir.close(std.testing.io);
+    var it = dir.iterate();
+    while (try it.next(std.testing.io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".info")) continue;
+        const text = try dir.readFileAlloc(std.testing.io, entry.name, gpa, .limited(4096));
+        defer gpa.free(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.startsWith(u8, line, "socket=")) return gpa.dupe(u8, line["socket=".len..]);
+        }
+    }
+    return error.NoInfoFile;
+}
+
+test "fugon --listen: a peer reads the buffer the user is typing in, is told of a change, and quitting with it connected leaves no socket" {
+    const gpa = std.testing.allocator;
+    var d = try Dir.init(&.{.{ "a.txt", "hello from the file\n" }});
+    defer d.deinit();
+    var runtime = try Dir.init(&.{});
+    defer runtime.deinit();
+    var s = try Session.startWithEnv(gpa, 24, 80, d.path, &.{ "--listen", "a.txt" }, "listening:", null, .{ "XDG_RUNTIME_DIR", runtime.path.ptr });
+    defer s.deinit();
+
+    const socket = try socketOf(gpa, runtime.path);
+    defer gpa.free(socket);
+    var peer = try Peer.connect(socket);
+    defer peer.close(gpa);
+    gpa.free(try peer.call(&s, null, ""));
+    const session_args = try packMap(gpa, .{ .{ "name", "pty" }, .{ "kind", "script" } });
+    defer gpa.free(session_args);
+    gpa.free(try peer.call(&s, "session", session_args));
+
+    const empty = try packMap(gpa, .{});
+    defer gpa.free(empty);
+    const buffers = try peer.call(&s, "buffers", empty);
+    defer gpa.free(buffers);
+    try std.testing.expectEqualStrings("a.txt", findStr(buffers, "path").?);
+    const id = findUint(buffers, "id").?;
+
+    const read_args = try packMap(gpa, .{.{ "buffer", id }});
+    defer gpa.free(read_args);
+    const first = try peer.call(&s, "read", read_args);
+    defer gpa.free(first);
+    try std.testing.expectEqualStrings("hello from the file\n", findStr(first, "text").?);
+    const version = findUint(first, "version").?;
+
+    // the user types; the peer is told, and reads the new text at a later version
+    try s.send("Z");
+    var told = false;
+    const deadline = Session.nowMs() + 8000;
+    while (!told and Session.nowMs() < deadline) {
+        const since_args = try packMap(gpa, .{.{ "since", 0 }});
+        defer gpa.free(since_args);
+        const events = try peer.call(&s, "events", since_args);
+        defer gpa.free(events);
+        told = std.mem.indexOf(u8, events, "changed") != null;
+    }
+    try std.testing.expect(told);
+    const second = try peer.call(&s, "read", read_args);
+    defer gpa.free(second);
+    try std.testing.expectEqualStrings("Zhello from the file\n", findStr(second, "text").?);
+    try std.testing.expect(findUint(second, "version").? > version);
+
+    // the editor quits with the peer still connected, promptly, and leaves nothing behind
+    try s.send(key.ctrl_q);
+    try s.waitForText("quit again to discard");
+    try s.send(key.ctrl_q);
+    try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, socket, .{}));
+}
+
+test "fugon --listen with no usable runtime directory says so and still works" {
+    var d = try Dir.init(&.{.{ "a.txt", "text\n" }});
+    defer d.deinit();
+    // an empty XDG_RUNTIME_DIR is as good as none (the test's own environment may have a real one)
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{ "--listen", "a.txt" }, "not listening", null, .{ "XDG_RUNTIME_DIR", "" });
+    defer s.deinit();
+    try s.send("x"); // the editor works the same
+    try s.waitForText("xtext");
 }

@@ -1,7 +1,8 @@
 # Listening: a running editor that other programs can read
 
-Status: design and a first slice of code (2026-11-20). The code is `src/editor/runtime_read.zig` (read a buffer by its id) and `src/listen/` (the ops, the sessions
-and the event sequence). Nothing opens a socket yet and no interface imports `listen`.
+Status: built for the terminal editor, read-only (2026-11-20). The code is `src/editor/runtime_read.zig` (read a buffer by its id) and `src/listen/` (the ops, the sessions,
+the event sequence, one connection's protocol as a value, and the socket under it); `src/tui/listening.zig` and `fugon --listen` wire it into the terminal editor. The desktop
+editor does not listen yet, there is no writing, and no adapter for agents exists. Linux only: elsewhere `--listen` says it cannot.
 
 ## Why
 
@@ -20,8 +21,8 @@ code can live in a headless host that several interfaces attach to; nothing here
         ▼
    src/listen:  Hub (sessions, events)  +  ops.answer(hub, peer, rt, op, payload, out)
         ▲
-        │ MessagePack maps over the protocol's frames (the transport is the host's, not built yet)
-   peers: an MCP adapter for agents, scripts, `fugon --remote ...`
+        │ protocol frames (`docs/PROTOCOL.md`) on a unix socket: `hello`, then `ext` requests, each op a MessagePack map
+   peers: an MCP adapter for agents (not built), scripts
 ```
 
 - `src/listen` is host code both interfaces share, like `src/keymap`. It depends on `editor` (through `Runtime` only: `tests/seam_check.zig` checks its files) and on
@@ -29,6 +30,36 @@ code can live in a headless host that several interfaces attach to; nothing here
 - A host owns one `Hub` per editor and one `Peer` per connection. Once per turn of its loop it calls `hub.observe(rt)` **before** `Ui.reportEvents` clears the
   runtime's events. For each request it calls `listen.answer`, and maps the `Outcome` (`no_session`, `denied`, `unknown`, `failed`) to a protocol error.
 - Everything is answered on the thread that owns the runtime, from the state as it is at that moment. No op blocks.
+
+## Try it
+
+```
+XDG_RUNTIME_DIR=/run/user/1000 fugon --listen file.zig      # the status line says where it listens
+ls $XDG_RUNTIME_DIR/fugon/                                  # <pid>.sock and <pid>.info (pid=, root=, socket=)
+```
+
+A client connects to the socket and speaks the protocol: a `hello` request first (the version is checked and the codec named; nothing else is offered), then `ext` requests
+whose `op` is one below and whose payload is the op's MessagePack map; the answer is an `ext` reply with the op's answer map. Errors are the protocol's: `bad_request` (a
+payload that does not read, `no_session`, or an op before `hello`), `denied`, `unsupported` (an op that is not here, or a request that is not `hello` or `ext`) and `failed`
+with the word as text. There is no client program yet; `tests/tui_pty.zig` ("fugon --listen: a peer reads the buffer...") is one, in a few lines.
+
+## The transport (`transport.zig`, `conn.zig`)
+
+- **The directory** is `$XDG_RUNTIME_DIR/fugon/` and must be absolute. It is created `0700`; one that exists and is not the user's alone (another owner, any permission for
+  group or others, not a directory) is refused (`UnsafeDirectory`). There is no fallback to `/tmp` or any shared place: with no usable runtime directory the editor says it is
+  not listening and goes on.
+- **The files** are `<pid>.sock` (`0600`) and `<pid>.info` (`0600`, three lines: `pid=`, `root=`, `socket=`). A program finds the editor of a project by reading the
+  directory and checking the pid. Both are removed when the editor ends; one left by a crash is replaced by the next editor with that pid, and a reader checks the pid.
+- **Who may connect:** on Linux each accepted connection is checked with `SO_PEERCRED` and closed, before anything is read, when its process is not the user's. That check is not
+  tested (a test would need a second user); the directory's permissions are the first barrier and are.
+- **The threads** are the host's: one accepts, and each connection has a reader and a writer. They only move bytes between the socket and two lists under a mutex, and ring
+  a doorbell. The terminal editor turns the ring into one `.remote` event of its loop (at most one is waiting) and, on its own thread, takes the bytes, runs them through
+  `Connection.feed` and queues the replies. It also serves on every tick, in case a doorbell was dropped. The editor's thread never waits on a socket: a peer that sends half
+  a frame, or asks and does not read, only holds its own two threads (tests do both).
+- **Limits:** `max_connections` (16; the next is closed on arrival), a request frame of at most 64 KiB (more ends the connection), 8 MiB of replies waiting for a peer that
+  does not read (more ends it), 64 KiB of received bytes not yet taken. Stopping shuts every socket and waits up to two seconds for the threads.
+- **`hub.observe`** is called where the editor reports the runtime's events (`reportEvents` in `src/tui/main.zig`), before `Ui.reportEvents` clears them, and nowhere else. It
+  also remembers how many of the runtime's events it has copied, so a second look before the clear does not tell them again.
 
 ## Sessions and grants
 
@@ -82,8 +113,10 @@ and `payload.max_payload_fields`. Any bytes in give an error and no panic (a tes
 
 ## Not done
 
-- A transport: the socket, where it lives (a user-only directory under `$XDG_RUNTIME_DIR`, checked for its owner), the discovery file by project root, the check of who
-  connects, and the loop that polls it in each interface (the terminal's loop is vaxis's, which has a thread posting `tick` already; the desktop's is gris's).
+- The desktop editor's side: the same doorbell into gris's loop. (`fugon-desktop --listen` is refused as an unknown option.)
+- Other platforms: macOS needs `LOCAL_PEERCRED` and a way to know the user and pid without libc; Windows needs a named pipe with an access list.
+- A leader action to start and stop listening from inside a running editor (it needs a catalog entry, and so both interfaces).
+- A way to find the editor of a project: the `.info` files are there, nothing reads them but a person.
 - Writing: a replace by buffer and version, the author of each change, undo per author, proposals the user accepts. Nothing here edits.
 - The adapter for agents (MCP, or ACP), as a separate small program that speaks these ops.
 - Selections of every view, and each peer's own view; `branch` in `workspace`; the language of a buffer in `buffers`; `source` and `code` of a diagnostic.

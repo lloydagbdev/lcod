@@ -187,7 +187,7 @@ pub fn build(b: *std.Build) void {
     });
 
     // What a program that is not the user may ask of a running editor (read-only ops, sessions, the sequence of events): host code both interfaces share.
-    // It reaches the editor only through `Runtime`, and the protocol only for its MessagePack reader and writer. No executable imports it yet.
+    // It reaches the editor only through `Runtime`, and the protocol only for its MessagePack reader and writer. The terminal editor imports it; the desktop editor does not yet.
     const listen = b.createModule(.{
         .root_source_file = b.path("src/listen/root.zig"),
         .target = target,
@@ -229,6 +229,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "vaxis", .module = vaxis },
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
+                .{ .name = "listen", .module = listen },
                 .{ .name = "protocol", .module = protocol },
                 .{ .name = "build_options", .module = build_options.createModule() },
             },
@@ -282,7 +283,6 @@ pub fn build(b: *std.Build) void {
         },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = listen_tests })).step);
-    _ = listen; // the module the executables will import (the build compiles it through the tests until they do)
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vcs })).step);
@@ -390,6 +390,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "options", .module = tui_options.createModule() },
+                .{ .name = "protocol", .module = protocol },
             },
         }),
     }));

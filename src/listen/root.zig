@@ -9,9 +9,15 @@ pub const Event = @import("hub.zig").Event;
 pub const EventKind = @import("hub.zig").EventKind;
 pub const hub = @import("hub.zig");
 pub const ops = @import("ops.zig");
+pub const conn = @import("conn.zig");
+pub const Connection = conn.Connection;
+pub const transport = @import("transport.zig");
+pub const Transport = transport.Transport;
 pub const Outcome = ops.Outcome;
 pub const answer = ops.answer;
 
 test {
     _ = @import("ops_test.zig");
+    _ = @import("conn_test.zig");
+    _ = @import("transport_test.zig");
 }

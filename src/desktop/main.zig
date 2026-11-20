@@ -1347,6 +1347,13 @@ pub fn main(init: std.process.Init) !void {
             try out.flush();
             std.process.exit(2);
         },
+        // the listener is the terminal editor's so far (the desktop's loop is gris's: the transport only needs a doorbell into it)
+        .listen => {
+            var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeUnknown(&out.interface, "fugon-desktop", "--listen");
+            try out.flush();
+            std.process.exit(2);
+        },
         .run => |files| files,
     };
 

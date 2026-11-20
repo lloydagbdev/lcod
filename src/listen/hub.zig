@@ -75,6 +75,9 @@ pub const Hub = struct {
     known: std.ArrayList(Known) = .empty,
     /// The first `observe` only learns what is open: a hub that starts with buffers already open does not call them opened.
     seeded: bool = false,
+    /// How many of the runtime's events `observe` has copied: the runtime keeps them until a host clears them (`Ui.reportEvents`), and a second look before that must not
+    /// tell the same ones again. A list shorter than this was cleared, and starts again.
+    taken: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) Hub {
         return .{ .gpa = gpa };
@@ -168,7 +171,11 @@ pub const Hub = struct {
             }
         }
 
-        for (rt.events()) |e| switch (e) {
+        const held = rt.events();
+        if (held.len < hub.taken) hub.taken = 0;
+        const fresh = held[hub.taken..];
+        hub.taken = held.len;
+        for (fresh) |e| switch (e) {
             .saved => |id| try hub.push(.{ .seq = 0, .kind = .saved, .buffer = @backingInt(id) }),
             .reloaded => |id| try hub.push(.{ .seq = 0, .kind = .reloaded, .buffer = @backingInt(id) }),
             .conflict => |id| try hub.push(.{ .seq = 0, .kind = .conflict, .buffer = @backingInt(id) }),

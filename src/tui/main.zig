@@ -17,6 +17,8 @@ const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
 const keymap = @import("keymap");
+const listen = @import("listen");
+const Listening = @import("listening.zig").Listening;
 const chrome = @import("chrome.zig");
 const syntax_style = @import("syntax_style.zig");
 const builtin = @import("builtin");
@@ -57,6 +59,8 @@ pub const Event = union(enum) {
     /// The terminal's light or dark theme changed, or this is its answer to the subscription.
     color_scheme: vaxis.Color.Scheme,
     tick,
+    /// A peer of the listener (`--listen`) sent something: `main` serves it before it gives events to `State.handle`, which has nothing to do with it.
+    remote,
 };
 
 /// The clipboard of a terminal editor: a register in the editor (what Ctrl+V pastes, since a terminal cannot be asked for
@@ -1593,6 +1597,7 @@ pub const State = struct {
                 st.vx.queryColor(st.out, .fg) catch {};
                 st.vx.queryColor(st.out, .bg) catch {};
             },
+            .remote => return false,
             .tick => {
                 try st.rt.poll();
                 if (st.rt.events().len == 0 and !st.rt.takeRedraw()) return false; // nothing changed: nothing to draw
@@ -1639,12 +1644,25 @@ const Trace = struct {
     }
 };
 
+/// What the listener's doorbell calls from its threads: queues one `.remote` event in the loop (vaxis's queue is thread-safe), and says whether it was queued.
+fn postRemote(ctx: *anyopaque) bool {
+    const loop: *vaxis.Loop(Event) = @ptrCast(@alignCast(ctx));
+    return loop.tryPostEvent(.remote) catch false;
+}
+
+/// Reports the runtime's events (`Ui.reportEvents` clears them) after the listener has copied them: the only place the listener looks at them, so each is told once.
+fn reportEvents(listening: *?Listening, ui: *keymap.Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+    if (listening.*) |*l| try l.observe(rt);
+    try ui.reportEvents(gpa, rt);
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
 
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cli_buffer: [4096]u8 = undefined;
+    var listen_requested = false;
     const files = switch (try keymap.cli.parse(init.arena.allocator(), args)) {
         .version => {
             var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
@@ -1663,6 +1681,10 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(2);
         },
         .embed => |files| return embed.run(init, files),
+        .listen => |files| blk: {
+            listen_requested = true;
+            break :blk files;
+        },
         .run => |files| files,
     };
 
@@ -1697,6 +1719,29 @@ pub fn main(init: std.process.Init) !void {
     var settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
     rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
+
+    // `--listen`: the socket other programs read the editor through (`docs/design-listen.md`). Failing to listen is a note after the first frame, and the editor is the same
+    // without it. Declared after the runtime and the loop, so it is stopped before either goes.
+    var listening: ?Listening = null;
+    var listen_note: ?[]u8 = null;
+    defer if (listen_note) |n| gpa.free(n);
+    defer if (listening) |*l| l.deinit();
+    if (listen_requested) {
+        // the directory must be absolute: a relative one would mean a different place for every working directory
+        const runtime_dir = init.environ_map.get("XDG_RUNTIME_DIR") orelse "";
+        if (runtime_dir.len > 0 and runtime_dir[0] == '/') {
+            const dir = runtime_dir;
+            listening = @as(Listening, undefined); // the transport's threads hold its address: started in place
+            if (listening.?.start(gpa, io, dir, rt.root, &loop, postRemote)) |_| {
+                listen_note = std.fmt.allocPrint(gpa, "listening: {s}", .{listening.?.socketPath()}) catch null;
+            } else |err| {
+                listening = null;
+                listen_note = std.fmt.allocPrint(gpa, "not listening: {s}", .{@errorName(err)}) catch null;
+            }
+        } else {
+            listen_note = std.fmt.allocPrint(gpa, "not listening: XDG_RUNTIME_DIR is not set to an absolute path", .{}) catch null;
+        }
+    }
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();
@@ -1768,9 +1813,14 @@ pub fn main(init: std.process.Init) !void {
                 wheel_lines += if (event.mouse.button == .wheel_up) -3 else 3;
             }
             // a tick that changed nothing skips the report and the frame, not the rest of the batch
-            if (try state.handle(event)) {
+            // peers of the listener are served here, on the editor's thread: on the doorbell, and on every tick in case a doorbell was dropped
+            const remote = event == .remote;
+            if (remote or event == .tick) {
+                if (listening) |*l| l.serve(&rt);
+            }
+            if (!remote and try state.handle(event)) {
                 acted = true;
-                if (first_frame) try ui.reportEvents(gpa, &rt);
+                if (first_frame) try reportEvents(&listening, &ui, gpa, &rt);
                 if (!ui.running) break;
                 // a parse left unfinished: the next slice does not wait for the next tick
                 if (rt.busy()) _ = loop.tryPostEvent(.tick) catch false;
@@ -1781,7 +1831,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const had_wheel = state.wheel.target != null;
         try state.flushWheel();
-        if (had_wheel) try ui.reportEvents(gpa, &rt);
+        if (had_wheel) try reportEvents(&listening, &ui, gpa, &rt);
 
         var draw_us: u64 = 0;
         if (acted and ui.running) {
@@ -1798,7 +1848,7 @@ pub fn main(init: std.process.Init) !void {
             // What opening the files said is reported once the first frame is on the screen, and the next tick draws it: a
             // message takes the place's line in the status bar, and the first frame shows the place as usual.
             if (first_frame and !startup_reported) {
-                try ui.reportEvents(gpa, &rt);
+                try reportEvents(&listening, &ui, gpa, &rt);
                 startup_reported = true;
                 rt.redraw = true;
             }
@@ -1817,6 +1867,12 @@ pub fn main(init: std.process.Init) !void {
                 try rt.setNote("{s}", .{problem});
                 gpa.free(problem);
                 bindings_problem = null;
+            }
+        } else if (listen_note) |note| {
+            if (first_frame and ui.running) {
+                try rt.setNote("{s}", .{note});
+                gpa.free(note);
+                listen_note = null;
             }
         }
         const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));

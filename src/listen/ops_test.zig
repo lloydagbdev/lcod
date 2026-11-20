@@ -18,111 +18,10 @@ fn fakeCommand() []const []const u8 {
     return fake_argv[0..1];
 }
 
-// ---- reading an answer: a MessagePack value as a tree ----
-
-const Pair = struct { key: []const u8, value: Node };
-
-const Node = union(enum) {
-    nil,
-    boolean: bool,
-    int: i64,
-    str: []const u8,
-    array: []Node,
-    map: []Pair,
-
-    fn field(n: Node, key: []const u8) !Node {
-        switch (n) {
-            .map => |m| {
-                for (m) |p| if (std.mem.eql(u8, p.key, key)) return p.value;
-                return error.MissingKey;
-            },
-            else => return error.NotAMap,
-        }
-    }
-
-    fn has(n: Node, key: []const u8) bool {
-        return if (n.field(key)) |_| true else |_| false;
-    }
-
-    fn num(n: Node) !i64 {
-        return switch (n) {
-            .int => |v| v,
-            else => error.NotANumber,
-        };
-    }
-
-    fn text(n: Node) ![]const u8 {
-        return switch (n) {
-            .str => |s| s,
-            else => error.NotAString,
-        };
-    }
-
-    fn list(n: Node) ![]Node {
-        return switch (n) {
-            .array => |a| a,
-            else => error.NotAnArray,
-        };
-    }
-
-    fn flag(n: Node) !bool {
-        return switch (n) {
-            .boolean => |b| b,
-            else => error.NotABool,
-        };
-    }
-
-    fn isNil(n: Node) bool {
-        return n == .nil;
-    }
-};
-
-fn decode(a: std.mem.Allocator, cur: *mp.Cursor) !Node {
-    switch (try cur.peek()) {
-        .nil => {
-            try cur.readNil();
-            return .nil;
-        },
-        .boolean => return .{ .boolean = try cur.readBool() },
-        .int, .uint => return .{ .int = try cur.readInt() },
-        .str => return .{ .str = try cur.readStr() },
-        .array => {
-            const n = try cur.readArrayLen();
-            const items = try a.alloc(Node, n);
-            for (items) |*it| it.* = try decode(a, cur);
-            return .{ .array = items };
-        },
-        .map => {
-            const n = try cur.readMapLen();
-            const pairs = try a.alloc(Pair, n);
-            for (pairs) |*p| p.* = .{ .key = try cur.readStr(), .value = try decode(a, cur) };
-            return .{ .map = pairs };
-        },
-        else => return error.Unsupported,
-    }
-}
-
-/// Writes a Zig value as MessagePack: a struct is a map, a string a `str`, an integer or enum a number, null nil.
-fn pack(w: *mp.Writer, v: anytype) !void {
-    const T = @TypeOf(v);
-    switch (@typeInfo(T)) {
-        .int, .comptime_int => try w.uint(@intCast(v)),
-        .@"enum" => try w.uint(@backingInt(v)),
-        .bool => try w.boolean(v),
-        .null => try w.nil(),
-        .optional => if (v) |x| try pack(w, x) else try w.nil(),
-        .pointer => try w.str(v),
-        .@"struct" => {
-            const names = @typeInfo(T).@"struct".field_names;
-            try w.map(names.len);
-            inline for (names) |name| {
-                try w.str(name);
-                try pack(w, @field(v, name));
-            }
-        },
-        else => @compileError("cannot pack " ++ @typeName(T)),
-    }
-}
+const support = @import("test_support.zig");
+const Node = support.Node;
+const decode = support.decode;
+const pack = support.pack;
 
 // ---- the fixture ----
 
@@ -743,6 +642,41 @@ test "events: the runtime's own news (a save, a failed command) is told with the
     kinds.clearRetainingCapacity();
     _ = try eventKinds(&fx, last, &kinds);
     try testing.expectEqual(@as(usize, 0), kinds.items.len);
+}
+
+test "events: observing twice before the runtime's events are cleared tells each of them once" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.open("a.txt", "one\n");
+    try fx.attach();
+    try fx.hub.observe(&fx.rt); // learns what is open
+    try fx.rt.run(.{ .insert = "x" });
+    try fx.rt.run(.{ .file = .save });
+    try fx.hub.observe(&fx.rt);
+    try fx.hub.observe(&fx.rt); // a second look before anyone cleared what the runtime said
+    fx.rt.clearEvents();
+    try fx.hub.observe(&fx.rt); // and one after the clear, with nothing new
+    var kinds: std.ArrayList([]const u8) = .empty;
+    defer kinds.deinit(testing.allocator);
+    _ = try eventKinds(&fx, fx.base, &kinds);
+    var saved: usize = 0;
+    for (kinds.items) |k| {
+        if (std.mem.eql(u8, k, "saved")) saved += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), saved);
+
+    // the next save, after the clear, is news again
+    try fx.rt.run(.{ .insert = "y" });
+    try fx.rt.run(.{ .file = .save });
+    try fx.hub.observe(&fx.rt);
+    kinds.clearRetainingCapacity();
+    _ = try eventKinds(&fx, fx.base, &kinds);
+    saved = 0;
+    for (kinds.items) |k| {
+        if (std.mem.eql(u8, k, "saved")) saved += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), saved);
 }
 
 test "events: each peer asks from where it is, and a peer that fell too far behind is told it lost some" {

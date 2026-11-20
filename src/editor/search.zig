@@ -300,6 +300,16 @@ test "regex: case. Smart case does not take an escape such as \\D for a capital"
     try expectMatches("Xa xA", .{ .query = "x\\W*A", .regex = true }, &.{.{ 3, 5 }}); // a real capital: sensitive
 }
 
+test "regex: inline flags override the case mode and reach the dot and the anchors" {
+    try expectMatches("Foo foo", .{ .query = "(?i)Foo", .regex = true }, &.{ .{ 0, 3 }, .{ 4, 7 } }); // a capital would make smart case sensitive
+    try expectMatches("Foo foo", .{ .query = "(?-i)foo", .regex = true, .case = .insensitive }, &.{.{ 4, 7 }});
+    try expectMatches("a\nb", .{ .query = "a.b", .regex = true }, &.{});
+    try expectMatches("a\nb", .{ .query = "(?s)a.b", .regex = true }, &.{.{ 0, 3 }});
+    try expectMatches("a\nb", .{ .query = "(?-m)^b", .regex = true }, &.{});
+    try std.testing.expect(try isValid(std.testing.allocator, .{ .query = "(?i)a", .regex = true }));
+    try std.testing.expect(!try isValid(std.testing.allocator, .{ .query = "(?i", .regex = true }));
+}
+
 test "regex: whole words, and a match cut at the cap says so" {
     try expectMatches("cat concat cats", .{ .query = "ca.", .regex = true, .whole_word = true }, &.{.{ 0, 3 }});
     const hay = try std.testing.allocator.alloc(u8, max_matches + 10);

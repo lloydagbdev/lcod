@@ -1101,6 +1101,80 @@ test "ignore_case folds ASCII only" {
     try expectSpan("\xc3\x89", .{ .ignore_case = true }, "\xc3\xa9", 0, null); // É is not é
 }
 
+test "flags: (?i) turns case folding on from there to the end of the enclosing group" {
+    try expectFind("(?i)abc", "xABCx", .{ 1, 4 });
+    try expectFind("a(?i)bc", "aBC", .{ 0, 3 });
+    try expectFind("a(?i)bc", "ABC", null); // the flag is not retroactive
+    try expectFind("(?i)[a-c]+", "xABCx", .{ 1, 4 });
+    try expectFind("(a(?i)b)c", "aBc", .{ 0, 3 });
+    try expectFind("(a(?i)b)c", "aBC", null); // the flag ends with its group
+    try expectFind("(?i)a|b", "B", .{ 0, 1 }); // it covers the alternatives that follow it too
+}
+
+test "flags: (?-i) turns it off, even when the option has it on" {
+    try expectSpan("(?-i)abc", .{ .ignore_case = true }, "ABC", 0, null);
+    try expectSpan("(?-i)abc", .{ .ignore_case = true }, "abc", 0, .{ 0, 3 });
+    try expectSpan("a(?-i)b", .{ .ignore_case = true }, "AB", 0, null);
+    try expectSpan("a(?-i)b", .{ .ignore_case = true }, "Ab", 0, .{ 0, 2 });
+}
+
+test "flags: a scoped group (?i:...) holds the flag only inside it" {
+    try expectFind("a(?i:b)c", "aBc", .{ 0, 3 });
+    try expectFind("a(?i:b)c", "aBC", null);
+    try expectFind("(?i:a)B", "AB", .{ 0, 2 });
+    try expectFind("(?i:a)B", "Ab", null);
+    try expectSpan("(?-i:a)b", .{ .ignore_case = true }, "aB", 0, .{ 0, 2 });
+    try expectSpan("(?-i:a)b", .{ .ignore_case = true }, "AB", 0, null);
+    try expectFind("(?i:(a)(b))", "AB", .{ 0, 2 }); // a scoped group does not hide capturing groups inside it
+    var re = try Regex.compile(testing.allocator, "(?i:(a)(b))", .{});
+    defer re.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), re.groupCount()); // and (?i:...) itself is not a capture
+}
+
+test "flags: (?s) lets the dot match a line break, (?-s) takes it back" {
+    try expectFind("a.b", "a\nb", null);
+    try expectFind("(?s)a.b", "a\nb", .{ 0, 3 });
+    try expectFind("(?s)a.+b", "a\n\nb", .{ 0, 4 });
+    try expectFind("(?s:a.)b", "a\nb", .{ 0, 3 });
+    try expectFind("(?s:a.)b.", "a\nb\n", null); // the dot after the group is a plain one
+    try expectFind("(?s)(?-s)a.b", "a\nb", null);
+    try expectFind("(?s)a.b", "a\xffb", .{ 0, 3 }); // bytes that are not UTF-8 still count as one character
+}
+
+test "flags: (?-m) makes ^ and $ the start and the end of the text, (?m) the lines again" {
+    try expectFind("^b", "a\nb", .{ 2, 3 });
+    try expectFind("(?-m)^b", "a\nb", null);
+    try expectFind("(?-m)^a", "a\nb", .{ 0, 1 });
+    try expectFind("(?-m)a$", "a\nb", null);
+    try expectFind("(?-m)b$", "a\nb", .{ 2, 3 });
+    try expectFind("(?-m)(?m)^b", "a\nb", .{ 2, 3 });
+    try expectFind("(?-m:^b)|a", "a\nb", .{ 0, 1 });
+    // With `from`, the start of the text is still the start of the text, not the start of the search.
+    try expectSpan("(?-m)^b", .{}, "ab", 1, null);
+}
+
+test "flags: several at once, and the errors" {
+    try expectFind("(?is)A.B", "a\nb", .{ 0, 3 });
+    try expectFind("(?i-s)A.B", "a\nb", null);
+    try expectFind("(?i-s)A.B", "axb", .{ 0, 3 });
+    try expectFind("(?s-i)a.b", "a\nb", .{ 0, 3 });
+    try expectFind("(?i)(?s)A.B", "a\nb", .{ 0, 3 });
+    try expectErr("(?x)", error.Invalid); // other flags stay unsupported
+    try expectErr("(?)", error.Invalid);
+    try expectErr("(?-)", error.Invalid);
+    try expectErr("(?i", error.Invalid);
+    try expectErr("(?i:a", error.Invalid);
+    try expectErr("(?ii)a", error.Invalid); // a repeated letter is a mistake
+    try expectErr("(?i-i)a", error.Invalid);
+    try expectErr("(?--i)a", error.Invalid);
+    try expectErr("(?i)*", error.Invalid); // a flag group is not something to repeat
+    try expectErr("(?i)+a", error.Invalid);
+    try expectErr("(?=a)", error.Invalid); // lookaround stays out: it needs backtracking
+    try expectErr("(?!a)", error.Invalid);
+    try expectErr("(?<=a)b", error.Invalid);
+    try expectErr("(a)\\1", error.Invalid); // so do backreferences
+}
+
 test "from: the search starts there, but anchors and boundaries see the text before it" {
     try expectSpan("a", .{}, "aXa", 1, .{ 2, 3 });
     try expectSpan("a", .{}, "aXa", 3, null);

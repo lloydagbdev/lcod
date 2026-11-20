@@ -40,6 +40,16 @@ pub const Settings = struct {
     trim_trailing_whitespace: bool = false,
     /// A save first adds the line break a non-empty text lacks at its end (`runtime_tidy.zig`).
     final_newline: bool = false,
+    /// Leader chords of the user's own (`keymap/user_keys.zig` builds the tree and judges each entry: a bad one is reported and skipped, the rest apply). The strings live in the
+    /// parse arena. Not checked here beyond their shape: the core does not know the leader's tree.
+    bindings: []const Bind = &.{},
+};
+
+/// One leader chord: the letters pressed after the leader (`"xy"` is Alt+K, x, y) and what they run: a catalog id (`"text.upper"`), `"shell:<name>"` for a shell action,
+/// or `"none"` to take a chord of the built-in tree away.
+pub const Bind = struct {
+    chord: []const u8,
+    action: []const u8,
 };
 
 pub const tab_width_min: u8 = 1;
@@ -398,4 +408,19 @@ test "final_newline is a setting that is off at first" {
     defer p.deinit();
     try testing.expect(p.settings.final_newline);
     try expectBad(".{ .final_newline = 1 }", "final_newline");
+}
+
+test "bindings: none at first, a list of chords and actions is read, a wrong shape is refused naming the file" {
+    var d = try expectOk(".{}");
+    defer d.deinit();
+    try testing.expectEqual(@as(usize, 0), d.settings.bindings.len);
+    var p = try expectOk(".{ .bindings = .{ .{ .chord = \"xt\", .action = \"edit.toggle_comment\" }, .{ .chord = \"xu\", .action = \"none\" } } }");
+    defer p.deinit();
+    try testing.expectEqual(@as(usize, 2), p.settings.bindings.len);
+    try testing.expectEqualStrings("xt", p.settings.bindings[0].chord);
+    try testing.expectEqualStrings("edit.toggle_comment", p.settings.bindings[0].action);
+    try testing.expectEqualStrings("none", p.settings.bindings[1].action);
+    try expectBad(".{ .bindings = 3 }", "settings.zon");
+    try expectBad(".{ .bindings = .{ .{ .chord = \"x\" } } }", "settings.zon"); // an entry without an action
+    try expectBad(".{ .bindings = .{ .{ .chord = \"x\", .action = \"a\", .key = 1 } } }", "settings.zon"); // an unknown field of an entry
 }

@@ -362,7 +362,9 @@ pub const max_depth = 4;
 
 /// Where the user is in the chord tree. Idle until the leader is pressed.
 pub const Chord = struct {
-    /// The menu at each depth; `stack[0]` is `root`.
+    /// What follows the leader: `root`, or that tree with the user's chords merged in (`Ui.applyBindings`).
+    tree: []const Entry = root,
+    /// The menu at each depth; `stack[0]` is `tree`.
     stack: [max_depth][]const Entry = undefined,
     /// The keys pressed after the leader, for the header of the which-key list.
     pressed: [max_depth]u8 = undefined,
@@ -385,7 +387,7 @@ pub const Chord = struct {
 
     /// The leader was pressed.
     pub fn begin(c: *Chord) void {
-        c.stack[0] = root;
+        c.stack[0] = c.tree;
         c.depth = 1;
         c.selected[0] = 0;
     }
@@ -821,6 +823,7 @@ test "every action that was reachable by a chord in 0.0.1a still is" {
 
 test {
     _ = @import("syntax_style.zig");
+    _ = @import("user_keys.zig");
     _ = @import("picker.zig");
     _ = @import("file_picker.zig");
     _ = @import("prompt.zig");

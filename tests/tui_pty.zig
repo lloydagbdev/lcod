@@ -1339,6 +1339,34 @@ test "a file with bytes that are not UTF-8 opens, shows each as one replacement 
     try b.waitForText("the file is binary"); // refused, and the reason is said
 }
 
+test "the settings file's bindings add leader chords; a bad one is named on the status line and the rest still work" {
+    var d = try Dir.init(&.{
+        .{ "a.txt", "hello\n" },
+        .{ "good.zon", ".{ .bindings = .{ .{ .chord = \"xu\", .action = \"text.upper\" } } }" },
+        .{ "mixed.zon", ".{ .bindings = .{ .{ .chord = \"xu\", .action = \"text.upper\" }, .{ .chord = \"xq\", .action = \"no.such.action\" } } }" },
+    });
+    defer d.deinit();
+    const good = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/good.zon", .{d.path}, 0);
+    defer std.testing.allocator.free(good);
+    const mixed = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/mixed.zon", .{d.path}, 0);
+    defer std.testing.allocator.free(mixed);
+
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", good });
+    defer s.deinit();
+    try s.send(key.ctrl_a);
+    try s.send(key.leader);
+    try s.waitForText("x"); // the new entry is in the which-key list
+    try s.send("xu");
+    try s.waitForText("HELLO");
+
+    var m = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", mixed });
+    defer m.deinit();
+    try m.waitForText("no.such.action"); // the problem is named
+    try m.send(key.ctrl_a);
+    try m.send(key.leader ++ "xu");
+    try m.waitForText("HELLO"); // the good entry applied anyway
+}
+
 test "Alt+K l s opens the syntax picker, and choosing a style applies it" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

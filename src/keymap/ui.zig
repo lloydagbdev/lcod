@@ -10,6 +10,8 @@ const keymap = @import("root.zig");
 
 pub const Ui = struct {
     chord: keymap.Chord = .{},
+    /// Owns the leader tree built from the user's bindings (`applyBindings`); `chord.tree` points into it.
+    keys_arena: ?std.heap.ArenaAllocator = null,
     picker: keymap.Picker = .{},
     files: keymap.FilePicker = .{},
     /// The fuzzy list: the command palette or quick open, and what its rows stand for.
@@ -77,7 +79,16 @@ pub const Ui = struct {
 
     pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style };
 
+    /// Puts the user's chords into the leader tree (`user_keys.build`): from now on a chord walks the merged tree. Returns the first problem as one message
+    /// ("settings.zon: bindings: ..." owned by `gpa`), or null when every entry applied; entries without a problem apply either way. Called again it starts from the
+    /// built-in tree. A chord in progress is cancelled.
+    pub fn applyBindings(ui: *Ui, gpa: std.mem.Allocator, bindings: []const editor.settings.Bind) !?[]u8 {
+        _ = .{ ui, gpa, bindings };
+        return null; // TODO(keybindings)
+    }
+
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
+        if (ui.keys_arena) |*a| a.deinit();
         ui.hideFinder(gpa);
         ui.finder_bindings.deinit(gpa);
         ui.picker.hide(gpa);

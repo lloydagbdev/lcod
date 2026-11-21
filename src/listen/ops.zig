@@ -7,7 +7,7 @@
 //! | `workspace` | `{}` | `{root, you, sessions: [{id, name, kind}]}` |
 //! | `buffers` | `{}` | `{buffers: [{id, name, path, dirty, conflict, current, version, bytes, lines}], truncated}`: only buffers that are shared (`access.zig`) |
 //! | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
-//! | `selections` | `{buffer?}` | `{buffer, version, selections: [[anchor, head]...], primary, selected_text, truncated}`: the buffer the user is in |
+//! | `selections` | `{buffer?}` | `{buffer, version, view, focused, selections: [[anchor, head]...], primary, selected_text, truncated}`: the pane that has the focus, or a pane that shows `buffer` (the focused one if it does) |
 //! | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
 //! | `events` | `{since?}` | `{events: [...], next, dropped}` |
 //!
@@ -34,7 +34,7 @@ pub const Outcome = union(enum) {
     no_session,
     /// The op exists but a read-only session may not use it (it would change something or move something of the user's), or it names something the peer may not read.
     denied,
-    /// The op could not be done; a fixed word that says why (`no_such_buffer`, `not_focused`, `already_attached`, `too_many_sessions`).
+    /// The op could not be done; a fixed word that says why (`no_such_buffer`, `not_shown`, `no_shared_buffer`, `already_attached`, `too_many_sessions`).
     failed: []const u8,
 };
 
@@ -309,58 +309,68 @@ fn selectionsOp(hub: *Hub, rt: *const editor.Runtime, gpa: std.mem.Allocator, by
     }
     try p.finish();
 
-    const list = try rt.buffers(gpa);
-    defer gpa.free(list);
-    var current: ?editor.BufferInfo = null;
-    for (list) |b| {
-        if (b.current) current = b;
-    }
-    const cur = current orelse return .{ .failed = "no_such_buffer" };
+    // which pane: with no buffer named, the one that has the focus; else a pane that shows the buffer (the focused one if it does)
+    const panes = try rt.views(gpa);
+    defer gpa.free(panes);
+    var target: ?editor.ViewInfo = null;
     if (buffer) |want| {
         const id = bufferIdOf(want) orelse return .{ .failed = "no_such_buffer" };
-        var exists = false;
-        for (list) |b| {
-            if (b.id == id and hub.shared(rt, b.path)) exists = true;
+        const info = (try infoOf(rt, gpa, id)) orelse return .{ .failed = "no_such_buffer" };
+        if (!hub.shared(rt, info.path)) return .{ .failed = "no_such_buffer" };
+        for (panes) |v| {
+            if (v.buffer == id and (target == null or v.focused)) target = v;
         }
-        if (!exists) return .{ .failed = "no_such_buffer" };
-        // only the buffer the user is in has selections of the user's to tell; another's are its parked views' (`docs/design-views.md`)
-        if (id != cur.id) return .{ .failed = "not_focused" };
+        if (target == null) return .{ .failed = "not_shown" }; // open, but no pane shows it: there are no carets to read
+    } else {
+        for (panes) |v| {
+            if (v.focused) target = v;
+        }
+        const here = target orelse return .{ .failed = "no_such_buffer" };
+        const info = (try infoOf(rt, gpa, here.buffer)) orelse return .{ .failed = "no_such_buffer" };
+        // the user is in a buffer that is not shared: there is nothing to read, and the answer does not say what the buffer is
+        if (!hub.shared(rt, info.path)) return .{ .failed = "no_shared_buffer" };
     }
-    // the user is in a buffer that is not shared: there is nothing to read, and the answer does not say what the buffer is
-    if (!hub.shared(rt, cur.path)) return .{ .failed = "no_shared_buffer" };
+    const pane = target.?;
+    const info = (try infoOf(rt, gpa, pane.buffer)) orelse return .{ .failed = "no_such_buffer" };
+    // the carets of that pane, as a copy: reading a parked pane moves neither the focus nor the text (`Runtime.selectionsOf`)
+    const carets = (try rt.selectionsOf(gpa, pane.id)) orelse return .{ .failed = "not_shown" };
+    defer carets.deinit(gpa);
 
-    const sels = rt.selections();
-    const primary = rt.primarySelection();
     var selected: ?[]u8 = null;
     defer if (selected) |t| gpa.free(t);
     var truncated = false;
-    if (primary < sels.len and sels[primary].anchor != sels[primary].head) {
-        const lo = @min(sels[primary].anchor, sels[primary].head);
-        const hi = @max(sels[primary].anchor, sels[primary].head);
+    if (carets.primary < carets.carets.len and carets.carets[carets.primary].anchor != carets.carets[carets.primary].head) {
+        const c = carets.carets[carets.primary];
+        const lo = @min(c.anchor, c.head);
+        const hi = @max(c.anchor, c.head);
         var stop = hi;
         if (hi - lo > max_selection_bytes) {
             stop = lo + max_selection_bytes;
             truncated = true;
         }
-        const got = (try rt.readBytes(gpa, cur.id, lo, stop)) orelse return .{ .failed = "no_such_buffer" };
+        const got = (try rt.readBytes(gpa, pane.buffer, lo, stop)) orelse return .{ .failed = "no_such_buffer" };
         selected = got.text;
         if (truncated) selected = @constCast(withoutPartialTail(got.text));
     }
 
-    try out.map(6);
+    try out.map(8);
     try out.str("buffer");
-    try out.uint(@backingInt(cur.id));
+    try out.uint(@backingInt(pane.buffer));
     try out.str("version");
-    try out.uint(cur.version);
+    try out.uint(info.version);
+    try out.str("view");
+    try out.uint(@backingInt(pane.id));
+    try out.str("focused");
+    try out.boolean(pane.focused);
     try out.str("selections");
-    try out.array(sels.len);
-    for (sels) |s| {
+    try out.array(carets.carets.len);
+    for (carets.carets) |c| {
         try out.array(2);
-        try out.uint(s.anchor);
-        try out.uint(s.head);
+        try out.uint(c.anchor);
+        try out.uint(c.head);
     }
     try out.str("primary");
-    try out.uint(primary);
+    try out.uint(carets.primary);
     try out.str("selected_text");
     if (selected) |t| _ = try payload.writeLossy(gpa, out, t) else try out.nil();
     try out.str("truncated");

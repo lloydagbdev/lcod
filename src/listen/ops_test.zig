@@ -554,8 +554,80 @@ test "selections gives the user's selections in the buffer they are in, and the 
     try testing.expect(!(try (try sel.field("truncated")).flag()));
 
     // another buffer's selections are not the user's now; one that is not open is not a buffer
-    try expectFailed(try fx.call("selections", .{ .buffer = other }), "not_focused");
+    try expectFailed(try fx.call("selections", .{ .buffer = other }), "not_shown"); // open, but no pane shows it: there are no carets to read
     try expectFailed(try fx.call("selections", .{ .buffer = 9999 }), "no_such_buffer");
+}
+
+test "selections of a buffer that another pane shows are that pane's carets, and the answer says which pane and whether it has the focus" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = try fx.open("a.txt", "hello world\n");
+    try fx.attach();
+    try fx.rt.run(.{ .move = .{ .to = 0 } });
+    try fx.rt.run(.{ .extend = .{ .to = 5 } }); // "hello", in the pane that shows a
+    try fx.rt.run(.{ .view = .split }); // a new pane, with the focus, that shows a too
+    const b = try fx.open("b.txt", "second\n"); // that pane shows b now, and the first one is parked on a
+    try fx.rt.run(.{ .move = .{ .to = 2 } });
+    try fx.rt.run(.{ .extend = .{ .to = 4 } }); // "co", in b
+
+    const focus_before = fx.rt.focusedView();
+    const version_before = fx.rt.versionOf(a).?;
+    const parked = try fx.ok("selections", .{ .buffer = a });
+    try testing.expectEqualStrings("hello", try (try parked.field("selected_text")).text());
+    try testing.expectEqual(@as(i64, @backingInt(a)), try (try parked.field("buffer")).num());
+    try testing.expect(!(try (try parked.field("focused")).flag()));
+    const here = try fx.ok("selections", .{}); // no buffer: the pane that has the focus
+    try testing.expectEqualStrings("co", try (try here.field("selected_text")).text());
+    try testing.expectEqual(@as(i64, @backingInt(b)), try (try here.field("buffer")).num());
+    try testing.expect(try (try here.field("focused")).flag());
+    try testing.expect((try (try parked.field("view")).num()) != (try (try here.field("view")).num()));
+    const same = try fx.ok("selections", .{ .buffer = b }); // naming the buffer of the focused pane is the same answer
+    try testing.expectEqualStrings("co", try (try same.field("selected_text")).text());
+    // reading the parked pane moved nothing: not the focus, not the text
+    try testing.expectEqual(focus_before, fx.rt.focusedView());
+    try testing.expectEqual(version_before, fx.rt.versionOf(a).?);
+    try testing.expectEqual(@as(i64, @intCast(version_before)), try (try parked.field("version")).num());
+
+    // a buffer that no pane shows has no carets to read
+    _ = try fx.open("c.txt", "x\n");
+    try expectFailed(try fx.call("selections", .{ .buffer = b }), "not_shown");
+}
+
+test "when two panes show the same buffer, the one with the focus answers, and the other once it has it" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const a = try fx.open("a.txt", "hello world\n");
+    try fx.attach();
+    try fx.rt.run(.{ .move = .{ .to = 0 } });
+    try fx.rt.run(.{ .extend = .{ .to = 5 } }); // "hello" in the first pane
+    try fx.rt.run(.{ .view = .split }); // the second pane has the focus and shows a too
+    try fx.rt.run(.{ .move = .{ .to = 6 } });
+    try fx.rt.run(.{ .extend = .{ .to = 11 } }); // "world" in the second
+
+    const second = try fx.ok("selections", .{ .buffer = a });
+    try testing.expectEqualStrings("world", try (try second.field("selected_text")).text());
+    try testing.expect(try (try second.field("focused")).flag());
+    try fx.rt.run(.{ .view = .previous }); // the focus goes to the first pane
+    const first = try fx.ok("selections", .{ .buffer = a });
+    try testing.expectEqualStrings("hello", try (try first.field("selected_text")).text());
+    try testing.expect(try (try first.field("focused")).flag());
+    try testing.expect((try (try first.field("view")).num()) != (try (try second.field("view")).num()));
+}
+
+test "selections of a parked pane whose buffer is not shared to peers answers as for a buffer that is not open" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const env = try fx.open(".env", "SECRET=1\n");
+    try fx.rt.run(.select_all);
+    try fx.rt.run(.{ .view = .split });
+    _ = try fx.open("a.txt", "fine\n"); // the focused pane shows a.txt; the other is parked on the .env
+    try fx.attach();
+    try expectFailed(try fx.call("selections", .{ .buffer = env }), "no_such_buffer");
+    const ok = try fx.ok("selections", .{});
+    try testing.expect((try ok.field("selected_text")).isNil()); // nothing is selected in a.txt, and nothing of the .env leaks into the answer
 }
 
 test "selections: a selection over the limit is cut and says so, and a user who is in a buffer that is not shared has none to read" {

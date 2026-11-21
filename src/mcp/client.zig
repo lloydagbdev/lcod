@@ -186,8 +186,8 @@ pub fn refusal(buf: []u8, code: protocol.ErrorCode, text: []const u8) []const u8
         .failed => if (same(u8, text, "no_such_buffer"))
             "failed: no such buffer is open in the editor, as far as an agent can see (a file outside the project root, or one that keeps secrets such as .env, is never shown). " ++
                 "list_buffers shows what can be read."
-        else if (same(u8, text, "not_focused"))
-            "failed: that buffer is not the one the user is in. get_selection answers only for the buffer the user is in."
+        else if (same(u8, text, "not_shown"))
+            "failed: no pane shows that buffer, so it has no selection to read. get_selection answers for the buffer the user is in, or for one that a pane shows."
         else if (same(u8, text, "no_shared_buffer"))
             "failed: the user is in a buffer that is not shared with agents, so there is no selection to read."
         else if (same(u8, text, "too_big"))
@@ -385,7 +385,7 @@ test "a refusal says why in words an agent can act on, and keeps the editor's co
     try testing.expect(std.mem.indexOf(u8, missing, "secrets") != null);
     try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "no_shared_buffer"), "not shared with agents") != null);
     try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "no_such_buffer"), "list_buffers") != null);
-    try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "not_focused"), "the user is in") != null);
+    try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "not_shown"), "no pane shows") != null);
     try testing.expect(std.mem.indexOf(u8, refusal(&buf, .failed, "too_big"), "smaller range") != null);
     try testing.expect(std.mem.indexOf(u8, refusal(&buf, .bad_request, "no_session"), "Try again") != null);
 

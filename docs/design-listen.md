@@ -116,7 +116,7 @@ All payloads and answers are one MessagePack map; a key an op does not know is s
 | `workspace` | `{}` | `{root, you, sessions: [{id, name, kind}]}` |
 | `buffers` | `{}` | `{buffers: [{id, name, path, dirty, conflict, current, version, bytes, lines}], truncated}`: only buffers that are shared (below) |
 | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
-| `selections` | `{buffer?}` | `{buffer, version, selections: [[anchor, head]...], primary, selected_text, truncated}` |
+| `selections` | `{buffer?}` | `{buffer, version, view, focused, selections: [[anchor, head]...], primary, selected_text, truncated}` |
 | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
 | `events` | `{since?}` | `{events: [{seq, kind, buffer?, version?, op?, reason?, name?}], next, dropped}` |
 
@@ -129,12 +129,13 @@ Things a peer needs to know:
   line for a read of lines, and never inside a character; the peer asks again from `to_byte`. `to_line` is one past the last line the text touches.
 - **`lossy`**: a MessagePack `str` is UTF-8, the editor's text is bytes. Each byte that is not part of a valid sequence is U+FFFD in `text` and `lossy` is true; the
   offsets are still the buffer's. A peer must not write a lossy range back as if it were exact.
-- **`selections`** are the user's, in the buffer the user is in. Another buffer's are not told (`not_focused`): they belong to parked views (`docs/design-views.md`),
-  and an accessor for them is the next thing the views work has to give.
+- **`selections`** are the carets of a pane (`docs/design-views.md`): with no `buffer`, the pane that has the focus; with one, a pane that shows it (the focused one when it does).
+  The answer says which pane (`view`) and whether it has the focus, so an agent knows whether it is reading what the user is looking at. A pane that is not focused is read as a
+  copy (`Runtime.selectionsOf`): the focus and the text version do not move. A buffer that is open but that no pane shows has no carets: `not_shown`.
 - **`events`** is a sequence, not a queue: a peer remembers `next` and asks `since` it, so peers do not steal events from each other. `dropped` says the sequence went
   past what is kept (`max_events`, 256) since the peer's `since`, and it should read again what it cares about. A `changed` or `diagnostics_changed` that nobody has read
   is replaced by a newer one of the same buffer, so a slow peer is told once. The first `observe` only learns what is open.
-- `failed` words: `no_such_buffer`, `not_focused`, `no_shared_buffer` (`selections` while the user is in a buffer that is not shared), `already_attached`, `too_many_sessions`.
+- `failed` words: `no_such_buffer`, `not_shown` (`selections` of a buffer no pane shows), `no_shared_buffer` (`selections` while the user is in a buffer that is not shared), `already_attached`, `too_many_sessions`.
 
 ## What is not shared (`access.zig`)
 
@@ -169,7 +170,7 @@ and `payload.max_payload_fields`. Any bytes in give an error and no panic (a tes
 - Writing: a replace by buffer and version, the author of each change, undo per author, proposals the user accepts. Nothing here edits.
 - ACP (the editor as the agent's client, Zed's protocol), and MCP resources (each buffer as a resource, with change notifications from `get_events`).
 - `fugon-mcp` on macOS and Windows (it looks for editors by a pid and a unix socket; the transport itself is Linux only so far).
-- Selections of every view, and each peer's own view; `branch` in `workspace`; the language of a buffer in `buffers`; `source` and `code` of a diagnostic.
+- Each peer's own view (what an agent that edits would look at); `branch` in `workspace`; the language of a buffer in `buffers`; `source` and `code` of a diagnostic.
 - `src/tui/embed_core.zig` has a private copy of the payload reader that `src/listen/payload.zig` copies. When both stay, one of them goes.
 
 ## The user sees it and can cut it off

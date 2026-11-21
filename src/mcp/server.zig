@@ -86,8 +86,9 @@ pub const tools = [_]Tool{
         .name = "get_selection",
         .op = "selections",
         .kind = .selections,
-        .description = "What the user has selected in the buffer they are in: the selections as byte offsets, and the selected text of the primary one.",
-        .schema = no_arguments,
+        .description = "What the user has selected: in the pane that has the focus, or, with a buffer (path or id), in a pane that shows it (the answer says which pane and whether it " ++
+            "has the focus). The selections are byte offsets, and the selected text is the primary one's. A buffer that no pane shows has no selection.",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "," ++ buffer_arguments ++ "},\"additionalProperties\":false}",
     },
     .{
         .name = "get_diagnostics",
@@ -349,8 +350,21 @@ pub const Server = struct {
 
     fn payloadFor(s: *Server, kind: Kind, args: Args, w: *mp.Writer) Error!Payload {
         switch (kind) {
-            .workspace, .buffers, .selections => {
+            .workspace, .buffers => {
                 try w.map(0);
+                return .ready;
+            },
+            .selections => {
+                const target = switch (try s.resolve(args, false)) {
+                    .id => |v| v,
+                    .all => null,
+                    .problem => |m| return .{ .problem = m },
+                };
+                try w.map(@intFromBool(target != null));
+                if (target) |id| {
+                    try w.str("buffer");
+                    try w.uint(id);
+                }
                 return .ready;
             },
             .read => {

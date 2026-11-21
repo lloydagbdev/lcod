@@ -466,3 +466,25 @@ test "every tool takes a project, the directory the editor works in, and passes 
     const bad = try fx.callTool("list_buffers", "{\"project\":4}");
     try testing.expectEqual(@as(i64, -32602), (try field(try field(bad, "error"), "code")).integer);
 }
+
+test "get_selection takes a buffer by path or id, and with none asks for the pane that has the focus" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.callTool("get_selection", "{}");
+    try testing.expectEqualStrings("selections", fx.fake.calls.items[0]);
+    try testing.expectEqualStrings("\x80", fx.fake.calls.items[1]); // no buffer named: the editor's own pane
+    _ = try fx.callTool("get_selection", "{\"path\":\"a.txt\"}");
+    try testing.expectEqualStrings("buffers", fx.fake.calls.items[2]); // the path is resolved to an id first
+    var cur = mp.Cursor.init(fx.fake.calls.items[5]);
+    try testing.expectEqual(@as(usize, 1), try cur.readMapLen());
+    try testing.expectEqualStrings("buffer", try cur.readStr());
+    try testing.expectEqual(@as(u64, 4), try cur.readUint());
+    _ = try fx.callTool("get_selection", "{\"buffer\":9}");
+    var cur2 = mp.Cursor.init(fx.fake.calls.items[7]);
+    try testing.expectEqual(@as(usize, 1), try cur2.readMapLen());
+    try testing.expectEqualStrings("buffer", try cur2.readStr());
+    try testing.expectEqual(@as(u64, 9), try cur2.readUint());
+    const missing = try field(try fx.callTool("get_selection", "{\"path\":\"nope.txt\"}"), "result");
+    try testing.expect((try field(missing, "isError")).bool);
+}

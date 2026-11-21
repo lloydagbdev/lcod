@@ -890,6 +890,11 @@ fn hit(snap: *const editor.Snapshot, font: *gris.Font, w: f32, h: f32, x: f32, y
 
 // ---- split panes ----
 
+/// The resize cursor of a divider: a tall one is crossed left to right, a wide one top to bottom.
+fn dividerCursor(rect: gris.Rect) gris.Cursor {
+    return if (rect.h >= rect.w) .resize_h else .resize_v;
+}
+
 /// The bar that shows at the top of a pane to grab it: a pill, `height` high, in the middle of the pane's top edge.
 fn grabPill(rect: gris.Rect, height: f32) gris.Rect {
     const w = @min(56, rect.w * 0.6);
@@ -1162,9 +1167,10 @@ const Desktop = struct {
             .close => {}, // the window goes; the run ends with it
             .key => |k| if (k.action != .release) {
                 // a chord is not typing: drop the text a platform may also report for it
-                const in_chord = ui.chord.active();
+                // (the Alt+W mode swallows every key, so the letter it takes is no text either)
+                const in_chord = ui.chord.active() or ui.paneModal();
                 try handleKey(gpa, rt, ui, k.key, k.char, k.mods);
-                if (in_chord or ui.chord.active() or k.mods.ctrl or k.mods.alt) app.drop_text = true;
+                if (in_chord or ui.chord.active() or ui.paneModal() or k.mods.ctrl or k.mods.alt) app.drop_text = true;
             },
             .text => |cp| if (!app.drop_text) try handleText(gpa, rt, ui, cp),
             .scroll => |s| if (!ui.modal()) {
@@ -1237,6 +1243,24 @@ const Desktop = struct {
         app.step(cx) catch |err| app.fail(cx, err);
     }
 
+    /// The cursor over the panes: a resize arrow on a divider (also while it is dragged), a move cursor on the bar to grab a pane by.
+    fn pointerShape(app: *Desktop, cx: *gris.Context) void {
+        if (!app.multi() or app.ui.modal()) return;
+        if (app.grab != null) return cx.setCursor(.move);
+        if (app.divider) |d| return cx.setCursor(dividerCursor(d.rect));
+        const layout = app.tiles.?.layout();
+        const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
+        const px = cx.pointer.x;
+        const py = cx.pointer.y;
+        for (layout.leafList()) |leaf| {
+            if (py >= leaf.rect.y + grabBand(grab_h) or !leaf.rect.contains(px, py)) continue;
+            if (grabPill(leaf.rect, grab_h).inset(-2).contains(px, py)) return cx.setCursor(.move);
+        }
+        for (layout.dividerList()) |d| {
+            if (d.rect.inset(-3).contains(px, py)) return cx.setCursor(dividerCursor(d.rect));
+        }
+    }
+
     fn step(app: *Desktop, cx: *gris.Context) !void {
         const rt = app.rt;
         const ui = app.ui;
@@ -1256,6 +1280,8 @@ const Desktop = struct {
                 cx.requestRedraw();
             } else app.divider = null;
         }
+
+        app.pointerShape(cx);
 
         // a drag: the loop sends no motion events, but the context says where the pointer is; ask for frames while the button is down
         if (app.pointer.down and !ui.modal()) {
@@ -2753,4 +2779,64 @@ test "a drag by the bar shows where the pane would land, and the preview goes wh
     try h.pixels(&pixels);
     const after = h.desktop.tiles.?.layout().leafList()[1].rect;
     try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 600, after.x + after.w - 20, after.y + after.h - 60));
+}
+
+test "the pointer is a resize arrow over a divider, a move cursor on the grab bar, and the arrow elsewhere (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const cx = h.driver.cx();
+    const layout = h.desktop.tiles.?.layout();
+    const pane = layout.leafList()[0].rect;
+    const div = layout.dividerList()[0].rect;
+    // in a pane's middle: the arrow
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + pane.h / 2);
+    cx.setCursor(.default);
+    h.step();
+    h.desktop.pointerShape(cx);
+    try std.testing.expectEqual(gris.Cursor.default, cx.cursor);
+    // on the divider between two panes side by side: left-right arrows
+    h.driver.moveTo(div.x + div.w / 2, div.y + div.h / 2);
+    h.step();
+    h.desktop.pointerShape(cx);
+    try std.testing.expectEqual(gris.Cursor.resize_h, cx.cursor);
+    // on the bar at a pane's top: move
+    const pill = pillOf(&h, 0);
+    h.driver.moveTo(pill.plain.x, pill.plain.y);
+    h.step();
+    h.desktop.pointerShape(cx);
+    try std.testing.expectEqual(gris.Cursor.move, cx.cursor);
+    try std.testing.expectEqual(gris.Cursor.resize_v, dividerCursor(.{ .x = 0, .y = 0, .w = 100, .h = 6 }));
+}
+
+test "the letter that Alt+W s takes is not typed into the buffer when the platform also reports it as text (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.w, .{ .alt = true });
+    h.step(); // the keys of a person arrive in turns of the loop
+    h.driver.key(.s, .{});
+    h.driver.text("s");
+    h.step();
+    try std.testing.expect(app.ui.pane_resize);
+    try app.expectText("abc");
+    h.driver.key(.escape, .{});
+    h.step();
+    // a mode that a key ends: the letter is no text either (w closes nothing here, but it is taken)
+    h.driver.key(.w, .{ .alt = true });
+    h.step();
+    h.driver.key(.escape, .{});
+    h.driver.text("x");
+    h.step();
+    try app.expectText("abc");
 }

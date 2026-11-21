@@ -640,8 +640,9 @@ pub fn BufferOf(comptime Store: type) type {
             ed.store.deinit();
         }
 
-        /// Replaces what `owner` has said about the text: ranges in bytes from the start of the text, on codepoint boundaries.
-        /// Empty ranges are dropped, the rest clipped to the text and sorted by start. Nothing changes if it runs out of memory.
+        /// Replaces what `owner` has said about the text: ranges in bytes from the start of the text (the caller's, so not checked for codepoint
+        /// boundaries: a peer's anchors are bytes as sent). Empty ranges are dropped, the rest clipped to the text and sorted by start. Nothing
+        /// changes if it runs out of memory.
         pub fn setDecorations(ed: *Self, owner: decoration.Owner, items: []const Decoration) !void {
             const gpa = ed.store.gpa;
             const list = ed.decos.getPtr(owner);
@@ -678,7 +679,8 @@ pub fn BufferOf(comptime Store: type) type {
         /// range for now: the real store is searched.
         pub fn decorationsBetween(ed: *const Self, gpa: std.mem.Allocator, ls: usize, le: usize, out: *std.ArrayList(Decoration)) !void {
             for (ed.decos.values, 0..) |list, owner| {
-                if (owner == @backingInt(decoration.Owner.debug)) continue; // line marks: the snapshot flags the row, they are not ranges to draw
+                // line marks and proposal anchors are not ranges to draw: the snapshot flags a row from the former, and the latter are the listener's
+                if (owner == @backingInt(decoration.Owner.debug) or owner == @backingInt(decoration.Owner.proposal)) continue;
                 for (list.items) |d| {
                     if (d.start > le) break; // sorted by start: nothing after this one reaches the line
                     if (d.end <= ls) continue;
@@ -1540,15 +1542,11 @@ pub fn BufferOf(comptime Store: type) type {
         // ---- the one place text changes ----
 
         /// `transact`, with the change marked as `author`'s. For `user_author` it is `transact` exactly (the view that made it is the focused one). For a peer the
-        /// undo step has no view (`no_view`), so undoing it maps every view's carets and restores none; `topUndoAuthor` says whose it is. `transact` is this with the user (TODO: make `transact` call this, so there is one body).
-        pub fn transactBy(ed: *Self, edits: []const Edit, after: After, author: Author) !void {
-            _ = .{ ed, edits, after, author };
-            @panic("TODO");
-        }
-
+        /// undo step has no view (`no_view`), so undoing it maps every view's carets and restores none; `topUndoAuthor` says whose it is.
+        ///
         /// Applies `edits` (ascending and not overlapping) as one undo step. Everything that can fail is done before
         /// anything changes, so on an error nothing has.
-        pub fn transact(ed: *Self, edits: []const Edit, after: After) !void {
+        pub fn transactBy(ed: *Self, edits: []const Edit, after: After, author: Author) !void {
             if (edits.len == 0) return;
             const gpa = ed.store.gpa;
 
@@ -1637,10 +1635,16 @@ pub fn BufferOf(comptime Store: type) type {
                 .after_len = ed.sels.items.len,
                 .primary_before = primary_before,
                 .primary_after = ed.primary,
-                .view = ed.active_view,
+                .view = if (author == user_author) ed.active_view else no_view,
+                .author = author,
             });
             for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
             ed.redo_stack.clearRetainingCapacity();
+        }
+
+        /// The user's own change: `transactBy` with `user_author`, so the view that made it gets its carets back on undo.
+        pub fn transact(ed: *Self, edits: []const Edit, after: After) !void {
+            return ed.transactBy(edits, after, user_author);
         }
 
         fn mapStart(edits: []const Edit, off: usize) usize {
@@ -1671,8 +1675,8 @@ pub fn BufferOf(comptime Store: type) type {
 
         /// Whose change `undo` would take back now: null when there is nothing to undo.
         pub fn topUndoAuthor(ed: *const Self) ?Author {
-            _ = ed;
-            @panic("TODO");
+            if (ed.undo_stack.items.len == 0) return null;
+            return ed.undo_stack.items[ed.undo_stack.items.len - 1].author;
         }
 
         fn undo(ed: *Self) !void {

@@ -33,7 +33,7 @@ pub const Kind = enum {
     breakpoint,
     execution,
     /// A range a proposal from a peer wants to replace (`Runtime.setAnchors`): it follows the text as it is edited and is not drawn yet, so it never
-    /// reaches a row (`snapshot.markRank`). `Decoration.id` says which proposal edit it is for; the listener keeps that list.
+    /// reaches a row (`Buffer.decorationsBetween` leaves it out). `Decoration.id` says which proposal edit it is for; the listener keeps that list.
     proposal,
 };
 

@@ -1,14 +1,14 @@
-//! The window editor's panes: `gris.tiles` (the split tree and its pixel layout) holding a `ViewId` per pane, behind `keymap.panes.Backend` so the shared UI (`keymap.Ui`) runs the
+//! The window editor's panes: `tiles` (the split tree and its pixel layout, the app's own module) holding a `ViewId` per pane, behind `keymap.panes.Backend` so the shared UI (`keymap.Ui`) runs the
 //! same pane commands here as in the terminal: the key meanings, the `Alt+W` mode, the chords, and the tree following the core's views are the shared code's;
 //! this file is only where a pane is, in pixels. A pane holds the `ViewId`; nothing here knows a buffer.
 //!
-//! The window has at most `gris.tiles.max_panes` panes (the terminal has 16): the backend says so and the shared UI refuses a split past it.
+//! The window has at most `tiles.max_panes` panes (the terminal has 16): the backend says so and the shared UI refuses a split past it.
 const std = @import("std");
 const gris = @import("gris");
 const editor = @import("editor");
 const keymap = @import("keymap");
 
-const tiles = gris.tiles;
+const tiles = @import("tiles");
 const State = tiles.State(editor.ViewId);
 const Dir = keymap.panes.Dir;
 const Error = keymap.panes.Error;

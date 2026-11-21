@@ -18,6 +18,7 @@ src/editor    the core: text, buffers, commands, the action catalog, the snapsho
 src/keymap    host code both interfaces share: chords, pickers, the command palette and quick open (finder), prompts, the mouse click
               state machine, the hover box layout, the lists drawn at the bottom of the screen (overlay). Depends on `editor` only.
 src/tui       the terminal editor (libvaxis).        src/desktop   the desktop editor (gris).
+src/tiles     the desktop editor's tiling model: the split tree, its pixel layout, drop rules (pure; imports only `gris.Rect`).
 src/syntax    tree-sitter, for one document.          src/vcs       the line diff, finding a git repository, the committed text.
 src/protocol  the protocol a host speaks with a tool (messages, codecs, pictures, the service loop); `fugon --embed` speaks it. Imports only std. See docs/PROTOCOL.md.
 src/rpc       what language servers and debug adapters share: framing, the process on pipes, one generic client.
@@ -26,7 +27,7 @@ tests/        fake language server and debug adapter, the terminal driven throug
 vendor/       the tree-sitter C runtime and grammars' headers.         scripts/   check.sh and the release scripts.
 ```
 
-Dependencies point one way: `tui`/`desktop` -> `keymap` -> `editor` -> (`lsp`, `dap`) -> `rpc`; `editor` -> `syntax`, `vcs`. Nothing below imports
+Dependencies point one way: `tui`/`desktop` -> `keymap` -> `editor` -> (`lsp`, `dap`) -> `rpc`; `editor` -> `syntax`, `vcs`; `desktop` -> `tiles` -> `gris` (only `gris.Rect`). Nothing below imports
 anything above.
 
 ## Build, test, check

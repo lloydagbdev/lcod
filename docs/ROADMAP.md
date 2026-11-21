@@ -260,7 +260,7 @@ resize and exchange as pure geometry (`src/keymap/panes_test.zig`). Step 3b is d
 (`Alt+K w`, the `Alt+W` mode, and the pane tree following the core's views). Step 3c is done: the terminal editor draws the panes (one
 snapshot per pane's view, the seams between them, which the mouse can drag, the focused pane's completion list, hover box, overlay and cursor),
 and its own keys drive them (`Alt+W` then an arrow, `w`, `Shift+arrow` or `Esc`; `Alt+W s` resizes with the arrows; `Alt+arrows` for the focus;
-a click and the wheel follow the pane under the pointer). The window editor is on the reworked gris (`gris.run`), and its panes are `gris.tiles` behind the same `keymap.panes.Backend` (`src/desktop/panes.zig`): the same keys, a gap, rounded corners and a border (settings), a status bar per pane, dimming of the panes without the focus, and the bar at a pane's top to drag it onto another.
+a click and the wheel follow the pane under the pointer). The window editor is on the reworked gris (`gris.run`), and its panes are the `tiles` module (`src/tiles`, the window editor's own tiling model) behind the same `keymap.panes.Backend` (`src/desktop/panes.zig`): the same keys, a gap, rounded corners and a border (settings), a status bar per pane, dimming of the panes without the focus, and the bar at a pane's top to drag it onto another.
 
 ### Before 0.1.0: the real text storage
 

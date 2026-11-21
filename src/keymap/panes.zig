@@ -19,7 +19,7 @@ pub const Placed = struct { view: editor.ViewId, rect: Rect };
 /// One seam: the gap between the two halves of a split, as a handle that stays good until the tree changes shape (a split or a close).
 pub const Seam = enum(usize) { _ };
 
-/// What the shared UI (`Ui`) needs of a layout, whoever keeps it: the terminal's cell tree (`Layout`, behind the `Ui` itself) or the window's tiles (`gris.tiles`, in
+/// What the shared UI (`Ui`) needs of a layout, whoever keeps it: the terminal's cell tree (`Layout`, behind the `Ui` itself) or the window's tiles (`src/tiles`, in
 /// `src/desktop`). The geometry stays in the layout: `neighbour`, `exchange` and `resize` are asked in terms of directions and views, so a pane means a pixel
 /// rectangle to one host and a cell rectangle to the other. A backend holds `ViewId`s, never anything of a buffer.
 pub const Backend = struct {

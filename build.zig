@@ -177,6 +177,15 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    // The window editor's tiling model: where each pane is, the split tree, the docks and the drop rules. Pure (it imports `gris.Rect` only).
+    const tiles = b.createModule(.{
+        .root_source_file = b.path("src/tiles/root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "gris", .module = gris },
+        },
+    });
+
     // The desktop editor, on gris: `fugon-desktop`, and `zig build run-desktop`.
     const desktop = b.addExecutable(.{
         .name = "fugon-desktop",
@@ -188,6 +197,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "gris", .module = gris },
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
+                .{ .name = "tiles", .module = tiles },
                 .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),
@@ -257,6 +267,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dap })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tiles })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);
 

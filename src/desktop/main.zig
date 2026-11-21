@@ -17,6 +17,7 @@ const editor = @import("editor");
 const keymap = @import("keymap");
 const build_options = @import("build_options");
 const panes = @import("panes.zig");
+const tiles = @import("tiles");
 
 /// The environment variables the desktop editor reads, in the order `--help` lists them.
 const cli_env: []const []const u8 = &.{
@@ -1005,7 +1006,7 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
     const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
     if (app.grab) |grabbed| {
         if (tiles_.paneOf(grabbed)) |pane| {
-            if (gris.tiles.dropAt(&layout, g.pointer.x, g.pointer.y, pane)) |drop| {
+            if (tiles.dropAt(&layout, g.pointer.x, g.pointer.y, pane)) |drop| {
                 var tint = colors.drop_preview;
                 tint.a = 70;
                 canvas.rect(drop.rect, .{ .fill = tint, .stroke = colors.drop_preview, .stroke_width = 2, .radius = radius });
@@ -1055,7 +1056,7 @@ const Desktop = struct {
     tiles: ?panes.Tiles = null,
     snaps: PaneSnaps = .{},
     /// The divider the pointer is dragging, from its press to its release.
-    divider: ?gris.tiles.Layout.Divider = null,
+    divider: ?tiles.Layout.Divider = null,
     /// The view whose pane is being dragged by its bar, from the press on the bar to the release.
     grab: ?editor.ViewId = null,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
@@ -1074,7 +1075,7 @@ const Desktop = struct {
         return if (app.tiles) |*t| t.state.tree.count() > 1 else false;
     }
 
-    fn tuning(app: *const Desktop) gris.tiles.Tuning {
+    fn tuning(app: *const Desktop) tiles.Tuning {
         const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
         return .{ .gap = gap, .dock_gap = gap, .min_pane = 80 };
     }
@@ -1132,7 +1133,7 @@ const Desktop = struct {
         const t = &(app.tiles orelse return);
         const pane = t.paneOf(view) orelse return;
         const layout = t.layout();
-        const drop = gris.tiles.dropAt(&layout, x, y, pane) orelse return;
+        const drop = tiles.dropAt(&layout, x, y, pane) orelse return;
         t.state.drop(pane, drop);
         if (app.rt.focusedView() != view) try app.rt.run(.{ .view = .{ .focus = view } });
     }

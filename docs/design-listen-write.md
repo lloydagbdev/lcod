@@ -85,16 +85,21 @@ decorations of a new owner, `.proposal`, with `id` saying which proposal and whi
 mechanism:
 
 - unrelated typing, above, below or between the ranges, moves them and the proposal stays good;
-- an edit *inside* a range removes its anchor: the proposal is `conflicted` at once, and the peer is told;
+- an edit that replaces a range whole (or more) removes its anchor, and the proposal is `conflicted` at once;
+- an edit *strictly inside* a range does **not** remove it (checked in the code and pinned by a test in unit 1): the
+  anchor stays, longer or shorter, so the proposals store compares the text under each anchor whenever it reads them
+  (the host's `readBytes`) and marks a proposal `conflicted` as soon as one differs, without waiting for the user to
+  accept;
 - a reload or revert (the text is replaced whole) clears decorations: every proposal for that buffer is `conflicted`;
-- a partly overlapping edit leaves a range that has shrunk or moved but no longer covers the old text, which the next
-  rule catches.
+- a partly overlapping edit leaves a range that has shrunk or moved but no longer covers the old text, which the same
+  comparison catches.
 
 **Accepting re-checks the text.** Each proposal keeps the text its ranges covered when it arrived. At accept, the text
 under each anchor must equal it, byte for byte; if one does not, the proposal is `conflicted` and nothing is applied.
 Applying is all of a proposal's edits or none. This check, not the anchor's survival, is what makes accepting safe, and
-it is also the defence against a bug in the anchors. (To verify when it is built: that `mapDecorations` does what it
-says at the edges, with a test per edge.)
+it is also the defence against a bug in the anchors. Unit 1 pins `mapDecorations` at each edge with a test: an insertion
+at an anchor's start pushes it right, one at its end leaves it, a whole replacement drops it, an edit strictly inside
+keeps it with a different length, a revert clears it.
 
 As a bonus the same decorations let both interfaces *draw* what a pending proposal wants to change, by the existing
 decoration painting, with no new drawing path.

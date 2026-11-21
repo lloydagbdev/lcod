@@ -219,23 +219,47 @@ between the review and the apply.
 
 Each unit ends with `scripts/check.sh --release` and is a commit of its own, so any of them can be dropped.
 
-## Decisions for the user
+## Not only agents
 
-1. **Content-anchored `old`/`new` as the main form, offsets as the second** (recommended), or only offsets with
-   `base_version`? Content-anchored survives the user's typing during the agent's thinking, which is the common case;
-   offsets are exact and cheap for a script.
-2. **Whole-proposal acceptance for the first version** (recommended), or per hunk from the start?
-3. **`propose` granted to every session of kind `agent` by default** (recommended: a proposal changes nothing and is
-   capped), or only after the user allows a session the first time?
-4. **Accept enabled only after the last hunk has been seen** (recommended), or always? It costs one scroll for a long
-   proposal and removes "accepted a change whose end I never read".
-5. **Single undo stack, `Ctrl+Z` undoes the agent's accepted change with a message** (recommended), or something
-   fancier?
-6. **Should `propose_edit` wait for the decision** (an optional `wait_seconds`, at most 120, returning the outcome) or
-   always return `pending` and let the agent poll `get_events`? Waiting is nicer for an agent in a chat; a hung MCP call
-   is a cost. I would offer it, off by default.
-7. When the user accepts, **should the editor move the focused pane to the first change**? Seeing what changed is
-   useful; moving the user's view is a surprise. I would not, and I would leave a message with the line number instead.
+Nothing in the core of this is about AI. A proposal is a reviewable, anchored, authored change from **a source that is
+not the user typing**. Other sources fit the same path: a formatter or linter autofix run by a script, a codemod, a
+collaborator's or a review tool's suggested change, a pasted patch, and the editor's own language-server rename, code
+actions and replace-in-files, which today apply at once and could offer a preview. So:
+
+- An **author** is one of the user, a peer session, or an editor-internal source with a name.
+  `applyEdits(id, edits, author)` and the anchors know nothing of agents; the agent specifics (the `propose` grant for
+  sessions of kind `agent`, the `AGENTS` badge, `summary`, the MCP tools) live in the listener, the keymap's labels and
+  the adapter, where they already are.
+- Routing the editor's own features through proposals would change behaviour users have today, so it is not part of this
+  design; if it comes, it is a setting ("preview before applying") and a decision of its own.
+- A source the user trusts (a formatter on save) wants to apply at once. That is the "edit without review" mode above,
+  and it should be per source.
+
+## Decisions (taken 2026-11-21)
+
+The criteria, in order: **(1) nothing is applied that the user did not see and choose; fail closed.** (2) Work with how
+agents and users really behave: the user keeps typing while an agent thinks. (3) One way to do each thing (`AGENTS.md`,
+rule 1): reuse `transact` and decorations. (4) The smallest first version that is useful, with the rest named as not
+done. (5) Extendable without breaking the protocol. (6) Spend the user's attention only where it protects them.
+
+1. **Content-anchored `old`/`new` is the main form; offsets with `base_version` are the second.** By 2 and 5: it
+   survives the typing during the agent's thinking, and the second form can be added to the same op without changing it.
+2. **A whole proposal is accepted or rejected.** By 4 and 3: per-hunk acceptance is a review-screen feature that needs
+   no protocol change, so it can come later. A peer can send small proposals now.
+3. **`propose` is granted to sessions of kind `agent` by default.** By 1 and 6: a proposal changes nothing, the caps
+   bound a flood, and a prompt for every first proposal would train the user to click through.
+4. **Accept is enabled only after the last hunk has been on screen.** By 1: it closes "accepted a change whose end I
+   never read" for one scroll.
+5. **One undo stack per buffer; `Ctrl+Z` undoes an accepted proposal as one step and says whose it was.** By 3 and 4: a
+   selective undo has no answer when edits overlap, and nothing arrives unseen.
+6. **`propose_edit` may wait for the decision** (`wait_seconds`, at most 60, default 0), else it returns `pending`. By
+   2: an agent in a chat benefits from the answer, but MCP clients time out, so the cap stays under the usual limits.
+7. **Accepting does not move the user's pane**; the message gives the line number. By 6: seeing the change is useful,
+   being moved is a surprise.
+8. **Authorship is neutral** (user, peer session, or named internal source), as in "Not only agents". By 3 and 5.
+9. **The units are implemented in the OpenCode workflow** (`x/OPENCODE-WORKFLOW.md`): I write the skeleton and all the
+   tests and see them fail, a flash model writes the bodies in a worktree, and I review and run the gate. Each unit is a
+   branch `claude/<unit>` based on the previous one, merged with `--ff-only` after the gate, so each can be dropped.
 
 ## Risks and things to verify first
 

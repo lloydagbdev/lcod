@@ -43,6 +43,7 @@ const runtime_lsp = @import("runtime_lsp.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_read = @import("runtime_read.zig");
+const runtime_edit = @import("runtime_edit.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const atomic_write = @import("atomic_write.zig");
 const eol = @import("eol.zig");
@@ -1145,6 +1146,13 @@ pub const Runtime = struct {
     pub const lineSpan = runtime_read.lineSpan;
     pub const positionOf = runtime_read.positionOf;
     pub const diagnosticsOf = runtime_read.diagnosticsOf;
+
+    // ---- changing a buffer by its id, for a peer (`runtime_edit.zig`) ----
+
+    pub const applyEdits = runtime_edit.applyEdits;
+    pub const setAnchors = runtime_edit.setAnchors;
+    pub const anchors = runtime_edit.anchors;
+    pub const undoAuthor = runtime_edit.undoAuthor;
 
     // ---- the concern files ----
 

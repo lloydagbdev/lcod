@@ -85,6 +85,7 @@ fn markRank(k: core.DecorationKind) u8 {
         .diagnostic_warning => 6,
         .diagnostic_error => 7,
         .breakpoint, .execution => 0, // line marks, never in a row's decorations
+        .proposal => 0, // an anchor for a peer's proposal: not drawn
     };
 }
 

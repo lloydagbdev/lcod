@@ -45,6 +45,8 @@ pub const segments = @import("snapshot.zig").segments;
 /// What a picker or a tab bar shows for one open buffer (`Runtime.buffers`).
 pub const BufferInfo = @import("workspace.zig").Info;
 /// What a peer that is not the user reads of a buffer by its id (`Runtime.readBytes`, `lineSpan`, `positionOf`, `diagnosticsOf`): see `runtime_read.zig`.
+pub const EditError = @import("runtime_edit.zig").EditError;
+pub const Anchor = @import("runtime_edit.zig").Anchor;
 pub const BufferText = @import("runtime_read.zig").BufferText;
 pub const LineSpan = @import("runtime_read.zig").LineSpan;
 pub const TextPosition = @import("runtime_read.zig").TextPosition;
@@ -473,6 +475,11 @@ pub const Command = union(enum) {
 /// A replacement: `[start, end)` becomes `text`.
 pub const Edit = struct { start: usize, end: usize, text: []const u8 };
 
+/// Who made a change to a buffer's text: 0 is the user (typing, commands, the editor's own features), any other number is a peer the host named (a session of
+/// a listener). The editor never trusts or shows the number as a name: the host that issued it keeps the names.
+pub const Author = u32;
+pub const user_author: Author = 0;
+
 /// What the selections are afterwards.
 const After = enum {
     /// One caret after the text each edit wrote (typing, deleting, sequences).
@@ -491,9 +498,14 @@ const Transaction = struct {
     after_len: usize,
     primary_before: usize,
     primary_after: usize,
-    /// The view that made the change: undo puts its carets back (see `docs/design-views.md`, decision 2).
+    /// The view that made the change: undo puts its carets back (see `docs/design-views.md`, decision 2). A change by a peer (`author != user_author`) has no
+    /// view (`no_view`): undoing it moves every view's carets through the undo, like an edit made in another pane, and restores none.
     view: ViewId = first_view,
+    author: Author = user_author,
 };
+
+/// The view of a change nobody's pane made: never a real view (ids count up from `first_view` and are not reused).
+const no_view: ViewId = @fromBackingInt(@as(u32, std.math.maxInt(u32)));
 
 /// Where the primary caret is, in the terms every interface needs for a status line.
 pub const Position = struct {
@@ -1527,6 +1539,13 @@ pub fn BufferOf(comptime Store: type) type {
 
         // ---- the one place text changes ----
 
+        /// `transact`, with the change marked as `author`'s. For `user_author` it is `transact` exactly (the view that made it is the focused one). For a peer the
+        /// undo step has no view (`no_view`), so undoing it maps every view's carets and restores none; `topUndoAuthor` says whose it is. `transact` is this with the user (TODO: make `transact` call this, so there is one body).
+        pub fn transactBy(ed: *Self, edits: []const Edit, after: After, author: Author) !void {
+            _ = .{ ed, edits, after, author };
+            @panic("TODO");
+        }
+
         /// Applies `edits` (ascending and not overlapping) as one undo step. Everything that can fail is done before
         /// anything changes, so on an error nothing has.
         pub fn transact(ed: *Self, edits: []const Edit, after: After) !void {
@@ -1648,6 +1667,12 @@ pub fn BufferOf(comptime Store: type) type {
                 return @intCast(@as(isize, @intCast(e.start)) + delta + @as(isize, @intCast(e.text.len))); // inside: its end
             }
             return @intCast(@as(isize, @intCast(off)) + delta);
+        }
+
+        /// Whose change `undo` would take back now: null when there is nothing to undo.
+        pub fn topUndoAuthor(ed: *const Self) ?Author {
+            _ = ed;
+            @panic("TODO");
         }
 
         fn undo(ed: *Self) !void {
@@ -2229,6 +2254,7 @@ test {
     _ = @import("runtime_tidy_test.zig");
     _ = @import("runtime_bytes_test.zig");
     _ = @import("runtime_read_test.zig");
+    _ = @import("runtime_edit_test.zig");
     _ = @import("settings.zig");
     _ = @import("atomic_write.zig");
     _ = @import("width.zig");

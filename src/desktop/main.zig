@@ -1860,8 +1860,9 @@ test "the which-key list is drawn over the text while the leader is open (headle
     // a point in the third popup row where no glyph reaches (the text is at the row's ends, and the new rasterizer's anti-aliasing bleeds a pixel or two
     // beyond a glyph), and it is not the selected row
     const x = frame.bounds.w * 0.62;
-    // the list is a header row and one row per entry, bottom-aligned above the status bar
-    const y = lay.text.h - @as(f32, @floatFromInt(keymap.root.len + 1)) * lay.line_h + 2.5 * lay.line_h;
+    // the list is a header row and one row per entry, bottom-aligned above the status bar, as tall as the text area allows (the drawing clamps it)
+    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    const y = lay.text.h - @as(f32, @floatFromInt(@min(keymap.root.len + 1, fit))) * lay.line_h + 2.5 * lay.line_h;
 
     var pixels: [320 * 420 * 4]u8 = undefined;
     var snap = editor.Snapshot.init(gpa);

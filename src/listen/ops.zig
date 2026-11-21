@@ -511,10 +511,19 @@ fn writePosition(rt: *const editor.Runtime, id: editor.BufferId, offset: usize, 
 
 // ---- events ----
 
-/// `peer` is the asker: an event with a `session` of another is not told to it (TODO: not done yet: see `ops_propose.zig` and the tests), and the `proposal` number of a
-/// `proposal_*` event is an event field like `buffer`.
+/// Whether `e` is in the answer to session `me`, from `since` on: an event for one session is left out of the others' answers.
+fn toldTo(e: hub_mod.Event, me: u32, since: u64) bool {
+    if (e.seq <= since) return false;
+    if (e.session) |s| {
+        if (s != me) return false;
+    }
+    return true;
+}
+
+/// `peer` is the asker: an event with a `session` of another is not told to it (the `proposal_*` events), and the `proposal` number of a `proposal_*` event is an event field
+/// like `buffer`. The sequence itself is not hidden: `next` is the same for every peer, so an event left out cannot be told from the numbers.
 fn eventsOp(hub: *const Hub, peer: *const Peer, bytes: []const u8, out: *mp.Writer) Error!Outcome {
-    _ = peer;
+    const me = peer.session orelse return .no_session;
     var p = try payload.Payload.init(bytes);
     var since: u64 = 0;
     while (try p.key()) |k| {
@@ -524,14 +533,15 @@ fn eventsOp(hub: *const Hub, peer: *const Peer, bytes: []const u8, out: *mp.Writ
 
     var n: usize = 0;
     for (hub.ring.items) |e| {
-        if (e.seq > since) n += 1;
+        if (!toldTo(e, me, since)) continue;
+        n += 1;
     }
     try out.map(3);
     try out.str("events");
     try out.array(n);
     for (hub.ring.items) |e| {
-        if (e.seq <= since) continue;
-        const fields: usize = 2 + @as(usize, @intFromBool(e.buffer != null)) + @intFromBool(e.version != null) + @intFromBool(e.op != null) + @intFromBool(e.reason != null) + @intFromBool(e.name != null);
+        if (!toldTo(e, me, since)) continue;
+        const fields: usize = 2 + @as(usize, @intFromBool(e.buffer != null)) + @intFromBool(e.version != null) + @intFromBool(e.op != null) + @intFromBool(e.reason != null) + @intFromBool(e.name != null) + @intFromBool(e.proposal != null);
         try out.map(fields);
         try out.str("seq");
         try out.uint(e.seq);
@@ -556,6 +566,10 @@ fn eventsOp(hub: *const Hub, peer: *const Peer, bytes: []const u8, out: *mp.Writ
         if (e.name) |name| {
             try out.str("name");
             try out.str(name);
+        }
+        if (e.proposal) |proposal| {
+            try out.str("proposal");
+            try out.uint(proposal);
         }
     }
     try out.str("next");

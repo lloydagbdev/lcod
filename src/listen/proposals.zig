@@ -75,8 +75,26 @@ fn freeProposal(gpa: std.mem.Allocator, p: Proposal) void {
 /// What a peer sends for one replacement.
 pub const Draft = struct { old: []const u8, new: []const u8 };
 
+/// Where one `old` was found in the text.
+const Range = struct { start: usize, end: usize };
+
+fn freeEdits(gpa: std.mem.Allocator, edits: []const Edit) void {
+    for (edits) |e| {
+        gpa.free(e.old);
+        gpa.free(e.new);
+    }
+}
+
+/// The anchor of `tag`, or null when an edit made it empty or replaced it whole.
+fn findAnchor(list: []const editor.Anchor, tag: u32) ?editor.Anchor {
+    for (list) |a| {
+        if (a.tag == tag) return a;
+    }
+    return null;
+}
+
 pub const AddError = error{
-    /// The buffer is not open, or not shared with peers (the same answer for both).
+    /// The buffer is not open, or not shared with peers (the same answer for both), or the proposal's session is no longer attached.
     NoSuchBuffer,
     /// No replacement, or one whose `old` is empty.
     Empty,
@@ -98,8 +116,133 @@ pub const AddError = error{
 /// places the user's typing has moved them to). The text, the carets and the version of the buffer do not change. Checks, in this order: the buffer, `Empty`, `TooBig`,
 /// `NotFound` / `Ambiguous` / `Overlap`, then the caps (`TooMany`). On an error nothing is kept. `Hub.shared` is not asked here: the op does it.
 pub fn add(hub: *Hub, rt: *editor.Runtime, session: u32, buffer: u32, drafts: []const Draft, summary: []const u8) AddError!u32 {
-    _ = .{ hub, rt, session, buffer, drafts, summary };
-    @panic("TODO");
+    const gpa = hub.gpa;
+    const bid: editor.BufferId = @fromBackingInt(buffer);
+    if (rt.versionOf(bid) == null) return error.NoSuchBuffer;
+    // the op has checked who may propose; a session that left in between has no name to keep
+    const sess = hub.session(session) orelse return error.NoSuchBuffer;
+
+    if (drafts.len == 0) return error.Empty;
+    for (drafts) |d| {
+        if (d.old.len == 0) return error.Empty;
+    }
+    if (drafts.len > max_edits) return error.TooBig;
+    var text_bytes: usize = 0;
+    for (drafts) |d| {
+        text_bytes = std.math.add(usize, text_bytes, d.old.len) catch return error.TooBig;
+        text_bytes = std.math.add(usize, text_bytes, d.new.len) catch return error.TooBig;
+    }
+    if (text_bytes > max_proposal_bytes) return error.TooBig;
+    if (summary.len > max_summary_bytes) return error.TooBig;
+    const whole_bytes = std.math.add(usize, text_bytes, summary.len) catch return error.TooBig;
+    if (whole_bytes > max_proposal_bytes) return error.TooBig;
+
+    // The whole text, when it is small enough to search: a buffer past the limit is refused before it is held in memory.
+    const got = (try rt.readBytes(gpa, bid, 0, max_search_bytes)) orelse return error.NoSuchBuffer;
+    defer gpa.free(got.text);
+    if (got.total_bytes > max_search_bytes) return error.TooBig;
+    const text = got.text;
+
+    // each `old` exactly once, overlapping occurrences counting: `aa` in `aaa` is twice
+    var ranges: std.ArrayList(Range) = .empty;
+    defer ranges.deinit(gpa);
+    try ranges.ensureTotalCapacity(gpa, drafts.len);
+    for (drafts) |d| {
+        var first: usize = 0;
+        var seen: usize = 0;
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, text, from, d.old)) |at| {
+            if (seen == 0) first = at;
+            seen += 1;
+            if (seen > 1) return error.Ambiguous;
+            from = at + 1;
+        }
+        if (seen == 0) return error.NotFound;
+        ranges.appendAssumeCapacity(.{ .start = first, .end = first + d.old.len });
+    }
+    for (ranges.items, 0..) |a, i| {
+        for (ranges.items[i + 1 ..]) |b| {
+            if (a.start < b.end and b.start < a.end) return error.Overlap;
+        }
+    }
+
+    // the caps on what is pending: this one counts too
+    var mine: usize = 0;
+    var pending: usize = 0;
+    var pending_bytes: usize = 0;
+    for (hub.proposals.items.items) |p| {
+        if (p.state != .pending) continue;
+        pending += 1;
+        if (p.session == session) mine += 1;
+        for (p.edits) |e| pending_bytes +|= e.old.len + e.new.len;
+    }
+    if (mine >= max_pending_per_session or pending >= max_pending) return error.TooMany;
+    if (pending_bytes +| text_bytes > max_pending_bytes) return error.TooMany;
+
+    // everything is checked: only now are the copies made and the numbers used
+    const name = try gpa.dupe(u8, sess.name);
+    var name_owned = true;
+    errdefer if (name_owned) gpa.free(name);
+    const sum = try gpa.dupe(u8, summary);
+    var sum_owned = true;
+    errdefer if (sum_owned) gpa.free(sum);
+
+    var built: std.ArrayList(Edit) = .empty;
+    defer built.deinit(gpa);
+    errdefer freeEdits(gpa, built.items);
+    try built.ensureTotalCapacity(gpa, drafts.len);
+    const first_tag = hub.proposals.next_tag;
+    for (drafts, 0..) |d, i| {
+        const old = try gpa.dupe(u8, d.old);
+        const new = gpa.dupe(u8, d.new) catch |e| {
+            gpa.free(old);
+            return e;
+        };
+        built.appendAssumeCapacity(.{ .old = old, .new = new, .tag = first_tag +% @as(u32, @intCast(i)) });
+    }
+    const edits = try built.toOwnedSlice(gpa);
+    var edits_owned = true;
+    errdefer if (edits_owned) {
+        freeEdits(gpa, edits);
+        gpa.free(edits);
+    };
+
+    const id = hub.proposals.next_id;
+    try hub.proposals.items.append(gpa, .{
+        .id = id,
+        .session = session,
+        .name = name,
+        .buffer = buffer,
+        .state = .pending,
+        .summary = sum,
+        .created_ms = hub.now_ms,
+        .edits = edits,
+    });
+    // the store owns them now; if a later step fails, take the proposal back and free it
+    name_owned = false;
+    sum_owned = false;
+    edits_owned = false;
+    errdefer {
+        const dropped = hub.proposals.items.pop().?;
+        freeProposal(gpa, dropped);
+    }
+
+    // the anchors of the other pending proposals are where the user's typing has moved them to: kept, and the new ranges added
+    const current = (try rt.anchors(gpa, bid)) orelse return error.NoSuchBuffer;
+    defer gpa.free(current);
+    var list: std.ArrayList(editor.Anchor) = .empty;
+    defer list.deinit(gpa);
+    try list.ensureTotalCapacity(gpa, current.len + ranges.items.len);
+    list.appendSliceAssumeCapacity(current);
+    for (ranges.items, edits) |r, e| list.appendAssumeCapacity(.{ .start = r.start, .end = r.end, .tag = e.tag });
+    rt.setAnchors(bid, list.items) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.NoSuchBuffer,
+    };
+
+    hub.proposals.next_id +%= 1;
+    hub.proposals.next_tag +%= @as(u32, @intCast(drafts.len));
+    return id;
 }
 
 /// Brings the proposals up to date with the buffers and the clock; the host calls it once per turn (`Hub.observe` does) and the ops call it before they answer.
@@ -111,8 +254,145 @@ pub fn add(hub: *Hub, rt: *editor.Runtime, session: u32, buffer: u32, drafts: []
 /// - Decided proposals beyond `max_finished` are forgotten, oldest first.
 pub fn sync(hub: *Hub, rt: *editor.Runtime) std.mem.Allocator.Error!void {
     if (hub.proposals.items.items.len == 0) return;
-    _ = rt;
-    @panic("TODO");
+    const gpa = hub.gpa;
+
+    var any_pending = false;
+    for (hub.proposals.items.items) |p| {
+        if (p.state == .pending) {
+            any_pending = true;
+            break;
+        }
+    }
+
+    if (any_pending) {
+        // the buffers whose anchors are rewritten at the end: those with a pending proposal now, also if it is decided below
+        var touched: std.ArrayList(u32) = .empty;
+        defer touched.deinit(gpa);
+        for (hub.proposals.items.items) |p| {
+            if (p.state != .pending) continue;
+            var seen = false;
+            for (touched.items) |b| {
+                if (b == p.buffer) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) try touched.append(gpa, p.buffer);
+        }
+
+        const infos = try rt.buffers(gpa);
+        defer gpa.free(infos);
+
+        for (hub.proposals.items.items) |*p| {
+            if (p.state != .pending) continue;
+            if (hub.now_ms - p.created_ms > ttl_ms) {
+                p.state = .expired;
+                try tell(hub, .proposal_expired, p, null);
+                continue;
+            }
+            if (hub.session(p.session) == null) {
+                p.state = .withdrawn;
+                continue;
+            }
+            const bid: editor.BufferId = @fromBackingInt(p.buffer);
+            var info: ?editor.BufferInfo = null;
+            for (infos) |b| {
+                if (@backingInt(b.id) == p.buffer) {
+                    info = b;
+                    break;
+                }
+            }
+            var stale = true;
+            if (info) |bi| {
+                if (hub.shared(rt, bi.path)) stale = !try editsStillMatch(rt, gpa, bid, p.edits);
+            }
+            if (stale) {
+                p.state = .conflicted;
+                try tell(hub, .proposal_conflicted, p, null);
+            }
+        }
+
+        for (touched.items) |buffer| try rewriteAnchors(hub, rt, buffer);
+    }
+
+    forgetFinished(hub, gpa);
+}
+
+/// Tells `p`'s proposer what became of it; `version` is set for an accepted one, whose buffer changed.
+fn tell(hub: *Hub, kind: hub_mod.EventKind, p: *const Proposal, version: ?u64) std.mem.Allocator.Error!void {
+    try hub.push(.{ .seq = 0, .kind = kind, .proposal = p.id, .session = p.session, .buffer = p.buffer, .version = version });
+}
+
+/// Whether every edit still has an anchor whose text is the `old` it named.
+fn editsStillMatch(rt: *const editor.Runtime, gpa: std.mem.Allocator, bid: editor.BufferId, edits: []const Edit) std.mem.Allocator.Error!bool {
+    const list = (try rt.anchors(gpa, bid)) orelse return false;
+    defer gpa.free(list);
+    for (edits) |e| {
+        const a = findAnchor(list, e.tag) orelse return false;
+        const got = (try rt.readBytes(gpa, bid, a.start, a.end)) orelse return false;
+        defer gpa.free(got.text);
+        if (!std.mem.eql(u8, got.text, e.old)) return false;
+    }
+    return true;
+}
+
+/// Sets the buffer's anchors from its still-pending proposals, at the places they are now: none for a buffer with nothing pending, and nothing for one that is gone.
+fn rewriteAnchors(hub: *Hub, rt: *editor.Runtime, buffer: u32) std.mem.Allocator.Error!void {
+    const gpa = hub.gpa;
+    const bid: editor.BufferId = @fromBackingInt(buffer);
+    const current = try rt.anchors(gpa, bid);
+    defer if (current) |c| gpa.free(c);
+    var list: std.ArrayList(editor.Anchor) = .empty;
+    defer list.deinit(gpa);
+    if (current) |anchors| {
+        for (hub.proposals.items.items) |p| {
+            if (p.state != .pending or p.buffer != buffer) continue;
+            for (p.edits) |e| {
+                if (findAnchor(anchors, e.tag)) |a| try list.append(gpa, a);
+            }
+        }
+    }
+    rt.setAnchors(bid, list.items) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // a buffer that is not open has nothing to anchor; its proposals were conflicted above
+        else => {},
+    };
+}
+
+/// Drops the oldest decided proposals beyond `max_finished`; a pending one is never dropped for this.
+fn forgetFinished(hub: *Hub, gpa: std.mem.Allocator) void {
+    var decided: usize = 0;
+    for (hub.proposals.items.items) |p| {
+        if (p.state != .pending) decided += 1;
+    }
+    var k: usize = 0;
+    while (decided > max_finished and k < hub.proposals.items.items.len) {
+        if (hub.proposals.items.items[k].state == .pending) {
+            k += 1;
+            continue;
+        }
+        const gone = hub.proposals.items.orderedRemove(k);
+        freeProposal(gpa, gone);
+        decided -= 1;
+    }
+}
+
+fn findMut(hub: *Hub, id: u32) ?*Proposal {
+    for (hub.proposals.items.items) |*p| {
+        if (p.id == id) return p;
+    }
+    return null;
+}
+
+/// Marks a pending proposal conflicted, tells its proposer and leaves its anchors behind.
+fn conflict(hub: *Hub, rt: *editor.Runtime, p: *Proposal) std.mem.Allocator.Error!void {
+    p.state = .conflicted;
+    try tell(hub, .proposal_conflicted, p, null);
+    try rewriteAnchors(hub, rt, p.buffer);
+}
+
+fn editLessThan(_: void, a: editor.Edit, b: editor.Edit) bool {
+    return a.start < b.start;
 }
 
 pub const AcceptError = error{
@@ -129,21 +409,75 @@ pub const AcceptError = error{
 /// `accept` was called (decided, or conflicted by an earlier `sync`); `Conflicted` for one that was pending then and that `accept`'s own `sync` or comparison found stale. Afterwards `sync` runs again (the other proposals of the
 /// buffer are checked against the new text). Only the host calls this, after the user chose.
 pub fn accept(hub: *Hub, rt: *editor.Runtime, id: u32) AcceptError!void {
-    _ = .{ hub, rt, id };
-    @panic("TODO");
+    const gpa = hub.gpa;
+    {
+        const now = find(hub, id) orelse return error.NotPending;
+        if (now.state != .pending) return error.NotPending;
+    }
+    try sync(hub, rt);
+    const p = findMut(hub, id) orelse return error.Conflicted;
+    if (p.state != .pending) return error.Conflicted;
+    const bid: editor.BufferId = @fromBackingInt(p.buffer);
+
+    if (rt.versionOf(bid) == null) {
+        try conflict(hub, rt, p);
+        return error.Conflicted;
+    }
+    if (!try editsStillMatch(rt, gpa, bid, p.edits)) {
+        try conflict(hub, rt, p);
+        return error.Conflicted;
+    }
+
+    const anchors = (try rt.anchors(gpa, bid)) orelse {
+        try conflict(hub, rt, p);
+        return error.Conflicted;
+    };
+    defer gpa.free(anchors);
+    var list: std.ArrayList(editor.Edit) = .empty;
+    defer list.deinit(gpa);
+    try list.ensureTotalCapacity(gpa, p.edits.len);
+    for (p.edits) |e| {
+        const a = findAnchor(anchors, e.tag) orelse {
+            try conflict(hub, rt, p);
+            return error.Conflicted;
+        };
+        list.appendAssumeCapacity(.{ .start = a.start, .end = a.end, .text = e.new });
+    }
+    std.mem.sort(editor.Edit, list.items, {}, editLessThan);
+
+    rt.applyEdits(bid, list.items, p.session) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // the text moved under the anchors in a way the comparison did not see, or the buffer went away: nothing was applied
+        error.InvalidEdit, error.NoSuchBuffer => {
+            try conflict(hub, rt, p);
+            return error.Conflicted;
+        },
+    };
+
+    p.state = .accepted;
+    try tell(hub, .proposal_accepted, p, rt.versionOf(bid));
+    // the other proposals of the buffer are checked against the text this one made
+    try sync(hub, rt);
 }
 
 /// The user rejected proposal `id`: it is `rejected`, its anchors go, and its proposer is told (`proposal_rejected`). `error.NotPending` for one that is not pending.
 pub fn reject(hub: *Hub, rt: *editor.Runtime, id: u32) error{ NotPending, OutOfMemory }!void {
-    _ = .{ hub, rt, id };
-    @panic("TODO");
+    const p = findMut(hub, id) orelse return error.NotPending;
+    if (p.state != .pending) return error.NotPending;
+    p.state = .rejected;
+    try tell(hub, .proposal_rejected, p, null);
+    try rewriteAnchors(hub, rt, p.buffer);
 }
 
 /// The proposer takes proposal `id` back: `withdrawn`, its anchors go, nobody is told (the proposer knows). `error.NotFound` for a number that is not this session's (one
 /// session never learns another's proposals exist), `error.NotPending` for one already decided.
 pub fn withdraw(hub: *Hub, rt: *editor.Runtime, session: u32, id: u32) error{ NotFound, NotPending, OutOfMemory }!void {
-    _ = .{ hub, rt, session, id };
-    @panic("TODO");
+    const p = findMut(hub, id) orelse return error.NotFound;
+    // a proposal of another session is as if it did not exist
+    if (p.session != session) return error.NotFound;
+    if (p.state != .pending) return error.NotPending;
+    p.state = .withdrawn;
+    try rewriteAnchors(hub, rt, p.buffer);
 }
 
 /// Proposal `id`, pending or decided, or null.

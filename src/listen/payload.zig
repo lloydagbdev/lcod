@@ -57,9 +57,73 @@ pub const Payload = struct {
         p.pending = false;
     }
 
+    /// The length of the array whose value follows the current key. Each element takes at least one byte, so a length the bytes that are left cannot hold is a payload
+    /// that lies: it is refused here rather than walked.
+    pub fn arrayLen(p: *Payload) Error!usize {
+        if (!p.pending) return error.BadPayload;
+        const n = p.cur.readArrayLen() catch |e| return decodeError(e);
+        p.pending = false;
+        if (n > p.cur.remaining()) return error.BadPayload;
+        return n;
+    }
+
+    /// The map that follows (an element of an array, such as one edit of a proposal), read pair by pair with `Map`.
+    pub fn mapValue(p: *Payload) Error!Map {
+        if (p.pending) return error.BadPayload;
+        const n = p.cur.readMapLen() catch |e| return decodeError(e);
+        if (n > max_payload_fields) return error.BadPayload;
+        // the shortest key and the shortest value are one byte each: a map of n pairs is never shorter than 2n bytes
+        if (n > p.cur.remaining() / 2) return error.BadPayload;
+        return .{ .cur = &p.cur, .left = n };
+    }
+
     /// Nothing after the map: no pair left unread and no byte after it.
     pub fn finish(p: *Payload) Error!void {
         if (p.pending or p.left != 0 or p.cur.remaining() != 0) return error.BadPayload;
+    }
+};
+
+/// A map nested in a payload (one element of an array): the same rules as `Payload`, with no allocation and the map's own pairs left to read. Its cursor is the payload's,
+/// so the outer map goes on where this one ends.
+pub const Map = struct {
+    cur: *mp.Cursor,
+    left: usize,
+    /// A key was read and its value has not been yet.
+    pending: bool = false,
+
+    /// The next key, or null when the map is done (its value follows).
+    pub fn key(m: *Map) Error!?[]const u8 {
+        if (m.pending) return error.BadPayload;
+        if (m.left == 0) return null;
+        m.left -= 1;
+        const k = m.cur.readStr() catch |e| return decodeError(e);
+        m.pending = true;
+        return k;
+    }
+
+    pub fn str(m: *Map) Error![]const u8 {
+        if (!m.pending) return error.BadPayload;
+        const v = m.cur.readStr() catch |e| return decodeError(e);
+        m.pending = false;
+        return v;
+    }
+
+    pub fn uint(m: *Map) Error!u64 {
+        if (!m.pending) return error.BadPayload;
+        const v = m.cur.readUint() catch |e| return decodeError(e);
+        m.pending = false;
+        return v;
+    }
+
+    pub fn skipValue(m: *Map) Error!void {
+        if (!m.pending) return error.BadPayload;
+        m.cur.skip() catch |e| return decodeError(e);
+        m.pending = false;
+    }
+
+    /// Nothing left of this map: no pair unread and no value owed.
+    pub fn finish(m: *Map) Error!void {
+        if (m.pending or m.left != 0) return error.BadPayload;
     }
 };
 

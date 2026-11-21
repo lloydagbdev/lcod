@@ -136,8 +136,9 @@ test "nothing is answered before session; session says what the peer may do; a s
     try testing.expectEqual(@as(i64, 1), try (try s.field("session")).num());
     try testing.expectEqualStrings(fx.root, try (try s.field("root")).text());
     const grants = try (try s.field("grants")).list();
-    try testing.expectEqual(@as(usize, 1), grants.len);
+    try testing.expectEqual(@as(usize, 2), grants.len); // an agent may also propose (`proposals_test.zig`)
     try testing.expectEqualStrings("read", try grants[0].text());
+    try testing.expectEqualStrings("propose", try grants[1].text());
     try testing.expectEqual(@as(i64, ops.max_read_bytes), try (try (try s.field("limits")).field("max_read_bytes")).num());
 
     try expectFailed(try fx.call("session", .{ .name = "again" }), "already_attached");

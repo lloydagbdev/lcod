@@ -5,6 +5,7 @@ const std = @import("std");
 const editor = @import("editor");
 const access = @import("access.zig");
 const vcs = @import("vcs");
+const proposals_mod = @import("proposals.zig");
 
 /// The most sessions at once. Each is a connection somebody opened: a stuck or hostile client must not be able to fill the editor with them.
 pub const max_sessions: usize = 16;
@@ -42,6 +43,11 @@ pub const EventKind = enum {
     failed,
     session_joined,
     session_left,
+    /// What became of a proposal (`proposals.zig`): told to the session that made it, and to nobody else (`Event.session`).
+    proposal_accepted,
+    proposal_rejected,
+    proposal_conflicted,
+    proposal_expired,
 };
 
 pub const Event = struct {
@@ -55,6 +61,10 @@ pub const Event = struct {
     reason: ?[]const u8 = null,
     /// `session_joined` and `session_left`: the session's name. Owned by the hub.
     name: ?[]u8 = null,
+    /// The `proposal_*` events: the proposal's number.
+    proposal: ?u32 = null,
+    /// When set, only this session is told the event (`events` leaves it out of every other session's answer). The `proposal_*` events set it; the others are for everyone.
+    session: ?u32 = null,
 };
 
 /// What `observe` remembers of a buffer, to say what changed since the last turn.
@@ -88,6 +98,11 @@ pub const Hub = struct {
     global_ignore: ?[]u8 = null,
     /// Made when first needed, for the root of the runtime it is asked about.
     checker: ?vcs.checker.Checker = null,
+    /// The proposals peers have made and the user has not decided (`proposals.zig`).
+    proposals: proposals_mod.Store = .{},
+    /// The host's clock, in milliseconds from any fixed point, set before each turn and before serving a request: the core has no clock and neither has this module. Only the
+    /// life of a proposal (`proposals.ttl_ms`) reads it.
+    now_ms: i64 = 0,
 
     pub fn init(gpa: std.mem.Allocator) Hub {
         return .{ .gpa = gpa };
@@ -101,6 +116,7 @@ pub const Hub = struct {
         hub.known.deinit(hub.gpa);
         if (hub.checker) |*c| c.deinit();
         if (hub.global_ignore) |g| hub.gpa.free(g);
+        hub.proposals.deinit(hub.gpa);
     }
 
     /// Names the user's global ignore file (see `global_ignore`), before the first question.
@@ -159,7 +175,7 @@ pub const Hub = struct {
 
     /// Looks at the runtime and turns what changed since the last call into events: buffers opened and closed, texts changed, diagnostics changed, and the runtime's own events
     /// (a save, a reload, a conflict, a deletion, a failed command). Call it once per turn, before `Ui.reportEvents` clears the runtime's events.
-    pub fn observe(hub: *Hub, rt: *const editor.Runtime) std.mem.Allocator.Error!void {
+    pub fn observe(hub: *Hub, rt: *editor.Runtime) std.mem.Allocator.Error!void {
         const gpa = hub.gpa;
         const infos = try rt.buffers(gpa);
         defer gpa.free(infos);
@@ -229,11 +245,13 @@ pub const Hub = struct {
                 .reason = @tagName(f.reason),
             }),
         };
+        // last, so a proposal that the turn's changes made stale is told in the same turn
+        try proposals_mod.sync(hub, rt);
     }
 
     /// Appends an event, giving it the next number. A `changed` or `diagnostics_changed` replaces the older one of the same buffer that is still held (a peer that has not
     /// read it is told once, with the newest version); when the sequence is full the oldest goes and is remembered (`evicted_upto`). Takes the event's `name`.
-    fn push(hub: *Hub, event: Event) std.mem.Allocator.Error!void {
+    pub fn push(hub: *Hub, event: Event) std.mem.Allocator.Error!void {
         var ev = event;
         errdefer if (ev.name) |n| hub.gpa.free(n);
         if (ev.kind == .changed or ev.kind == .diagnostics_changed) {

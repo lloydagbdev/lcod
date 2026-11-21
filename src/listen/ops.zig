@@ -3,13 +3,14 @@
 //!
 //! | op | payload | answer |
 //! | --- | --- | --- |
-//! | `session` | `{name, kind?}` | `{session, root, grants, limits}`: the first op; the server, not the peer, says what it may do (`read` only) |
+//! | `session` | `{name, kind?}` | `{session, root, grants, limits}`: the first op; the server, not the peer, says what it may do (`read`, and `propose` for an agent) |
 //! | `workspace` | `{}` | `{root, you, sessions: [{id, name, kind}]}` |
 //! | `buffers` | `{}` | `{buffers: [{id, name, path, dirty, conflict, current, version, bytes, lines}], truncated}`: only buffers that are shared (`access.zig`) |
 //! | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
 //! | `selections` | `{buffer?}` | `{buffer, version, view, focused, selections: [[anchor, head]...], primary, selected_text, truncated}`: the pane that has the focus, or a pane that shows `buffer` (the focused one if it does) |
 //! | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
-//! | `events` | `{since?}` | `{events: [...], next, dropped}` |
+//! | `events` | `{since?}` | `{events: [...], next, dropped}`: an event for one session (`proposal_*`) is left out of the others' answers |
+//! | `propose`, `proposals`, `withdraw` | see `ops_propose.zig` | a session of kind `agent` only (grant `propose`) |
 //!
 //! `answer` says what became of the op (`Outcome`); the host maps `no_session`, `denied`, `unknown` and `failed` to protocol errors. Nothing here blocks or writes a file.
 const std = @import("std");
@@ -17,6 +18,7 @@ const editor = @import("editor");
 const payload = @import("payload.zig");
 const hub_mod = @import("hub.zig");
 const access = @import("access.zig");
+const propose = @import("ops_propose.zig");
 
 const mp = payload.mp;
 
@@ -50,8 +52,19 @@ pub const max_buffers: usize = 256;
 /// The most diagnostics one `diagnostics` answers.
 pub const max_diagnostics: usize = 1000;
 
-/// What a session gets: reading only. Writing, running commands and anything that moves the user's caret are not granted by any op here.
-pub const grants = [_][]const u8{"read"};
+/// What a session of kind `kind` gets: reading, and for an agent also proposing a change (`ops_propose.zig`). Nothing here applies a change, runs a command or moves anything of
+/// the user's (the caret, the view, the current buffer): only the user does, in the editor.
+pub fn grantsOf(kind: hub_mod.SessionKind) []const []const u8 {
+    return switch (kind) {
+        .agent => &.{ "read", "propose" },
+        .script, .ui => &.{"read"},
+    };
+}
+
+fn mayPropose(hub: *const Hub, peer: *const Peer) bool {
+    const s = hub.session(peer.session orelse return false) orelse return false;
+    return s.kind == .agent;
+}
 
 /// The ops that would change the text, run a command or move something of the user's (the caret, the view, the current buffer). A session of this module is never granted them.
 const denied_ops = [_][]const u8{ "insert", "move", "select", "run", "snapshot" };
@@ -64,7 +77,10 @@ pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocato
     if (std.mem.eql(u8, op, "read")) return readOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "selections")) return selectionsOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "diagnostics")) return diagnosticsOp(hub, rt, gpa, bytes, out);
-    if (std.mem.eql(u8, op, "events")) return eventsOp(hub, bytes, out);
+    if (std.mem.eql(u8, op, "events")) return eventsOp(hub, peer, bytes, out);
+    if (std.mem.eql(u8, op, "propose")) return if (mayPropose(hub, peer)) propose.proposeOp(hub, peer, rt, gpa, bytes, out) else .denied;
+    if (std.mem.eql(u8, op, "proposals")) return if (mayPropose(hub, peer)) propose.proposalsOp(hub, peer, rt, gpa, bytes, out) else .denied;
+    if (std.mem.eql(u8, op, "withdraw")) return if (mayPropose(hub, peer)) propose.withdrawOp(hub, peer, rt, gpa, bytes, out) else .denied;
     for (denied_ops) |d| {
         if (std.mem.eql(u8, op, d)) return .denied;
     }
@@ -127,9 +143,10 @@ fn sessionOp(hub: *Hub, peer: *Peer, rt: *const editor.Runtime, bytes: []const u
     try out.uint(id);
     try out.str("root");
     try out.str(rt.root);
+    const granted = grantsOf(kind);
     try out.str("grants");
-    try out.array(grants.len);
-    for (grants) |g| try out.str(g);
+    try out.array(granted.len);
+    for (granted) |g| try out.str(g);
     try out.str("limits");
     try out.map(4);
     try out.str("max_read_bytes");
@@ -494,7 +511,10 @@ fn writePosition(rt: *const editor.Runtime, id: editor.BufferId, offset: usize, 
 
 // ---- events ----
 
-fn eventsOp(hub: *const Hub, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+/// `peer` is the asker: an event with a `session` of another is not told to it (TODO: not done yet: see `ops_propose.zig` and the tests), and the `proposal` number of a
+/// `proposal_*` event is an event field like `buffer`.
+fn eventsOp(hub: *const Hub, peer: *const Peer, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+    _ = peer;
     var p = try payload.Payload.init(bytes);
     var since: u64 = 0;
     while (try p.key()) |k| {

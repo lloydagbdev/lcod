@@ -42,7 +42,7 @@ pub const Listening = struct {
     }
 
     /// Once per time the runtime's events are reported (`Ui.reportEvents` clears them): the hub copies them, and says what changed in the buffers.
-    pub fn observe(self: *Listening, rt: *const editor.Runtime) std.mem.Allocator.Error!void {
+    pub fn observe(self: *Listening, rt: *editor.Runtime) std.mem.Allocator.Error!void {
         try self.hub.observe(rt);
     }
 

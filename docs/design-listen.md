@@ -167,7 +167,7 @@ and `payload.max_payload_fields`. Any bytes in give an error and no panic (a tes
 - `core.excludesFile` from a git config; the main repository's `info/exclude` from a linked worktree; hiding a file by something other than its name and git's rules (a setting
   with a list of the user's own).
 - A way to find the editor of a project: the `.info` files are there, nothing reads them but a person.
-- Writing: a replace by buffer and version, the author of each change, undo per author, proposals the user accepts. Nothing here edits.
+- Writing: designed in `docs/design-listen-write.md` (proposals the user reviews and accepts; the editor applies them as one undo step marked as the agent's). Nothing here edits.
 - ACP (the editor as the agent's client, Zed's protocol), and MCP resources (each buffer as a resource, with change notifications from `get_events`).
 - `fugon-mcp` on macOS and Windows (it looks for editors by a pid and a unix socket; the transport itself is Linux only so far).
 - Each peer's own view (what an agent that edits would look at); `branch` in `workspace`; the language of a buffer in `buffers`; `source` and `code` of a diagnostic.

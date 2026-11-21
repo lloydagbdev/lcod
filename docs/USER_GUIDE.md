@@ -240,7 +240,7 @@ bars' colour, so the bars and the seams read as one frame.
 
 In the window the panes are tiles: a gap between them and round the window, rounded corners and a border, with the pane's own status bar at its
 bottom; the panes that do not have the focus are dimmed (`pane_dim`, 30 percent at first; `pane_focus_border = true` also highlights the focused pane's border), and the lists and the prompt are drawn over the panes, across the whole window. A pane's divider is dragged with the
-mouse, and a pane is moved by its bar: when the pointer comes near a pane's top edge a small bar shows in the middle of it; press on it and drag, and the pane that would be
+mouse (the pointer turns into a resize arrow over it, and into a move cursor over the bar below), and a pane is moved by its bar: when the pointer comes near a pane's top edge a small bar shows in the middle of it; press on it and drag, and the pane that would be
 taken as the drop target is previewed: let go over the middle of another pane to trade places with it, or near its edge to put the pane beside it; let go anywhere else and it stays. The moved pane has the focus. With one pane the window looks as it always did: no gap, no border. The gap, the corner radius, the border's width and the height of the bar that shows at a pane's top (to grab the pane) are
 settings (`pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, in pixels, and `pane_dim`, `pane_focus_border`: section 12).
 

@@ -321,6 +321,30 @@ pub const Runtime = struct {
         return rt.ws.viewBuffer(view);
     }
 
+    /// One selection of a view: where it started and where its caret is, in bytes from the start of the text (`anchor == head` for a caret).
+    pub const Caret = struct { anchor: usize, head: usize };
+
+    /// The selections of a view, in the order of the text, and which one is the primary (what the status line follows).
+    pub const ViewCarets = struct {
+        carets: []Caret,
+        primary: usize,
+
+        pub fn deinit(c: ViewCarets, gpa: std.mem.Allocator) void {
+            gpa.free(c.carets);
+        }
+    };
+
+    /// The selections of any shown view, the focused one or not, without moving the focus or changing anything (the text's version least of all). Null for an unknown or a
+    /// hidden view. A copy: it is valid until the caller frees it (`ViewCarets.deinit`).
+    pub fn selectionsOf(rt: *const Runtime, gpa: std.mem.Allocator, view: core.ViewId) !?ViewCarets {
+        const id = rt.ws.viewBuffer(view) orelse return null;
+        const ed = rt.ws.bufferOf(id) orelse return null;
+        const found = ed.viewSelections(view) orelse return null;
+        const carets = try gpa.alloc(Caret, found.sels.len);
+        for (found.sels, carets) |sel, *c| c.* = .{ .anchor = sel.anchor, .head = sel.head };
+        return .{ .carets = carets, .primary = found.primary };
+    }
+
     /// The buffer of a shown view, to take its snapshot or lay it out; null for an unknown or a hidden view.
     fn bufferOfView(rt: *const Runtime, view: core.ViewId) ?*core.Buffer {
         const id = rt.ws.viewBuffer(view) orelse return null;

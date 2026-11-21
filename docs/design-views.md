@@ -78,6 +78,11 @@ Rules:
    to the most recently used remaining document (the last document is replaced by an empty one, as today). A host never loses a pane to it.
 5. **The ids are never reused** (`Workspace.next_view`).
 
+## Reading a view without the focus
+
+`Runtime.selectionsOf(gpa, view)` tells the selections of any shown view (the focused one or a parked one) and which is the primary, as a copy, without moving the
+focus or changing the text (so `text_version` stays): what a program that reads the editor (`--listen`) needs to answer for a view that is not the one the user is in.
+
 ## Keys
 
 - `Alt+arrows`: focus the neighbouring pane. They replace three keys that are moved: add caret above and below go to `Ctrl+Alt+Up` and `Ctrl+Alt+Down`

@@ -1283,6 +1283,13 @@ pub fn BufferOf(comptime Store: type) type {
             return null;
         }
 
+        /// The selections of any view of this document, the focused one included, and its primary's index; null for an unknown id. Borrowed: valid until the next command.
+        pub fn viewSelections(ed: *const Self, id: ViewId) ?struct { sels: []const Selection, primary: usize } {
+            if (id == ed.active_view) return .{ .sels = ed.sels.items, .primary = ed.primary };
+            for (ed.parked.items) |p| if (p.id == id) return .{ .sels = p.sels.items, .primary = p.primary };
+            return null;
+        }
+
         /// The scroll of a view that does not have the focus; null for the focused view and for an unknown id.
         pub fn parkedViewport(ed: *const Self, id: ViewId) ?Viewport {
             for (ed.parked.items) |p| if (p.id == id) return p.view;

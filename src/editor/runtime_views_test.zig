@@ -219,3 +219,63 @@ test "the width of a view is its own: a long line scrolls sideways in the pane t
     try testing.expectEqual(@as(usize, 0), a.rows()[0].left); // 80 cells: all of it fits
     try testing.expect(b.rows()[0].left > 0);
 }
+
+test "the selections of any view are told without moving the focus: the parked ones as they are, mapped through edits" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open("a.txt", "hello world\nsecond line\n");
+    const first = fx.rt.focusedView();
+    try fx.rt.run(.{ .move = .{ .to = 3 } });
+    // one view: its caret
+    {
+        const c = (try fx.rt.selectionsOf(testing.allocator, first)).?;
+        defer c.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 1), c.carets.len);
+        try testing.expectEqual(@as(usize, 3), c.carets[0].anchor);
+        try testing.expectEqual(@as(usize, 3), c.carets[0].head);
+        try testing.expectEqual(@as(usize, 0), c.primary);
+    }
+    const second = try fx.split();
+    try fx.rt.run(.{ .move = .{ .to = 7 } });
+    try fx.rt.run(.{ .extend = .{ .to = 9 } }); // the second view selects 7..9
+    const version = fx.rt.ws.current().text_version;
+    // the parked view (the first) and the focused one (the second), asked in either order
+    {
+        const a = (try fx.rt.selectionsOf(testing.allocator, first)).?;
+        defer a.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 3), a.carets[0].head);
+        const b = (try fx.rt.selectionsOf(testing.allocator, second)).?;
+        defer b.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 7), b.carets[0].anchor);
+        try testing.expectEqual(@as(usize, 9), b.carets[0].head);
+    }
+    try testing.expectEqual(second, fx.rt.focusedView()); // the focus did not move
+    try testing.expectEqual(version, fx.rt.ws.current().text_version); // and nothing changed
+    // an edit through the focused view moves the parked view's selections, and the answer follows
+    try fx.rt.run(.{ .move = .{ .to = 0 } });
+    try fx.rt.run(.{ .insert = "ab" });
+    {
+        const a = (try fx.rt.selectionsOf(testing.allocator, first)).?;
+        defer a.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 5), a.carets[0].head);
+    }
+    // several carets, and which one is the primary
+    try fx.rt.run(.add_cursor_below);
+    {
+        const b = (try fx.rt.selectionsOf(testing.allocator, second)).?;
+        defer b.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 2), b.carets.len);
+        try testing.expect(b.primary < b.carets.len);
+        try testing.expectEqual(@as(usize, 1), b.primary); // the new caret, on the second line
+        try testing.expect(b.carets[0].head < b.carets[1].head);
+    }
+    // and the parked view still has its one
+    {
+        const a = (try fx.rt.selectionsOf(testing.allocator, first)).?;
+        defer a.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 1), a.carets.len);
+    }
+    // not a shown view: null
+    try testing.expect((try fx.rt.selectionsOf(testing.allocator, @fromBackingInt(@intCast(999)))) == null);
+}

@@ -312,6 +312,20 @@ pub const Runtime = struct {
         }
     }
 
+    /// One `LanguageHealth` per language of the table, in the table's order; the caller frees the slice (the strings are borrowed). Nothing is started.
+    /// See `health.zig` for what each field means.
+    pub fn languageHealth(rt: *const Runtime, gpa: std.mem.Allocator) ![]core.LanguageHealth {
+        _ = rt;
+        _ = gpa;
+        @panic("TODO");
+    }
+
+    /// The debugger's and git's state, and whether servers are on, for the health check.
+    pub fn toolHealth(rt: *const Runtime) core.ToolHealth {
+        _ = rt;
+        @panic("TODO");
+    }
+
     // ---- reading ----
 
     /// Tells the current buffer how many display cells wide the text area is (see `Buffer.setViewWidth`): do it before the

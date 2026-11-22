@@ -115,7 +115,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, languages, language_report };
 
     /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
     /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
@@ -831,6 +831,7 @@ pub const Ui = struct {
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
+                .languages => try ui.showLanguages(gpa, rt),
                 .pane_mode => try ui.paneModeBegin(gpa),
                 .pane_resize => try ui.paneResizeBegin(gpa),
                 .pane_split_left => try ui.paneAction(gpa, rt, .{ .split = .left }),
@@ -1321,6 +1322,27 @@ pub const Ui = struct {
         try ui.showHits(gpa, hits, "Diagnostics");
     }
 
+    /// The list of languages (`Runtime.languageHealth` and `Runtime.toolHealth`), through `showLanguagesFrom`. Dropped while a prompt or a picker has the keys.
+    fn showLanguages(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.modal()) return ui.say(gpa, "languages: close the prompt first", .{});
+        const items = try rt.languageHealth(gpa);
+        defer gpa.free(items);
+        try ui.showLanguagesFrom(gpa, items, rt.toolHealth());
+    }
+
+    /// The list of languages from data: a fuzzy list (`finder_kind == .languages`, title `Languages`) with one row per item, the row's label `languages.rowText`, in the
+    /// order given, the row's `value` the item's index. The Ui keeps its own copy of the items and the tools (every string copied; the list outlives the caller's
+    /// data) until the list is closed. Enter on a row shows the health check of that language (`languages.report`) as a list of its own (`finder_kind == .language_report`,
+    /// title `{title}: health`, one row per line, the tone in the row's `detail`); Esc there goes back to the languages list on the same row, Esc in the list closes it.
+    /// Tab on a row opens the row's menu (`row_actions.zig`). Public so a test can feed it.
+    pub fn showLanguagesFrom(ui: *Ui, gpa: std.mem.Allocator, items: []const editor.LanguageHealth, tools: editor.ToolHealth) !void {
+        _ = ui;
+        _ = gpa;
+        _ = items;
+        _ = tools;
+        @panic("TODO");
+    }
+
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
         if (ui.last_hits) |h| editor.Runtime.freeHits(gpa, h);
         ui.last_hits = null;
@@ -1477,6 +1499,7 @@ pub const Ui = struct {
                         var buf: [16]u8 = undefined;
                         try ui.say(gpa, "syntax colours: {s}", .{style.format(&buf)});
                     },
+                    .languages, .language_report => @panic("TODO"), // Enter: the health check; in a report Enter does nothing (Esc goes back)
                     .project_hits => {
                         const hit = ui.finder_hits[item.value];
                         const path = try gpa.dupe(u8, hit.path);

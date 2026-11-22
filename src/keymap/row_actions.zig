@@ -16,13 +16,16 @@ const keymap = @import("root.zig");
 
 const Ui = keymap.Ui;
 
-pub const Action = enum { close_buffer, copy_path, copy_relative_path };
+pub const Action = enum { close_buffer, copy_path, copy_relative_path, check_health, copy_server_command, copy_install_hint };
 
 pub fn label(a: Action) []const u8 {
     return switch (a) {
         .close_buffer => "Close buffer",
         .copy_path => "Copy path",
         .copy_relative_path => "Copy relative path",
+        .check_health => "Check health",
+        .copy_server_command => "Copy server command",
+        .copy_install_hint => "Copy install hint",
     };
 }
 
@@ -73,7 +76,8 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
         const item = ui.finder.chosen() orelse return false;
         switch (ui.finder_kind) {
             // a choice of actions or a style: no row to act on
-            .palette, .syntax_style, .code_actions => return false,
+            .palette, .syntax_style, .code_actions, .language_report => return false,
+            .languages => return false, // TODO: Check health, Copy server command, Copy install hint (see the test at the end)
             .quick_open, .recent_files, .recent_dirs => {
                 if (item.value >= ui.finder_paths.len) return false;
                 m.title = try gpa.dupe(u8, item.label);
@@ -132,6 +136,7 @@ pub fn key(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Ui.Nav) !v
                 .close_buffer => if (m.buffer) |id| try closeBuffer(ui, gpa, rt, id, m.title),
                 .copy_path => try copy(ui, gpa, rt, m.path, false),
                 .copy_relative_path => try copy(ui, gpa, rt, m.path, true),
+                .check_health, .copy_server_command, .copy_install_hint => @panic("TODO"),
             }
         },
         else => {},
@@ -407,4 +412,130 @@ test "the menu is drawn as a list: the row's name in the header and one row per 
     try std.testing.expect(std.mem.indexOf(u8, ov.rows[0].text, "Close buffer") != null);
     try std.testing.expect(std.mem.indexOf(u8, ov.rows[2].text, "Copy relative path") != null);
     try std.testing.expectEqual(@as(?usize, 1), ov.selected);
+}
+
+fn heapLanguage(gpa: std.mem.Allocator, title: []const u8, command: []const []const u8, hint: []const u8, state: editor.ServerState, found: ?bool) !editor.LanguageHealth {
+    const argv = try gpa.alloc([]const u8, command.len);
+    for (command, argv) |c, *a| a.* = try gpa.dupe(u8, c);
+    return .{
+        .title = try gpa.dupe(u8, title),
+        .variable = try gpa.dupe(u8, "FUGON_LSP_X"),
+        .command = argv,
+        .state = state,
+        .found = found,
+        .hint = try gpa.dupe(u8, hint),
+        .features = .{ .completion = true },
+    };
+}
+
+fn freeHeapLanguage(gpa: std.mem.Allocator, h: editor.LanguageHealth) void {
+    gpa.free(h.title);
+    gpa.free(h.variable);
+    for (h.command) |c| gpa.free(c);
+    gpa.free(h.command);
+    gpa.free(h.hint);
+}
+
+test "the languages list: a row per language, Enter shows the health check, Esc goes back; the menu copies the server command and the install hint" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    // the data is the caller's and goes away as soon as the list is shown: the Ui keeps its own copy
+    var items = [_]editor.LanguageHealth{
+        try heapLanguage(gpa, "Python", &.{ "pyright-langserver", "--stdio" }, "pip install pyright", .running, true),
+        try heapLanguage(gpa, "SQL", &.{}, "", .none, null),
+        try heapLanguage(gpa, "Rust", &.{"rust-analyzer"}, "rustup component add rust-analyzer", .not_started, false),
+    };
+    items[0].open_buffers = 2;
+    const tools: editor.ToolHealth = .{ .debugger_enabled = false, .git_enabled = false };
+    try fx.ui.showLanguagesFrom(gpa, &items, tools);
+    var rows: [3][]const u8 = undefined;
+    for (items, &rows) |h, *r| r.* = try keymap.languages.rowText(gpa, h);
+    defer for (rows) |r| gpa.free(r);
+    const python_lines = try keymap.languages.report(gpa, items[0], tools);
+    defer {
+        for (python_lines) |l| gpa.free(l.text);
+        gpa.free(python_lines);
+    }
+    for (items) |h| freeHeapLanguage(gpa, h);
+
+    try std.testing.expect(fx.ui.finder.open);
+    try std.testing.expectEqual(Ui.FinderKind.languages, fx.ui.finder_kind);
+    try std.testing.expectEqualStrings("Languages", fx.ui.finder.title);
+    try std.testing.expectEqual(@as(usize, 3), fx.ui.finder.items.items.len);
+    for (rows, 0..) |r, i| {
+        try std.testing.expectEqualStrings(r, fx.ui.finder.items.items[i].label);
+        try std.testing.expectEqual(i, fx.ui.finder.items.items[i].value);
+    }
+
+    // Tab on Python: check, the command, the hint
+    try fx.key(.tab);
+    try std.testing.expect(fx.ui.row_menu.open);
+    try std.testing.expectEqual(@as(usize, 3), fx.ui.row_menu.len);
+    try std.testing.expectEqual(Action.check_health, fx.ui.row_menu.actions[0]);
+    try std.testing.expectEqual(Action.copy_server_command, fx.ui.row_menu.actions[1]);
+    try std.testing.expectEqual(Action.copy_install_hint, fx.ui.row_menu.actions[2]);
+    try fx.key(.down);
+    try fx.key(.enter);
+    try std.testing.expectEqualStrings("pyright-langserver --stdio", fx.clip());
+    try std.testing.expectEqualStrings("copied server command", fx.ui.message.items);
+    try std.testing.expect(!fx.ui.row_menu.open);
+    try std.testing.expect(fx.ui.finder.open and fx.ui.finder_kind == .languages); // the list stays, on the same row
+    try fx.key(.tab);
+    try fx.key(.down);
+    try fx.key(.down);
+    try fx.key(.enter);
+    try std.testing.expectEqualStrings("pip install pyright", fx.clip());
+    try std.testing.expectEqualStrings("copied install hint", fx.ui.message.items);
+
+    // Enter on the row (no menu): the report of that language, as a list
+    try fx.key(.enter);
+    try std.testing.expect(fx.ui.finder.open);
+    try std.testing.expectEqual(Ui.FinderKind.language_report, fx.ui.finder_kind);
+    try std.testing.expectEqualStrings("Python: health", fx.ui.finder.title);
+    try std.testing.expectEqual(python_lines.len, fx.ui.finder.items.items.len);
+    for (python_lines, fx.ui.finder.items.items) |l, item| {
+        try std.testing.expectEqualStrings(l.text, item.label);
+        try std.testing.expectEqualStrings(@tagName(l.tone), item.detail);
+    }
+    try fx.key(.tab); // a report has no menu
+    try std.testing.expect(!fx.ui.row_menu.open);
+
+    // Esc: back to the languages list, on the same row; Down moves to SQL, which has no command and no hint: only the check
+    try fx.key(.escape);
+    try std.testing.expect(fx.ui.finder.open);
+    try std.testing.expectEqual(Ui.FinderKind.languages, fx.ui.finder_kind);
+    try std.testing.expectEqual(@as(usize, 3), fx.ui.finder.items.items.len);
+    try fx.key(.down);
+    try fx.key(.tab);
+    try std.testing.expectEqual(@as(usize, 1), fx.ui.row_menu.len);
+    try std.testing.expectEqual(Action.check_health, fx.ui.row_menu.actions[0]);
+    try fx.key(.enter); // Check health from the menu: the same report list
+    try std.testing.expectEqual(Ui.FinderKind.language_report, fx.ui.finder_kind);
+    try std.testing.expectEqualStrings("SQL: health", fx.ui.finder.title);
+
+    // Esc, Esc: the report, then the list, close
+    try fx.key(.escape);
+    try std.testing.expectEqual(Ui.FinderKind.languages, fx.ui.finder_kind);
+    try fx.key(.escape);
+    try std.testing.expect(!fx.ui.finder.open);
+}
+
+test "the languages list: Rust, not installed, offers all three; the list can be shown again, replacing the first" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const rust = try heapLanguage(gpa, "Rust", &.{"rust-analyzer"}, "rustup component add rust-analyzer", .not_started, false);
+    defer freeHeapLanguage(gpa, rust);
+    try fx.ui.showLanguagesFrom(gpa, &.{rust}, .{});
+    try fx.ui.showLanguagesFrom(gpa, &.{rust}, .{}); // again: the first copy is freed (the testing allocator says if not)
+    try std.testing.expectEqual(@as(usize, 1), fx.ui.finder.items.items.len);
+    try fx.key(.tab);
+    try std.testing.expectEqual(@as(usize, 3), fx.ui.row_menu.len);
+    try fx.key(.down);
+    try fx.key(.down);
+    try fx.key(.enter);
+    try std.testing.expectEqualStrings("rustup component add rust-analyzer", fx.clip());
 }

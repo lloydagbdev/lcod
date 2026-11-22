@@ -74,6 +74,7 @@ Python, Lua, PHP, Ruby, Elixir and PowerShell are in the table.
 
 - `pyright` is a JavaScript program, so it needs node even when installed from PyPI. The `pyright` and `pyright-langserver` programs are both in the
   npm package. Do not mix interpreters: a `pip --user` install made with one Python does not run under another (see "On this machine").
+  If two copies are installed (the pip one and the npm one), the first on the `PATH` runs: `which -a pyright-langserver` lists them in order. A pip copy made for an older Python fails at once with `ModuleNotFoundError: No module named 'pyright'` and the editor says `server failed to start`; remove it (`rm ~/.local/bin/pyright ~/.local/bin/pyright-langserver ~/.local/bin/pyright-python ~/.local/bin/pyright-python-langserver`, or `python3.14 -m pip uninstall pyright` with the Python it was installed for) and the npm one is found.
 - `intelephense` has a free tier and asks for a licence key for some features; without one it still answers the requests the editor makes.
 - `solargraph` is a Ruby gem and needs Ruby; Fedora's `ruby` package provides both `ruby` and `gem`.
 

@@ -85,7 +85,7 @@ const LspDoc = struct {
 /// How long the text must be quiet before it is sent to the server: typing does not cost a full-text message per keystroke.
 const lsp_quiet_ns: i96 = 150 * std.time.ns_per_ms;
 
-fn languageId(lang: syntax.Lang) []const u8 {
+pub fn languageId(lang: syntax.Lang) []const u8 {
     return switch (lang) {
         .zig => "zig",
         .c => "c",

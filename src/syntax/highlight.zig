@@ -3,10 +3,47 @@
 //! languages this build carries and to byte ranges in place of (row, column) positions. The parser is in `syntax.zig`.
 const std = @import("std");
 
-/// The languages with a grammar in this build. More are a line in `build.zig` and one here.
+/// The languages with a grammar in this build. One more is a dependency in `build.zig.zon`, a line in `build.zig` and a row of `table`.
 pub const Lang = enum { zig, c, json };
 
-/// The language for a file name, or null (plain text).
+/// Everything the editor knows about a language, in one place: `langForPath`, the language-server table and the language id the server
+/// is told, the environment variables that replace a server, and `--help` all read it.
+pub const Info = struct {
+    lang: Lang,
+    /// The language id a server is told in `textDocument/didOpen` (`zig`, `csharp`, `typescriptreact`...).
+    id: []const u8,
+    /// Extensions with their dot, lower case (`.zig`); matched ignoring case.
+    extensions: []const []const u8 = &.{},
+    /// Whole file names (`build.zig.zon`, `Makefile`, `.bashrc`), matched exactly; a name wins over an extension.
+    names: []const []const u8 = &.{},
+    /// The command that starts the language's server, or null when it has none. Replaceable with `FUGON_LSP_<NAME>` (`serverEnvName`).
+    server: ?[]const []const u8 = null,
+};
+
+/// One row per `Lang`, in the order of the enum, so `info` is an index.
+pub const table = [_]Info{
+    .{ .lang = .zig, .id = "zig", .extensions = &.{ ".zig", ".zon" }, .names = &.{"build.zig.zon"}, .server = &.{"zls"} },
+    .{ .lang = .c, .id = "c", .extensions = &.{ ".c", ".h" }, .server = &.{"clangd"} },
+    .{ .lang = .json, .id = "json", .extensions = &.{ ".json", ".jsonc" } },
+};
+
+/// The row of a language.
+pub fn info(lang: Lang) *const Info {
+    _ = lang;
+    @panic("TODO");
+}
+
+/// The environment variable that replaces the server of a language: `FUGON_LSP_` and the language's name in capitals (`FUGON_LSP_ZIG`,
+/// `FUGON_LSP_C_SHARP`). A string known at compile time.
+pub fn serverEnvName(comptime lang: Lang) []const u8 {
+    _ = lang;
+    @panic("TODO");
+}
+
+/// `serverEnvName` of every language, for `--help` and for `Runtime.configureServers`.
+pub const server_env_names: []const []const u8 = &.{};
+
+/// The language for a file name, or null (plain text): an exact name first, then the extension.
 pub fn langForPath(path: []const u8) ?Lang {
     const base = std.fs.path.basename(path);
     const ext = std.fs.path.extension(base);
@@ -71,4 +108,61 @@ test "capture names fold into groups by prefix" {
     try std.testing.expect(groupOf("variable") == null);
     try std.testing.expect(groupOf("spell") == null);
     try std.testing.expect(groupOf("none") == null);
+}
+
+test "the table has one row per language, in the order of the enum" {
+    try std.testing.expectEqual(@typeInfo(Lang).@"enum".field_names.len, table.len);
+    for (std.enums.values(Lang), 0..) |lang, i| {
+        try std.testing.expectEqual(lang, table[i].lang);
+        try std.testing.expectEqual(lang, info(lang).lang);
+        try std.testing.expect(info(lang).id.len > 0);
+    }
+}
+
+test "the table is well formed: extensions with a dot in lower case, no extension or name claimed by two languages" {
+    for (table, 0..) |row, i| {
+        for (row.extensions) |e| {
+            try std.testing.expect(e.len > 1 and e[0] == '.');
+            for (e) |ch| try std.testing.expect(!std.ascii.isUpper(ch));
+        }
+        for (table[i + 1 ..]) |other| {
+            for (row.extensions) |e| for (other.extensions) |f| try std.testing.expect(!std.mem.eql(u8, e, f));
+            for (row.names) |n| for (other.names) |m| try std.testing.expect(!std.mem.eql(u8, n, m));
+        }
+        if (row.server) |argv| try std.testing.expect(argv.len > 0);
+    }
+}
+
+test "every extension and name in the table finds its language, whatever the folder and the case" {
+    for (table) |row| {
+        for (row.extensions) |e| {
+            var buf: [64]u8 = undefined;
+            const upper = std.ascii.upperString(&buf, e);
+            const path = try std.fmt.allocPrint(std.testing.allocator, "some/dir/file{s}", .{upper});
+            defer std.testing.allocator.free(path);
+            try std.testing.expectEqual(row.lang, langForPath(path).?);
+        }
+        for (row.names) |n| {
+            const path = try std.fmt.allocPrint(std.testing.allocator, "/a/b/{s}", .{n});
+            defer std.testing.allocator.free(path);
+            try std.testing.expectEqual(row.lang, langForPath(path).?);
+        }
+    }
+}
+
+test "an exact name wins over the extension, and a dot file with no extension is plain" {
+    try std.testing.expectEqual(Lang.zig, langForPath("sub/build.zig.zon").?);
+    try std.testing.expect(langForPath("a/.hidden") == null);
+    try std.testing.expect(langForPath("a/json") == null); // a name, not an extension
+    try std.testing.expect(langForPath("") == null);
+}
+
+test "the server of a language is replaced by FUGON_LSP_ and its name in capitals" {
+    try std.testing.expectEqualStrings("FUGON_LSP_ZIG", serverEnvName(.zig));
+    try std.testing.expectEqualStrings("FUGON_LSP_C", serverEnvName(.c));
+    try std.testing.expectEqualStrings("FUGON_LSP_JSON", serverEnvName(.json));
+    try std.testing.expectEqual(table.len, server_env_names.len);
+    inline for (std.enums.values(Lang), 0..) |lang, i| {
+        if (i < server_env_names.len) try std.testing.expectEqualStrings(serverEnvName(lang), server_env_names[i]);
+    }
 }

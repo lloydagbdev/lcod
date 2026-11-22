@@ -26,6 +26,8 @@ const std = @import("std");
 /// The core as a host sees it: `run`, `available`, `snapshot`, `poll`, `events`, `buffers`, `listDir`. See `runtime.zig`.
 pub const CodeActionItem = @import("runtime.zig").CodeActionItem;
 pub const Runtime = @import("runtime.zig").Runtime;
+/// The environment variables that replace a language server (`FUGON_LSP_ZIG`, ...), for a host's `--help`.
+pub const server_env_names = @import("syntax").server_env_names;
 /// What the runtime reports on its own: a file saved, reloaded, changed under unsaved edits, deleted, a command that failed.
 pub const Event = @import("runtime.zig").Event;
 pub const DirEntry = @import("runtime.zig").DirEntry;
@@ -2287,6 +2289,7 @@ test {
     _ = @import("runtime_eol_test.zig");
     _ = @import("eol.zig");
     _ = @import("runtime_settings_test.zig");
+    _ = @import("runtime_servers_test.zig");
     _ = @import("runtime_tidy_test.zig");
     _ = @import("runtime_bytes_test.zig");
     _ = @import("settings.zig");

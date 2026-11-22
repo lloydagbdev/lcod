@@ -449,20 +449,76 @@ pub const Runtime = struct {
     }
 
     /// The names of the theme files: the `.zon` files (not folders, not other files) of the `themes` folder next to the settings file (`settings_path`), without the extension, sorted, at most `max_theme_files`.
-    /// Empty when there is no settings place or no folder. Free with `freeNames`. TODO.
+    /// Empty when there is no settings place or no folder. Free with `freeNames`.
     pub fn themeNames(rt: *Runtime, gpa: std.mem.Allocator) ![][]u8 {
-        _ = rt;
-        _ = gpa;
-        @panic("TODO");
+        var out: std.ArrayList([]u8) = .empty;
+        errdefer {
+            for (out.items) |n| gpa.free(n);
+            out.deinit(gpa);
+        }
+        const folder = (try themeFolder(rt, gpa)) orelse return try gpa.alloc([]u8, 0);
+        defer gpa.free(folder);
+        var dir = std.Io.Dir.cwd().openDir(rt.io, folder, .{ .iterate = true }) catch return try gpa.alloc([]u8, 0);
+        defer dir.close(rt.io);
+        var it = dir.iterate();
+        while (out.items.len < max_theme_files) {
+            const entry = (it.next(rt.io) catch break) orelse break;
+            if (entry.name.len <= ".zon".len or entry.name[0] == '.') continue;
+            if (!std.mem.endsWith(u8, entry.name, ".zon")) continue;
+            const regular = switch (entry.kind) {
+                .file => true,
+                // A symbolic link is fine when it leads to a file, not when it leads to a folder.
+                .sym_link => (dir.statFile(rt.io, entry.name, .{}) catch continue).kind != .directory,
+                else => false,
+            };
+            if (!regular) continue;
+            const name = try gpa.dupe(u8, entry.name[0 .. entry.name.len - ".zon".len]);
+            errdefer gpa.free(name);
+            try out.append(gpa, name);
+        }
+        std.mem.sort([]u8, out.items, {}, struct {
+            fn lessThan(_: void, a: []u8, b: []u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.lessThan);
+        return try out.toOwnedSlice(gpa);
     }
 
     /// The text of `themes/<name>.zon` next to the settings file; owned by `gpa`. `error.NotFound` for no such file (and for no settings place), `error.TooBig` for a file over `max_theme_bytes`, and
-    /// `error.BadName` for a name that is not a plain file name (empty, a separator, `..`, longer than `settings.theme_name_max`): it never reads outside the folder. TODO.
+    /// `error.BadName` for a name that is not a plain file name (empty, a separator, `..`, longer than `settings.theme_name_max`): it never reads outside the folder.
     pub fn readTheme(rt: *Runtime, gpa: std.mem.Allocator, name: []const u8) ![]u8 {
-        _ = rt;
-        _ = gpa;
-        _ = name;
-        @panic("TODO");
+        if (!themeNameOk(name)) return error.BadName;
+        const folder = (try themeFolder(rt, gpa)) orelse return error.NotFound;
+        defer gpa.free(folder);
+        const leaf = try std.fmt.allocPrint(gpa, "{s}.zon", .{name});
+        defer gpa.free(leaf);
+        const path = try std.fs.path.join(gpa, &.{ folder, leaf });
+        defer gpa.free(path);
+        return std.Io.Dir.cwd().readFileAlloc(rt.io, path, gpa, .limited(max_theme_bytes + 1)) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.StreamTooLong, error.FileTooBig => error.TooBig,
+            error.FileNotFound, error.NotDir => error.NotFound,
+            else => error.Io,
+        };
+    }
+
+    /// The folder theme files live in: `themes` beside `settings_path`; null when there is no settings place.
+    fn themeFolder(rt: *const Runtime, gpa: std.mem.Allocator) error{OutOfMemory}!?[]u8 {
+        const path = rt.settings_path orelse return null;
+        const dir = std.fs.path.dirname(path) orelse return null;
+        return try std.fs.path.join(gpa, &.{ dir, "themes" });
+    }
+
+    /// Whether `name` can name a theme file: not empty, at most `settings.theme_name_max` bytes, no separator, no `..`, no leading dot
+    /// and no `.zon` extension (the caller adds that). The same rule `settings.parse` applies.
+    fn themeNameOk(name: []const u8) bool {
+        if (name.len == 0 or name.len > settings_mod.theme_name_max) return false;
+        if (name[0] == '.') return false;
+        if (std.mem.indexOfScalar(u8, name, '/') != null) return false;
+        if (std.mem.indexOfScalar(u8, name, '\\') != null) return false;
+        if (std.mem.indexOf(u8, name, "..") != null) return false;
+        if (std.mem.endsWith(u8, name, ".zon")) return false;
+        return true;
     }
 
     pub fn freeNames(gpa: std.mem.Allocator, names: [][]u8) void {

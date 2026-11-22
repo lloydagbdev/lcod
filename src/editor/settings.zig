@@ -219,7 +219,33 @@ pub fn parse(gpa: std.mem.Allocator, source: []const u8) error{OutOfMemory}!Outc
             return .{ .bad = problem };
         }
     }
+    if (!themeNameOk(parsed.theme)) {
+        var shown_buf: [theme_name_max]u8 = undefined;
+        const shown = displayText(&shown_buf, parsed.theme);
+        const problem = try std.fmt.allocPrint(gpa, "{s}: theme \"{s}\" is not a file name (empty, a folder, a dot file, a .zon extension, or over {d} bytes)", .{ file_name, shown, theme_name_max });
+        arena.deinit();
+        return .{ .bad = problem };
+    }
     return .{ .ok = .{ .arena = arena, .settings = parsed } };
+}
+
+/// Whether `name` can name a theme file: not empty, at most `theme_name_max` bytes, no separator, no `..`, no leading dot
+/// and no `.zon` extension (the caller adds that).
+fn themeNameOk(name: []const u8) bool {
+    if (name.len == 0 or name.len > theme_name_max) return false;
+    if (name[0] == '.') return false;
+    if (std.mem.indexOfScalar(u8, name, '/') != null) return false;
+    if (std.mem.indexOfScalar(u8, name, '\\') != null) return false;
+    if (std.mem.indexOf(u8, name, "..") != null) return false;
+    if (std.mem.endsWith(u8, name, ".zon")) return false;
+    return true;
+}
+
+/// `text` cut to the buffer's length, with control bytes shown as `?`, so a message stays one line.
+fn displayText(buf: []u8, text: []const u8) []const u8 {
+    const n = @min(buf.len, text.len);
+    for (text[0..n], 0..) |b, i| buf[i] = if (b < 0x20 or b == 0x7f) '?' else b;
+    return buf[0..n];
 }
 
 /// The first diagnostic error as one line, "settings.zon:3:5: ...". A wrong value is named by its field, since the parser's message ("expected type

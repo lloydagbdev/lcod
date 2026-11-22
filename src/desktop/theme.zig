@@ -90,40 +90,373 @@ pub const Theme = struct {
     /// The colour of the caret, the focused border, the selection's hue and the drop preview.
     accent: Rgb,
     /// What shows between panes and round them.
-    window_step: f32 = -0.07,
-    gutter_step: f32 = -0.02,
+    window_step: f32 = -0.054,
+    gutter_step: f32 = -0.018,
     /// The pane bars.
-    status_step: f32 = 0.03,
+    status_step: f32 = 0.025,
     /// Lists, prompts and popups.
-    popup_step: f32 = -0.04,
-    current_line_step: f32 = 0.03,
-    border_step: f32 = 0.07,
-    /// The grab bar at a pane's top.
-    grab_step: f32 = 0.20,
+    popup_step: f32 = -0.036,
+    current_line_step: f32 = 0.038,
+    border_step: f32 = 0.082,
+    /// The grab bar at a pane's top, and the dots on it a further step so they read there.
+    grab_step: f32 = 0.197,
+    grab_dots_step: f32 = 0.32,
     /// How far the selection (the accent's hue, kept dark enough to read text on) is from the base in lightness.
-    selection_step: f32 = 0.08,
+    selection_step: f32 = 0.18,
+    /// The same for the search matches (the warning hue): a quiet tint for a match and a stronger one for the current match, and the
+    /// tinted line the debugger stops at.
+    match_step: f32 = 0.14,
+    match_current_step: f32 = 0.23,
+    execution_line_step: f32 = 0.116,
+    /// How much of the accent's (or the warning's) chroma a tint keeps: the matches stay pale, the selection carries more of the accent.
+    selection_chroma: f32 = 0.73,
+    match_chroma: f32 = 0.32,
+    match_current_chroma: f32 = 0.55,
+    execution_line_chroma: f32 = 0.36,
+    /// The bracket-pair mark: the accent raised by this much (and a little less chroma), so it reads on the pane.
+    pair_step: f32 = 0.056,
+    pair_chroma: f32 = 0.76,
+    /// The version-control mark for a modified line: the accent a touch nearer the base.
+    vcs_modified_step: f32 = -0.024,
+    /// `text_bright` is a step away from the base and `dim` a step towards it; a `dim` that would land nearer the base than the text flips
+    /// away from it (a mid-lightness grey cannot be read on any of the surfaces).
+    text_bright_step: f32 = 0.105,
+    dim_step: f32 = 0.29,
+    /// The status badges sit this far from the base towards the foreground, and the leader badge this much further.
+    badge_step: f32 = 0.25,
+    badge_leader_step: f32 = 0.05,
     /// The guard's minimums (WCAG contrast ratio): text, dim text (comments, line numbers, details) and marks (the caret, symbols in the gutter, diagnostics).
     min_text: f32 = 4.5,
     min_dim: f32 = 3.0,
     min_mark: f32 = 3.0,
 };
 
-/// The look the window had before themes, as a theme: `derive(dark_theme)` is close to `dark` (the test says how close, field by field). TODO: the steps and the accent fitted to do so.
+/// The look the window had before themes, as a theme: `derive(dark_theme)` is close to `dark` (the test says how close, field by field); the steps above are fitted to it.
 pub const dark_theme: Theme = .{ .background = .{ .r = 28, .g = 30, .b = 38 }, .accent = .{ .r = 86, .g = 156, .b = 214 } };
 
-/// The built-in light theme. TODO: its numbers.
+/// The built-in light theme: a near-white base, the same blue accent family at a lower lightness (where dark text reads on it), and the same
+/// steps: the surfaces that cannot go lighter than a near-white base flip and come out slightly darker instead.
 pub const light_theme: Theme = .{ .background = .{ .r = 250, .g = 250, .b = 252 }, .accent = .{ .r = 0, .g = 95, .b = 175 } };
 
-/// The palette a theme makes. Pure and deterministic. Rules: `bg` is `t.background`; each surface (`window`, `gutter`, `status`, `popup`, `current_line`, `border`, `grab`) is `color.elevate(background, its step)` (with the
-/// flip described at `Theme`); `selection` has the accent's hue (and a part of its chroma) at the base's lightness plus `selection_step` towards the foreground; `match`, `match_current` and `execution_line` are tints of
+/// The largest step a theme may ask for: half the lightness axis. Past that the colour is black or white whichever way it goes, so the request
+/// says nothing the clamp below does not; any value is accepted, none of them can trap or loop.
+const max_step: f32 = 0.5;
+
+/// The range the guard's minimums are clamped to: a ratio of 1 is "any two colours" and 21 is black on white, the most WCAG contrast there is.
+const min_contrast: f32 = 1.0;
+const max_contrast: f32 = 21.0;
+
+/// Bisection steps for the safety clamp and the surface pair. The interval is at most 1 of lightness, so after 24 the error is below 1 / 2^24,
+/// far below one 8-bit channel.
+const safety_steps: u8 = 24;
+
+/// How far past the point where black and white reach a minimum a text background is kept, as a luminance. Without it a background can sit on the
+/// tie, where `ensureContrast` is free to move a colour towards black on one surface and towards white on the next; 0.02 keeps a clear margin (the
+/// tie's own luminance slope is about 2 to 3 per unit of lightness, so this is a few 8-bit steps).
+const tint_margin: f32 = 0.02;
+
+/// How many times the pair guard runs: the pairs that share a colour (text on the pane, then on the selection) can move each other, and three
+/// passes settle what one pass cannot; stopping early when nothing changes is the common case.
+const guard_passes: u8 = 3;
+
+/// The derived text of a base with no foreground: a light grey-white (the old window's text colour) and a dark grey-black, with a barely
+/// blue-grey tint. The base's luminance picks between them (see `derive`), not its OKLab lightness: that is what WCAG sees.
+const text_light_lightness: f32 = 0.847;
+const text_dark_lightness: f32 = 0.22;
+const text_chroma: f32 = 0.015;
+const text_hue: f32 = 265;
+
+/// The fixed hue of each status colour, in OKLCH degrees: red, orange, yellow, green, blue. Six syntax hues are spread round the wheel from
+/// `syntax_hue_base` by `syntax_hue_step`; six steps of 60 degrees, and the base hue 15 lands within a few degrees of the old window's syntax
+/// colours (17, 64, 133, 206, 245, 318).
+const hue_red: f32 = 25;
+const hue_orange: f32 = 60;
+/// The leader badge was a yellow-orange in the old look: 12 degrees past the orange.
+const hue_leader: f32 = 72;
+const hue_yellow: f32 = 92;
+const hue_green: f32 = 146;
+const hue_blue: f32 = 255;
+const syntax_hue_base: f32 = 15;
+const syntax_hue_step: f32 = 60;
+
+/// The status colours' lightness and chroma, fitted to the old look: the warning orange, the error and breakpoint reds, the warning yellow and the
+/// execution mark (brighter, it is a line mark), the version-control green and red, and the badges' chroma (a blue, a red and a yellow-orange).
+const warn_lightness: f32 = 0.726;
+const warn_chroma: f32 = 0.126;
+const error_lightness: f32 = 0.62;
+const breakpoint_lightness: f32 = 0.60;
+const error_chroma: f32 = 0.18;
+const warning_lightness: f32 = 0.81;
+const warning_chroma: f32 = 0.135;
+const execution_mark_lightness: f32 = 0.845;
+const execution_mark_chroma: f32 = 0.155;
+const added_lightness: f32 = 0.674;
+const added_chroma: f32 = 0.106;
+const removed_lightness: f32 = 0.615;
+const removed_chroma: f32 = 0.133;
+const badge_select_chroma: f32 = 0.148;
+const badge_rec_chroma: f32 = 0.172;
+const badge_leader_chroma: f32 = 0.109;
+
+/// The six syntax hues: one lightness and chroma for all, so the six read as one family (the old window's varied lightness a little; the
+/// guard adjusts each one against the surface it lands on anyway).
+const syntax_lightness: f32 = 0.72;
+const syntax_chroma: f32 = 0.13;
+
+/// An sRGB colour for a non-finite or out-of-range lightness: clamped, never a NaN (a NaN would reach `fromOklch`, which handles it, but a NaN
+/// lightness would make every comparison below false and the bisection meaningless).
+fn clampLightness(v: f32) f32 {
+    if (std.math.isNan(v)) return 0.0;
+    return std.math.clamp(v, 0.0, 1.0);
+}
+
+/// A theme's step as it is used: finite and within `max_step`. A NaN is no request at all (0), and an infinity is as far as a step can go.
+fn clampStep(v: f32) f32 {
+    if (std.math.isNan(v)) return 0.0;
+    return std.math.clamp(v, -max_step, max_step);
+}
+
+/// A guard minimum as it is used: within the range a WCAG ratio can have; a NaN keeps the built-in default.
+fn clampMinimum(v: f32, fallback: f32) f32 {
+    if (std.math.isNan(v)) return fallback;
+    return std.math.clamp(v, min_contrast, max_contrast);
+}
+
+/// A fraction (how much chroma a tint keeps): finite, 0 to 1. A NaN keeps none, which is a grey, still a valid colour.
+fn clampFraction(v: f32) f32 {
+    if (std.math.isNan(v)) return 0.0;
+    return std.math.clamp(v, 0.0, 1.0);
+}
+
+/// A palette colour (which carries alpha) from an opaque `Rgb`.
+fn colorOf(c: Rgb) Color {
+    return Color.rgb(c.r, c.g, c.b);
+}
+
+/// The colour at a lightness for a hue and chroma; the gamut clip and the clamping are `color.fromOklch`'s.
+fn atLightness(l: f32, chroma: f32, hue: f32) Rgb {
+    const c = if (std.math.isNan(chroma) or chroma < 0.0) 0.0 else chroma;
+    return color.fromOklch(.{ .l = clampLightness(l), .c = c, .h = hue });
+}
+
+/// Whether a surface is on the text's side of a readability boundary: for light text its luminance is low enough that black cannot reach the
+/// minimum; for dark text high enough that white cannot. Then the only way for `ensureContrast` to move a text colour is towards the text, on every
+/// surface it is drawn on, which is what makes the pass over the pairs settle instead of oscillating.
+fn safeSide(c: Rgb, light_text: bool, limit: f32) bool {
+    const l = color.luminance(c);
+    return if (light_text) l <= limit else l >= limit;
+}
+
+/// The lightness closest to `wanted` that is a safe background for the text's side: light text needs a dark enough surface, so its lightness comes
+/// down; dark text needs a light enough one, so it goes up. Returns `wanted` when it is already safe.
+fn safetyLightness(wanted: f32, chroma: f32, hue: f32, light_text: bool, limit: f32) f32 {
+    const l = clampLightness(wanted);
+    if (safeSide(atLightness(l, chroma, hue), light_text, limit)) return l;
+    // Luminance grows with lightness at a fixed hue and chroma (through the gamut clip it never falls), so halving finds the boundary.
+    var lo: f32 = if (light_text) 0.0 else l;
+    var hi: f32 = if (light_text) l else 1.0;
+    var step: u8 = 0;
+    while (step < safety_steps) : (step += 1) {
+        const mid = (lo + hi) * 0.5;
+        if (safeSide(atLightness(mid, chroma, hue), light_text, limit)) {
+            if (light_text) lo = mid else hi = mid;
+        } else {
+            if (light_text) hi = mid else lo = mid;
+        }
+    }
+    return if (light_text) lo else hi;
+}
+
+/// A surface: the base raised (positive step) or recessed (negative) towards the foreground. A step past black or white flips, so the surface
+/// still differs from the base; a text background (`limit` set) is then moved to the readable side of the boundary.
+fn surfaceColor(base: color.Oklch, dir: f32, step: f32, light_text: bool, limit: ?f32) Rgb {
+    const s = clampStep(step);
+    var target = base.l + s * dir;
+    if (target < 0.0 or target > 1.0) target = base.l - s * dir;
+    if (limit) |l| target = safetyLightness(target, base.c, base.h, light_text, l);
+    return atLightness(target, base.c, base.h);
+}
+
+/// A tint: the base's lightness plus a step towards the foreground, at a hue and a share of its chroma, kept readable as text's surface.
+fn tintColor(base: color.Oklch, dir: f32, step: f32, hue: f32, chroma: f32, light_text: bool, limit: f32) Rgb {
+    const target = base.l + clampStep(step) * dir;
+    return atLightness(safetyLightness(target, chroma, hue, light_text, limit), chroma, hue);
+}
+
+/// A palette field's colour by its name (`pairs` holds names, not fields).
+fn rgbOf(p: *const Palette, name: []const u8) Rgb {
+    inline for (@typeInfo(Palette).@"struct".field_names) |field| {
+        if (std.mem.eql(u8, field, name)) {
+            const c: Color = @field(p.*, field);
+            return .{ .r = c.r, .g = c.g, .b = c.b };
+        }
+    }
+    unreachable;
+}
+
+/// Set a palette field by its name.
+fn setRgb(p: *Palette, name: []const u8, c: Rgb) void {
+    inline for (@typeInfo(Palette).@"struct".field_names) |field| {
+        if (std.mem.eql(u8, field, name)) {
+            @field(p.*, field) = Color.rgb(c.r, c.g, c.b);
+            return;
+        }
+    }
+    unreachable;
+}
+
+fn same(a: Rgb, b: Rgb) bool {
+    return a.r == b.r and a.g == b.g and a.b == b.b;
+}
+
+/// The palette a theme makes. Pure and deterministic. Rules: `bg` is `t.background`; each surface (`window`, `gutter`, `status`, `popup`, `current_line`, `border`, `grab`) is
+/// `color.elevate(background, its step)` in all but the direction: the text's side (the base's luminance, see below) picks it rather than the base's OKLab lightness, so a
+/// saturated base cannot send a surface and its text opposite ways; the flip described at `Theme` still applies. `selection` has the accent's hue (and a part of its chroma) at the base's lightness plus `selection_step` towards the foreground; `match`, `match_current` and `execution_line` are tints of
 /// the warning hue the same way; `text` is the foreground, `text_bright` a step brighter, `dim` a step towards the base; the accent colours (`caret`, `border_focus`, `drop_preview`, `pair`, `diag_info`, `vcs_modified`)
 /// have the accent's hue; the status colours (`warn`, `caret_extra`, `diag_warning`, `diag_error`, `breakpoint`, `execution_mark`, `vcs_added`, `vcs_removed`, the badges) have fixed hues of their own (red, orange, yellow,
 /// green, blue) at a lightness and chroma the guard then adjusts; the six `syntax_*` hues are spread round the hue wheel at one lightness and chroma, then adjusted. Last, **every pair of `pairs` is guarded**
 /// (`color.ensureContrast`, lightness only, text against each surface it is drawn on, in the order of `pairs`, repeated until nothing changes or three passes), and every surface pair is kept `surface_min` apart: the result
-/// meets each minimum or the best black or white can do. TODO.
+/// meets each minimum or the best black or white can do.
+///
+/// Two rules keep a mid-lightness base from making the guard chase itself: the text's side is chosen by the base's *luminance* (where black and
+/// white meet `min_text`), and every background a text colour is drawn on is kept far enough on that side that only the text's own end can reach the
+/// minimum (`tint_margin`). Then the guard's moves all go the same way, and the three passes settle.
 pub fn derive(t: Theme) Palette {
-    _ = t;
-    @panic("TODO");
+    const background = t.background;
+    const base = color.toOklch(background);
+    const min_text = clampMinimum(t.min_text, 4.5);
+    const min_dim = clampMinimum(t.min_dim, 3.0);
+    const min_mark = clampMinimum(t.min_mark, 3.0);
+
+    // The luminance where black meets a minimum (`min * 0.05 - 0.05`) and where white does (`1.05 / min - 0.05`); between those two a text
+    // background is a tie, which is what `tint_margin` clears.
+    const text_black = min_text * 0.05 - 0.05;
+    const text_white = 1.05 / min_text - 0.05;
+    const dim_black = min_dim * 0.05 - 0.05;
+    const dim_white = 1.05 / min_dim - 0.05;
+    const light_text = color.luminance(background) < text_black;
+    const dir: f32 = if (light_text) 1.0 else -1.0;
+    const text_limit = if (light_text) text_black - tint_margin else text_white + tint_margin;
+    const dim_limit = if (light_text) dim_black - tint_margin else dim_white + tint_margin;
+
+    const accent = color.toOklch(t.accent);
+    const foreground = t.foreground orelse
+        atLightness(if (light_text) text_light_lightness else text_dark_lightness, text_chroma, text_hue);
+    const fg = color.toOklch(foreground);
+    var dim_l = fg.l - clampStep(t.dim_step) * dir;
+    if (@abs(dim_l - base.l) < @abs(dim_l - fg.l)) dim_l = fg.l + clampStep(t.dim_step) * dir;
+
+    var p: Palette = .{
+        .bg = Color.rgb(background.r, background.g, background.b),
+        .window = colorOf(surfaceColor(base, dir, t.window_step, light_text, null)),
+        .gutter = colorOf(surfaceColor(base, dir, t.gutter_step, light_text, text_limit)),
+        .status = colorOf(surfaceColor(base, dir, t.status_step, light_text, text_limit)),
+        .popup = colorOf(surfaceColor(base, dir, t.popup_step, light_text, text_limit)),
+        .current_line = colorOf(surfaceColor(base, dir, t.current_line_step, light_text, text_limit)),
+        .border = colorOf(surfaceColor(base, dir, t.border_step, light_text, null)),
+        .grab = colorOf(surfaceColor(base, dir, t.grab_step, light_text, null)),
+        .grab_dots = colorOf(surfaceColor(base, dir, t.grab_step + t.grab_dots_step, light_text, null)),
+        .selection = colorOf(tintColor(base, dir, t.selection_step, accent.h, accent.c * clampFraction(t.selection_chroma), light_text, dim_limit)),
+        .match = colorOf(tintColor(base, dir, t.match_step, hue_yellow, warn_chroma * clampFraction(t.match_chroma), light_text, text_limit)),
+        .match_current = colorOf(tintColor(base, dir, t.match_current_step, hue_yellow, warn_chroma * clampFraction(t.match_current_chroma), light_text, text_limit)),
+        .execution_line = colorOf(tintColor(base, dir, t.execution_line_step, hue_yellow, warn_chroma * clampFraction(t.execution_line_chroma), light_text, text_limit)),
+        .text = Color.rgb(foreground.r, foreground.g, foreground.b),
+        .text_bright = colorOf(atLightness(fg.l + clampStep(t.text_bright_step) * dir, fg.c, fg.h)),
+        .dim = colorOf(atLightness(dim_l, fg.c, fg.h)),
+        // The accent's own colours: the caret, the focused border, the drop preview and an informational diagnostic are the accent exactly;
+        // the bracket pair is a lighter accent (less chroma) and a modified line's version-control mark a slightly darker one.
+        .caret = Color.rgb(t.accent.r, t.accent.g, t.accent.b),
+        .border_focus = Color.rgb(t.accent.r, t.accent.g, t.accent.b),
+        .drop_preview = Color.rgb(t.accent.r, t.accent.g, t.accent.b),
+        .diag_info = Color.rgb(t.accent.r, t.accent.g, t.accent.b),
+        .pair = colorOf(atLightness(accent.l + clampStep(t.pair_step) * dir, accent.c * clampFraction(t.pair_chroma), accent.h)),
+        .vcs_modified = colorOf(atLightness(accent.l + clampStep(t.vcs_modified_step) * dir, accent.c, accent.h)),
+        // The status colours: fixed hues, the warning orange shared by the warn word and the extra carets.
+        .warn = colorOf(atLightness(warn_lightness, warn_chroma, hue_orange)),
+        .caret_extra = colorOf(atLightness(warn_lightness, warn_chroma, hue_orange)),
+        .diag_error = colorOf(atLightness(error_lightness, error_chroma, hue_red)),
+        .breakpoint = colorOf(atLightness(breakpoint_lightness, error_chroma, hue_red)),
+        .diag_warning = colorOf(atLightness(warning_lightness, warning_chroma, hue_yellow)),
+        .execution_mark = colorOf(atLightness(execution_mark_lightness, execution_mark_chroma, hue_yellow)),
+        .vcs_added = colorOf(atLightness(added_lightness, added_chroma, hue_green)),
+        .vcs_removed = colorOf(atLightness(removed_lightness, removed_chroma, hue_red)),
+        // The badges are backgrounds: their lightness is kept where the badge text (white, or black on a light base) reaches `min_text`.
+        .badge_select = colorOf(tintColor(base, dir, t.badge_step, hue_blue, badge_select_chroma, light_text, text_limit)),
+        .badge_rec = colorOf(tintColor(base, dir, t.badge_step, hue_red, badge_rec_chroma, light_text, text_limit)),
+        .badge_leader = colorOf(tintColor(base, dir, t.badge_step + t.badge_leader_step, hue_leader, badge_leader_chroma, light_text, text_limit)),
+        .badge_text = .{ .r = if (light_text) 255 else 0, .g = if (light_text) 255 else 0, .b = if (light_text) 255 else 0 },
+        // Six hues, 60 degrees apart, one lightness and chroma.
+        .syntax_operator = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base)),
+        .syntax_number = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + syntax_hue_step)),
+        .syntax_string = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 2 * syntax_hue_step)),
+        .syntax_type = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 3 * syntax_hue_step)),
+        .syntax_function = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 4 * syntax_hue_step)),
+        .syntax_keyword = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 5 * syntax_hue_step)),
+    };
+
+    // The guard: every pair, in the order of `pairs`, again while anything moves (three passes at most). A surface pair moves the surface further
+    // from the base, never the base; a text pair moves the foreground's lightness (hue and chroma kept) to reach the pair's minimum.
+    var pass: u8 = 0;
+    while (pass < guard_passes) : (pass += 1) {
+        var changed = false;
+        for (pairs) |pair| {
+            const fg_rgb = rgbOf(&p, pair.fg);
+            const bg_rgb = rgbOf(&p, pair.bg);
+            if (pair.min == .surface) {
+                if (color.contrast(fg_rgb, bg_rgb) >= surface_min) continue;
+                const moved = moveApart(fg_rgb, bg_rgb, dir);
+                if (!same(moved, fg_rgb)) {
+                    setRgb(&p, pair.fg, moved);
+                    changed = true;
+                }
+                continue;
+            }
+            const minimum = switch (pair.min) {
+                .text => min_text,
+                .dim => min_dim,
+                .mark => min_mark,
+                .surface => unreachable,
+            };
+            const guarded = color.ensureContrast(fg_rgb, bg_rgb, minimum);
+            if (!same(guarded.color, fg_rgb)) {
+                setRgb(&p, pair.fg, guarded.color);
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+    return p;
+}
+
+/// A surface's colour moved away from `bg` until it reaches `surface_min`, as little as it takes, in the direction it is already on (the
+/// foreground's side when it is the base's own lightness). Null-free: when even the end of the range cannot reach it, that end is the answer.
+fn surfaceTowards(o: color.Oklch, bg: Rgb, up: bool) Rgb {
+    const end: f32 = if (up) 1.0 else 0.0;
+    const at_end = atLightness(end, o.c, o.h);
+    if (color.contrast(at_end, bg) < surface_min) return at_end;
+    var failing = clampLightness(o.l);
+    var reaching = end;
+    var step: u8 = 0;
+    while (step < safety_steps) : (step += 1) {
+        const mid = (failing + reaching) * 0.5;
+        if (color.contrast(atLightness(mid, o.c, o.h), bg) >= surface_min) {
+            reaching = mid;
+        } else {
+            failing = mid;
+        }
+    }
+    return atLightness(reaching, o.c, o.h);
+}
+
+/// The first step of the surface pair: away from `bg`, in the surface's own direction (`dir` when it has the base's own lightness).
+fn moveApart(fg: Rgb, bg: Rgb, dir: f32) Rgb {
+    const o = color.toOklch(fg);
+    const b = color.toOklch(bg);
+    const up = if (o.l != b.l) o.l > b.l else dir > 0;
+    const first = surfaceTowards(o, bg, up);
+    if (color.contrast(first, bg) >= surface_min) return first;
+    const second = surfaceTowards(o, bg, !up);
+    return if (color.contrast(second, bg) >= color.contrast(first, bg)) second else first;
 }
 
 /// How different two surfaces must be to be told apart (WCAG ratio): small, because the surfaces are meant to be quiet.

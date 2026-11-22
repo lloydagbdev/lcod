@@ -686,3 +686,20 @@ test "the interpreters of the table: lower case, no version, no two languages cl
         }
     }
 }
+
+test "an attribute of a tag is a type, its delimiters are punctuation, and a plain tag is still a keyword" {
+    try std.testing.expectEqual(@as(?Group, .keyword), groupOf("tag"));
+    try std.testing.expectEqual(@as(?Group, .keyword), groupOf("tag.builtin"));
+    try std.testing.expectEqual(@as(?Group, .type), groupOf("tag.attribute"));
+    try std.testing.expectEqual(@as(?Group, .punctuation), groupOf("tag.delimiter"));
+    try std.testing.expectEqual(@as(?Group, .type), groupOf("attribute"));
+}
+
+test "a path that ends in a separator is a folder, not a file of a language; names are matched exactly, extensions ignoring case" {
+    try std.testing.expect(langForPath("dir.json/") == null);
+    try std.testing.expect(langForPath("a/b/x.zig/") == null);
+    try std.testing.expectEqual(@as(?Lang, .json), langForPath("dir/x.json"));
+    try std.testing.expectEqual(@as(?Lang, .toml), langForPath("Cargo.lock"));
+    try std.testing.expect(langForPath("cargo.lock") == null); // a whole name is case-sensitive
+    try std.testing.expectEqual(@as(?Lang, .json), langForPath("X.JSON")); // an extension is not
+}

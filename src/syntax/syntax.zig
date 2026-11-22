@@ -1564,3 +1564,35 @@ test "scss: keywords, strings and comments" {
     try expectSpan(.scss, t, "red", .string);
     try expectSpan(.scss, t, "// hi", .comment);
 }
+
+test "javascript: the parameters of a function are coloured as the other languages' are" {
+    const t = "function f(a, b) { return a + b; }\n";
+    try expectSpan(.javascript, t, "a", .property); // the first `a` is the parameter
+    try expectSpan(.javascript, t, "b", .property);
+    const arrow = "const g = (x, y) => x;\n";
+    try expectSpan(.javascript, arrow, "x", .property);
+}
+
+/// Expects that no span covers any byte of the first `needle` of `text`: unlike `expectPlainInside` (no span *starts* inside), a span that starts before it and runs over it fails too.
+fn expectNoColourOver(lang: Lang, text: []const u8, needle: []const u8) !void {
+    const slice: Slice = .{ .bytes = text };
+    var sx = try Syntax.init(testing.allocator, lang);
+    defer sx.deinit();
+    sx.sync(&.{}, true);
+    parseAll(&sx, slice.source());
+    var spans = try spansOf(&sx, slice.source(), text.len);
+    defer spans.deinit(testing.allocator);
+    const start = std.mem.indexOf(u8, text, needle) orelse return error.NeedleNotInText;
+    for (spans.items) |s| {
+        if (s.start < start + needle.len and s.end > start) {
+            std.debug.print("{s}: a {s} span {d}..{d} covers \"{s}\" ({d}..{d})\n", .{ @tagName(lang), @tagName(s.group), s.start, s.end, needle, start, start + needle.len });
+            return error.SpanCovers;
+        }
+    }
+}
+
+test "markdown: the code of a fence in no known language is plain: no colour covers it (the query says `@none` there)" {
+    try expectNoColourOver(.markdown, "```nosuch\nconst x = 1;\n```\n", "const x = 1;");
+    try expectNoColourOver(.markdown, "```\nconst x = 1;\n```\n", "const x = 1;");
+    try expectSpan(.markdown, "```nosuch\nconst x = 1;\n```\n", "```", .punctuation); // the fence itself is still coloured
+}

@@ -300,11 +300,15 @@ pub const Runtime = struct {
         rt.lsp.enabled = env.get("FUGON_NO_LSP") == null;
         rt.dap.enabled = env.get("FUGON_NO_DAP") == null;
         rt.lsp.path = if (env.get("PATH")) |path| try arena.dupe(u8, path) else null;
+        rt.dap.command_from_env = false;
         if (env.get("FUGON_DAP")) |line| {
             var argv: std.ArrayList([]const u8) = .empty;
             var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
             while (words.next()) |w| try argv.append(arena, w);
-            if (argv.items.len > 0) rt.dap.command = argv.items;
+            if (argv.items.len > 0) {
+                rt.dap.command = argv.items;
+                rt.dap.command_from_env = true;
+            }
         }
         inline for (std.enums.values(syntax.Lang)) |lang| {
             if (env.get(syntax.serverEnvName(lang))) |line| {
@@ -347,25 +351,21 @@ pub const Runtime = struct {
 
     /// The configurations of `.fugon/launch.zon` for the launch picker (see `launch_info.zig`); free it with `LaunchList.deinit`. Reads the file; starts nothing.
     pub fn launchList(rt: *Runtime, gpa: std.mem.Allocator) !core.LaunchList {
-        _ = rt;
-        _ = gpa;
-        @panic("TODO");
+        return runtime_dap.launchList(rt, gpa);
     }
 
     /// What `F5` would do now: `start_last`, `start_default` or `pick` (see `LaunchPlan`).
     pub fn launchPlan(rt: *Runtime, gpa: std.mem.Allocator) !core.LaunchPlan {
-        _ = rt;
-        _ = gpa;
-        @panic("TODO");
+        return runtime_dap.launchPlan(rt, gpa);
     }
 
     /// The command that starts the debug adapter, by precedence: `FUGON_DAP` (when the host's environment set it), else `config_adapter` when it has words, else the `debugger` command of the
     /// table row of `lang` (null for none), else the runtime's default (`dap.command`). Borrowed.
     pub fn debuggerCommand(rt: *const Runtime, config_adapter: []const []const u8, lang: ?syntax.Lang) []const []const u8 {
-        _ = rt;
-        _ = config_adapter;
-        _ = lang;
-        @panic("TODO");
+        if (rt.dap.command_from_env) return rt.dap.command;
+        if (config_adapter.len > 0) return config_adapter;
+        if (lang) |l| if (syntax.info(l).debugger) |command| return command;
+        return rt.dap.command;
     }
 
     /// The debugger's and git's state, and whether servers are on, for the health check.

@@ -188,7 +188,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K c e` | Expand selection | Grow each selection to the next larger piece of the syntax tree. | editor |
 | `Alt+K c r` | Shrink selection | Undo the last expansion of the selection. | editor |
 | `Alt+K d b` | Toggle breakpoint | Set or remove a breakpoint on the caret's line. | editor |
-| `Alt+K d s` | Start debugging | Run the program of `.fugon/launch.json` under the debugger. | editor |
+| `Alt+K d s` | Start debugging | Run the program of `.fugon/launch.zon` under the debugger: the one used last, or the default one. | editor |
 | `Alt+K d c` | Continue | Run on to the next breakpoint. | editor |
 | `Alt+K d n` | Step over | Run to the next line of this function. | editor |
 | `Alt+K d i` | Step into | Run to the first line of the call on this line. | editor |
@@ -602,39 +602,58 @@ The language-server variables are `FUGON_NO_LSP` (any value keeps all servers of
 | `Shift+F11`, `Alt+K d o` | Step out: run until this function returns |
 | `Shift+F5`, `Alt+K d x` | Stop debugging |
 
-Start reads `.fugon/launch.json` under the root, starts the adapter in the root, gives it every open buffer's breakpoints, and runs the program. Continue and the steps need a program that is stopped.
+Start reads `.fugon/launch.zon` under the root. `F5`, and `Alt+K d s` for now (the launch picker that chord will open is coming), starts the configuration used last in this session, else the one the file names as `.default`, else its only configuration. With several and none chosen it says `choose a launch configuration: Alt+K d s`: the picker that lists them is the next step. The adapter starts in the root, every open buffer's breakpoints are given to it, and the program runs. Continue and the steps need a program that is stopped.
 
 ### What is shown
 
 A breakpoint is a red dot in the terminal's gutter, or a small red square in the window's. The line where the program is stopped gets a yellow `▶` in the terminal, and a yellow square plus a tinted row in the window. The caret moves to that line. The status bar carries the debugger's words: `starting debugger`, `stopped at breakpoint in main (a.zig:3)`, `exited with code 0`, or an error. There are no variable or call-stack panels yet.
 
-### `.fugon/launch.json`
+### `.fugon/launch.zon`
 
-The file has the VS Code shape. Only the first configuration is read. `program` is required; `name`, `args` (an array of strings) and `cwd` are optional. `${workspaceFolder}` is replaced in `program`, every argument and `cwd`; `cwd` defaults to the workspace folder, and `name` defaults to `launch`. Other keys, such as `type` and `request`, are accepted and ignored.
+The file is a Zig object literal, as `settings.zon` is: comments and trailing commas are fine, and the keys are the `.zon` form. It holds one or more configurations and, optionally, the name of the one `F5` runs without asking. Only `program` is required; `name`, `language`, `args`, `cwd` and `adapter` are optional.
 
-For a Zig program built with `zig build`, whose executable is `zig-out/bin/app`, this runs it:
-
-```json
-{
-  "version": "0.2.0",
-  "configurations": [
-    {
-      "name": "run",
-      "type": "lldb",
-      "request": "launch",
-      "program": "${workspaceFolder}/zig-out/bin/app",
-      "args": [],
-      "cwd": "${workspaceFolder}"
-    }
-  ]
+```zig
+.{
+    // the configuration F5 runs without asking
+    .default = "run",
+    .configurations = .{
+        .{
+            .name = "run",
+            .language = "zig",
+            .program = "${workspaceFolder}/zig-out/bin/app",
+            .args = .{ "--verbose" },
+            .cwd = "${workspaceFolder}",
+        },
+        .{
+            .name = "tests",
+            .program = "${workspaceFolder}/zig-out/bin/app-tests",
+        },
+    },
 }
 ```
 
-Replace `app` with the executable name from your `build.zig`. A missing file says `no .fugon/launch.json`; a malformed one says `bad .fugon/launch.json`.
+`${workspaceFolder}` is the root folder. `${file}`, `${fileDirname}` and `${fileBasenameNoExtension}` are the current buffer's file: its absolute path, the folder it is in, and its name without the extension. A variable with nothing to stand for (the file's ones when the buffer has no file) and any other `${...}` stay as written; the core reads no environment, so there is no `${env:...}`. `cwd` defaults to the workspace folder and `name` to `launch`.
+
+`language` is the language's tag from the language table (`zig`, `c`, `cpp`, `rust`, `c_sharp`, `javascript`, ...), and it chooses the debug adapter for that configuration; with none, the current buffer's language chooses it. `adapter` is a command line that replaces it (`.adapter = .{ "lldb-dap" }`), and `FUGON_DAP` replaces every adapter. Other keys are accepted and ignored.
+
+A malformed file says `launch.zon:LINE:COLUMN: ...` with the first problem, a file with no configurations says `launch.zon: no configurations`, and a `.default` that names no configuration says so. A missing file is what `launch_default` decides about, below.
+
+### When there is no launch file
+
+`F5` does what the `launch_default` setting says (section 12):
+
+| Value | What `F5` does |
+|---|---|
+| `ask` (the default) | says `no .fugon/launch.zon: Alt+K d s can create one`; the picker that offers to create one is coming |
+| `create` | writes `.fugon/launch.zon` with the language's default and starts it (`created .fugon/launch.zon: check the program`) |
+| `builtin` | runs the language's default from memory, writing nothing |
+| `off` | says `no .fugon/launch.zon` |
+
+The built-in default exists for Zig (`${workspaceFolder}/zig-out/bin/<root folder's name>`), Rust (`${workspaceFolder}/target/debug/<name>`, from the `[package]` table of `Cargo.toml`), C and C++ (`${workspaceFolder}/a.out`). A language without a debugger, and a buffer with no file or language, has none: `F5`, the create action and the built-in run say `no default launch configuration for <language>` (or `for this buffer`) and write nothing. A file is never written over one that is there (`.fugon/launch.zon already exists`). The create action and the built-in run are in the command palette as **Create launch.zon** and **Start debugging with the language's default**; they have no key of their own yet.
 
 ### The adapter and its variables
 
-The adapter is `lldb-dap`. `FUGON_DAP` replaces its command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `FUGON_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
+The adapter for a configuration is its language's (`lldb-dap` for Zig, C, C++ and Rust), or the configuration's own `.adapter`. `FUGON_DAP` replaces every adapter's command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `FUGON_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
 
 ## 10. Git
 
@@ -738,12 +757,14 @@ When none of those variables is set there is no settings file. The file is a Zig
     .trim_trailing_whitespace = false,
     // a save adds the line break a non-empty text lacks at its end (default: false)
     .final_newline = false,
+    // what F5 does when there is no .fugon/launch.zon: ask, create, builtin or off (default: ask)
+    .launch_default = .ask,
     // leader chords of your own: the letters after Alt+K and what they run (default: none)
     .bindings = .{ .{ .chord = "xu", .action = "text.upper" } },
 }
 ```
 
-The fields are `tab_width`, `syntax`, `auto_close`, `format_on_save`, `trim_trailing_whitespace`, `final_newline`, `pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, `pane_dim`, `pane_focus_border` and `bindings`. The `pane_` fields are the window editor's; the first four are in pixels: `pane_gap` (default 6) is the gap between panes and round the window, `pane_radius` (6) the corner radius of a pane, `pane_border` (1) its border's width, and `pane_grab` (14) the height of the bar that shows at a pane's top when the pointer comes near it (to move the pane by it); each has a range (`0` to `32`, `0` to `32`, `0` to `8`, `4` to `40`), and a value outside it is a problem the editor says, as for `tab_width`. `pane_dim` (default 30, `0` to `80`) is how many percent the panes that do not have the focus are dimmed, and `pane_focus_border` (default `false`) highlights the focused pane's border as well. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works. `format_on_save = true` makes a save first ask the language server to format the file, and write the formatted text; it is off at first, needs a ready server for the file (section 8), waits for it at most five seconds, and writes the file at once when there is no server, when the server fails, or when it takes too long. Typing while a save waits cancels that save and says so in the status bar. `trim_trailing_whitespace = true` makes a save take the spaces and tabs off the end of every line, the last one included; it does nothing in Markdown (`.md`, `.markdown`), where two trailing spaces are a line break. `final_newline = true` makes a save add one line break when a non-empty text does not end with one; a text that ends in several blank lines is left as it is. Both are one undo step, made before the bytes are written, so `save`, `save all`, `save as` and format on save all tidy, while a save refused because the file changed on disk tidies nothing.
+The fields are `tab_width`, `syntax`, `auto_close`, `format_on_save`, `trim_trailing_whitespace`, `final_newline`, `launch_default`, `pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, `pane_dim`, `pane_focus_border` and `bindings`. The `pane_` fields are the window editor's; the first four are in pixels: `pane_gap` (default 6) is the gap between panes and round the window, `pane_radius` (6) the corner radius of a pane, `pane_border` (1) its border's width, and `pane_grab` (14) the height of the bar that shows at a pane's top when the pointer comes near it (to move the pane by it); each has a range (`0` to `32`, `0` to `32`, `0` to `8`, `4` to `40`), and a value outside it is a problem the editor says, as for `tab_width`. `pane_dim` (default 30, `0` to `80`) is how many percent the panes that do not have the focus are dimmed, and `pane_focus_border` (default `false`) highlights the focused pane's border as well. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works. `format_on_save = true` makes a save first ask the language server to format the file, and write the formatted text; it is off at first, needs a ready server for the file (section 8), waits for it at most five seconds, and writes the file at once when there is no server, when the server fails, or when it takes too long. Typing while a save waits cancels that save and says so in the status bar. `trim_trailing_whitespace = true` makes a save take the spaces and tabs off the end of every line, the last one included; it does nothing in Markdown (`.md`, `.markdown`), where two trailing spaces are a line break. `final_newline = true` makes a save add one line break when a non-empty text does not end with one; a text that ends in several blank lines is left as it is. Both are one undo step, made before the bytes are written, so `save`, `save all`, `save as` and format on save all tidy, while a save refused because the file changed on disk tidies nothing. `launch_default` picks what `F5` does when there is no `.fugon/launch.zon` (section 9): `ask` (default) says how to create one, `create` writes the language's default and starts it, `builtin` runs it from memory without writing, and `off` says there is none.
 
 `bindings` is a list of leader chords of your own. A *chord* is the letters pressed after the leader (`Alt+K`), one to four lower case letters `a` to `z`: `"xu"` is `Alt+K`, `x`, `u`. An *action* is a catalog id such as `"text.upper"` or `"edit.toggle_comment"`, a shell action written `"shell:<name>"` such as `"shell:find"`, or `"none"`, which takes a built-in chord away. For example, `.bindings = .{ .{ .chord = "xu", .action = "text.upper" }, .{ .chord = "tm", .action = "none" } }` makes `Alt+K x u` uppercase the selection and removes the built-in `Alt+K t m` (toggle comment). A chord whose letters lead into a built-in menu adds to that menu; a longer chord whose first letter is not there yet starts a new menu, labelled with the letters pressed so far in the which-key list; a later entry for the same chord wins over an earlier one. Taking away a chord that is not there is not a problem.
 

@@ -49,6 +49,7 @@ const Fx = struct {
         fx.rt.syn.enabled = false;
         fx.rt.dap.enabled = true;
         fx.rt.dap.command = fakeCommand();
+        fx.rt.dap.command_from_env = true; // the fake adapter stands in for FUGON_DAP: it replaces every adapter, the language's included
         fx.snap = core.Snapshot.init(testing.allocator);
     }
 
@@ -326,6 +327,7 @@ test "the adapter that starts: FUGON_DAP over a configuration's own, over the la
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
+    fx.rt.dap.command_from_env = false; // the fixture's fake adapter stands in for FUGON_DAP; here the real precedence is under test
     fx.rt.dap.command = &.{"the-default"};
     const mine: []const []const u8 = &.{ "my-adapter", "--x" };
     try testing.expectEqualStrings("my-adapter", fx.rt.debuggerCommand(mine, .zig)[0]); // the configuration's

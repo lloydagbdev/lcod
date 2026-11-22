@@ -41,6 +41,7 @@ const Fx = struct {
         fx.rt.syn.enabled = false;
         fx.rt.dap.enabled = true;
         fx.rt.dap.command = fakeCommand(extra);
+        fx.rt.dap.command_from_env = true; // the fake adapter stands in for FUGON_DAP: it replaces every adapter, the language's included
         fx.snap = core.Snapshot.init(testing.allocator);
         if (launch) {
             try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);

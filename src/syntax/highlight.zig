@@ -39,6 +39,7 @@ pub const table = [_]Info{
         .names = &.{"build.zig.zon"},
         .server = &.{"zls"},
         .hint = "zls: download the release that matches your Zig from https://github.com/zigtools/zls/releases",
+        .debugger = &.{"lldb-dap"},
     },
     .{
         .lang = .c,
@@ -47,6 +48,7 @@ pub const table = [_]Info{
         .extensions = &.{ ".c", ".h" },
         .server = &.{"clangd"},
         .hint = "sudo dnf install clang-tools-extra",
+        .debugger = &.{"lldb-dap"},
     },
     .{ .lang = .json, .title = "JSON", .id = "json", .extensions = &.{ ".json", ".jsonc" } },
     .{
@@ -150,6 +152,7 @@ pub const table = [_]Info{
         .extensions = &.{".rs"},
         .server = &.{"rust-analyzer"},
         .hint = "rustup component add rust-analyzer",
+        .debugger = &.{"lldb-dap"},
     },
     .{
         .lang = .go,
@@ -166,6 +169,7 @@ pub const table = [_]Info{
         .extensions = &.{ ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".ipp", ".tpp", ".inl" },
         .server = &.{"clangd"},
         .hint = "sudo dnf install clang-tools-extra",
+        .debugger = &.{"lldb-dap"},
     },
     .{
         .lang = .java,

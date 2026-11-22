@@ -18,6 +18,8 @@
 //!     .trim_trailing_whitespace = false,
 //!     // a save adds the line break a non-empty text lacks at its end (default: false)
 //!     .final_newline = false,
+//!     // what F5 does when there is no .fugon/launch.zon: ask, create, builtin or off (default: ask)
+//!     .launch_default = .ask,
 //!     // leader chords of your own: the letters after Alt+K and what they run (an action id, "shell:<name>", or "none")
 //!     .bindings = .{ .{ .chord = "xu", .action = "text.upper" } },
 //! }
@@ -108,6 +110,10 @@ pub const template =
     \\
     \\    // Saving a file adds the line break a non-empty text lacks at its end.
     \\    // .final_newline = false,
+    \\
+    \\    // What F5 does when there is no .fugon/launch.zon: .ask (open the launch picker), .create (write the default file and
+    \\    // start it), .builtin (run the language's default from memory) or .off (say there is none).
+    \\    // .launch_default = .ask,
     \\
     \\    // The window editor's panes, in pixels: the gap between panes (0 to 32), a pane's corner radius (0 to 32), its border's width (0 to 8), and how high the
     \\    // bar is that shows at a pane's top when the pointer comes near it, to grab the pane (4 to 40).

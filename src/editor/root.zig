@@ -427,7 +427,7 @@ pub const Command = union(enum) {
     /// buffer alone has no server and ignores it.
     complete,
     /// Debugging, all the runtime's (a buffer alone has no debugger and ignores them): toggle a breakpoint on the caret's line, start
-    /// debugging the program of `.fugon/launch.json`, run on, step over a line, into a call, out of the function, and stop.
+    /// debugging the program of `.fugon/launch.zon`, run on, step over a line, into a call, out of the function, and stop.
     /// Language-server navigation, the runtime's like `complete`: what the server says about the place under the caret (shown in the
     /// status line until the text or the caret changes), go to where it is defined (opens the file, and remembers where it came from),
     /// go back to the place a jump came from, and switch asking for completions as you type on and off (off at first).
@@ -2311,6 +2311,7 @@ test {
     _ = @import("runtime_inject_test.zig");
     _ = @import("runtime_health_test.zig");
     _ = @import("runtime_launch_test.zig");
+    _ = @import("launch_default.zig");
     _ = @import("runtime_shebang_test.zig");
     _ = @import("runtime_root_test.zig");
     _ = @import("runtime_tidy_test.zig");

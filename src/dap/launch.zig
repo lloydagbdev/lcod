@@ -1,18 +1,10 @@
-//! Ported from the author's fcod, with the file at `.fugon/launch.json`.
-//! dap/launch: `.fugon/launch.json` in the workspace, in the VS Code shape. v1 reads the first configuration only, and
-//! replaces `${workspaceFolder}` in its paths. Pure: the caller reads the file.
-//!
-//! `.fugon/launch.zon` is the file the editor is moving to: several configurations, a `default` and `${...}` variables
-//! filled in when one starts (`Config`, `File`, `parseZon`, `render`; the runtime still reads the JSON for now).
+//! `.fugon/launch.zon`: the debugger's launch configurations, as a `.zon` file (`Config`, `File`, `parseZon`, `render`).
+//! Pure: the caller reads the file and starts what `File.resolve` gives it.
 const std = @import("std");
 const rpc = @import("rpc");
 
-const Value = std.json.Value;
-
-pub const Error = error{ BadJson, NoConfiguration, NoProgram };
-
 /// What a bad `launch.zon` message starts with.
-const file_name = "launch.zon";
+pub const file_name = "launch.zon";
 
 /// What to run. Every string lives in `arena`.
 pub const Launch = struct {
@@ -26,43 +18,6 @@ pub const Launch = struct {
         self.arena.deinit();
     }
 };
-
-pub fn parse(gpa: std.mem.Allocator, text: []const u8, workspace: []const u8) !Launch {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    errdefer arena.deinit();
-    const a = arena.allocator();
-    const tree = std.json.parseFromSliceLeaky(Value, a, text, .{}) catch return error.BadJson;
-    const list = rpc.json.get(tree, "configurations") orelse return error.NoConfiguration;
-    if (list != .array or list.array.items.len == 0) return error.NoConfiguration;
-    const cfg = list.array.items[0];
-    const program = rpc.json.getString(cfg, "program") orelse return error.NoProgram;
-    var args: std.ArrayList([]const u8) = .empty;
-    if (rpc.json.get(cfg, "args")) |arr| {
-        if (arr == .array) for (arr.array.items) |x| {
-            if (x == .string) try args.append(a, try substitute(a, x.string, workspace));
-        };
-    }
-    // Every arena allocation happens before `arena` is copied into the result:
-    // the allocator's context points at this local, so anything allocated after
-    // the copy would not be in the returned arena's buffer list (0.17 surfaced
-    // this; the same shape leaked on 0.16 under the right evaluation order).
-    const name = rpc.json.getString(cfg, "name") orelse "launch";
-    const prog = try substitute(a, program, workspace);
-    const cwd = try substitute(a, rpc.json.getString(cfg, "cwd") orelse workspace, workspace);
-    return .{
-        .arena = arena,
-        .name = name,
-        .program = prog,
-        .args = args.items,
-        .cwd = cwd,
-    };
-}
-
-fn substitute(a: std.mem.Allocator, s: []const u8, workspace: []const u8) ![]const u8 {
-    return std.mem.replaceOwned(u8, a, s, "${workspaceFolder}", workspace);
-}
-
-// ---------------------------------------------------------------- `.fugon/launch.zon`
 
 /// One launch configuration as the file has it: no `${...}` filled in yet (`File.resolve` does that). Every string lives in the `File`'s arena.
 pub const Config = struct {
@@ -111,29 +66,35 @@ pub const File = struct {
     /// folder; a variable with nothing to stand for (`${file}` when `vars.file` is empty) and any other `${...}` stay as written), as the `Launch` the session begins with:
     /// name (`launch` when the file gives none), program, args, cwd (the workspace folder when the file gives none). Everything in the result's own arena.
     pub fn resolve(self: *const File, gpa: std.mem.Allocator, index: usize, vars: Vars) !Launch {
-        const config = self.configs[index];
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        errdefer arena.deinit();
-        const a = arena.allocator();
-        // Every allocation happens before `arena` is copied into the result (see `parse`).
-        const name = try a.dupe(u8, if (config.name.len > 0) config.name else "launch");
-        const program = try expand(a, config.program, vars);
-        var args: std.ArrayList([]const u8) = .empty;
-        try args.ensureTotalCapacity(a, config.args.len);
-        for (config.args) |arg| args.appendAssumeCapacity(try expand(a, arg, vars));
-        const cwd = if (config.cwd.len > 0)
-            try expand(a, config.cwd, vars)
-        else
-            try a.dupe(u8, vars.workspace);
-        return .{
-            .arena = arena,
-            .name = name,
-            .program = program,
-            .args = args.items,
-            .cwd = cwd,
-        };
+        return resolveConfig(gpa, self.configs[index], vars);
     }
 };
+
+/// `File.resolve` for one `Config` that need not come from a parsed file (a built-in default): the variables filled in as there, with
+/// everything in the result's own arena.
+pub fn resolveConfig(gpa: std.mem.Allocator, config: Config, vars: Vars) !Launch {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    // Every allocation happens before `arena` is copied into the result: the allocator's context points at this local, so anything
+    // allocated after the copy would not be in the returned arena's buffer list.
+    const name = try a.dupe(u8, if (config.name.len > 0) config.name else "launch");
+    const program = try expand(a, config.program, vars);
+    var args: std.ArrayList([]const u8) = .empty;
+    try args.ensureTotalCapacity(a, config.args.len);
+    for (config.args) |arg| args.appendAssumeCapacity(try expand(a, arg, vars));
+    const cwd = if (config.cwd.len > 0)
+        try expand(a, config.cwd, vars)
+    else
+        try a.dupe(u8, vars.workspace);
+    return .{
+        .arena = arena,
+        .name = name,
+        .program = program,
+        .args = args.items,
+        .cwd = cwd,
+    };
+}
 
 /// `s` with the variables `variable` knows filled in from `vars`; everything else, an unknown `${...}` and one with
 /// nothing to stand for included, stays as written. One pass: a value is never looked at for variables itself.
@@ -184,7 +145,7 @@ const ZonFile = struct {
 /// The longest `launch.zon` read: a file listing configurations is a few hundred bytes per configuration, so 64 KiB is
 /// far more than any real one. It also keeps `std.zon`'s recursive parser away from a document-sized text: a test hands
 /// it 100 000 bytes, and one of 2 000 nested `.{` already overflows the stack (see `max_nesting`).
-const max_file_bytes: usize = 64 * 1024;
+pub const max_file_bytes: usize = 64 * 1024;
 
 /// Reads the text of a `launch.zon`: `.{ .default = "name", .configurations = .{ .{ .name = ..., .language = ..., .program = ..., .args = .{ ... }, .cwd = ..., .adapter = .{ ... } }, ... } }`
 /// (comments and trailing commas as in any `.zon`; unknown fields are ignored; `default` is optional). Bad: not valid `.zon` or not this shape, a configuration with no `program`, no
@@ -356,33 +317,6 @@ fn emitString(w: *std.Io.Writer, s: []const u8) error{OutOfMemory}!void {
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
-
-test "the first configuration: its program, arguments and folder, with the workspace folder filled in" {
-    const text =
-        \\{ "version": "0.2.0", "configurations": [
-        \\  { "name": "run", "type": "lldb", "request": "launch",
-        \\    "program": "${workspaceFolder}/zig-out/bin/app", "args": ["--frames", "3"], "cwd": "${workspaceFolder}" },
-        \\  { "name": "other", "program": "/elsewhere" } ] }
-    ;
-    var l = try parse(testing.allocator, text, "/work/proj");
-    defer l.deinit();
-    try testing.expectEqualStrings("run", l.name);
-    try testing.expectEqualStrings("/work/proj/zig-out/bin/app", l.program);
-    try testing.expectEqual(@as(usize, 2), l.args.len);
-    try testing.expectEqualStrings("--frames", l.args[0]);
-    try testing.expectEqualStrings("/work/proj", l.cwd);
-}
-
-test "a file without a configuration or a program is refused; the folder defaults to the workspace" {
-    try testing.expectError(error.NoConfiguration, parse(testing.allocator, "{}", "/w"));
-    try testing.expectError(error.NoConfiguration, parse(testing.allocator, "{\"configurations\":[]}", "/w"));
-    try testing.expectError(error.NoProgram, parse(testing.allocator, "{\"configurations\":[{\"name\":\"x\"}]}", "/w"));
-    try testing.expectError(error.BadJson, parse(testing.allocator, "{", "/w"));
-    var l = try parse(testing.allocator, "{\"configurations\":[{\"program\":\"p\"}]}", "/w");
-    defer l.deinit();
-    try testing.expectEqualStrings("/w", l.cwd);
-    try testing.expectEqualStrings("launch", l.name);
-}
 
 const sample_zon =
     \\// the debugger's launch configurations

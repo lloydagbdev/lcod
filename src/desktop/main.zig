@@ -11,6 +11,7 @@
 //! pickers, the prompt, the quit guard and the status message are the shared `keymap.Ui`; the runtime looks at the disk
 //! on a timer the window gives (`requestFrameAfter`), with no thread.
 const std = @import("std");
+const builtin = @import("builtin");
 const gris = @import("gris");
 
 const editor = @import("editor");
@@ -1020,7 +1021,7 @@ fn drawGlobalBar(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *
     var scratch: [4096]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
     const a = fixed.allocator();
-    const bar = keymap.status.global(a, snap, ui.message.items, ui.chord.active()) catch return;
+    const bar = keymap.status.global(a, snap, ui.message.items, ui.chord.active(), ui.home) catch return;
     const placed = placeBar(a, bar, row.x, row.w, FontMeasure{ .font = font }) catch return;
     for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(part.tone));
     for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(part.tone));
@@ -1564,6 +1565,11 @@ pub fn main(init: std.process.Init) !void {
     var window_clipboard: WindowClipboard = .{ .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     initUi(&ui);
+    // The global bar writes the root folder as `~/...` under this; the arena outlives the loop.
+    ui.home = try init.arena.allocator().dupe(u8, if (builtin.os.tag == .windows)
+        init.environ_map.get("USERPROFILE") orelse ""
+    else
+        init.environ_map.get("HOME") orelse "");
     // The user's leader chords. A file that did not parse has no bindings, so a settings problem wins when both are there: nothing of that file was applied.
     const bindings_problem = try ui.applyBindings(gpa, rt.settings.bindings);
     defer if (bindings_problem) |p| gpa.free(p);
@@ -2540,7 +2546,7 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", h.snap.debug_message);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false);
+    const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false, "");
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", bar.left[bar.left.len - 1].text); // the window's bar, not a pane's
 }
 
@@ -2588,8 +2594,8 @@ test "the change marks are bars in the gutter, and the branch is the window's ba
     defer arena.deinit();
     const pane = try keymap.status.pane(arena.allocator(), &h.snap);
     try std.testing.expectEqualStrings("t", pane.left[1].text); // the pane's bar: the name, no branch
-    const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false);
-    try std.testing.expectEqualStrings("main", bar.left[1].text); // the window's bar
+    const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false, "");
+    try std.testing.expectEqualStrings("main", bar.left[bar.left.len - 1].text); // the window's bar: the root, then the branch
 }
 
 test "the fuzzy list is a bar and rows at the bottom of the text area, the selected row highlighted (headless)" {

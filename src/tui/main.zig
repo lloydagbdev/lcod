@@ -1242,7 +1242,7 @@ fn drawBars(
 /// line on the left, or the message in their place; the states and the chord in progress on the right.
 fn drawGlobalBar(win: vaxis.Window, snap: *const editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
     const row = win.child(.{ .y_off = @intCast(win.height -| 1), .height = 1 });
-    const bar = try keymap.status.global(frame, snap, ui.message.items, ui.chord.active());
+    const bar = try keymap.status.global(frame, snap, ui.message.items, ui.chord.active(), ui.home);
     try drawBar(row, bar, .{}, look, .global, true, frame);
 }
 
@@ -2023,6 +2023,11 @@ pub fn main(init: std.process.Init) !void {
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     initUi(&ui);
+    // The global bar writes the root folder as `~/...` under this; the arena outlives the loop.
+    ui.home = try init.arena.allocator().dupe(u8, if (builtin.os.tag == .windows)
+        init.environ_map.get("USERPROFILE") orelse ""
+    else
+        init.environ_map.get("HOME") orelse "");
     // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `FUGON_SYNTAX` names, else the settings
     // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;

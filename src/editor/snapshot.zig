@@ -200,6 +200,9 @@ pub const Snapshot = struct {
     /// The checked-out branch (or `@` and the short commit when detached), "" when the directory is not in a repository (`setBranch`).
     branch: []const u8 = "",
     branch_pool: std.ArrayList(u8) = .empty,
+    /// The folder the editor works in, absolute, as the runtime has it (`setRoot`); "" until the first `Runtime.snapshot`.
+    root: []const u8 = "",
+    root_pool: std.ArrayList(u8) = .empty,
     /// The change marks of the current buffer, one per line (a copy), that `rows` take their `change` from.
     line_changes: std.ArrayList(core.ChangeMark) = .empty,
     /// New marks arrived and the rows built before them are stale, even when the buffer's version did not change.
@@ -254,6 +257,7 @@ pub const Snapshot = struct {
         s.debug_pool.deinit(s.gpa);
         s.hover_pool.deinit(s.gpa);
         s.branch_pool.deinit(s.gpa);
+        s.root_pool.deinit(s.gpa);
         s.line_changes.deinit(s.gpa);
         s.completion_pool.deinit(s.gpa);
         s.completion_row_list.deinit(s.gpa);
@@ -420,6 +424,18 @@ pub const Snapshot = struct {
         s.completion_total = w.total;
         s.completion_line = w.line;
         s.completion_cell = w.cell -| s.left;
+    }
+
+    /// Sets the root folder's path (copied). True if it changed.
+    pub fn setRoot(s: *Snapshot, path: []const u8) !bool {
+        if (std.mem.eql(u8, path, s.root)) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, path);
+        s.root_pool.deinit(s.gpa);
+        s.root_pool = fresh;
+        s.root = s.root_pool.items;
+        return true;
     }
 
     /// Sets the branch text ("" for none). True if it changed.
@@ -803,4 +819,19 @@ test "a completion list is placed relative to the view's left edge" {
     _ = try snap.update(&ed, 3, 0);
     try std.testing.expect(snap.completion_open);
     try std.testing.expectEqual(@as(usize, 40 -| snap.left), snap.completion_cell);
+}
+
+test "setRoot copies the path, and says whether it changed" {
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    try std.testing.expectEqualStrings("", snap.root);
+    var path = [_]u8{ '/', 'a', '/', 'b' };
+    try std.testing.expect(try snap.setRoot(&path));
+    path[1] = 'x'; // the snapshot has its own copy
+    try std.testing.expectEqualStrings("/a/b", snap.root);
+    try std.testing.expect(!(try snap.setRoot("/a/b")));
+    try std.testing.expect(try snap.setRoot("/c"));
+    try std.testing.expectEqualStrings("/c", snap.root);
+    try std.testing.expect(try snap.setRoot(""));
+    try std.testing.expectEqualStrings("", snap.root);
 }

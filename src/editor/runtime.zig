@@ -426,6 +426,7 @@ pub const Runtime = struct {
     fn snapshotBuffer(rt: *Runtime, ed: *core.Buffer, id: core.BufferId, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
         // before the rows are built: they take their change mark from these
         const branch_changed = try snap.setBranch(rt.vcsBranch());
+        const root_changed = try snap.setRoot(rt.root);
         const changes_changed = try snap.setLineChanges(ed.changeMarks());
         const rows_changed = try snap.update(ed, visible, extra);
         const meta_changed = try snap.setMeta(.{
@@ -440,7 +441,7 @@ pub const Runtime = struct {
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
         const debug_changed = try snap.setDebug(rt.debugStatus());
         const hover_changed = try snap.setHover(rt.hoverShown());
-        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or changes_changed;
+        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or root_changed or changes_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.

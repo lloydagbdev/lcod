@@ -13,6 +13,8 @@ const row_actions = @import("row_actions.zig");
 const path_complete = @import("path_complete.zig");
 
 pub const Ui = struct {
+    /// The user's home folder as the host got it from its environment ("" when it has none): the global bar shows the root as `~/...` under it.
+    home: []const u8 = "",
     chord: keymap.Chord = .{},
     /// Owns the leader tree built from the user's bindings (`applyBindings`); `chord.tree` points into it.
     keys_arena: ?std.heap.ArenaAllocator = null,

@@ -25,4 +25,6 @@ test {
     _ = @import("highlight.zig");
     _ = @import("pred.zig");
     _ = @import("structure.zig");
+    _ = @import("corpus_test.zig");
+    _ = @import("fuzz_test.zig");
 }

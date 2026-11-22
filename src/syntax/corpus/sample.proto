@@ -1,0 +1,96 @@
+// A small catalog API, written for the syntax corpus.
+syntax = "proto3";
+
+package corpus.catalog.v1;
+
+import "google/protobuf/timestamp.proto";
+import public "corpus/common/v1/money.proto";
+
+option java_package = "dev.corpus.catalog.v1";
+option java_multiple_files = true;
+option go_package = "example.com/corpus/gen/catalog";
+
+/* The state of a book on a shelf. */
+enum BookStatus {
+  BOOK_STATUS_UNSPECIFIED = 0;
+  BOOK_STATUS_AVAILABLE = 1;
+  BOOK_STATUS_CHECKED_OUT = 2;
+  BOOK_STATUS_LOST = 3;
+}
+
+message Author {
+  string name = 1;
+  optional string email = 2;
+  repeated string roles = 3;
+}
+
+message Book {
+  string id = 1;
+  string title = 2;
+  Author author = 3;
+  repeated string tags = 4;
+  int32 pages = 5;
+  double price = 6;
+  bool in_print = 7;
+  BookStatus status = 8;
+  google.protobuf.Timestamp published_at = 9;
+
+  message Chapter {
+    string title = 1;
+    int32 number = 2;
+    int32 start_page = 3;
+  }
+
+  repeated Chapter chapters = 10;
+
+  oneof availability {
+    string warehouse = 11;
+    bool digital_only = 12;
+    Unavailable unavailable = 13;
+  }
+
+  message Unavailable {
+    string reason = 1;
+    int64 since_epoch = 2;
+  }
+
+  map<string, string> attributes = 14;
+
+  reserved 15, 16;
+  reserved "old_price";
+}
+
+message SearchRequest {
+  string query = 1;
+  repeated BookStatus statuses = 2;
+  int32 page_size = 3;
+  string page_token = 4;
+}
+
+message SearchResponse {
+  repeated Book books = 1;
+  string next_page_token = 2;
+  int32 total = 3;
+}
+
+service CatalogService {
+  rpc GetBook(GetBookRequest) returns (Book);
+  rpc Search(SearchRequest) returns (SearchResponse);
+  rpc Watch(WatchRequest) returns (stream BookEvent);
+}
+
+message GetBookRequest {
+  string id = 1;
+}
+
+message WatchRequest {
+  repeated string ids = 1;
+}
+
+message BookEvent {
+  oneof event {
+    Book created = 1;
+    Book updated = 2;
+    string deleted_id = 3;
+  }
+}

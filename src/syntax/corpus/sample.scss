@@ -1,0 +1,111 @@
+// A small theme, written for the syntax corpus.
+@use "sass:map";
+@use "sass:math";
+
+/* The palette is shared by every component. */
+$brand: #3b6ea5;
+$brand-dark: darken($brand, 15%);
+$radius: 6px;
+$spacing: 8px;
+$breakpoints: (
+  "small": 480px,
+  "medium": 768px,
+  "large": 1200px,
+);
+
+$density: 2;
+
+@if $density >= 2 {
+  $spacing: $spacing * 2;
+}
+
+@mixin flex-center($direction: row) {
+  display: flex;
+  flex-direction: $direction;
+  align-items: center;
+  justify-content: center;
+}
+
+@mixin respond-to($name) {
+  $width: map.get($breakpoints, $name);
+  @media (min-width: $width) {
+    @content;
+  }
+}
+
+@function spacing($factor) {
+  @return $spacing * $factor;
+}
+
+%panel {
+  border: 1px solid rgba($brand, 0.25);
+  border-radius: $radius;
+  padding: spacing(2);
+}
+
+.card {
+  @extend %panel;
+  background: #ffffff;
+  color: #1f2933;
+
+  &__title {
+    font-size: 1.25rem;
+    font-weight: 600;
+    margin: 0 0 $spacing;
+
+    &:hover {
+      color: $brand-dark;
+    }
+  }
+
+  &__body {
+    line-height: 1.5;
+
+    a {
+      color: $brand;
+      text-decoration: none;
+
+      &:focus-visible {
+        outline: 2px solid $brand;
+        outline-offset: 2px;
+      }
+    }
+  }
+
+  &--compact {
+    padding: spacing(1);
+  }
+}
+
+.grid {
+  @include flex-center(column);
+  display: grid;
+  gap: $spacing;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+
+  @include respond-to("medium") {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  @each $name, $width in $breakpoints {
+    &--#{$name} {
+      max-width: $width;
+    }
+  }
+}
+
+@for $i from 1 through 4 {
+  .margin-#{$i} {
+    margin: spacing($i);
+  }
+}
+
+$index: 0;
+@while $index < 3 {
+  .order-#{$index} {
+    order: $index;
+  }
+  $index: $index + 1;
+}
+
+@debug "theme loaded with #{$spacing} spacing";

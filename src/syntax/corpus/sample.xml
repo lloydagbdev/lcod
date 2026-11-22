@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<?xml-model href="board.xsd" type="application/xml" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  A task board export: ordinary XML, written for the syntax corpus.
+  It uses namespaces, attributes, CDATA, comments and entity references.
+-->
+<board xmlns="https://example.com/board"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xmlns:meta="https://example.com/meta"
+       xsi:schemaLocation="https://example.com/board board.xsd"
+       version="1.4.2"
+       created="2026-11-22T09:30:00Z">
+
+  <meta:info>
+    <meta:generator name="corpus-writer" version="0.9"/>
+    <meta:owner email="ada@example.com">Ada Lovelace</meta:owner>
+  </meta:info>
+
+  <description><![CDATA[
+    Text inside CDATA is not markup: <not-a-tag> & raw ampersands
+    stay exactly as written, including "quotes" and ] ] sequences.
+  ]]></description>
+
+  <!-- The tasks themselves, highest priority first. -->
+  <tasks count="4" truncated="false">
+    <task id="1" priority="high" done="false">
+      <title>Fix the &quot;urgent&quot; bug</title>
+      <notes>Reproduce it first: see &lt;issue 42&gt; &amp; the logs.</notes>
+      <labels>
+        <label key="area">core</label>
+        <label key="size">small</label>
+      </labels>
+    </task>
+
+    <task id="2" priority="normal" done="false">
+      <title>Write the documentation</title>
+      <notes>Use tabs&#9;and a hard space&#160;where needed.</notes>
+      <labels>
+        <label key="area">docs</label>
+      </labels>
+    </task>
+
+    <task id="3" priority="normal" done="true">
+      <title>Ship the release</title>
+      <notes>Tag v1.4.2 and push the archive.</notes>
+      <labels/>
+    </task>
+
+    <task id="4" priority="low" done="false">
+      <title>Clean up the build</title>
+      <notes/>
+      <labels>
+        <label key="area">build</label>
+        <label key="size">large</label>
+      </labels>
+    </task>
+  </tasks>
+
+  <!-- Empty elements are fine, and so are attributes with single quotes. -->
+  <settings>
+    <setting name='theme' value='dark'/>
+    <setting name='font' value='monospace 12'/>
+    <setting name="auto-save" value="true"/>
+  </settings>
+
+  <summary>
+    <open>3</open>
+    <done>1</done>
+    <total>4</total>
+  </summary>
+
+</board>

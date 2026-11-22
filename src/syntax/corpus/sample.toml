@@ -1,0 +1,87 @@
+# A package and workspace description, written for the syntax corpus.
+
+title = "Corpus \t sample"
+description = """
+A multi-line basic string.
+It keeps "quotes" and the escape \n.
+"""
+literal = '''
+A literal string: C:\Users\dev\project
+and no \n escape at all.
+'''
+
+"quoted key" = "a key that needs quotes"
+'literal key' = 'a literal key'
+dotted.key.name = "nested by dots"
+empty = ""
+
+# Numbers in every form TOML has.
+integer = 42
+negative = -17
+zero = 0
+hex = 0xDEAD_BEEF
+octal = 0o755
+binary = 0b1010_1010
+thousands = 1_000_000
+float = 3.1415
+exponent = 6.02e23
+small = 1.5e-9
+positive_inf = inf
+negative_inf = -inf
+not_a_number = nan
+boolean_true = true
+boolean_false = false
+offset_datetime = 1979-05-27T07:32:00Z
+local_datetime = 1979-05-27T07:32:00
+local_date = 1979-05-27
+local_time = 07:32:00.999
+
+array = [1, 2, 3, 4]
+mixed = ["one", 'two', 3, 4.0, true]
+nested_array = [[1, 2], [3, 4], []]
+multiline_array = [
+  1,
+  2, # a comment inside an array
+  3,
+]
+
+inline = { host = "localhost", port = 8080, tls = false }
+
+[server]
+host = "0.0.0.0"
+port = 8080
+workers = 4
+
+[server.limits]
+connections = 200
+timeout_ms = 1_500
+rate = 12.5
+
+[logging]
+level = "info"
+targets = ["stdout", "file"]
+format = "json"
+
+# An array of tables: one table per dependency.
+[[dependencies]]
+name = "zig"
+version = "0.17.1"
+optional = false
+
+[[dependencies]]
+name = "tree-sitter"
+version = "0.25.0"
+optional = true
+
+[[dependencies.features]]
+name = "runtime"
+enabled = true
+
+[[dependencies.features]]
+name = "cli"
+enabled = false
+
+[tools.zls]
+path = "/usr/local/bin/zls"
+args = ["--log-level", "warn"]
+enabled = true

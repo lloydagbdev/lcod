@@ -51,6 +51,10 @@ pub const Transport = struct {
     /// The server closed its end or a pipe broke: nothing more will come.
     eof: bool = false,
 
+    /// How many bytes of the program's standard error are kept (the first ones: the first line is what says why a program died). The rest is read and dropped so the program never
+    /// blocks on a full pipe.
+    pub const stderr_keep: usize = 4096;
+
     /// Writes of at most this many bytes are atomic and cannot block after POLLOUT.
     const write_chunk = 4096;
     /// What is written to a Windows pipe that reports no room while the server has nothing waiting for us.
@@ -93,6 +97,13 @@ pub const Transport = struct {
         const framed = try frame.frame(self.gpa, body);
         defer self.gpa.free(framed);
         try self.out.appendSlice(self.gpa, framed);
+    }
+
+    /// What the program has written on its standard error so far: at most `stderr_keep` bytes, the first ones, any bytes. Valid until the next `pump`. Empty on Windows (not read there yet).
+    /// TODO: the pipe is not opened yet (`stderr = .ignore`).
+    pub fn stderrText(self: *const Transport) []const u8 {
+        _ = self;
+        return "";
     }
 
     /// The next complete message from the server (valid until the next `pump`
@@ -268,4 +279,49 @@ test "a server that exits is noticed" {
 
 test "a program that is not there fails to start" {
     try testing.expect(std.meta.isError(Transport.start(testing.allocator, testing.io, &.{"definitely-not-a-language-server-xyz"}, ".", null)));
+}
+
+fn pumpUntilEof(t: *Transport) !void {
+    var tries: usize = 0;
+    while (!t.eof and tries < 600) : (tries += 1) {
+        t.pump();
+        sleepMs(testing.io, 5);
+    }
+    try testing.expect(t.eof);
+}
+
+test "what a program says on its standard error is kept, and its first line is there when it dies" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // standard error is not read on Windows yet
+    var t = Transport.start(testing.allocator, testing.io, &.{ "sh", "-c", "echo 'boom: it broke' >&2; echo second >&2; exit 3" }, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    try pumpUntilEof(&t);
+    try testing.expectEqualStrings("boom: it broke\nsecond\n", t.stderrText());
+}
+
+test "a program that writes a lot on standard error is neither blocked nor allowed to fill the memory, and its output still comes through" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    // a megabyte of standard error first, then `cat` for the protocol
+    var t = Transport.start(testing.allocator, testing.io, &.{ "sh", "-c", "head -c 1000000 /dev/zero | tr '\\0' 'e' >&2; cat" }, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    try t.send("{\"a\":1}");
+    var got = false;
+    var tries: usize = 0;
+    while (!got and tries < 1000) : (tries += 1) {
+        t.pump();
+        if (try t.next()) |msg| {
+            try testing.expectEqualStrings("{\"a\":1}", msg);
+            got = true;
+        }
+        sleepMs(testing.io, 5);
+    }
+    try testing.expect(got);
+    try testing.expectEqual(Transport.stderr_keep, t.stderrText().len); // the first bytes, no more
+    try testing.expect(t.stderrText()[0] == 'e');
+}
+
+test "a program that says nothing on standard error has nothing" {
+    var t = Transport.start(testing.allocator, testing.io, if (builtin.os.tag == .windows) &.{ "cmd", "/c", "exit 0" } else &.{"true"}, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    try pumpUntilEof(&t);
+    try testing.expectEqualStrings("", t.stderrText());
 }

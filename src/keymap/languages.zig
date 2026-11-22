@@ -54,9 +54,11 @@ pub fn commandLine(frame: std.mem.Allocator, h: Health) ![]const u8 {
 ///     `... (from {variable})` when `source` is `.environment` (info)
 ///  3. with a command and `found` not null: `{command[0]} is on PATH` (ok) or `{command[0]} is not on PATH` (bad) and, after the bad one and when `hint` is
 ///     not empty, `install: {hint}` (warn)
+///  3b. when `path` is not empty, right after the on-PATH line: `runs from {path}` (info); and when `also_on_path` is more than 0, after that: `{n} more on PATH behind it (which -a {command[0]})` (warn)
 ///  4. the state: `disabled`: `servers are off ({FUGON_NO_LSP})` as `servers are off (FUGON_NO_LSP)` (warn); `not_started`: `server not started: it starts when a
 ///     file of this language is opened` (info); `running`: `server running` (ok); `failed`: `server failed to start` (bad); `ended`: `server stopped` (warn);
 ///     `none`: no line
+///  4b. when the state is `failed` or `ended` and `said` is not empty, right after the state line: `server said: {said}` (bad)
 ///  5. only when running: `can: {names}` (ok) with the features that are true, comma and space between, in the order of the fields of `Features` and with
 ///     these words: completion, hover, definition, references, rename, formatting, range formatting, code actions, symbols, workspace symbols, implementations,
 ///     type definition; then `cannot: {names}` (warn) with the rest, if any; a server that advertises nothing has only the `cannot:` line, one that advertises everything only `can:`
@@ -345,4 +347,64 @@ test "report: a server that advertises everything has only a can line; one that 
     h.features = .{};
     const none = try report(a, h, t);
     try std.testing.expectEqualStrings("warn|cannot: completion, hover, definition, references, rename, formatting, range formatting, code actions, symbols, workspace symbols, implementations, type definition\n", try texts(a, none[none.len - 1 ..]));
+}
+
+test "report: where the program runs from, and a second copy behind it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = python();
+    h.state = .not_started;
+    h.open_buffers = 0;
+    h.path = "/home/me/.local/bin/pyright-langserver";
+    try std.testing.expectEqualStrings(
+        \\ok|syntax: built in
+        \\info|server: pyright-langserver --stdio (from the language table)
+        \\ok|pyright-langserver is on PATH
+        \\info|runs from /home/me/.local/bin/pyright-langserver
+        \\info|server not started: it starts when a file of this language is opened
+        \\
+    , try texts(a, try report(a, h, quiet)));
+    h.also_on_path = 1;
+    try std.testing.expectEqualStrings(
+        \\ok|syntax: built in
+        \\info|server: pyright-langserver --stdio (from the language table)
+        \\ok|pyright-langserver is on PATH
+        \\info|runs from /home/me/.local/bin/pyright-langserver
+        \\warn|1 more on PATH behind it (which -a pyright-langserver)
+        \\info|server not started: it starts when a file of this language is opened
+        \\
+    , try texts(a, try report(a, h, quiet)));
+}
+
+test "report: what a server said before it died is under the state line" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = python();
+    h.state = .failed;
+    h.found = true;
+    h.said = "ModuleNotFoundError: No module named 'pyright'";
+    h.path = "/home/me/.local/bin/pyright-langserver";
+    h.also_on_path = 1;
+    try std.testing.expectEqualStrings(
+        \\ok|syntax: built in
+        \\info|server: pyright-langserver --stdio (from the language table)
+        \\ok|pyright-langserver is on PATH
+        \\info|runs from /home/me/.local/bin/pyright-langserver
+        \\warn|1 more on PATH behind it (which -a pyright-langserver)
+        \\bad|server failed to start
+        \\bad|server said: ModuleNotFoundError: No module named 'pyright'
+        \\
+    , try texts(a, try report(a, h, quiet)));
+    h.state = .ended;
+    h.path = "";
+    h.also_on_path = 0;
+    h.said = "segfault";
+    const lines = try report(a, h, quiet);
+    try std.testing.expectEqualStrings("bad|server said: segfault\n", (try texts(a, lines[lines.len - 1 ..])));
+    h.state = .running; // a running server's old words are not shown
+    h.said = "stale";
+    const running = try report(a, h, quiet);
+    for (running) |l| try std.testing.expect(std.mem.indexOf(u8, l.text, "stale") == null);
 }

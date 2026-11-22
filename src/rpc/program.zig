@@ -35,6 +35,29 @@ fn access(io: std.Io, dir: std.Io.Dir, path: []const u8) bool {
     return true;
 }
 
+/// Where a program is: the first match, and how many more there are behind it on the `PATH`.
+pub const Where = struct {
+    /// The path of the program that would run (a `PATH` entry, a slash and the name; or the name itself when it has a slash), allocated; null when there is none.
+    first: ?[]u8,
+    /// Further matches in other `PATH` entries (a name with a slash has none).
+    others: usize,
+
+    pub fn deinit(self: Where, gpa: std.mem.Allocator) void {
+        if (self.first) |f| gpa.free(f);
+    }
+};
+
+/// Looks for `name` as `available` does, but says where: a name with a `/` is itself when it can be run (`others` 0); else each entry of `path` (split at `:`; an empty entry is skipped)
+/// in order: the first that has an executable `name` is `first`, each later one adds to `others` (the same entry twice counts once). Null `first` for no `PATH`, no match and on
+/// Windows (the spawn tries the extensions itself, nothing is said). Only `access` calls: nothing is started.
+pub fn whereIs(gpa: std.mem.Allocator, io: std.Io, name: []const u8, path: ?[]const u8) std.mem.Allocator.Error!Where {
+    _ = gpa;
+    _ = io;
+    _ = name;
+    _ = path;
+    @panic("TODO");
+}
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -63,4 +86,43 @@ test "availableIn says nothing without a PATH, and a path is checked whatever th
     // a name with a slash is a path: it does not need a PATH
     try testing.expectEqual(@as(?bool, true), availableIn(testing.io, "/bin/sh", null));
     try testing.expectEqual(@as(?bool, false), availableIn(testing.io, "/nonexistent-dir-for-test/sh", null));
+}
+
+test "whereIs: the first match and how many are behind it; entries twice, empty ones and files that cannot be run do not count" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "a", "b", "c", "d" }) |d| try tmp.dir.createDirPath(testing.io, d);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/tool", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b/tool", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "c/tool", .data = "not runnable\n", .flags = .{ .permissions = .fromMode(0o644) } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "d/tool", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}/nothing::{s}/a:{s}/c:{s}/b:{s}/a:{s}/d", .{ root, root, root, root, root, root });
+    defer testing.allocator.free(path);
+
+    const w = try whereIs(testing.allocator, testing.io, "tool", path);
+    defer w.deinit(testing.allocator);
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/a/tool", .{root});
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(want, w.first.?);
+    try testing.expectEqual(@as(usize, 2), w.others); // b and d; c cannot be run and the second a is the first again
+
+    const none = try whereIs(testing.allocator, testing.io, "no-such-tool", path);
+    defer none.deinit(testing.allocator);
+    try testing.expect(none.first == null);
+    try testing.expectEqual(@as(usize, 0), none.others);
+
+    const no_path = try whereIs(testing.allocator, testing.io, "tool", null);
+    try testing.expect(no_path.first == null);
+
+    const abs = try std.fmt.allocPrint(testing.allocator, "{s}/b/tool", .{root});
+    defer testing.allocator.free(abs);
+    const direct = try whereIs(testing.allocator, testing.io, abs, path); // a name with a slash is itself, whatever the PATH
+    defer direct.deinit(testing.allocator);
+    try testing.expectEqualStrings(abs, direct.first.?);
+    try testing.expectEqual(@as(usize, 0), direct.others);
+    const missing = try whereIs(testing.allocator, testing.io, "/no/such/dir/tool", path);
+    try testing.expect(missing.first == null);
 }

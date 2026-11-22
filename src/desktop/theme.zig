@@ -7,63 +7,70 @@ const editor = @import("editor");
 const Color = gris.Color;
 
 pub const Palette = struct {
-    bg: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
+    bg: Color = Color.rgb(28, 30, 38),
     /// What shows between panes and round them.
-    window: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    border: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    border_focus: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
+    window: Color = Color.rgb(16, 18, 23),
+    border: Color = Color.rgb(46, 50, 62),
+    border_focus: Color = Color.rgb(86, 156, 214),
     /// The bar that shows at a pane's top to grab it, and the preview of where a dragged pane lands.
-    grab: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    grab_dots: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    drop_preview: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    gutter: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    status: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    popup: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    current_line: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    text: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
+    grab: Color = Color.rgb(74, 80, 100),
+    grab_dots: Color = Color.rgb(170, 176, 192),
+    drop_preview: Color = Color.rgb(86, 156, 214),
+    gutter: Color = Color.rgb(24, 26, 33),
+    status: Color = Color.rgb(34, 36, 44),
+    popup: Color = Color.rgb(20, 22, 28),
+    current_line: Color = Color.rgb(36, 39, 49),
+    text: Color = Color.rgb(200, 205, 215),
     /// The file's name and the caret line's number: brighter than `text`.
-    text_bright: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    dim: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    caret: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    caret_extra: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    selection: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    warn: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    match: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    match_current: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
+    text_bright: Color = Color.rgb(236, 239, 246),
+    dim: Color = Color.rgb(110, 115, 128),
+    caret: Color = Color.rgb(86, 156, 214),
+    caret_extra: Color = Color.rgb(224, 146, 78),
+    selection: Color = Color.rgb(52, 74, 120),
+    warn: Color = Color.rgb(224, 146, 78),
+    match: Color = Color.rgb(70, 66, 40),
+    match_current: Color = Color.rgb(120, 104, 40),
     /// The bar under the delimiters of the bracket pair next to the caret.
-    pair: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    diag_error: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    diag_warning: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    diag_info: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
+    pair: Color = Color.rgb(130, 170, 220),
+    diag_error: Color = Color.rgb(229, 83, 83),
+    diag_warning: Color = Color.rgb(224, 190, 78),
+    diag_info: Color = Color.rgb(86, 156, 214),
     /// The status bar's badges (SELECT, the carets, REC, LEADER): white on a colour.
-    badge_text: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    badge_select: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    badge_rec: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    badge_leader: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
+    badge_text: Color = Color.rgb(255, 255, 255),
+    badge_select: Color = Color.rgb(0, 95, 175),
+    badge_rec: Color = Color.rgb(175, 40, 40),
+    badge_leader: Color = Color.rgb(150, 100, 20),
     /// Debugging: the breakpoint's dot, the mark at the line the program is stopped at, and that line's background.
-    breakpoint: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    execution_mark: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    execution_line: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
+    breakpoint: Color = Color.rgb(219, 68, 68),
+    execution_mark: Color = Color.rgb(240, 200, 60),
+    execution_line: Color = Color.rgb(64, 60, 30),
     /// Version control: a bar beside a line that changed against the last commit, dimmer than `text` on `gutter`.
-    vcs_added: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    vcs_modified: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    vcs_removed: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO: the value of `dark`
-    syntax_keyword: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO
-    syntax_string: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO
-    syntax_number: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO
-    syntax_function: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO
-    syntax_type: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO
-    syntax_operator: Color = .{ .r = 0, .g = 0, .b = 0 }, // TODO
+    vcs_added: Color = Color.rgb(106, 168, 110),
+    vcs_modified: Color = Color.rgb(92, 146, 204),
+    vcs_removed: Color = Color.rgb(200, 96, 96),
+    syntax_keyword: Color = Color.rgb(198, 120, 221),
+    syntax_string: Color = Color.rgb(152, 195, 121),
+    syntax_number: Color = Color.rgb(209, 154, 102),
+    syntax_function: Color = Color.rgb(97, 175, 239),
+    syntax_type: Color = Color.rgb(86, 182, 194),
+    syntax_operator: Color = Color.rgb(224, 108, 117),
 
-    /// What a syntax class looks like: `text` for plain, variable and punctuation, `dim` for a comment, the `syntax_*` hue for the others. TODO.
+    /// What a syntax class looks like: `text` for plain, variable and punctuation, `dim` for a comment, the `syntax_*` hue for the others.
     pub fn syntax(p: *const Palette, class: editor.SyntaxClass) Color {
-        _ = p;
-        _ = class;
-        @panic("TODO");
+        return switch (class) {
+            .plain, .variable, .punctuation => p.text,
+            .keyword => p.syntax_keyword,
+            .string => p.syntax_string,
+            .number => p.syntax_number,
+            .comment => p.dim,
+            .function => p.syntax_function,
+            .type => p.syntax_type,
+            .operator => p.syntax_operator,
+        };
     }
 };
 
-/// The window's look before themes. TODO: the values of the old `colors` struct in `main.zig` (golden test below).
+/// The window's look before themes: the values of the old `colors` struct in `main.zig`, unchanged (golden test below).
 pub const dark: Palette = .{};
 
 const golden = [_]struct { []const u8, u8, u8, u8 }{

@@ -34,64 +34,6 @@ const cli_env: []const []const u8 = blk: {
     break :blk &final;
 };
 
-const colors = struct {
-    const bg = gris.Color.rgb(28, 30, 38);
-    /// What shows between panes and round them.
-    const window = gris.Color.rgb(16, 18, 23);
-    const border = gris.Color.rgb(46, 50, 62);
-    const border_focus = gris.Color.rgb(86, 156, 214);
-    /// The bar that shows at a pane's top to grab it, and the preview of where a dragged pane lands.
-    const grab = gris.Color.rgb(74, 80, 100);
-    const grab_dots = gris.Color.rgb(170, 176, 192);
-    const drop_preview = gris.Color.rgb(86, 156, 214);
-    const gutter = gris.Color.rgb(24, 26, 33);
-    const status = gris.Color.rgb(34, 36, 44);
-    const popup = gris.Color.rgb(20, 22, 28);
-    const current_line = gris.Color.rgb(36, 39, 49);
-    const text = gris.Color.rgb(200, 205, 215);
-    /// The file's name and the caret line's number: brighter than `text`.
-    const text_bright = gris.Color.rgb(236, 239, 246);
-    const dim = gris.Color.rgb(110, 115, 128);
-    const caret = gris.Color.rgb(86, 156, 214);
-    const caret_extra = gris.Color.rgb(224, 146, 78);
-    const selection = gris.Color.rgb(52, 74, 120);
-    const warn = gris.Color.rgb(224, 146, 78);
-    const match = gris.Color.rgb(70, 66, 40);
-    const match_current = gris.Color.rgb(120, 104, 40);
-    /// The bar under the delimiters of the bracket pair next to the caret.
-    const pair = gris.Color.rgb(130, 170, 220);
-    const diag_error = gris.Color.rgb(229, 83, 83);
-    const diag_warning = gris.Color.rgb(224, 190, 78);
-    const diag_info = gris.Color.rgb(86, 156, 214);
-    /// The status bar's badges (SELECT, the carets, REC, LEADER): white on a colour.
-    const badge_text = gris.Color.rgb(255, 255, 255);
-    const badge_select = gris.Color.rgb(0, 95, 175);
-    const badge_rec = gris.Color.rgb(175, 40, 40);
-    const badge_leader = gris.Color.rgb(150, 100, 20);
-    /// Debugging: the breakpoint's dot, the mark at the line the program is stopped at, and that line's background.
-    const breakpoint = gris.Color.rgb(219, 68, 68);
-    const execution_mark = gris.Color.rgb(240, 200, 60);
-    const execution_line = gris.Color.rgb(64, 60, 30);
-    /// Version control: a bar beside a line that changed against the last commit, dimmer than `text` on `gutter`.
-    const vcs_added = gris.Color.rgb(106, 168, 110);
-    const vcs_modified = gris.Color.rgb(92, 146, 204);
-    const vcs_removed = gris.Color.rgb(200, 96, 96);
-
-    /// What a syntax class looks like: the host's theme.
-    fn syntax(class: editor.SyntaxClass) gris.Color {
-        return switch (class) {
-            .plain, .variable, .punctuation => text,
-            .keyword => gris.Color.rgb(198, 120, 221),
-            .string => gris.Color.rgb(152, 195, 121),
-            .number => gris.Color.rgb(209, 154, 102),
-            .comment => dim,
-            .function => gris.Color.rgb(97, 175, 239),
-            .type => gris.Color.rgb(86, 182, 194),
-            .operator => gris.Color.rgb(224, 108, 117),
-        };
-    }
-};
-
 /// What the layout needs to know of a face: the new gris's `Font` has these as fields.
 const Metrics = struct { line_height: f32, ascent: f32, descent: f32, cell_width: f32 };
 
@@ -327,7 +269,7 @@ fn cellX(font: *gris.Font, r: gris.Rect, cell: usize) f32 {
 /// search match and an underline for a diagnostic, each piece at its cell with the tabs drawn as spaces. A piece that starts
 /// left of the view loses its hidden cells (`editor.dropCells`) and starts at the text area's edge. (The selection is drawn
 /// behind, by the caller.)
-fn drawRowText(canvas: *gris.Canvas, font: *gris.Font, row: editor.Row, r: gris.Rect) void {
+fn drawRowText(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, row: editor.Row, r: gris.Rect) void {
     var scratch: [8192]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
     var segs: std.ArrayList(editor.Segment) = .empty;
@@ -338,7 +280,7 @@ fn drawRowText(canvas: *gris.Canvas, font: *gris.Font, row: editor.Row, r: gris.
         const start = editor.dropCells(row.text, 0, row.left, row.tab_width, fixed.allocator(), &shown) catch return;
         if (shown.items.len == 0) return;
         const x0 = cellX(font, r, start -| row.left);
-        drawText(canvas, font, shown.items, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, colors.text);
+        drawText(canvas, font, shown.items, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, pal.text);
         return;
     };
     if (segs.items.len == 0) return;
@@ -353,24 +295,24 @@ fn drawRowText(canvas: *gris.Canvas, font: *gris.Font, row: editor.Row, r: gris.
         const x1 = cellX(font, r, row.col(seg.end));
         // a selection is drawn behind and the match would cover it: where both apply the selection wins, as in the terminal
         if (seg.mark) |kind| if (!seg.selected) switch (kind) {
-            .match => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = colors.match }),
-            .match_current => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = colors.match_current }),
+            .match => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = pal.match }),
+            .match_current => canvas.rect(.{ .x = x0, .y = r.y, .w = x1 - x0, .h = r.h }, .{ .fill = pal.match_current }),
             else => {},
         };
-        const color = if (seg.syntax) |class| colors.syntax(class) else colors.text;
+        const color = if (seg.syntax) |class| pal.syntax(class) else pal.text;
         drawText(canvas, font, shown.items, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
         if (seg.mark) |kind| switch (kind) {
             .diagnostic_error, .diagnostic_warning, .diagnostic_info, .diagnostic_hint => {
                 const c = switch (kind) {
-                    .diagnostic_error => colors.diag_error,
-                    .diagnostic_warning => colors.diag_warning,
-                    else => colors.diag_info,
+                    .diagnostic_error => pal.diag_error,
+                    .diagnostic_warning => pal.diag_warning,
+                    else => pal.diag_info,
                 };
                 canvas.rect(.{ .x = x0, .y = r.y + r.h - 3 - (m.line_height - m.ascent - m.descent) / 2, .w = x1 - x0, .h = 2 }, .{ .fill = c });
             },
             .pair => {
                 // The bracket pair next to the caret: a bar under the delimiter, after the text so it shows. The selection wins over it.
-                if (!seg.selected) canvas.rect(.{ .x = x0, .y = r.y + r.h - 2, .w = x1 - x0, .h = 2 }, .{ .fill = colors.pair });
+                if (!seg.selected) canvas.rect(.{ .x = x0, .y = r.y + r.h - 2, .w = x1 - x0, .h = 2 }, .{ .fill = pal.pair });
             },
             else => {},
         };
@@ -750,24 +692,24 @@ fn overlayReserved(lay: Layout, list_h: f32) usize {
 }
 
 /// The list at the bottom of the panes' area (`ui.overlay`): the which-key list, the buffer picker, the file picker or the fuzzy list.
-/// A popup (`colors.popup`) bottom-aligned above the status bar with a header bar (`colors.status`); then the rows, from `ov.first`,
-/// the selected one on `colors.selection`, a `.dim` row in `colors.dim`, an `.emphasis` row in `colors.caret`, the rest `colors.text`,
-/// each row's detail two spaces after the text in `colors.dim`; with no rows, the note `ov.empty` on the first row after the header,
-/// in `colors.dim`. The rows scroll so the selected one is shown. Height: the rows plus the header, at most the text area's.
-fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32, tab_width: u8) void {
+/// A popup (`palette.popup`) bottom-aligned above the status bar with a header bar (`palette.status`); then the rows, from `ov.first`,
+/// the selected one on `palette.selection`, a `.dim` row in `palette.dim`, an `.emphasis` row in `palette.caret`, the rest `palette.text`,
+/// each row's detail two spaces after the text in `palette.dim`; with no rows, the note `ov.empty` on the first row after the header,
+/// in `palette.dim`. The rows scroll so the selected one is shown. Height: the rows plus the header, at most the text area's.
+fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, ov: keymap.overlay.Overlay, lay: Layout, w: f32, tab_width: u8) void {
     const line_h = metrics(font).line_height;
     const fit = overlayFitFor(overlayBottom(lay), line_h);
     const rows = ov.height(fit);
     if (rows == 0) return; // no room even for the header
     const height = @as(f32, @floatFromInt(rows)) * line_h;
     const top = overlayBottom(lay) - height;
-    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
+    canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = pal.popup });
     const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = line_h };
-    canvas.rect(bar, .{ .fill = colors.status });
-    drawText(canvas, font, ov.header, bar, false, colors.text);
+    canvas.rect(bar, .{ .fill = pal.status });
+    drawText(canvas, font, ov.header, bar, false, pal.text);
     if (rows == 1) return; // the header fills the area: no room for a row or the note
     if (ov.rows.len == 0) {
-        drawText(canvas, font, ov.empty, .{ .x = 0, .y = top + line_h, .w = w, .h = line_h }, false, colors.dim);
+        drawText(canvas, font, ov.empty, .{ .x = 0, .y = top + line_h, .w = w, .h = line_h }, false, pal.dim);
         return;
     }
     const visible = rows - 1;
@@ -778,17 +720,17 @@ fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overla
         if (r >= visible) break;
         const row_rect: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * line_h, .w = w, .h = line_h };
         const selected = ov.selected != null and ov.selected.? == i;
-        if (selected) canvas.rect(row_rect, .{ .fill = colors.selection });
-        const color: gris.Color = if (selected) colors.text else switch (row.style) {
-            .normal => colors.text,
-            .dim => colors.dim,
-            .emphasis => colors.caret,
+        if (selected) canvas.rect(row_rect, .{ .fill = pal.selection });
+        const color: gris.Color = if (selected) pal.text else switch (row.style) {
+            .normal => pal.text,
+            .dim => pal.dim,
+            .emphasis => pal.caret,
         };
         drawText(canvas, font, row.text, row_rect, false, color);
         if (row.detail.len > 0) {
             const cells = editor.cellOf(row.text, row.text.len, editor.clampTabWidth(tab_width));
             const detail_x = row_rect.x + @as(f32, @floatFromInt(cells + 2)) * cw;
-            drawText(canvas, font, row.detail, .{ .x = detail_x, .y = row_rect.y, .w = @max(0, row_rect.x + row_rect.w - detail_x), .h = row_rect.h }, false, colors.dim);
+            drawText(canvas, font, row.detail, .{ .x = detail_x, .y = row_rect.y, .w = @max(0, row_rect.x + row_rect.w - detail_x), .h = row_rect.h }, false, pal.dim);
         }
     }
 }
@@ -799,9 +741,9 @@ fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overla
 /// area (when that and the rows after it do not fit above `lay.text.h`, the box is put above the word's line instead, ending where that line
 /// starts). Its text is the shell's: a row is one `line_height` of `font` high, its width is `(longest + 2) * cell_width` where `longest` is the
 /// longest row text in characters: the label, then, when there is a detail, two spaces and the detail; clipped to the window's right edge. The
-/// box is `colors.popup`; the selected row (`snap.completion_selected`) is `colors.selection`; the text is `colors.text` (the detail
-/// `colors.dim`), one shell `cell_width` in from the left edge.
-fn drawCompletion(canvas: *gris.Canvas, font: *gris.Font, snap: *const editor.Snapshot, lay: Layout, w: f32) void {
+/// box is `palette.popup`; the selected row (`snap.completion_selected`) is `palette.selection`; the text is `palette.text` (the detail
+/// `palette.dim`), one shell `cell_width` in from the left edge.
+fn drawCompletion(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, snap: *const editor.Snapshot, lay: Layout, w: f32) void {
     const rows = snap.completion_rows;
     if (rows.len == 0) return;
     const m = metrics(font);
@@ -824,42 +766,42 @@ fn drawCompletion(canvas: *gris.Canvas, font: *gris.Font, snap: *const editor.Sn
     const below_y = word_y + lay.line_h;
     const y = if (below_y + height > lay.text.h) @max(0, word_y - height) else below_y;
 
-    canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = colors.popup });
+    canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = pal.popup });
 
     for (rows, 0..) |row, i| {
         const r: gris.Rect = .{ .x = x, .y = y + @as(f32, @floatFromInt(i)) * m.line_height, .w = width, .h = m.line_height };
-        if (i == snap.completion_selected) canvas.rect(r, .{ .fill = colors.selection });
+        if (i == snap.completion_selected) canvas.rect(r, .{ .fill = pal.selection });
         const text_x = r.x + m.cell_width;
-        drawText(canvas, font, row.label, .{ .x = text_x, .y = r.y, .w = @max(0, r.x + r.w - text_x), .h = r.h }, false, colors.text);
+        drawText(canvas, font, row.label, .{ .x = text_x, .y = r.y, .w = @max(0, r.x + r.w - text_x), .h = r.h }, false, pal.text);
         if (row.detail.len > 0) {
             const label_len = std.unicode.utf8CountCodepoints(row.label) catch row.label.len;
             const detail_x = text_x + @as(f32, @floatFromInt(label_len + 2)) * m.cell_width;
-            drawText(canvas, font, row.detail, .{ .x = detail_x, .y = r.y, .w = @max(0, r.x + r.w - detail_x), .h = r.h }, false, colors.dim);
+            drawText(canvas, font, row.detail, .{ .x = detail_x, .y = r.y, .w = @max(0, r.x + r.w - detail_x), .h = r.h }, false, pal.dim);
         }
     }
 }
 
 /// One line of text in `r`, centered vertically, aligned to its left or right edge.
 /// The background of the line the debugger is stopped at (`snap_row.execution`), over the current-line tint, from the gutter's edge to the
-/// window's right edge, in `colors.execution_line`; nothing for any other row. `r` is the row's rectangle (`lay.lineRect`), `w` the window's width.
-fn drawExecutionLine(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: editor.Row, w: f32) void {
+/// window's right edge, in `palette.execution_line`; nothing for any other row. `r` is the row's rectangle (`lay.lineRect`), `w` the window's width.
+fn drawExecutionLine(canvas: *gris.Canvas, pal: *const theme.Palette, lay: Layout, r: gris.Rect, snap_row: editor.Row, w: f32) void {
     if (!snap_row.execution) return;
-    canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.execution_line });
+    canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = pal.execution_line });
 }
 
 /// The marks in the gutter for one row: a breakpoint (`snap_row.breakpoint`) is a filled square of side `r.h / 2`, centered vertically in the
-/// row and horizontally at `cell_width` from the window's left edge, in `colors.breakpoint`; the line the debugger is stopped at
-/// (`snap_row.execution`) gets the same square in `colors.execution_mark`, over the breakpoint's if it has one. A line with a diagnostic and
+/// row and horizontally at `cell_width` from the window's left edge, in `palette.breakpoint`; the line the debugger is stopped at
+/// (`snap_row.execution`) gets the same square in `palette.execution_mark`, over the breakpoint's if it has one. A line with a diagnostic and
 /// no debugger mark gets a smaller square (`r.h / 3`) in the diagnostic's colour, in the same place. Nothing for other rows.
-fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, r: gris.Rect, snap_row: editor.Row) void {
+fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, r: gris.Rect, snap_row: editor.Row) void {
     if (!snap_row.breakpoint and !snap_row.execution) {
         const kind = keymap.status.strongestDiagnostic(snap_row.decorations) orelse return;
         const side = r.h / 3;
         const small: gris.Rect = .{ .x = metrics(font).cell_width - side / 2, .y = r.y + r.h / 2 - side / 2, .w = side, .h = side };
         canvas.rect(small, .{ .fill = switch (kind) {
-            .diagnostic_error => colors.diag_error,
-            .diagnostic_warning => colors.diag_warning,
-            else => colors.diag_info,
+            .diagnostic_error => pal.diag_error,
+            .diagnostic_warning => pal.diag_warning,
+            else => pal.diag_info,
         } });
         return;
     }
@@ -870,28 +812,28 @@ fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, r: gris.Rect, snap_row:
         .w = side,
         .h = side,
     };
-    if (snap_row.breakpoint) canvas.rect(mark, .{ .fill = colors.breakpoint });
-    if (snap_row.execution) canvas.rect(mark, .{ .fill = colors.execution_mark });
+    if (snap_row.breakpoint) canvas.rect(mark, .{ .fill = pal.breakpoint });
+    if (snap_row.execution) canvas.rect(mark, .{ .fill = pal.execution_mark });
 }
 
 /// The change bar in the gutter's last columns (`snap_row.change`): added and modified are a 3 px vertical bar over the row's height, in
-/// `colors.vcs_added` and `colors.vcs_modified`; removed is an 8 px wide, 3 px high bar at the top of the row, in `colors.vcs_removed`. Its
+/// `palette.vcs_added` and `palette.vcs_modified`; removed is an 8 px wide, 3 px high bar at the top of the row, in `palette.vcs_removed`. Its
 /// right edge is the gutter's right edge, so it stays clear of the breakpoint dot (at `cell_width`) and of the text (which starts past the
 /// gutter). Nothing for a line that is as committed.
-fn drawChangeBar(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: editor.Row) void {
+fn drawChangeBar(canvas: *gris.Canvas, pal: *const theme.Palette, lay: Layout, r: gris.Rect, snap_row: editor.Row) void {
     switch (snap_row.change) {
         .none => {},
         .added, .modified => canvas.rect(.{ .x = lay.gutter_w - 3, .y = r.y, .w = 3, .h = r.h }, .{
-            .fill = if (snap_row.change == .added) colors.vcs_added else colors.vcs_modified,
+            .fill = if (snap_row.change == .added) pal.vcs_added else pal.vcs_modified,
         }),
-        .removed => canvas.rect(.{ .x = lay.gutter_w - 8, .y = r.y, .w = 8, .h = 3 }, .{ .fill = colors.vcs_removed }),
+        .removed => canvas.rect(.{ .x = lay.gutter_w - 8, .y = r.y, .w = 8, .h = 3 }, .{ .fill = pal.vcs_removed }),
     }
 }
 
 /// The hover box at `view.spot` (cells and rows of the text area, counted in the shell's cells and rows): a cell of padding on each side,
-/// `colors.popup` behind, the lines in `colors.text` with the shell's face; when the text is longer than the box, a thin bar at the right edge
+/// `palette.popup` behind, the lines in `palette.text` with the shell's face; when the text is longer than the box, a thin bar at the right edge
 /// of the box, its size and place from `first`, `lines.len` and `total`.
-fn drawHover(canvas: *gris.Canvas, font: *gris.Font, view: keymap.hover.View, lay: Layout) void {
+fn drawHover(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, view: keymap.hover.View, lay: Layout) void {
     const spot = view.spot;
     if (spot.w == 0 or spot.h == 0) return;
     const m = metrics(font);
@@ -899,7 +841,7 @@ fn drawHover(canvas: *gris.Canvas, font: *gris.Font, view: keymap.hover.View, la
     const y = @as(f32, @floatFromInt(spot.y)) * m.line_height;
     const width = @as(f32, @floatFromInt(spot.w)) * m.cell_width;
     const height = @as(f32, @floatFromInt(spot.h)) * m.line_height;
-    canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = colors.popup });
+    canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = pal.popup });
     for (view.lines, 0..) |line, i| {
         const r: gris.Rect = .{
             .x = x + m.cell_width,
@@ -907,7 +849,7 @@ fn drawHover(canvas: *gris.Canvas, font: *gris.Font, view: keymap.hover.View, la
             .w = @max(0, width - 2 * m.cell_width),
             .h = m.line_height,
         };
-        drawText(canvas, font, line, r, false, colors.text);
+        drawText(canvas, font, line, r, false, pal.text);
     }
     if (view.total > view.lines.len) {
         const bar_w = @max(@as(f32, 2), m.cell_width / 6);
@@ -915,7 +857,7 @@ fn drawHover(canvas: *gris.Canvas, font: *gris.Font, view: keymap.hover.View, la
         const room = height - bar_h;
         const hidden = view.total - view.lines.len;
         const bar_y = y + room * @as(f32, @floatFromInt(view.first)) / @as(f32, @floatFromInt(hidden));
-        canvas.rect(.{ .x = x + width - bar_w, .y = bar_y, .w = bar_w, .h = bar_h }, .{ .fill = colors.dim });
+        canvas.rect(.{ .x = x + width - bar_w, .y = bar_y, .w = bar_w, .h = bar_h }, .{ .fill = pal.dim });
     }
 }
 
@@ -966,7 +908,7 @@ fn refreshViewRowsWith(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor
     return lay;
 }
 
-fn desktopDraw(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
+fn desktopDraw(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, pal: *const theme.Palette, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
     const body: gris.Rect = .{ .w = w, .h = h };
     const shell_line_h = metrics(shell).line_height;
     const pane = panesBody(body, shell_line_h);
@@ -976,51 +918,51 @@ fn desktopDraw(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, rt: 
     const list_h = if (ov) |o| @as(f32, @floatFromInt(o.height(fit))) * shell_line_h else 0;
     const reserved = overlayReserved(probe, list_h);
     const lay = try refreshRowsWith(rt, snap, buffer, shell, pane.w, pane.h, reserved);
-    canvas.rect(body, .{ .fill = colors.window }); // the window's own colour, which shows behind the global bar
+    canvas.rect(body, .{ .fill = pal.window }); // the window's own colour, which shows behind the global bar
     canvas.pushClip(pane);
-    try drawContent(canvas, buffer, shell, rt, snap, ui, frame, lay, pane.w, pane.h, true);
+    try drawContent(canvas, buffer, shell, pal, rt, snap, ui, frame, lay, pane.w, pane.h, true);
     // the pane's bar, then the list (over it), then the window's bar: the prompt takes the window's row, the list stays above it
-    drawBar(canvas, shell, snap, lay, true);
-    if (ov) |o| drawOverlay(canvas, shell, o, lay, pane.w, snap.tab_width);
+    drawBar(canvas, shell, pal, snap, lay, true);
+    if (ov) |o| drawOverlay(canvas, shell, pal, o, lay, pane.w, snap.tab_width);
     canvas.popClip();
-    if (ui.prompt.open) drawPromptRow(canvas, shell, ui, snap, body, shell_line_h) else drawGlobalBar(canvas, shell, ui, snap, body, shell_line_h);
+    if (ui.prompt.open) drawPromptRow(canvas, shell, pal, ui, snap, body, shell_line_h) else drawGlobalBar(canvas, shell, pal, ui, snap, body, shell_line_h);
 }
 
 /// A pane's text area: the background, the gutter, the rows with their selections, marks and carets, and, in the pane that has the focus, the completion list and the
 /// hover box. In a window of its own `w` and `h` are the window's; in a split they are the pane's, with the canvas translated to its corner. The rows, gutter, marks,
 /// carets and selections are drawn in `buffer`; the completion list and the hover box in `shell`.
-fn drawContent(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, lay: Layout, w: f32, h: f32, focused: bool) !void {
+fn drawContent(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, pal: *const theme.Palette, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, lay: Layout, w: f32, h: f32, focused: bool) !void {
     _ = rt;
     const chord = &ui.chord;
     const pos = snap.position;
     const cur_line = pos.line;
 
-    canvas.rect(.{ .w = w, .h = h }, .{ .fill = colors.bg });
-    canvas.rect(.{ .w = lay.gutter_w, .h = lay.text.h }, .{ .fill = colors.gutter });
+    canvas.rect(.{ .w = w, .h = h }, .{ .fill = pal.bg });
+    canvas.rect(.{ .w = lay.gutter_w, .h = lay.text.h }, .{ .fill = pal.gutter });
 
     var num: [16]u8 = undefined;
     for (snap.rows(), 0..) |snap_row, row| {
         const n = snap_row.line;
         const r = lay.lineRect(row);
-        if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = colors.current_line });
-        drawExecutionLine(canvas, lay, r, snap_row, w);
-        drawChangeBar(canvas, lay, r, snap_row);
+        if (n == cur_line) canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = pal.current_line });
+        drawExecutionLine(canvas, pal, lay, r, snap_row, w);
+        drawChangeBar(canvas, pal, lay, r, snap_row);
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
-        drawText(canvas, buffer, label, .{ .y = r.y, .w = lay.gutter_w - metrics(buffer).cell_width, .h = r.h }, true, if (n == cur_line) colors.text_bright else colors.dim);
-        drawLineMarks(canvas, buffer, r, snap_row);
+        drawText(canvas, buffer, label, .{ .y = r.y, .w = lay.gutter_w - metrics(buffer).cell_width, .h = r.h }, true, if (n == cur_line) pal.text_bright else pal.dim);
+        drawLineMarks(canvas, buffer, pal, r, snap_row);
         for (snap_row.ranges) |range| {
             if (snap_row.cell(range.end) <= snap_row.left) continue; // wholly left of the view
             const x0 = cellX(buffer, r, snap_row.col(range.start));
             const x1 = cellX(buffer, r, snap_row.col(range.end));
-            canvas.rect(.{ .x = x0, .y = r.y, .w = @max(x1 - x0, 1), .h = r.h }, .{ .fill = colors.selection });
+            canvas.rect(.{ .x = x0, .y = r.y, .w = @max(x1 - x0, 1), .h = r.h }, .{ .fill = pal.selection });
         }
-        drawRowText(canvas, buffer, snap_row, r);
-        for (snap_row.carets) |at| drawCaret(canvas, buffer, snap_row, r, at, colors.caret_extra);
-        if (snap_row.primary) |at| drawCaret(canvas, buffer, snap_row, r, at, colors.caret);
+        drawRowText(canvas, buffer, pal, snap_row, r);
+        for (snap_row.carets) |at| drawCaret(canvas, buffer, snap_row, r, at, pal.caret_extra);
+        if (snap_row.primary) |at| drawCaret(canvas, buffer, snap_row, r, at, pal.caret);
     }
 
     if (!focused) return;
-    if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, shell, snap, lay, w);
+    if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, shell, pal, snap, lay, w);
 
     // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
     var hovered = false;
@@ -1041,7 +983,7 @@ fn drawContent(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, rt: 
             const area_w: usize = @intFromFloat(@max(0, @floor(lay.text.w / m.cell_width)));
             const area_h: usize = @intFromFloat(@max(0, @floor(lay.text.h / m.line_height)));
             if (try ui.hoverView(frame, snap.hover_text, c.x, c.y, area_w, area_h)) |view| {
-                drawHover(canvas, shell, view, lay);
+                drawHover(canvas, shell, pal, view, lay);
                 hovered = true;
             }
         }
@@ -1052,8 +994,8 @@ fn drawContent(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, rt: 
 /// A pane's status bar, along the bottom of its area: the bar's fill (dimmer without the focus), then only what the pane owns, from
 /// `keymap.status.pane`: the name and its marks from the left edge, the place ending at the right edge. When they do not both fit, the left
 /// side is cut and the right stays whole. Nothing of the window's (the message, the chord, the branch, the states) is here.
-fn drawBar(canvas: *gris.Canvas, font: *gris.Font, snap: *editor.Snapshot, lay: Layout, focused: bool) void {
-    canvas.rect(lay.status, .{ .fill = if (focused) colors.status else colors.gutter });
+fn drawBar(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, snap: *editor.Snapshot, lay: Layout, focused: bool) void {
+    canvas.rect(lay.status, .{ .fill = if (focused) pal.status else pal.gutter });
     const row = barRow(lay.status);
     // built in the frame's own scratch, as the rest of the drawing is, so nothing is allocated per frame (a bar too long for it is not drawn)
     var scratch: [4096]u8 align(8) = undefined;
@@ -1061,14 +1003,14 @@ fn drawBar(canvas: *gris.Canvas, font: *gris.Font, snap: *editor.Snapshot, lay: 
     const a = fixed.allocator();
     const bar = keymap.status.pane(a, snap) catch return;
     const placed = placeBar(a, bar, row.x, row.w, FontMeasure{ .font = font }) catch return;
-    for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, if (focused) toneColor(part.tone) else colors.dim);
-    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, colors.dim);
+    for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, if (focused) toneColor(pal, part.tone) else pal.dim);
+    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, pal.dim);
 }
 
 /// The window's one bar, at the very bottom of `body`: no fill behind it (the window's colour shows), the words of `keymap.status.global`
 /// for the focused pane's snapshot, the left from the left edge and the right ending at the right edge. A tone is only a text colour, badges
 /// included: no solid label.
-fn drawGlobalBar(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *const editor.Snapshot, body: gris.Rect, line_h: f32) void {
+fn drawGlobalBar(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, ui: *keymap.Ui, snap: *const editor.Snapshot, body: gris.Rect, line_h: f32) void {
     const rect = globalBar(body, line_h);
     const row = barRow(rect);
     var scratch: [4096]u8 align(8) = undefined;
@@ -1076,41 +1018,41 @@ fn drawGlobalBar(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *
     const a = fixed.allocator();
     const bar = keymap.status.global(a, snap, ui.message.items, ui.chord.active(), ui.home) catch return;
     const placed = placeBar(a, bar, row.x, row.w, FontMeasure{ .font = font }) catch return;
-    for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(part.tone));
-    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(part.tone));
+    for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(pal, part.tone));
+    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(pal, part.tone));
 }
 
 /// The prompt, in the window's bar's row (it takes the global bar's place).
-fn drawPromptRow(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *const editor.Snapshot, body: gris.Rect, line_h: f32) void {
-    drawPrompt(canvas, font, ui, snap, barRow(globalBar(body, line_h)));
+fn drawPromptRow(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, ui: *keymap.Ui, snap: *const editor.Snapshot, body: gris.Rect, line_h: f32) void {
+    drawPrompt(canvas, font, pal, ui, snap, barRow(globalBar(body, line_h)));
 }
 
 /// The prompt, in `row`: its title, what is typed, and the caret.
-fn drawPrompt(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *const editor.Snapshot, row: gris.Rect) void {
+fn drawPrompt(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, ui: *keymap.Ui, snap: *const editor.Snapshot, row: gris.Rect) void {
     var head_buf: [64]u8 = undefined;
     var title_buf: [96]u8 = undefined;
     const head = std.fmt.bufPrint(&head_buf, "{s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() }) catch "";
-    drawText(canvas, font, head, row, false, colors.dim);
+    drawText(canvas, font, head, row, false, pal.dim);
     const text_rect: gris.Rect = .{ .x = row.x + font.measure(head), .y = row.y, .w = row.w, .h = row.h };
-    drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);
+    drawText(canvas, font, ui.prompt.text(), text_rect, false, pal.text);
     const cx = text_rect.x + font.measure(ui.prompt.text()[0..ui.prompt.caret]);
-    canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = @max(0, row.h - 8) }, .{ .fill = colors.caret });
+    canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = @max(0, row.h - 8) }, .{ .fill = pal.caret });
 }
 
 /// A tone of a bar as a text colour (nothing is filled behind the global bar's words; a pane's own bar is the caller's fill).
-fn toneColor(tone: keymap.status.Tone) gris.Color {
+fn toneColor(pal: *const theme.Palette, tone: keymap.status.Tone) gris.Color {
     return switch (tone) {
-        .plain => colors.text,
-        .name => colors.text_bright,
-        .dim => colors.dim,
-        .notice, .warn => colors.diag_warning,
-        .bad => colors.diag_error,
-        .info => colors.diag_info,
-        .message => colors.warn,
-        .badge_select => colors.badge_select,
-        .badge_carets => colors.caret_extra,
-        .badge_rec => colors.badge_rec,
-        .badge_leader => colors.badge_leader,
+        .plain => pal.text,
+        .name => pal.text_bright,
+        .dim => pal.dim,
+        .notice, .warn => pal.diag_warning,
+        .bad => pal.diag_error,
+        .info => pal.diag_info,
+        .message => pal.warn,
+        .badge_select => pal.badge_select,
+        .badge_carets => pal.caret_extra,
+        .badge_rec => pal.badge_rec,
+        .badge_leader => pal.badge_leader,
     };
 }
 
@@ -1151,10 +1093,10 @@ fn grabBand(height: f32) f32 {
     return height * 2 + 8;
 }
 
-fn drawPill(canvas: *gris.Canvas, pill: gris.Rect) void {
-    canvas.rect(pill, .{ .fill = colors.grab, .radius = pill.h / 2 });
+fn drawPill(canvas: *gris.Canvas, pal: *const theme.Palette, pill: gris.Rect) void {
+    canvas.rect(pill, .{ .fill = pal.grab, .radius = pill.h / 2 });
     const c = pill.center();
-    for ([_]f32{ -8, 0, 8 }) |dx| canvas.fillCircle(.{ .x = c.x + dx, .y = c.y }, 1.6, colors.grab_dots);
+    for ([_]f32{ -8, 0, 8 }) |dx| canvas.fillCircle(.{ .x = c.x + dx, .y = c.y }, 1.6, pal.grab_dots);
 }
 
 /// One snapshot per view that has a pane, kept between frames: a pane's rows, carets and bar are drawn from its own.
@@ -1199,7 +1141,7 @@ const PaneSnaps = struct {
 };
 
 /// The part of a rounded corner a square corner leaves outside the arc, filled with the window's colour: the corner at (`x`, `y`), the arc on the side (`sx`, `sy`) of it.
-fn maskCorner(canvas: *gris.Canvas, x: f32, y: f32, r: f32, sx: f32, sy: f32) void {
+fn maskCorner(canvas: *gris.Canvas, pal: *const theme.Palette, x: f32, y: f32, r: f32, sx: f32, sy: f32) void {
     if (r < 1) return;
     const k: f32 = 0.5523; // the control distance of a cubic that follows a quarter circle
     var buf: [1024]u8 align(8) = undefined;
@@ -1211,12 +1153,13 @@ fn maskCorner(canvas: *gris.Canvas, x: f32, y: f32, r: f32, sx: f32, sy: f32) vo
     path.lineTo(alloc, x + sx * r, y) catch return;
     path.cubicTo(alloc, x + sx * r * (1 - k), y, x, y + sy * r * (1 - k), x, y + sy * r) catch return;
     path.close(alloc) catch return;
-    canvas.fillPath(&path, colors.window);
+    canvas.fillPath(&path, pal.window);
 }
 
 /// A window with several panes: the window colour shows between and round them, each pane is drawn in its own rectangle (its own snapshot, its own status bar), with its
 /// corners rounded and a border, brighter on the pane that has the focus. The lists and the prompt belong to the window: over the panes, over the full width.
 fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !void {
+    const pal = &app.palette;
     const tiles_ = &app.tiles.?;
     const buffer = g.fonts.mono;
     const shell = g.fonts.sans;
@@ -1225,7 +1168,7 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
     const radius: f32 = @floatFromInt(app.rt.settings.pane_radius);
     const border: f32 = @floatFromInt(app.rt.settings.pane_border);
     const focused = app.rt.focusedView();
-    canvas.rect(g.body, .{ .fill = colors.window });
+    canvas.rect(g.body, .{ .fill = pal.window });
     const layout = tiles_.layout();
     for (layout.leafList()) |leaf| {
         const view = tiles_.viewOf(leaf.pane) orelse continue;
@@ -1236,20 +1179,20 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
         canvas.save();
         canvas.translate(r.x, r.y);
         canvas.pushClip(.{ .w = r.w, .h = r.h });
-        try drawContent(canvas, buffer, shell, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
-        drawBar(canvas, shell, snap, lay, here);
+        try drawContent(canvas, buffer, shell, pal, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
+        drawBar(canvas, shell, pal, snap, lay, here);
         canvas.popClip();
         canvas.restore();
         // the corners the square content left outside the rounded pane, then the border
-        maskCorner(canvas, r.x, r.y, radius, 1, 1);
-        maskCorner(canvas, r.x + r.w, r.y, radius, -1, 1);
-        maskCorner(canvas, r.x, r.y + r.h, radius, 1, -1);
-        maskCorner(canvas, r.x + r.w, r.y + r.h, radius, -1, -1);
-        if (border > 0) canvas.rect(r, .{ .stroke = if (here and app.rt.settings.pane_focus_border) colors.border_focus else colors.border, .radius = radius, .stroke_width = border });
+        maskCorner(canvas, pal, r.x, r.y, radius, 1, 1);
+        maskCorner(canvas, pal, r.x + r.w, r.y, radius, -1, 1);
+        maskCorner(canvas, pal, r.x, r.y + r.h, radius, 1, -1);
+        maskCorner(canvas, pal, r.x + r.w, r.y + r.h, radius, -1, -1);
+        if (border > 0) canvas.rect(r, .{ .stroke = if (here and app.rt.settings.pane_focus_border) pal.border_focus else pal.border, .radius = radius, .stroke_width = border });
         // a pane without the focus is dimmed towards the window's colour (the setting's percent), border and corners included
         const dim = app.rt.settings.pane_dim;
         if (!here and dim > 0) {
-            var veil = colors.window;
+            var veil = pal.window;
             veil.a = @intCast(@as(u32, dim) * 255 / 100);
             canvas.rect(r, .{ .fill = veil, .radius = radius });
         }
@@ -1259,16 +1202,16 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
     if (app.grab) |grabbed| {
         if (tiles_.paneOf(grabbed)) |pane| {
             if (tiles.dropAt(&layout, g.pointer.x, g.pointer.y, pane)) |drop| {
-                var tint = colors.drop_preview;
+                var tint = pal.drop_preview;
                 tint.a = 70;
-                canvas.rect(drop.rect, .{ .fill = tint, .stroke = colors.drop_preview, .stroke_width = 2, .radius = radius });
+                canvas.rect(drop.rect, .{ .fill = tint, .stroke = pal.drop_preview, .stroke_width = 2, .radius = radius });
             }
-            if (layout.rectOf(pane)) |r| drawPill(canvas, grabPill(r, grab_h));
+            if (layout.rectOf(pane)) |r| drawPill(canvas, pal, grabPill(r, grab_h));
         }
     } else for (layout.leafList()) |leaf| {
         const r = leaf.rect;
         if (!r.contains(g.pointer.x, g.pointer.y) or g.pointer.y >= r.y + grabBand(grab_h)) continue;
-        drawPill(canvas, grabPill(r, grab_h));
+        drawPill(canvas, pal, grabPill(r, grab_h));
     }
     // the window's own: the list of a chord or the palette (or the suggestions under a path prompt), inside the window's margin; then the
     // window's bar at the very bottom, where the prompt takes the row and the list stays above it
@@ -1282,10 +1225,10 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
         const wlay = Layout.computeWith(room_w, room_h, metrics(buffer), metrics(shell), 1);
         canvas.save();
         canvas.translate(gap, 0);
-        if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, shell, ov, wlay, room_w, snap.tab_width);
+        if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, shell, pal, ov, wlay, room_w, snap.tab_width);
         canvas.restore();
     }
-    if (app.ui.prompt.open) drawPromptRow(canvas, shell, app.ui, snap, g.body, line_h) else drawGlobalBar(canvas, shell, app.ui, snap, g.body, line_h);
+    if (app.ui.prompt.open) drawPromptRow(canvas, shell, pal, app.ui, snap, g.body, line_h) else drawGlobalBar(canvas, shell, pal, app.ui, snap, g.body, line_h);
 }
 
 // ---- the loop ----
@@ -1294,7 +1237,7 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
 /// The state is the runtime and the shared UI, which `main` makes and this only points at (`draw` gets a `*const` app, so what it writes through these
 /// pointers is the layout's feedback to the UI: where the hover box was drawn).
 const Desktop = struct {
-    /// The window's colours. TODO: every draw reads this (a `*const theme.Palette` passed down), none reads the file-level `colors` (which goes).
+    /// The window's colours: the one place the palette lives, passed down to every draw function each frame.
     palette: theme.Palette = theme.dark,
     gpa: std.mem.Allocator,
     rt: *editor.Runtime,
@@ -1624,7 +1567,7 @@ const Desktop = struct {
 
     fn paint(app: *const Desktop, g: *const gris.Frame, c: *gris.Canvas) !void {
         if (app.multi()) return drawPanes(app, g, c);
-        try desktopDraw(c, g.fonts.mono, g.fonts.sans, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
+        try desktopDraw(c, g.fonts.mono, g.fonts.sans, &app.palette, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
     }
 };
 
@@ -1822,7 +1765,7 @@ const Painter = struct {
     paint: ?*const fn (state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void = null,
 
     pub fn draw(app: *const Painter, g: *const gris.Frame, c: *gris.Canvas) void {
-        c.rect(g.body, .{ .fill = colors.bg });
+        c.rect(g.body, .{ .fill = theme.dark.bg });
         if (app.paint) |f| f(app.state, c, g);
     }
 };
@@ -1907,10 +1850,10 @@ test "a selection and the carets are drawn in their own colors (headless)" {
     // the middle of the selected "bc", on the row's top edge (no glyph reaches it)
     const cw = metrics(font).cell_width;
     const mid = first.x + 2 * cw; // the middle of cells 1 and 2, the selected "bc"
-    try expectPixel(&pixels, mid, first.y + 1, colors.selection);
+    try expectPixel(&pixels, mid, first.y + 1, theme.dark.selection);
     // the extra caret, at the head of the selection, and the primary caret on the next line
-    try expectPixel(&pixels, first.x + 3 * cw + 1, first.y + first.h / 2, colors.caret_extra);
-    try expectPixel(&pixels, second.x + 3 * cw + 1, second.y + second.h / 2, colors.caret);
+    try expectPixel(&pixels, first.x + 3 * cw + 1, first.y + first.h / 2, theme.dark.caret_extra);
+    try expectPixel(&pixels, second.x + 3 * cw + 1, second.y + second.h / 2, theme.dark.caret);
 }
 
 fn expectPixel(pixels: []const u8, x: f32, y: f32, want: gris.Color) !void {
@@ -1941,8 +1884,8 @@ test "a search match is drawn behind its text, from the editor's decorations (he
     const r = lay.lineRect(0);
     // on the row's top edge, in the middle of "cd" (no glyph reaches it), and outside the match
     const cw = metrics(font).cell_width;
-    try expectPixel(&pixels, r.x + 3 * cw, r.y + 1, colors.match); // the middle of cells 2 and 3, "cd"
-    try expectPixel(&pixels, r.x + 5 * cw + 1, r.y + 1, colors.current_line);
+    try expectPixel(&pixels, r.x + 3 * cw, r.y + 1, theme.dark.match); // the middle of cells 2 and 3, "cd"
+    try expectPixel(&pixels, r.x + 5 * cw + 1, r.y + 1, theme.dark.current_line);
 }
 
 test "a click in a scrolled view counts from the line's start, not the view's (headless)" {
@@ -1999,9 +1942,9 @@ test "a scrolled row is drawn from the view's left edge (headless)" {
     const r = lay.lineRect(0);
     const cw = metrics(font).cell_width;
     // cells 2 to 5 of the view: the top edge of the row, where no glyph reaches
-    try expectPixel(&pixels, r.x + 4 * cw, r.y + 1, colors.match);
+    try expectPixel(&pixels, r.x + 4 * cw, r.y + 1, theme.dark.match);
     // and the cells left of the match are not painted by it
-    try expectPixel(&pixels, r.x + 1 * cw + 1, r.y + 1, colors.current_line);
+    try expectPixel(&pixels, r.x + 1 * cw + 1, r.y + 1, theme.dark.current_line);
 }
 
 test "the bracket pair next to the caret is a bar under each delimiter, from the editor's decorations (headless)" {
@@ -2027,9 +1970,9 @@ test "the bracket pair next to the caret is a bar under each delimiter, from the
     const r = lay.lineRect(0);
     const cw = metrics(font).cell_width;
     // the bottom edge of the row (no glyph reaches it): coloured under cells 1 and 4, and not under 2
-    try expectPixel(&pixels, r.x + cw + cw / 2, r.y + r.h - 1, colors.pair);
-    try expectPixel(&pixels, r.x + 4 * cw + cw / 2, r.y + r.h - 1, colors.pair);
-    try expectPixel(&pixels, r.x + 2 * cw + cw / 2, r.y + r.h - 1, colors.current_line);
+    try expectPixel(&pixels, r.x + cw + cw / 2, r.y + r.h - 1, theme.dark.pair);
+    try expectPixel(&pixels, r.x + 4 * cw + cw / 2, r.y + r.h - 1, theme.dark.pair);
+    try expectPixel(&pixels, r.x + 2 * cw + cw / 2, r.y + r.h - 1, theme.dark.current_line);
 }
 
 test "a selection is drawn over a search match under it, and a diagnostic marks its line in the gutter (headless)" {
@@ -2059,10 +2002,10 @@ test "a selection is drawn over a search match under it, and a diagnostic marks 
     const cw = metrics(font).cell_width;
     const first = lay.lineRect(0);
     const second = lay.lineRect(1);
-    try expectPixel(&pixels, first.x + 2 * cw, first.y + 1, colors.selection); // not the match's colour
+    try expectPixel(&pixels, first.x + 2 * cw, first.y + 1, theme.dark.selection); // not the match's colour
     // the mark is in the breakpoint's column; the line without a diagnostic has none
-    try expectPixel(&pixels, cw, second.y + second.h / 2, colors.diag_error);
-    try expectPixel(&pixels, cw, first.y + first.h / 2, colors.gutter);
+    try expectPixel(&pixels, cw, second.y + second.h / 2, theme.dark.diag_error);
+    try expectPixel(&pixels, cw, first.y + first.h / 2, theme.dark.gutter);
 }
 
 test "the leader walks the chord tree, and an action runs only when it applies" {
@@ -2184,7 +2127,7 @@ test "the which-key list is drawn over the text while the leader is open (headle
         h.step();
         try h.pixels(&pixels);
         const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
-        const want = if (open) colors.popup else colors.bg;
+        const want = if (open) theme.dark.popup else theme.dark.bg;
         try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
     }
 }
@@ -2385,7 +2328,7 @@ test "the file picker and the prompt are drawn (headless)" {
         const row_y = overlayBottom(lay) - 3 * lay.line_h + 1.5 * lay.line_h; // header, `..`, a.txt: the `..` row (the list ends at the pane bar's bottom)
         const i = (@as(usize, @intFromFloat(row_y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
         // `..` is the selected row
-        const want = if (open) colors.selection else colors.bg;
+        const want = if (open) theme.dark.selection else theme.dark.bg;
         try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
     }
 }
@@ -2495,7 +2438,7 @@ test "the completion list is drawn under the word with the selected row highligh
             const self: *@This() = @ptrCast(@alignCast(state));
             if (!self.draw) return;
             const lay = Layout.compute(g.body.w, g.body.h, g.fonts.mono, 1);
-            drawCompletion(c, g.fonts.mono, self.snap, lay, g.body.w);
+            drawCompletion(c, g.fonts.mono, &theme.dark, self.snap, lay, g.body.w);
         }
     };
 
@@ -2528,13 +2471,13 @@ test "the completion list is drawn under the word with the selected row highligh
         const x0 = lay.text.x + 4 * cw;
         const y1 = lay.line_h; // the first row of the box
         const width = (@as(f32, "alpha  fn".len) + 2) * cw; // the longest row text is `alpha  fn`
-        try expectPixel(&pixels, x0 + 1, y1 + 1, colors.popup); // the first row, in the padding left of the text
-        try expectPixel(&pixels, x0 + 1, y1 + lay.line_h + 1, colors.selection); // the second row is the selected one
-        try expectPixel(&pixels, x0 + width - 2, y1 + 1, colors.popup); // up to the width
-        try expectPixel(&pixels, x0 + width + 4, y1 + 1, colors.bg); // and not past it
-        try expectPixel(&pixels, x0 - 4, y1 + 1, colors.bg); // nor to the left
-        try expectPixel(&pixels, x0 + 1, y1 + 2 * lay.line_h + 3, colors.bg); // nor below the two rows
-        try expectPixel(&pixels, x0 + 1, y1 - 3, colors.bg); // nor on the word's own line
+        try expectPixel(&pixels, x0 + 1, y1 + 1, theme.dark.popup); // the first row, in the padding left of the text
+        try expectPixel(&pixels, x0 + 1, y1 + lay.line_h + 1, theme.dark.selection); // the second row is the selected one
+        try expectPixel(&pixels, x0 + width - 2, y1 + 1, theme.dark.popup); // up to the width
+        try expectPixel(&pixels, x0 + width + 4, y1 + 1, theme.dark.bg); // and not past it
+        try expectPixel(&pixels, x0 - 4, y1 + 1, theme.dark.bg); // nor to the left
+        try expectPixel(&pixels, x0 + 1, y1 + 2 * lay.line_h + 3, theme.dark.bg); // nor below the two rows
+        try expectPixel(&pixels, x0 + 1, y1 - 3, theme.dark.bg); // nor on the word's own line
     }
     // no room below: the anchor is on the last row that fits, so the box goes above the word's line
     {
@@ -2544,16 +2487,16 @@ test "the completion list is drawn under the word with the selected row highligh
         try d.e.readPixels(&pixels);
         const x0 = lay.text.x + 4 * cw;
         const top = @as(f32, @floatFromInt(fit - 3)) * lay.line_h; // two rows, ending where the word's line starts
-        try expectPixel(&pixels, x0 + 1, top + 1, colors.popup);
-        try expectPixel(&pixels, x0 + 1, top + lay.line_h + 1, colors.selection);
-        try expectPixel(&pixels, x0 + 1, @as(f32, @floatFromInt(fit - 1)) * lay.line_h + 1, colors.bg); // the word's line itself is left alone
+        try expectPixel(&pixels, x0 + 1, top + 1, theme.dark.popup);
+        try expectPixel(&pixels, x0 + 1, top + lay.line_h + 1, theme.dark.selection);
+        try expectPixel(&pixels, x0 + 1, @as(f32, @floatFromInt(fit - 1)) * lay.line_h + 1, theme.dark.bg); // the word's line itself is left alone
     }
     // closed: nothing is drawn
     {
         shown.draw = false;
         d.step();
         try d.e.readPixels(&pixels);
-        try expectPixel(&pixels, lay.text.x + 4 * cw + 1, lay.line_h + 1, colors.bg);
+        try expectPixel(&pixels, lay.text.x + 4 * cw + 1, lay.line_h + 1, theme.dark.bg);
     }
 }
 
@@ -2568,7 +2511,7 @@ test "the hover box is drawn at the caret in the popup colour, and Ctrl+Down and
         fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
             const self: *@This() = @ptrCast(@alignCast(state));
             const view = self.view orelse return;
-            drawHover(c, g.fonts.mono, view, Layout.compute(g.body.w, g.body.h, g.fonts.mono, 2));
+            drawHover(c, g.fonts.mono, &theme.dark, view, Layout.compute(g.body.w, g.body.h, g.fonts.mono, 2));
         }
     };
     var shown: Shown = .{};
@@ -2599,8 +2542,8 @@ test "the hover box is drawn at the caret in the popup colour, and Ctrl+Down and
     // the first cell of the padding at the box's top left, and just past its right edge
     const box_x = lay.text.x + @as(f32, @floatFromInt(spot.x)) * cw;
     const box_y = @as(f32, @floatFromInt(spot.y)) * lay.line_h;
-    try expectPixel(&pixels, box_x + 1, box_y + 1, colors.popup);
-    try expectPixel(&pixels, box_x + @as(f32, @floatFromInt(spot.w)) * cw + 1, box_y + 1, colors.bg);
+    try expectPixel(&pixels, box_x + 1, box_y + 1, theme.dark.popup);
+    try expectPixel(&pixels, box_x + @as(f32, @floatFromInt(spot.w)) * cw + 1, box_y + 1, theme.dark.bg);
 
     // Ctrl+Down scrolls it a line, Esc dismisses it without collapsing the carets
     try app.rt.run(.add_cursor_below); // two carets: Esc must dismiss the box, not collapse them
@@ -2644,13 +2587,13 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     const r1 = lay.lineRect(1); // line 2: a breakpoint
     const r2 = lay.lineRect(2); // line 3: a breakpoint, and where it is stopped
     const r3 = lay.lineRect(3); // line 4: nothing
-    try expectPixel(&pixels, cw, r1.y + r1.h / 2, colors.breakpoint);
-    try expectPixel(&pixels, cw, r2.y + r2.h / 2, colors.execution_mark); // the marker over the dot
-    try expectPixel(&pixels, cw, r3.y + r3.h / 2, colors.gutter);
-    try expectPixel(&pixels, 1, r1.y + r1.h / 2, colors.gutter); // the dot is small
+    try expectPixel(&pixels, cw, r1.y + r1.h / 2, theme.dark.breakpoint);
+    try expectPixel(&pixels, cw, r2.y + r2.h / 2, theme.dark.execution_mark); // the marker over the dot
+    try expectPixel(&pixels, cw, r3.y + r3.h / 2, theme.dark.gutter);
+    try expectPixel(&pixels, 1, r1.y + r1.h / 2, theme.dark.gutter); // the dot is small
     // the stopped line is tinted from the gutter's edge on, the others are not
-    try expectPixel(&pixels, lay.gutter_w + 3 * cw, r2.y + 1, colors.execution_line);
-    try expectPixel(&pixels, lay.gutter_w + 3 * cw, r1.y + 1, colors.bg);
+    try expectPixel(&pixels, lay.gutter_w + 3 * cw, r2.y + 1, theme.dark.execution_line);
+    try expectPixel(&pixels, lay.gutter_w + 3 * cw, r1.y + 1, theme.dark.bg);
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", h.snap.debug_message);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -2684,17 +2627,17 @@ test "the change marks are bars in the gutter, and the branch is the window's ba
     const r2 = lay.lineRect(2); // line 3: modified
     const r3 = lay.lineRect(3); // line 4: removed
     const bar_x = lay.gutter_w - 2; // inside the 3 px bar, left of its right edge
-    try expectPixel(&pixels, bar_x, r0.y + r0.h / 2, colors.gutter);
-    try expectPixel(&pixels, bar_x, r1.y + r1.h / 2, colors.vcs_added);
-    try expectPixel(&pixels, bar_x, r2.y + r2.h / 2, colors.vcs_modified);
+    try expectPixel(&pixels, bar_x, r0.y + r0.h / 2, theme.dark.gutter);
+    try expectPixel(&pixels, bar_x, r1.y + r1.h / 2, theme.dark.vcs_added);
+    try expectPixel(&pixels, bar_x, r2.y + r2.h / 2, theme.dark.vcs_modified);
     // added and modified run the row's whole height
-    try expectPixel(&pixels, bar_x, r1.y + r1.h - 1, colors.vcs_added);
-    try expectPixel(&pixels, bar_x, r2.y + 1, colors.vcs_modified);
+    try expectPixel(&pixels, bar_x, r1.y + r1.h - 1, theme.dark.vcs_added);
+    try expectPixel(&pixels, bar_x, r2.y + 1, theme.dark.vcs_modified);
     // removed is 8 px wide and 3 px high, at the top of the row only
-    try expectPixel(&pixels, lay.gutter_w - 7, r3.y + 1, colors.vcs_removed);
-    try expectPixel(&pixels, bar_x, r3.y + 5, colors.gutter);
+    try expectPixel(&pixels, lay.gutter_w - 7, r3.y + 1, theme.dark.vcs_removed);
+    try expectPixel(&pixels, bar_x, r3.y + 5, theme.dark.gutter);
     // the breakpoint dot's column is untouched
-    try expectPixel(&pixels, metrics(font).cell_width, r1.y + r1.h / 2, colors.gutter);
+    try expectPixel(&pixels, metrics(font).cell_width, r1.y + r1.h / 2, theme.dark.gutter);
 
     try app.meta(&h.snap);
     _ = try h.snap.setBranch("main");
@@ -2725,7 +2668,7 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
         fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
             const self: *@This() = @ptrCast(@alignCast(state));
             const lay = Layout.compute(g.body.w, g.body.h, g.fonts.mono, 1);
-            drawOverlay(c, g.fonts.mono, self.ov, lay, g.body.w, editor.default_tab_width);
+            drawOverlay(c, g.fonts.mono, &theme.dark, self.ov, lay, g.body.w, editor.default_tab_width);
         }
     };
     var shown: Shown = .{ .ov = ov };
@@ -2744,12 +2687,12 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
     try std.testing.expectEqual(@min(@as(usize, keymap.overlay.finder_rows + 1), fit), rows);
     const top = overlayBottom(lay) - @as(f32, @floatFromInt(rows)) * lay.line_h; // it ends where the pane's bar ends
     const x = frame.bounds.w - 3; // the right end of every row: no text reaches it
-    try expectPixel(&pixels, x, top + 1, colors.status); // the header bar
-    try expectPixel(&pixels, x, top + lay.line_h + 1, colors.popup); // `Select all`
-    try expectPixel(&pixels, x, top + 2 * lay.line_h + 1, colors.selection); // `Find...`, selected
-    try expectPixel(&pixels, x, top + 3 * lay.line_h + 1, colors.popup); // `Quit`
-    if (rows >= 5) try expectPixel(&pixels, x, top + 4 * lay.line_h + 1, colors.popup); // a blank row below the matches: the list keeps its height
-    if (top > 3) try expectPixel(&pixels, x, top - 3, colors.bg); // nothing above it
+    try expectPixel(&pixels, x, top + 1, theme.dark.status); // the header bar
+    try expectPixel(&pixels, x, top + lay.line_h + 1, theme.dark.popup); // `Select all`
+    try expectPixel(&pixels, x, top + 2 * lay.line_h + 1, theme.dark.selection); // `Find...`, selected
+    try expectPixel(&pixels, x, top + 3 * lay.line_h + 1, theme.dark.popup); // `Quit`
+    if (rows >= 5) try expectPixel(&pixels, x, top + 4 * lay.line_h + 1, theme.dark.popup); // a blank row below the matches: the list keeps its height
+    if (top > 3) try expectPixel(&pixels, x, top - 3, theme.dark.bg); // nothing above it
 }
 
 test "a list in a window too short for any row draws nothing and does not panic (headless)" {
@@ -2765,7 +2708,7 @@ test "a list in a window too short for any row draws nothing and does not panic 
         fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
             const self: *@This() = @ptrCast(@alignCast(state));
             const lay = Layout.compute(g.body.w, g.body.h, g.fonts.mono, 1);
-            drawOverlay(c, g.fonts.mono, self.ov, lay, g.body.w, editor.default_tab_width); // used to underflow at `rows - 1`
+            drawOverlay(c, g.fonts.mono, &theme.dark, self.ov, lay, g.body.w, editor.default_tab_width); // used to underflow at `rows - 1`
         }
     };
     var shown: Shown = .{ .ov = ov };
@@ -2778,7 +2721,7 @@ test "a list in a window too short for any row draws nothing and does not panic 
     d.step();
     var pixels: [320 * 20 * 4]u8 = undefined;
     try d.e.readPixels(&pixels);
-    try expectPixel(&pixels, 1, 1, colors.bg);
+    try expectPixel(&pixels, 1, 1, theme.dark.bg);
 }
 
 test "a bar's height is reserved at the window's bottom, and a tiny window keeps its rows (no panic)" {
@@ -2875,9 +2818,9 @@ fn rgb(c: gris.Color) [3]u8 {
     return .{ c.r, c.g, c.b };
 }
 
-/// A colour as it looks under a dimming of `percent` towards the window's colour, give or take a unit of rounding.
-fn expectDimmed(want: gris.Color, percent: u8, got: [3]u8) !void {
-    const w = rgb(colors.window);
+/// A colour as it looks under a dimming of `percent` towards the palette's window colour, give or take a unit of rounding.
+fn expectDimmed(pal: *const theme.Palette, want: gris.Color, percent: u8, got: [3]u8) !void {
+    const w = rgb(pal.window);
     const c = rgb(want);
     for (0..3) |i| {
         const expected: i32 = @divTrunc(@as(i32, c[i]) * (100 - percent) + @as(i32, w[i]) * percent, 100);
@@ -2901,19 +2844,19 @@ test "the pane's bar is a band at the pane's bottom; the window's bar below it i
     h.step();
     try h.pixels(&pixels);
     // the pane's bar keeps its fill, from its left edge to its right (the margin left of the words too)
-    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
+    try std.testing.expectEqual(rgb(theme.dark.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
     // the window's bar is below it, with no fill of its own: the window's colour shows
-    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
-    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 399, 240 - 3));
+    try std.testing.expectEqual(rgb(theme.dark.window), pixelAt(&pixels, 400, 2, 240 - 3));
+    try std.testing.expectEqual(rgb(theme.dark.window), pixelAt(&pixels, 400, 399, 240 - 3));
 
     // a chord's badge is coloured text on the window's colour, not a solid label, and nothing behind it is filled
     app.ui.chord.begin();
     h.step();
     try h.pixels(&pixels);
-    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
+    try std.testing.expectEqual(rgb(theme.dark.window), pixelAt(&pixels, 400, 2, 240 - 3));
     // the chord's list covers the pane's bar (it ends just above the window's bar); a row's first cells are spaces,
     // so no glyph is ever drawn there at any text size
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, 2, lay.status.y + 3));
+    try std.testing.expectEqual(rgb(theme.dark.popup), pixelAt(&pixels, 400, 2, lay.status.y + 3));
     app.ui.chord.cancel();
 
     // the prompt takes the window's bar row; the pane's bar stays where it is
@@ -2921,8 +2864,8 @@ test "the pane's bar is a band at the pane's bottom; the window's bar below it i
     h.step();
     try std.testing.expect(app.ui.prompt.open);
     try h.pixels(&pixels);
-    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
-    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
+    try std.testing.expectEqual(rgb(theme.dark.window), pixelAt(&pixels, 400, 2, 240 - 3));
+    try std.testing.expectEqual(rgb(theme.dark.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
     _ = try app.ui.modalKey(std.testing.allocator, &app.rt, .escape);
 }
 
@@ -2949,17 +2892,17 @@ test "two panes: the window shows between them, each has its own bar, and the on
     const font = h.font();
     const lay = Layout.compute(left.w, left.h, font, 2);
     // between the panes, and round them: the window's colour
-    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, left.right() + (right.x - left.right()) / 2, left.y + left.h / 2));
-    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 1, 1));
+    try std.testing.expectEqual(rgb(theme.dark.window), pixelAt(&pixels, 400, left.right() + (right.x - left.right()) / 2, left.y + left.h / 2));
+    try std.testing.expectEqual(rgb(theme.dark.window), pixelAt(&pixels, 400, 1, 1));
     // text areas, below the two lines: the focused pane (the new one) as it is, the other dimmed by the setting's 30 percent
-    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 400, right.x + right.w - 20, right.y + 4 * lay.line_h));
-    try expectDimmed(colors.bg, 30, pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h));
+    try std.testing.expectEqual(rgb(theme.dark.bg), pixelAt(&pixels, 400, right.x + right.w - 20, right.y + 4 * lay.line_h));
+    try expectDimmed(&h.desktop.palette, theme.dark.bg, 30, pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h));
     // each pane has its bar at its own bottom (the dimmed one's is dimmer: its own colour, then dimmed)
-    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + right.h - 4));
-    try expectDimmed(colors.gutter, 30, pixelAt(&pixels, 400, left.x + left.w - 10, left.y + left.h - 4));
+    try std.testing.expectEqual(rgb(theme.dark.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + right.h - 4));
+    try expectDimmed(&h.desktop.palette, theme.dark.gutter, 30, pixelAt(&pixels, 400, left.x + left.w - 10, left.y + left.h - 4));
     // the borders are the plain colour: the focus is told by the dimming, not by a highlighted border
-    try std.testing.expectEqual(rgb(colors.border), pixelAt(&pixels, 400, right.x + right.w / 2, right.y));
-    try expectDimmed(colors.border, 30, pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
+    try std.testing.expectEqual(rgb(theme.dark.border), pixelAt(&pixels, 400, right.x + right.w / 2, right.y));
+    try expectDimmed(&h.desktop.palette, theme.dark.border, 30, pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
 }
 
 test "the focus settings: no dimming, and a highlighted border for the focused pane (headless)" {
@@ -2980,9 +2923,9 @@ test "the focus settings: no dimming, and a highlighted border for the focused p
     const left = layout.leafList()[0].rect;
     const right = layout.leafList()[1].rect;
     const lay = Layout.compute(left.w, left.h, h.font(), 2);
-    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h)); // not dimmed
-    try std.testing.expectEqual(rgb(colors.border_focus), pixelAt(&pixels, 400, right.x + right.w / 2, right.y));
-    try std.testing.expectEqual(rgb(colors.border), pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
+    try std.testing.expectEqual(rgb(theme.dark.bg), pixelAt(&pixels, 400, left.x + left.w - 20, left.y + 4 * lay.line_h)); // not dimmed
+    try std.testing.expectEqual(rgb(theme.dark.border_focus), pixelAt(&pixels, 400, right.x + right.w / 2, right.y));
+    try std.testing.expectEqual(rgb(theme.dark.border), pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
 }
 
 test "the list of a chord covers the lowest bar, ends above the window's bar and stays inside its margin (headless)" {
@@ -3004,12 +2947,12 @@ test "the list of a chord covers the lowest bar, ends above the window's bar and
     // the list covers the focused pane's bar: it ends just above the window's bar (the popup colour, in the rows' first cells,
     // which are spaces, so no glyph reaches them)
     const inside = 7; // the list starts after the window's gap of 6 pixels
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y + 1));
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y + lay.status.h - 2));
+    try std.testing.expectEqual(rgb(theme.dark.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y + 1));
+    try std.testing.expectEqual(rgb(theme.dark.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y + lay.status.h - 2));
     // and it is there above the bar too
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y - 3));
+    try std.testing.expectEqual(rgb(theme.dark.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y - 3));
     // inside the margin: the list does not reach the window's edge
-    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 1, right.y + lay.status.y - 3));
+    try std.testing.expectEqual(rgb(theme.dark.window), pixelAt(&pixels, 400, 1, right.y + lay.status.y - 3));
 }
 
 test "the Alt+W mode splits and closes through the real loop, and Alt+arrows move the focus (headless)" {
@@ -3110,20 +3053,20 @@ test "the grab bar shows at a pane's top when the pointer is near it, and only t
     h.driver.moveTo(pane.x + pane.w / 2, pane.y + pane.h / 2);
     h.step();
     try h.pixels(&pixels);
-    try std.testing.expect(!std.mem.eql(u8, &rgb(colors.grab), &pixelAt(&pixels, 400, left.plain.x, left.plain.y)));
+    try std.testing.expect(!std.mem.eql(u8, &rgb(theme.dark.grab), &pixelAt(&pixels, 400, left.plain.x, left.plain.y)));
     // near the top of the pane: the bar
     h.driver.moveTo(pane.x + pane.w / 2, pane.y + 4);
     h.step();
     try h.pixels(&pixels);
-    try std.testing.expectEqual(rgb(colors.grab), pixelAt(&pixels, 400, left.plain.x, left.plain.y));
+    try std.testing.expectEqual(rgb(theme.dark.grab), pixelAt(&pixels, 400, left.plain.x, left.plain.y));
     // near the top of the other pane: this one's bar goes, the other's shows
     const right = pillOf(&h, 1);
     const other = h.desktop.tiles.?.layout().leafList()[1].rect;
     h.driver.moveTo(other.x + other.w / 2, other.y + 4);
     h.step();
     try h.pixels(&pixels);
-    try std.testing.expect(!std.mem.eql(u8, &rgb(colors.grab), &pixelAt(&pixels, 400, left.plain.x, left.plain.y)));
-    try std.testing.expectEqual(rgb(colors.grab), pixelAt(&pixels, 400, right.plain.x, right.plain.y));
+    try std.testing.expect(!std.mem.eql(u8, &rgb(theme.dark.grab), &pixelAt(&pixels, 400, left.plain.x, left.plain.y)));
+    try std.testing.expectEqual(rgb(theme.dark.grab), pixelAt(&pixels, 400, right.plain.x, right.plain.y));
 }
 
 /// Presses on the pill of the pane at `index`, moves to (`x`, `y`) and lets go.
@@ -3219,12 +3162,12 @@ test "a drag by the bar shows where the pane would land, and the preview goes wh
     try h.pixels(&pixels);
     // the middle drop is the whole pane: a tint of the preview colour over its text area (not the plain background)
     const bg = pixelAt(&pixels, 600, right.x + right.w - 20, right.y + right.h - 60);
-    try std.testing.expect(!std.mem.eql(u8, &rgb(colors.bg), &bg));
+    try std.testing.expect(!std.mem.eql(u8, &rgb(theme.dark.bg), &bg));
     h.driver.release();
     h.step();
     try h.pixels(&pixels);
     const after = h.desktop.tiles.?.layout().leafList()[1].rect;
-    try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 600, after.x + after.w - 20, after.y + after.h - 60));
+    try std.testing.expectEqual(rgb(theme.dark.bg), pixelAt(&pixels, 600, after.x + after.w - 20, after.y + after.h - 60));
 }
 
 test "the pointer is a resize arrow over a divider, a move cursor on the grab bar, and the arrow elsewhere (headless)" {
@@ -3528,9 +3471,9 @@ test "the pane's bar follows the shell's size and the rows a pane shows the buff
         const buffer_bar_top = pane.h - barHeight(metrics(buffer).line_height);
         try std.testing.expect(bar_top < buffer_bar_top); // the shell's line is the taller one here
         // the bar is where the shell's line height puts it: its band is there, and the text area just above it is not
-        try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 480, pane.w - 5, bar_top + 2));
-        try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 480, pane.w - 5, buffer_bar_top + 2));
-        try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 480, pane.w - 5, bar_top - 2));
+        try std.testing.expectEqual(rgb(theme.dark.status), pixelAt(&pixels, 480, pane.w - 5, bar_top + 2));
+        try std.testing.expectEqual(rgb(theme.dark.status), pixelAt(&pixels, 480, pane.w - 5, buffer_bar_top + 2));
+        try std.testing.expectEqual(rgb(theme.dark.bg), pixelAt(&pixels, 480, pane.w - 5, bar_top - 2));
     }
 }
 
@@ -3665,7 +3608,7 @@ test "the draw code takes its colours from the window's palette: change it and t
     var pixels: [480 * 240 * 4]u8 = undefined;
     try h.pixels(&pixels);
     // the first frame is the look the window had: the pane's background is `dark.bg`
-    try std.testing.expectEqual(rgb(old.bg), pixelAt(&pixels, 480, 470, 200));
+    try std.testing.expectEqual(rgb(old.bg), pixelAt(&pixels, 480, 470, 150));
 
     const strange = strangePalette();
     // the strange colours must not coincide with the old ones, or the scan below proves nothing
@@ -3680,7 +3623,7 @@ test "the draw code takes its colours from the window's palette: change it and t
     try app.rt.run(.add_cursor_below);
     h.step();
     try h.pixels(&pixels);
-    try std.testing.expectEqual(rgb(strange.bg), pixelAt(&pixels, 480, 470, 200));
+    try std.testing.expectEqual(rgb(strange.bg), pixelAt(&pixels, 480, 470, 150));
     try expectNoOldColour(&pixels, 480, "one pane");
 
     try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });

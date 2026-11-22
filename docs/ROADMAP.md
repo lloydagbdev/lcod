@@ -420,6 +420,7 @@ not "later": the desktop gets a parity check at the end of each earlier mileston
 ## Testing
 
 - **Core:** unit tests, property tests against a model for text and selections, no window and no terminal.
+- **Syntax:** `src/syntax/fuzz_test.zig` checks, per language, that a tree moved through 30-50 random edits (tokens and raw bytes) colours exactly as a fresh parse, and throws the rule's hostile inputs at every grammar (random bytes, NULs, a 1 MiB line, deep nesting, unterminated strings and comments, lone CR/LF, the empty text). Every failure prints its seed; `replay_seed` replays it. It found two incremental/fresh divergences (SQL and TypeScript) that are in tree-sitter's error recovery with invalid bytes, not in `syntax.zig`; they are pinned by named tests and recorded in `REPORT.md`.
 - **Terminal interface:** the pty harness (`tests/tui_pty.zig`): keys and mouse in, screen out.
 - **Desktop interface:** headless gris windows with injected events and pixel readback.
 - **One scenario, two drivers.** Write each user scenario once as data (keys in, expected rows and status out) and run it against both interfaces. That is what the parity gate measures.

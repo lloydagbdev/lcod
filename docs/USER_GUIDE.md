@@ -582,7 +582,7 @@ Rename is `Alt+K l n`. The prompt (`Rename to`) starts with the name under the c
 
 Code actions are `Alt+K l x`. They ask the server what it can do for the selection, or at the caret when nothing is selected (`textDocument/codeAction`), and list the answers under the title `Code actions`: a row is the action's title, with its kind (`quickfix`, `refactor.extract`, ...) dimmed after it when it has one, and the action the server marks as preferred says `preferred` in the keys column. The rows keep the server's order; type to narrow the list, Up and Down move, `Enter` closes it and applies the selected action, and `Esc` closes it and applies nothing. The action's edits are applied as a rename's are: one undo step per file, and files that were not open are opened and left unsaved. Only actions that carry their own edit are listed: an action that is only a command, or that needs a second round trip (`codeAction/resolve`, which real servers use for many actions), is skipped, so some servers offer fewer actions than their own editor does. A list that arrives while a prompt or another list has the keys is dropped, with `code actions: close the prompt first`, so what you are typing is kept. A server that cannot answer sets `code actions failed: ...` with its message, and a text that changes before the answer comes sets `text changed while asking: no code actions`. Applying an action that was listed for an older text is refused (`text changed since the actions were listed: not applied`).
 
-The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_C_SHARP` for C#, `FUGON_LSP_JSON`, and so on for every language in the table above. Each is a command line, split at spaces, to run another server for that language. JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The full list is in section 12.
+The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_C_SHARP` for C#, `FUGON_LSP_JSON`, and so on for every language in the table above. Each is a command line whose words are separated by spaces, tabs or line breaks, to run another server for that language; a value with no words (empty or only blanks) keeps the language's default command. JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The full list is in section 12.
 
 ## 9. Debugging
 
@@ -634,7 +634,7 @@ Replace `app` with the executable name from your `build.zig`. A missing file say
 
 ### The adapter and its variables
 
-The adapter is `lldb-dap`. `FUGON_DAP` replaces its command line (split at spaces); `FUGON_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
+The adapter is `lldb-dap`. `FUGON_DAP` replaces its command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `FUGON_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
 
 ## 10. Git
 
@@ -759,9 +759,9 @@ The other configuration is the environment variables below.
 |---|---|---|
 | `FUGON_CONFIG` | Both editors | The settings file to read, instead of the one under the configuration folder (section 12) |
 | `FUGON_NO_LSP` | Both editors | Any value keeps every language server off |
-| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`, `FUGON_LSP_C_SHARP` (C#) replaces `csharp-ls`; JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so their variables name one to start (section 8 lists them all) |
+| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, tabs and line breaks, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`, `FUGON_LSP_C_SHARP` (C#) replaces `csharp-ls`; a value with no words keeps the default; JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so their variables name one to start (section 8 lists them all) |
 | `FUGON_NO_DAP` | Both editors | Any value turns debugging off |
-| `FUGON_DAP` | Both editors | A command line, split at spaces, to run instead of `lldb-dap` |
+| `FUGON_DAP` | Both editors | A command line, split at spaces, tabs and line breaks, to run instead of `lldb-dap`; a value with no words keeps the default |
 | `FUGON_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
 | `FUGON_SYNTAX` | Terminal only | The syntax colours: `quiet`, `rich` or `none`, optionally with a variant, `rich:2` (section 8) |
 | `NO_COLOR` | Terminal only | A non-empty value makes the terminal editor send no colours |

@@ -292,23 +292,24 @@ pub const Runtime = struct {
     }
 
     /// Turns the language servers on, unless the environment says not to (`FUGON_NO_LSP` set), and lets the environment name the
-    /// server to run for any language (`FUGON_LSP_<NAME>`, from the language table: a command line, split at spaces). The host calls
-    /// it at startup with its environment; `arena` keeps the commands for as long as the runtime lives. A second call replaces the
-    /// `PATH` copy the health check probes (no `PATH`: unknown again), and remembers which languages the environment named.
+    /// server to run for any language (`FUGON_LSP_<NAME>`, from the language table: a command line whose words are separated by
+    /// spaces, tabs or line breaks; a value with no words keeps the language's default command). The host calls it at startup with
+    /// its environment; `arena` keeps the commands for as long as the runtime lives. A second call replaces the `PATH` copy the
+    /// health check probes (no `PATH`: unknown again), and remembers which languages the environment named.
     pub fn configureServers(rt: *Runtime, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
         rt.lsp.enabled = env.get("FUGON_NO_LSP") == null;
         rt.dap.enabled = env.get("FUGON_NO_DAP") == null;
         rt.lsp.path = if (env.get("PATH")) |path| try arena.dupe(u8, path) else null;
         if (env.get("FUGON_DAP")) |line| {
             var argv: std.ArrayList([]const u8) = .empty;
-            var words = std.mem.tokenizeScalar(u8, line, ' ');
+            var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
             while (words.next()) |w| try argv.append(arena, w);
             if (argv.items.len > 0) rt.dap.command = argv.items;
         }
         inline for (std.enums.values(syntax.Lang)) |lang| {
             if (env.get(syntax.serverEnvName(lang))) |line| {
                 var argv: std.ArrayList([]const u8) = .empty;
-                var words = std.mem.tokenizeScalar(u8, line, ' ');
+                var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
                 while (words.next()) |w| try argv.append(arena, w);
                 if (argv.items.len > 0) {
                     rt.lsp.commands.set(lang, argv.items);

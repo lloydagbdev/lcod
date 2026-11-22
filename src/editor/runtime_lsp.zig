@@ -70,6 +70,9 @@ const LspServer = struct {
 const LspDoc = struct {
     id: core.BufferId,
     lang: syntax.Lang,
+    /// The buffer's path when the document was made: `save_as` (or a `set_root` that changes it) makes a new document, since the
+    /// uri below cannot change.
+    path: []u8,
     uri: []u8,
     /// The version the server last heard.
     version: i64 = 0,
@@ -183,6 +186,7 @@ fn serverFor(rt: *Runtime, lang: syntax.Lang) Runtime.Error!?*lsp.Client {
 fn freeDoc(gpa: std.mem.Allocator, d: *LspDoc) void {
     for (d.messages) |m| gpa.free(m);
     gpa.free(d.messages);
+    gpa.free(d.path);
     gpa.free(d.uri);
 }
 
@@ -276,14 +280,15 @@ fn sendText(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Run
 /// what it says about a document (its diagnostics) into decorations.
 pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
     if (!rt.lsp.enabled) return;
-    // documents whose buffer is gone, or is no longer a file of that language, are closed
+    // documents whose buffer is gone, is no longer a file of that language, or whose path changed (`save_as`, or a `set_root` that
+    // moves it: the uri cannot follow), are closed; the loop below opens a new one when the buffer still wants a server
     var k = rt.lsp.docs.items.len;
     while (k > 0) {
         k -= 1;
         const d = &rt.lsp.docs.items[k];
         const keep = if (rt.ws.bufferOf(d.id)) |ed| blk: {
             const path = rt.ws.pathOf(d.id) orelse break :blk false;
-            break :blk runtime_syntax.langOf(path, ed) == d.lang;
+            break :blk runtime_syntax.langOf(path, ed) == d.lang and std.mem.eql(u8, path, d.path);
         } else false;
         if (keep) continue;
         if (d.opened) {
@@ -323,7 +328,9 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         if (docOf(rt, id) != null) continue;
         const uri = lsp.proto.pathToUri(rt.gpa, path) catch return error.OutOfMemory;
         errdefer rt.gpa.free(uri);
-        try rt.lsp.docs.append(rt.gpa, .{ .id = id, .lang = lang, .uri = uri });
+        const doc_path = try rt.gpa.dupe(u8, path);
+        errdefer rt.gpa.free(doc_path);
+        try rt.lsp.docs.append(rt.gpa, .{ .id = id, .lang = lang, .path = doc_path, .uri = uri });
     }
     // each server is started when a document needs it, listened to, and its documents brought up to date
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;

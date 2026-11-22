@@ -55,6 +55,10 @@ pub const Settings = struct {
     /// other panes' borders are the plain colour).
     pane_dim: u8 = 30,
     pane_focus_border: bool = false,
+    /// The window editor's font sizes, in logical pixels, `font_size_min` to `font_size_max`: the buffer views' text (and its gutter, carets and selections) and the shell (the bars, lists, prompts, hover box and
+    /// which-key list). The terminal editor reads and ignores them (the terminal owns its font). `Ctrl+=` and `Ctrl+-` change the buffer's for the session only; the file is written by the person.
+    font_size: u8 = 13,
+    shell_font_size: u8 = 13,
     /// What debugging does when `.fugon/launch.zon` is not there: `ask` (a host opens the launch picker, which offers to create one or to run the language's default), `create` (write the default file and
     /// start it), `builtin` (run the language's default configuration from memory, writing nothing), `off` (say there is no launch file).
     launch_default: LaunchDefault = .ask,
@@ -82,6 +86,8 @@ pub const pane_border_max: u8 = 8;
 pub const pane_grab_min: u8 = 4;
 pub const pane_grab_max: u8 = 40;
 pub const pane_dim_max: u8 = 80;
+pub const font_size_min: u8 = 8;
+pub const font_size_max: u8 = 48;
 
 /// What the file is called inside the configuration folder.
 pub const file_name = "settings.zon";
@@ -125,6 +131,10 @@ pub const template =
     \\    // How much the panes that do not have the focus are dimmed, in percent (0 to 80), and whether the focused pane's border is highlighted.
     \\    // .pane_dim = 30,
     \\    // .pane_focus_border = false,
+    \\
+    \\    // The window editor's font sizes, in pixels (8 to 48): the text of the buffers, and the editor's own chrome (bars, lists, prompts). The terminal editor ignores them.
+    \\    // .font_size = 13,
+    \\    // .shell_font_size = 13,
     \\
     \\    // Leader chords of your own: a chord is the letters pressed after Alt+K ("xu" is Alt+K, x, u), and an action is a
     \\    // catalog id ("text.upper"), a shell action as "shell:find", or "none" to take a built-in chord away.
@@ -597,5 +607,48 @@ test "launch_default: four values, ask is the default, a wrong one is named" {
             defer gpa.free(m);
             try std.testing.expect(std.mem.indexOf(u8, m, "launch_default") != null or std.mem.indexOf(u8, m, "sometimes") != null);
         },
+    }
+}
+
+test "font sizes: two settings, 13 by default, 8 to 48, a wrong one is named" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, ".{}");
+    switch (d) {
+        .ok => |*ok| {
+            defer ok.deinit();
+            try std.testing.expectEqual(@as(u8, 13), ok.settings.font_size);
+            try std.testing.expectEqual(@as(u8, 13), ok.settings.shell_font_size);
+        },
+        .bad => |m| {
+            gpa.free(m);
+            return error.TestUnexpectedResult;
+        },
+    }
+    var o = try parse(gpa, ".{ .font_size = 20, .shell_font_size = 11 }");
+    switch (o) {
+        .ok => |*ok| {
+            defer ok.deinit();
+            try std.testing.expectEqual(@as(u8, 20), ok.settings.font_size);
+            try std.testing.expectEqual(@as(u8, 11), ok.settings.shell_font_size);
+        },
+        .bad => |m| {
+            gpa.free(m);
+            return error.TestUnexpectedResult;
+        },
+    }
+    for ([_][]const u8{ ".{ .font_size = 7 }", ".{ .font_size = 49 }", ".{ .shell_font_size = 0 }", ".{ .shell_font_size = 200 }" }) |text| {
+        switch (try parse(gpa, text)) {
+            .ok => |*ok| {
+                var k = ok.*;
+                k.deinit();
+                std.debug.print("accepted: {s}\n", .{text});
+                return error.TestUnexpectedResult;
+            },
+            .bad => |m| {
+                defer gpa.free(m);
+                try std.testing.expect(std.mem.indexOf(u8, m, "font_size") != null);
+                try std.testing.expect(std.mem.indexOf(u8, m, "8 to 48") != null);
+            },
+        }
     }
 }

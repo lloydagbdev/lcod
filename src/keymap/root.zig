@@ -50,6 +50,9 @@ pub const languages = @import("languages.zig");
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
 pub const Ui = @import("ui.zig").Ui;
 
+/// What a text-size key or chord asks of the window: the buffer text one pixel bigger, one smaller, or the size of the setting. The terminal has none (the terminal owns its font).
+pub const FontAction = enum { bigger, smaller, reset };
+
 /// Things a host shell does that the editor core knows nothing about.
 pub const Shell = enum {
     quit,
@@ -92,6 +95,10 @@ pub const Shell = enum {
     diagnostics,
     /// A prompt for a text, then the list of the project's symbols that match it (the language server's `workspace/symbol`).
     workspace_symbols,
+    /// The window's text size: the buffer text bigger, smaller, or back to the setting (`Ui.fontRequest`; the terminal says its font is its own).
+    font_bigger,
+    font_smaller,
+    font_reset,
     /// The launch picker (`Alt+K d s`): the configurations of `.fugon/launch.zon`, to start one, or when there is no file what can be made instead (`Ui.showLaunchPicker`).
     launch_pick,
     /// Shows again the last list of places that was shown (search in files, references, diagnostics, symbols, changes, breakpoints), as it was.
@@ -288,6 +295,11 @@ pub const root: []const Entry = &.{
         .{ .key = 'n', .node = .{ .run = .{ .editor = "view.next" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "view.previous" } } },
     } } },
+    .{ .key = 'a', .label = "appearance (window)", .node = .{ .menu = &.{
+        .{ .key = 'i', .label = "bigger text", .node = .{ .run = .{ .shell = .font_bigger } } },
+        .{ .key = 'o', .label = "smaller text", .node = .{ .run = .{ .shell = .font_smaller } } },
+        .{ .key = 'r', .label = "reset text size", .node = .{ .run = .{ .shell = .font_reset } } },
+    } } },
     .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
     .{ .key = 'p', .label = "command palette", .node = .{ .run = .{ .shell = .palette } } },
     .{ .key = 'q', .label = "quit", .node = .{ .run = .{ .shell = .quit } } },
@@ -319,6 +331,9 @@ pub fn shellLabel(s: Shell) []const u8 {
         .diagnostics => "Diagnostics...",
         .last_places => "Last list of places...",
         .launch_pick => "Launch configurations...",
+        .font_bigger => "Bigger text",
+        .font_smaller => "Smaller text",
+        .font_reset => "Reset text size",
         .workspace_symbols => "Symbols in the project...",
         .changes => "Changes...",
         .breakpoints => "Breakpoints...",
@@ -370,6 +385,9 @@ pub fn shellDescription(s: Shell) []const u8 {
         .project_search => "Ask for text to find in the project's files.",
         .project_replace => "Ask for a text and its replacement, and replace it in every file of the project (in buffers, unsaved).",
         .workspace_symbols => "Ask for a text and list the symbols of the whole project that match it, to open one.",
+        .font_bigger => "Make the text of the buffers one pixel bigger in the window editor (Ctrl+=); the terminal's font is the terminal's.",
+        .font_smaller => "Make the text of the buffers one pixel smaller in the window editor (Ctrl+-).",
+        .font_reset => "Put the text of the buffers back to the font_size setting in the window editor (Ctrl+0).",
         .launch_pick => "List the launch configurations of .fugon/launch.zon to start one; with no file, offer to create one for this file's language or to run the language's default.",
         .last_places => "Show again the last list of places (search in files, references, diagnostics, ...), without searching again.",
         .changes => "List the changed hunks of the open files against the last commit, to open one.",
@@ -846,6 +864,9 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "li", .runs = "lsp.implementations" },
     .{ .chord = "lt", .runs = "lsp.type_definition" },
     .{ .chord = "db", .runs = "debug.breakpoint" },
+    .{ .chord = "ai", .runs = "shell:font_bigger" },
+    .{ .chord = "ao", .runs = "shell:font_smaller" },
+    .{ .chord = "ar", .runs = "shell:font_reset" },
     .{ .chord = "ds", .runs = "shell:launch_pick" },
     .{ .chord = "dr", .runs = "debug.start" },
     .{ .chord = "dc", .runs = "debug.continue" },
@@ -926,7 +947,7 @@ test "the leader tree is exactly the golden chord map, in both directions" {
 test "the top menu is in this order, and its menus are named" {
     var keys: [32]u8 = undefined;
     for (root, 0..) |e, i| keys[i] = e.key;
-    try std.testing.expectEqualStrings("fbetsglcdhrwvpq", keys[0..root.len]);
+    try std.testing.expectEqualStrings("fbetsglcdhrwavpq", keys[0..root.len]); // `a` is the window's appearance menu (text size now, themes later)
     const names = [_]struct { key: u8, label: []const u8 }{
         .{ .key = 'f', .label = "files" },
         .{ .key = 'b', .label = "buffers" },

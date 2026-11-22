@@ -76,6 +76,10 @@ pub const Ui = struct {
     /// The syntax colours the terminal editor draws with, and whether the host has any (the window does not: its colours are its own).
     syntax_style: keymap.SyntaxStyle = .{},
     syntax_supported: bool = false,
+    /// The window editor sets it: the text size keys and chords do something (`takeFontRequest`). The terminal leaves it false and says its font is the terminal's.
+    font_supported: bool = false,
+    /// A text size change a chord or the palette asked for, until the host takes it (`takeFontRequest`).
+    font_request: ?keymap.FontAction = null,
     /// The panes (split views): the tree of which view is drawn where (`keymap.panes`), made on the first `syncPanes`. The host says how big the place for
     /// the panes is (`setPaneArea`) and draws each of `placedPanes`; the core's views are what `syncPanes` follows.
     panes: ?keymap.panes.Layout = null,
@@ -856,6 +860,9 @@ pub const Ui = struct {
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
                 .languages => try ui.showLanguages(gpa, rt),
                 .launch_pick => try ui.showLaunchPicker(gpa, rt),
+                .font_bigger => try ui.askFont(gpa, .bigger),
+                .font_smaller => try ui.askFont(gpa, .smaller),
+                .font_reset => try ui.askFont(gpa, .reset),
                 .pane_mode => try ui.paneModeBegin(gpa),
                 .pane_resize => try ui.paneResizeBegin(gpa),
                 .pane_split_left => try ui.paneAction(gpa, rt, .{ .split = .left }),
@@ -1209,7 +1216,8 @@ pub const Ui = struct {
 
         inline for (std.meta.tags(keymap.Shell)) |s| {
             // the syntax colours are the terminal editor's: a host without them does not offer the actions
-            const hidden = (s == .syntax_next_density or s == .syntax_next_variant or s == .syntax_pick) and !ui.syntax_supported;
+            const hidden = ((s == .syntax_next_density or s == .syntax_next_variant or s == .syntax_pick) and !ui.syntax_supported) or
+                ((s == .font_bigger or s == .font_smaller or s == .font_reset) and !ui.font_supported);
             if (s != .palette and !hidden) {
                 const binding = keymap.Binding{ .shell = s };
                 var hint_buf: [64]u8 = undefined;
@@ -1597,6 +1605,21 @@ pub const Ui = struct {
         out.no_file = list.no_file;
         out.can_default = list.can_default;
         return out;
+    }
+
+    /// A text size chord or palette entry. In a host with `font_supported` it keeps the request for the host (`takeFontRequest`) and says nothing; in one without (the terminal) it changes nothing and says
+    /// `the terminal's font is the terminal's`. TODO.
+    fn askFont(ui: *Ui, gpa: std.mem.Allocator, what: keymap.FontAction) !void {
+        _ = ui;
+        _ = gpa;
+        _ = what;
+        @panic("TODO");
+    }
+
+    /// The text size change a chord or the palette asked for since the last call, and forgets it; null for none. The window calls it every update. TODO.
+    pub fn takeFontRequest(ui: *Ui) ?keymap.FontAction {
+        _ = ui;
+        @panic("TODO");
     }
 
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
@@ -3340,4 +3363,40 @@ test "Alt+K l x is the code actions chord, and the palette has the action" {
     try std.testing.expectEqual(keymap.Chord.Result.pending, c.press('l'));
     try std.testing.expectEqualStrings("lsp.code_actions", c.press('x').run.editor);
     try std.testing.expect(editor.actions.byId("lsp.code_actions") != null);
+}
+
+test "the text size chords: in the window they ask the host, in the terminal they say the font is the terminal's and the palette does not offer them" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "scratch", "");
+    defer rt.deinit();
+
+    var term: Ui = .{}; // font_supported is false
+    defer term.deinit(gpa);
+    try term.runBinding(gpa, &rt, .{ .shell = .font_bigger });
+    try std.testing.expectEqualStrings("the terminal's font is the terminal's", term.message.items);
+    try std.testing.expect(term.takeFontRequest() == null);
+    try term.openPalette(gpa, &rt);
+    for (term.finder.items.items) |item| {
+        try std.testing.expect(!std.mem.eql(u8, item.label, "Bigger text"));
+        try std.testing.expect(!std.mem.eql(u8, item.label, "Smaller text"));
+        try std.testing.expect(!std.mem.eql(u8, item.label, "Reset text size"));
+    }
+
+    var win: Ui = .{ .font_supported = true };
+    defer win.deinit(gpa);
+    try win.runBinding(gpa, &rt, .{ .shell = .font_bigger });
+    try std.testing.expectEqual(@as(?keymap.FontAction, .bigger), win.takeFontRequest());
+    try std.testing.expect(win.takeFontRequest() == null); // taken once
+    try win.runBinding(gpa, &rt, .{ .shell = .font_smaller });
+    try win.runBinding(gpa, &rt, .{ .shell = .font_reset }); // the last one wins, as a key repeat would
+    try std.testing.expectEqual(@as(?keymap.FontAction, .reset), win.takeFontRequest());
+    try std.testing.expectEqualStrings("", win.message.items);
+    try win.openPalette(gpa, &rt);
+    var found = false;
+    for (win.finder.items.items) |item| found = found or std.mem.eql(u8, item.label, "Bigger text");
+    try std.testing.expect(found);
 }

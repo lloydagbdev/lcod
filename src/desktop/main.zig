@@ -98,6 +98,24 @@ fn metrics(font: *gris.Font) Metrics {
     return .{ .line_height = font.line_height, .ascent = font.ascent, .descent = font.descent, .cell_width = font.cell_width };
 }
 
+/// The text size key a press is, or null: Ctrl and no Alt, and the character the key types unshifted (`char`: `=` or `+` for bigger, `-` for smaller, `0` for reset), or, when the layer reports
+/// none (`char` 0), the key by position (`equal`, the keypad's plus; `minus`, the keypad's minus; `n0`). Shift does not matter (`Ctrl+Shift+=` is the plus on a US keyboard); Alt does (Ctrl+Alt is
+/// AltGr on some layouts and types characters). Pure. TODO.
+fn fontKeyAction(key: gris.Key, char: u21, mods: gris.Mods) ?keymap.FontAction {
+    _ = key;
+    _ = char;
+    _ = mods;
+    @panic("TODO");
+}
+
+/// The font size after an action: one pixel more or less, clamped to `settings.font_size_min` to `font_size_max`; `reset` is `setting`. Pure. TODO.
+fn stepFontSize(current: f32, action: keymap.FontAction, setting: f32) f32 {
+    _ = current;
+    _ = action;
+    _ = setting;
+    @panic("TODO");
+}
+
 /// The direct bindings: the editor core's command for a gris key. The interface owns them (and the shortcuts, like
 /// Ctrl+Q); pages and the scroll are the editor's, which knows the view. Shift extends the selection, Ctrl+Alt+Up and
 /// Ctrl+Alt+Down add a caret. Everything else is behind the leader (`src/keymap/`).
@@ -191,6 +209,12 @@ const Layout = struct {
             .text = .{ .x = gutter_w + 8, .w = @max(0, win_w - gutter_w - 8), .h = @max(0, win_h - status_h) },
             .line_h = line_h,
         };
+    }
+
+    /// `compute` with two faces: the buffer's (the rows, the gutter's width, `line_h`) and the shell's (the height of the pane's bar). `compute` is this with one face for both. TODO.
+    fn computeWith(win_w: f32, win_h: f32, buffer: Metrics, shell: Metrics, lines: usize) Layout {
+        _ = .{ win_w, win_h, buffer, shell, lines };
+        @panic("TODO");
     }
 
     fn lineRect(l: Layout, row: usize) gris.Rect {
@@ -3255,4 +3279,125 @@ test "smoke: prompts with suggestions, lists and Tab, one pane and two, through 
         try fx.app.key(.escape, 0, .{});
         h.step();
     }
+}
+
+test "the text size keys: by the character, by position when there is none, Shift does not matter, Alt does" {
+    const ctrl: gris.Mods = .{ .ctrl = true };
+    const ctrl_shift: gris.Mods = .{ .ctrl = true, .shift = true };
+    try std.testing.expectEqual(@as(?keymap.FontAction, .bigger), fontKeyAction(.equal, '=', ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .bigger), fontKeyAction(.equal, '+', ctrl_shift));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .bigger), fontKeyAction(.unknown, '+', ctrl)); // a layout where + is a key of its own
+    try std.testing.expectEqual(@as(?keymap.FontAction, .bigger), fontKeyAction(.kp_add, '+', ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .bigger), fontKeyAction(.equal, 0, ctrl)); // no character reported: by position
+    try std.testing.expectEqual(@as(?keymap.FontAction, .bigger), fontKeyAction(.kp_add, 0, ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .smaller), fontKeyAction(.minus, '-', ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .smaller), fontKeyAction(.unknown, '-', ctrl_shift));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .smaller), fontKeyAction(.kp_subtract, 0, ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .reset), fontKeyAction(.n0, '0', ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, .reset), fontKeyAction(.n0, 0, ctrl));
+    // not these: no Ctrl, Alt too, another key
+    try std.testing.expectEqual(@as(?keymap.FontAction, null), fontKeyAction(.equal, '=', .{}));
+    try std.testing.expectEqual(@as(?keymap.FontAction, null), fontKeyAction(.minus, '-', .{ .shift = true }));
+    try std.testing.expectEqual(@as(?keymap.FontAction, null), fontKeyAction(.equal, '=', .{ .ctrl = true, .alt = true }));
+    try std.testing.expectEqual(@as(?keymap.FontAction, null), fontKeyAction(.n0, '0', .{ .ctrl = true, .alt = true }));
+    try std.testing.expectEqual(@as(?keymap.FontAction, null), fontKeyAction(.a, 'a', ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, null), fontKeyAction(.n1, '1', ctrl));
+    try std.testing.expectEqual(@as(?keymap.FontAction, null), fontKeyAction(.comma, ',', ctrl));
+}
+
+test "the text size steps by a pixel, stays in its range, and reset is the setting" {
+    try std.testing.expectEqual(@as(f32, 14), stepFontSize(13, .bigger, 13));
+    try std.testing.expectEqual(@as(f32, 12), stepFontSize(13, .smaller, 13));
+    try std.testing.expectEqual(@as(f32, 13), stepFontSize(20, .reset, 13));
+    try std.testing.expectEqual(@as(f32, 48), stepFontSize(48, .bigger, 13));
+    try std.testing.expectEqual(@as(f32, 8), stepFontSize(8, .smaller, 13));
+    try std.testing.expectEqual(@as(f32, 48), stepFontSize(47, .bigger, 13));
+    try std.testing.expectEqual(@as(f32, 8), stepFontSize(9, .smaller, 13));
+    try std.testing.expectEqual(@as(f32, 48), stepFontSize(60, .bigger, 13)); // a size outside the range (a font the system changed) comes back in
+    try std.testing.expectEqual(@as(f32, 8), stepFontSize(2, .smaller, 13));
+}
+
+test "the layout with two faces: the bars follow the shell's, the rows and the gutter the buffer's" {
+    const buffer: Metrics = .{ .line_height = 20, .ascent = 15, .descent = 5, .cell_width = 10 };
+    const shell: Metrics = .{ .line_height = 14, .ascent = 11, .descent = 3, .cell_width = 7 };
+    const lay = Layout.computeWith(800, 600, buffer, shell, 120); // three digits: the gutter is five cells of the buffer's face
+    try std.testing.expectEqual(@as(f32, 50), lay.gutter_w);
+    try std.testing.expectEqual(@as(f32, 20), lay.line_h);
+    try std.testing.expectEqual(@as(f32, 14 + 8), lay.status.h); // barHeight of the shell's line
+    try std.testing.expectEqual(@as(f32, 600 - 22), lay.status.y);
+    try std.testing.expectEqual(@as(f32, 600 - 22), lay.text.h);
+    try std.testing.expectEqual(@as(f32, 58), lay.text.x);
+    try std.testing.expectEqual(@as(f32, 800 - 58), lay.text.w);
+    try std.testing.expectEqual(@as(f32, 40), lay.lineRect(2).y);
+    try std.testing.expectEqual(@as(f32, 20), lay.lineRect(2).h);
+    // one face for both is `compute`'s old answer
+    const same = Layout.computeWith(800, 600, buffer, buffer, 120);
+    try std.testing.expectEqual(@as(f32, 20 + 8), same.status.h);
+    // a window too small for the bar: no negative sizes
+    const tiny = Layout.computeWith(30, 10, buffer, shell, 1);
+    try std.testing.expect(tiny.text.h >= 0 and tiny.text.w >= 0);
+}
+
+test "Ctrl+= and Ctrl+- resize the buffer's font by a pixel, Ctrl+0 returns to the setting, the shell's font stays; the chords and the clamp (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abcdef\n");
+    defer app.deinit();
+    app.rt.settings.font_size = 20;
+    app.rt.settings.shell_font_size = 11;
+    var h: Rig = undefined;
+    try h.init(&app, 480, 200);
+    defer h.deinit();
+    h.step();
+    const mono = h.driver.cx().fonts().mono;
+    const sans = h.driver.cx().fonts().sans;
+    // the window starts at the settings' sizes: the buffer's face and the chrome's face
+    try std.testing.expectEqual(@as(f32, 20), mono.px());
+    try std.testing.expectEqual(@as(f32, 11), sans.px());
+
+    h.driver.key(.equal, .{ .ctrl = true });
+    h.step();
+    try std.testing.expectEqual(@as(f32, 21), mono.px());
+    try std.testing.expectEqual(@as(f32, 11), sans.px()); // the shell is not touched
+    h.driver.key(.minus, .{ .ctrl = true });
+    h.driver.key(.minus, .{ .ctrl = true });
+    h.driver.key(.minus, .{ .ctrl = true });
+    h.step();
+    try std.testing.expectEqual(@as(f32, 18), mono.px());
+    h.driver.key(.n0, .{ .ctrl = true });
+    h.step();
+    try std.testing.expectEqual(@as(f32, 20), mono.px());
+    try app.expectText("abcdef"); // nothing was typed, nothing moved
+
+    // the leader's appearance menu does the same: Alt+K a i, a o, a r
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.i, .{});
+    h.step();
+    try std.testing.expectEqual(@as(f32, 21), mono.px());
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.o, .{});
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.o, .{});
+    h.step();
+    try std.testing.expectEqual(@as(f32, 19), mono.px());
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.r, .{});
+    h.step();
+    try std.testing.expectEqual(@as(f32, 20), mono.px());
+
+    // the range
+    var i: usize = 0;
+    while (i < 60) : (i += 1) h.driver.key(.equal, .{ .ctrl = true });
+    h.step();
+    try std.testing.expectEqual(@as(f32, 48), mono.px());
+    i = 0;
+    while (i < 60) : (i += 1) h.driver.key(.minus, .{ .ctrl = true });
+    h.step();
+    try std.testing.expectEqual(@as(f32, 8), mono.px());
+    try std.testing.expectEqual(@as(f32, 11), sans.px());
+    // and a frame at each extreme draws without a panic, in a tiny window too
+    h.step();
 }

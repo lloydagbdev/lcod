@@ -1556,12 +1556,12 @@ test "Alt+K s s searches in files, lists the matching lines, and Enter opens the
     try s.send(key_enter);
     try s.waitForText("a.txt:2"); // one-based line, as the label shows it
     try s.waitForText("b.txt:2");
-    // the list is a fixed twelve rows tall (header at row 10, hits from row 11), not as tall as its hits
-    try expectRow(&s, 10, "a.txt:2");
-    try expectRow(&s, 11, "b.txt:2");
+    // the list is a fixed twelve rows and a header tall, down to the row above the window's bar (header at row 10, hits from row 11), not as tall as its hits
+    try expectRow(&s, 11, "a.txt:2");
+    try expectRow(&s, 12, "b.txt:2");
 
     try s.send(key_enter); // the first hit: a.txt, line 2
-    try s.waitForText("2:1");
+    try s.waitForText("2 find me"); // the file is open (the list's rows say `find me` too, but not with a line number first)
     try expectRow(&s, 1, "2 find me");
 }
 
@@ -1585,18 +1585,18 @@ test "a list of places stays open after Enter, and the line it opened is not und
     try s.waitForText("long.txt:50");
     try s.waitForText("long.txt:70");
     try s.send(key_enter); // the first hit, line 50
-    try s.waitForText("50:8");
+    try waitForRow(&s, 9, "row 50 needle"); // the last row above the list (the pane's bar, with the place, is under the list)
     try std.testing.expect(try s.screenHas("long.txt:70")); // the list is still there: no search to redo
-    // the list covers the bottom twelve rows of the panes' area (rows 9 to 21): the opened line is above it
+    // the list covers the bottom thirteen rows, the lowest pane's bar included (rows 10 to 22): the opened line is above it
     var seen_above = false;
-    for (0..11) |row| {
+    for (0..10) |row| {
         if (try s.rowHas(row, "row 50 needle")) seen_above = true;
     }
     try std.testing.expect(seen_above);
 
     try s.send(key.down);
     try s.send(key_enter); // the second hit, line 70, from the same list
-    try s.waitForText("70:8");
+    try waitForRow(&s, 9, "row 70 needle");
     try std.testing.expect(try s.screenHas("long.txt:50"));
     seen_above = false;
     for (0..11) |row| {
@@ -1956,9 +1956,10 @@ test "Alt+K l r lists the places the name is used, Enter opens one, and Esc clos
     // Down and Enter open the second place, and the list stays until Esc
     try s.send(key.down);
     try s.send(key_enter);
-    try s.waitForText("2:1");
-    try std.testing.expect(try s.screenHas("a.zig:1"));
+    _ = try s.pump(300); // the opened place shows in the pane's bar, which the list covers: give it a moment
+    try std.testing.expect(try s.screenHas("a.zig:1")); // the list is still there
     try s.send(key.escape);
+    try s.waitForText("2:1"); // the bar is back, with the caret on the second place
     try std.testing.expect(!try s.screenHas("a.zig:1"));
 
     // and Esc closes a list without opening anything
@@ -2740,15 +2741,18 @@ test "the pane's bar says the file on the left and the place on the right; the w
 test "the window's bar has no background of its own: it sits at the bottom as plain text" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
+    // the pane's bar is a band (reverse video or a tint), so the test sees a difference with the row under it
+    var before = try s.screen();
+    defer before.deinit(s.gpa);
+    var pane_bar_filled = false;
+    for (0..80) |x| pane_bar_filled = pane_bar_filled or before.filled(x, status_row);
+    try std.testing.expect(pane_bar_filled);
     try s.send(key.leader);
     try waitForRow(&s, global_row, "LEADER");
-    // the last row carries no background colour at all (the pane's bar above it does)
+    // the last row carries no background colour at all (the list above it covers the pane's bar)
     var sc = try s.screen();
     defer sc.deinit(s.gpa);
     for (0..80) |x| try std.testing.expect(!sc.filled(x, global_row));
-    var pane_bar_filled = false;
-    for (0..80) |x| pane_bar_filled = pane_bar_filled or sc.filled(x, status_row);
-    try std.testing.expect(pane_bar_filled); // the pane's bar above it is a band (reverse video or a tint), so the test sees a difference
     try s.send(key.escape);
 }
 

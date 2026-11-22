@@ -67,7 +67,7 @@ The buffer picker lists the most recently used buffer first and selects the prev
 
 ### Undo and redo
 
-`Ctrl+Z` undoes and `Ctrl+Y` redoes, or use `Alt+K e u` and `Alt+K e r`. One command is one undo step, however many carets it touched.
+`Ctrl+Z` undoes and `Ctrl+Y` redoes, or use `Alt+K e u` and `Alt+K e r`. One command is one undo step, however many carets it touched. The `*` of a modified buffer follows the history, not a counter: undo (or redo) back to the text that was loaded or last saved and the `*` goes away; undo past that point, or make a new edit after undoing, and it is back.
 
 ### Copy, cut and paste
 
@@ -606,7 +606,7 @@ The walk covers the files under the root, skipping hidden directories and `zig-o
 
 ## 11b. Lists
 
-Everything that lists something works the same way: it opens at the bottom of the screen, you type to narrow it, Up and Down move, Enter chooses, Esc closes. Two kinds:
+Everything that lists something works the same way: it opens at the bottom of the screen, over the lowest pane's bar and down to the row above the window's bar (so a pane's file name and place are hidden while a list is open), you type to narrow it, Up and Down move, Enter chooses, Esc closes. Two kinds:
 
 - **Lists of places stay open.** Search in files, references, diagnostics, symbols, changes and breakpoints list places in files. Enter opens the place and the list stays, with its rows, its filter and the selected row, so you can look at one hit after another; the opened line is kept above the list. Esc closes it. `Alt+K s l` shows the last list of places again, as it was, with no search to redo. Typing narrows the rows by the path and by the text of the line.
 - **Lists that are a choice close on Enter:** the command palette, quick open, the buffer list, the file browser, recent files and directories, code actions and the syntax picker.
@@ -713,5 +713,17 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 **A key does not work in Ghostty or kitty.** Both support the kitty keyboard protocol, and the terminal editor turns it on when the terminal reports it. That is what makes `Ctrl+Backspace` and `Ctrl+Shift` plus a letter distinct. In a terminal without it, use `Alt+Backspace`, and use the leader chord or the command palette instead of a `Ctrl+Shift` key. Ghostty can also report mouse positions in pixels; the editor asks for cell reports and places clicks by cell.
 
 **The system clipboard does not answer in the terminal.** `Alt+K e s v` asks the terminal through OSC 52. Many terminals allow only writing to their clipboard and not reading it, or ask first. If there is no answer, nothing happens; the editor's own register (`Ctrl+C`, `Ctrl+V`) still works. The keyboard protocol is also what distinguishes `Ctrl+Shift` plus a letter.
+
+## 15. Things to watch
+
+Problems seen but not understood yet. If you meet one, a report with the steps before it and what the editor printed is worth more than anything else.
+
+**The window editor crashed once (not reproduced).** Seen on 2026-11-22 with a build from the status-bar and path-suggestion work (commit `ed62040`), while using the window editor. What was being done at that moment is not known, and there is no stack trace. It could not be reproduced in a Debug build on X11 (through XWayland) with the path prompts and their Tab completion, the file browser, the palette on `Alt+P`, every list (including their row menus and `Close buffer`), splits and closing panes, mouse clicks and the wheel, and resizing the window down to a few pixels and back. It has not been tried on the native Wayland backend (input cannot be driven there by the test scripts), on a Release build, or with a language server or the debugger running. If it happens again:
+
+- start the window editor from a terminal (`fugon-desktop file`, or `zig-out/bin/fugon-desktop file` from a checkout) and keep the terminal open: a panic prints its message and stack there; a Debug build (`zig build`) prints the most;
+- note what you did just before (a chord, a list, a click, a resize, a split) and which session it was (Wayland or X11, one pane or several, a language server running);
+- report it with that.
+
+**After a window is made very small and large again, the text can stay scrolled.** The view keeps its top line (and its left column) while the window changes size, so a buffer whose caret is on line 4 can show from line 4 after the window grows back. Moving the caret brings it back. Not a crash; noted in case it bothers.
 
 Report problems at the repository.

@@ -823,7 +823,9 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
 
     // The list, when one is open, is drawn over the bottom of the panes' area (not over their bars): the focused pane is snapshotted with the
     // rows above it, so the core keeps the caret (and the line it opened) off the rows the list covers.
-    const list_h: u16 = @intCast(try ui.overlayRows(frame, rt, text_h));
+    // It reaches down over the lowest pane's bar too: it ends on the row just above the window's bar.
+    const list_room: u16 = text_h + 1;
+    const list_h: u16 = @intCast(try ui.overlayRows(frame, rt, list_room));
 
     // The views that are shown now: a snapshot whose view is gone (a closed pane, a view a document lost) goes with it.
     const views = try rt.views(snaps.gpa);
@@ -846,7 +848,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         const snap = try snaps.get(pane.view);
         var rows: u16 = @intCast(pane.rect.h);
         if (pane.view == focused and list_h > 0) {
-            const list_top: u32 = @as(u32, text_h) -| list_h;
+            const list_top: u32 = @as(u32, list_room) -| list_h;
             const covered = (pane.rect.y + pane.rect.h) -| list_top;
             rows = @intCast(@max(1, pane.rect.h -| covered));
         }
@@ -895,13 +897,13 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     }
     if (!hovered) ui.hover_visible = false;
 
-    const shown_overlay = try ui.overlay(frame, rt);
-    // The lists belong to the window, not to a pane: the whole width, over the bottom rows of the panes' area.
-    if (shown_overlay) |ov| try drawOverlay(win, ov, text_h);
-
-    // One bar per pane, on the row under its rectangle: only what the pane owns (the name, the place). The bars come after the list, which
-    // stays inside the panes' area, so a bar is never hidden by it.
+    // One bar per pane, on the row under its rectangle: only what the pane owns (the name, the place). The list is drawn after them and
+    // covers the lowest one.
     try drawBars(win, placed, focused, snaps, frame, look);
+
+    const shown_overlay = try ui.overlay(frame, rt);
+    // The lists belong to the window, not to a pane: the whole width, over the bottom rows down to the row above the window's bar.
+    if (shown_overlay) |ov| try drawOverlay(win, ov, list_room);
 
     // The window's own bar, on the last row: the branch, the states, the message and the chord in progress.
     if (!ui.prompt.open) try drawGlobalBar(win, try snaps.get(focused_pane.view), ui, frame, look);

@@ -300,6 +300,12 @@ Decided 2026-11-22; **built the same day**: the pane bars and the global bar (`k
 
 Note on global status bar style: no background color neigher in tui nor gui. it must just sit in the bottom.
 
+### To watch: a desktop crash, and bars under lists
+
+- A **crash of the desktop editor** was seen once (2026-11-22, build `ed62040`) and not reproduced: Debug on X11 with every new prompt, list, pane operation, mouse path and window resize showed nothing. Untried: the native Wayland backend, a Release build, a language server or debugger running. USER_GUIDE section 15 says what to report. Until it is found, the first thing to ask on a report is the terminal output of `fugon-desktop` run from a shell.
+- A list now covers the lowest pane's bar (both editors; the pty and headless tests encode it); the global bar stays visible under it. If hiding the pane's name and place under a list turns out to be a loss, the alternative is to end the list above the pane's bar again and put the global bar's room above it.
+- The modified mark (`*`) follows the undo history (a serial per undo step), so undoing back to the saved text clears it.
+
 ### Before 0.1.0: the real text storage
 
 The buffer's storage is a placeholder today: `Text` is a flat array and `GapText` a gap buffer, both behind the same contract (`text.zig`, held by

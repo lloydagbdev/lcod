@@ -674,17 +674,35 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
     }
 }
 
-/// The list at the bottom of the text area (`ui.overlay`): the which-key list, the buffer picker, the file picker or the fuzzy list.
+/// Where a list ends: the bottom of the pane's area, its bar included (the list covers the lowest pane's bar and ends just above the window's bar).
+fn overlayBottom(lay: Layout) f32 {
+    return lay.status.y + lay.status.h;
+}
+
+/// How many rows of text height the list may take: the pane's area, its bar included.
+fn overlayFit(lay: Layout) usize {
+    return @intFromFloat(@max(0, @floor(overlayBottom(lay) / lay.line_h)));
+}
+
+/// How many of the text rows (from the bottom of the text area) a list of `list_rows` rows covers: the caret is kept above them.
+fn overlayReserved(lay: Layout, list_rows: usize) usize {
+    if (list_rows == 0) return 0;
+    const top = overlayBottom(lay) - @as(f32, @floatFromInt(list_rows)) * lay.line_h;
+    const covered = lay.text.h - top;
+    return if (covered > 0) @intFromFloat(@ceil(covered / lay.line_h)) else 0;
+}
+
+/// The list at the bottom of the panes' area (`ui.overlay`): the which-key list, the buffer picker, the file picker or the fuzzy list.
 /// A popup (`colors.popup`) bottom-aligned above the status bar with a header bar (`colors.status`); then the rows, from `ov.first`,
 /// the selected one on `colors.selection`, a `.dim` row in `colors.dim`, an `.emphasis` row in `colors.caret`, the rest `colors.text`,
 /// each row's detail two spaces after the text in `colors.dim`; with no rows, the note `ov.empty` on the first row after the header,
 /// in `colors.dim`. The rows scroll so the selected one is shown. Height: the rows plus the header, at most the text area's.
 fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32, tab_width: u8) void {
-    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    const fit = overlayFit(lay);
     const rows = ov.height(fit);
     if (rows == 0) return; // no room even for the header
     const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
-    const top = lay.text.h - height;
+    const top = overlayBottom(lay) - height;
     canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
     const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
     canvas.rect(bar, .{ .fill = colors.status });
@@ -897,16 +915,16 @@ fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap
     const body: gris.Rect = .{ .w = w, .h = h };
     const pane = panesBody(body, metrics(font).line_height);
     const probe = Layout.compute(pane.w, pane.h, font, 1);
-    const fit: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    const fit = @max(1, overlayFit(probe));
     const ov = try ui.overlay(frame, rt);
-    const reserved = if (ov) |o| o.height(fit) else 0;
+    const reserved = overlayReserved(probe, if (ov) |o| o.height(fit) else 0);
     const lay = try refreshRows(rt, snap, font, pane.w, pane.h, reserved);
     canvas.rect(body, .{ .fill = colors.window }); // the window's own colour, which shows behind the global bar
     canvas.pushClip(pane);
     try drawContent(canvas, font, rt, snap, ui, frame, lay, pane.w, pane.h, true);
-    if (ov) |o| drawOverlay(canvas, font, o, lay, pane.w, snap.tab_width);
-    // the pane's bar, then the window's: the prompt takes the window's row, over the list (which stays above)
+    // the pane's bar, then the list (over it), then the window's bar: the prompt takes the window's row, the list stays above it
     drawBar(canvas, font, snap, lay, true);
+    if (ov) |o| drawOverlay(canvas, font, o, lay, pane.w, snap.tab_width);
     canvas.popClip();
     if (ui.prompt.open) drawPromptRow(canvas, font, ui, snap, body, metrics(font).line_height) else drawGlobalBar(canvas, font, ui, snap, body, metrics(font).line_height);
 }
@@ -1268,11 +1286,11 @@ const Desktop = struct {
         const room_w = @max(0, pane_body.w - 2 * gap);
         const room_h = @max(0, pane_body.h - gap);
         const wlay = Layout.compute(room_w, room_h, font, 1);
-        const fit: usize = @intFromFloat(@max(1, @floor(wlay.text.h / wlay.line_h)));
+        const fit = @max(1, overlayFit(wlay));
         var overlay_arena: std.heap.ArenaAllocator = .init(app.gpa);
         defer overlay_arena.deinit();
         const list_rows: usize = if (try app.ui.overlay(overlay_arena.allocator(), app.rt)) |ov| ov.height(fit) else 0;
-        const list_top = wlay.text.h - @as(f32, @floatFromInt(list_rows)) * wlay.line_h;
+        const list_top = overlayBottom(wlay) - @as(f32, @floatFromInt(list_rows)) * wlay.line_h;
         const focused = app.rt.focusedView();
         for (layout.leafList()) |leaf| {
             const view = t.viewOf(leaf.pane) orelse continue;
@@ -2242,9 +2260,10 @@ test "the file picker and the prompt are drawn (headless)" {
         if (open) try fx.app.key(.o, 0, .{ .ctrl = true });
         h.step();
         try h.pixels(&pixels);
-        const row_y = lay.text.h - 3 * lay.line_h + 1.5 * lay.line_h; // header, `..`, a.txt: the `..` row
+        const row_y = overlayBottom(lay) - 3 * lay.line_h + 1.5 * lay.line_h; // header, `..`, a.txt: the `..` row (the list ends at the pane bar's bottom)
         const i = (@as(usize, @intFromFloat(row_y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
-        const want = if (open) colors.selection else colors.bg; // `..` is the selected row
+        // `..` is the selected row
+        const want = if (open) colors.selection else colors.bg;
         try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
     }
 }
@@ -2598,10 +2617,10 @@ test "the fuzzy list is a bar and rows at the bottom of the text area, the selec
     var pixels: [320 * 220 * 4]u8 = undefined;
     try d.e.readPixels(&pixels);
 
-    const fit: usize = @intFromFloat(@floor(lay.text.h / lay.line_h));
+    const fit = overlayFit(lay);
     const rows = ov.height(fit); // the bar and the fuzzy list's fixed number of rows (`finder_rows`), as many as fit
     try std.testing.expectEqual(@min(@as(usize, keymap.overlay.finder_rows + 1), fit), rows);
-    const top = lay.text.h - @as(f32, @floatFromInt(rows)) * lay.line_h;
+    const top = overlayBottom(lay) - @as(f32, @floatFromInt(rows)) * lay.line_h; // it ends where the pane's bar ends
     const x = frame.bounds.w - 3; // the right end of every row: no text reaches it
     try expectPixel(&pixels, x, top + 1, colors.status); // the header bar
     try expectPixel(&pixels, x, top + lay.line_h + 1, colors.popup); // `Select all`
@@ -2770,7 +2789,9 @@ test "the pane's bar is a band at the pane's bottom; the window's bar below it i
     h.step();
     try h.pixels(&pixels);
     try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
-    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
+    // the chord's list covers the pane's bar (it ends just above the window's bar)
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, 397, lay.status.y + 3));
+    app.ui.chord.cancel();
 
     // the prompt takes the window's bar row; the pane's bar stays where it is
     try app.ui.openFind(std.testing.allocator, &app.rt);
@@ -2841,7 +2862,7 @@ test "the focus settings: no dimming, and a highlighted border for the focused p
     try std.testing.expectEqual(rgb(colors.border), pixelAt(&pixels, 400, left.x + left.w / 2, left.y));
 }
 
-test "the list of a chord sits above the panes' bars and inside the window's margin (headless)" {
+test "the list of a chord covers the lowest bar, ends above the window's bar and stays inside its margin (headless)" {
     var app: App = undefined;
     try app.init("t", "abc\ndef");
     defer app.deinit();
@@ -2857,10 +2878,10 @@ test "the list of a chord sits above the panes' bars and inside the window's mar
     const layout = h.desktop.tiles.?.layout();
     const right = layout.leafList()[1].rect;
     const lay = Layout.compute(right.w, right.h, h.font(), 2);
-    // the focused pane's bar is whole: the top rows of the bar are not covered by the list
-    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + lay.status.y + 1));
-    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, right.x + right.w - 10, right.y + lay.status.y + 3));
-    // and the list is there, in the row just above the bar (the popup colour, at a point no glyph reaches)
+    // the list covers the focused pane's bar: it ends just above the window's bar (the popup colour, at points no glyph reaches)
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, right.x + right.w * 0.7, right.y + lay.status.y + 1));
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, right.x + right.w * 0.7, right.y + lay.status.y + lay.status.h - 2));
+    // and it is there above the bar too
     try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, right.x + right.w * 0.7, right.y + lay.status.y - 3));
     // inside the margin: the list does not reach the window's edge
     try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 1, right.y + lay.status.y - 3));
@@ -3139,4 +3160,85 @@ test "the letter that Alt+W s takes is not typed into the buffer when the platfo
     h.driver.text("x");
     h.step();
     try app.expectText("abc");
+}
+
+test "smoke: prompts with suggestions, lists and Tab, one pane and two, through the real draw loop (headless)" {
+    var fx: FileFixture = undefined;
+    try fx.init(&.{.{ "a.txt", "one\n" }});
+    defer fx.deinit();
+    try fx.tmp.dir.createDirPath(std.testing.io, "sub");
+    try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sub/b.txt", .data = "two\n" });
+    var h: Rig = undefined;
+    try h.init(&fx.app, 400, 300);
+    defer h.deinit();
+    for ([_]bool{ false, true }) |split| {
+        if (split) {
+            try fx.app.ui.paneAction(std.testing.allocator, &fx.app.rt, .{ .split = .right });
+            h.step();
+        }
+        // open path: type, complete, cycle, delete, close
+        try fx.app.key(.o, 0, .{ .ctrl = true });
+        h.step();
+        try fx.app.typeText("s");
+        h.step();
+        try fx.app.key(.tab, 0, .{});
+        h.step();
+        try fx.app.key(.tab, 0, .{});
+        h.step();
+        try fx.app.typeText("zzz");
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        // the file browser and the quick open, Tab inside them
+        try fx.app.chord("fb");
+        h.step();
+        try fx.app.key(.tab, 0, .{});
+        h.step();
+        try fx.app.typeText("su");
+        h.step();
+        try fx.app.key(.tab, 0, .{});
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.chord("ff");
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        // the palette on Alt+P, the buffers, a chord list, the lists with row actions
+        try fx.app.key(.p, 'p', .{ .alt = true });
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.chord("bb");
+        h.step();
+        try fx.app.key(.tab, 0, .{});
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.chord("ss");
+        h.step();
+        try fx.app.typeText("one");
+        try fx.app.key(.enter, 0, .{});
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.chord("fe");
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.chord("ft");
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.chord("le");
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+        try fx.app.key(.k, 'k', .{ .alt = true });
+        h.step();
+        try fx.app.key(.escape, 0, .{});
+        h.step();
+    }
 }

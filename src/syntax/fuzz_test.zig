@@ -24,9 +24,24 @@ const testing = std.testing;
 /// Set to a seed printed in a failure message to replay exactly that case (the other languages are skipped then).
 const replay_seed: ?u64 = null;
 /// How many random edit sequences each language runs when `replay_seed` is null. One sequence of 30-50 edits per
-/// language keeps the suite inside its time budget; the two external findings are replayed by the named regression tests
+/// language keeps the suite inside its time budget; the external findings are replayed by the named regression tests
 /// at the end of the file.
 const seeds_per_language: u64 = 1;
+
+/// The (language, seed) pairs reported in REPORT.md as a vendored tree-sitter divergence, one per named
+/// `known tree-sitter divergence` test at the end of the file. The discovery run below skips exactly these, so a green
+/// suite still means "no *new* divergence"; the pins run them and fail if one ever disappears. Nothing is skipped
+/// without a test that runs it.
+const known_divergences = [_]struct { lang: Lang, seed: u64 }{
+    .{ .lang = .sql, .seed = 6004 },
+    .{ .lang = .typescript, .seed = 8001 },
+    .{ .lang = .kotlin, .seed = 19000 },
+};
+
+fn isKnownDivergence(lang: Lang, seed: u64) bool {
+    for (known_divergences) |k| if (k.lang == lang and k.seed == seed) return true;
+    return false;
+}
 
 /// The random edit count per sequence. The task asks for 30-100; 30-50 is the part of that range that fits the suite's
 /// time budget in a Debug build (each edit parses the text once incrementally and once from scratch, and highlights it
@@ -337,6 +352,402 @@ const samples = [_]Sample{
         .bracket = '(',
         .openers = &.{ "\"", "'", "`", "# ", "$(", "<<EOF" },
     },
+    .{
+        .lang = .rust,
+        .text =
+        \\use std::fmt;
+        \\
+        \\fn area(w: f64, h: f64) -> f64 {
+        \\    // a rectangle
+        \\    let total = w * h;
+        \\    total
+        \\}
+        \\
+        \\fn main() {
+        \\    println!("area = {}", area(2.0, 3.0));
+        \\}
+        \\
+        ,
+        .tokens = &.{ "fn ", "let ", "use ", "struct ", "impl ", "return ", "{", "}", "(", ")", ";", "// x\n", "\"s\"", "42.0", "->", "\n" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "// ", "/* ", "r#\"" },
+    },
+    .{
+        .lang = .go,
+        .text =
+        \\package main
+        \\
+        \\import "fmt"
+        \\
+        \\func add(a int, b int) int {
+        \\    // sum them
+        \\    return a + b
+        \\}
+        \\
+        \\func main() {
+        \\    fmt.Println(add(2, 3))
+        \\}
+        \\
+        ,
+        .tokens = &.{ "package ", "import ", "func ", "return ", "int ", "var ", "{", "}", "(", ")", ";", "// x\n", "\"s\"", "42", ":=", "\n" },
+        .bracket = '(',
+        .openers = &.{ "\"", "`", "// ", "/* " },
+    },
+    .{
+        .lang = .cpp,
+        .text =
+        \\#include <vector>
+        \\
+        \\class Point {
+        \\public:
+        \\    Point(int x, int y) : x_(x), y_(y) {}
+        \\    int sum() const { return x_ + y_; } // add
+        \\private:
+        \\    int x_, y_;
+        \\};
+        \\
+        \\int main() { return Point(1, 2).sum(); }
+        \\
+        ,
+        .tokens = &.{ "int ", "class ", "return ", "const ", "public:", "#include <vector>\n", "{", "}", "(", ")", ";", "// x\n", "\"s\"", "42", "=" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "// ", "/* " },
+    },
+    .{
+        .lang = .java,
+        .text =
+        \\package demo;
+        \\
+        \\class Point {
+        \\    private int x;
+        \\    Point(int x) {
+        \\        this.x = x; // keep it
+        \\    }
+        \\    int twice() { return x * 2; }
+        \\}
+        \\
+        \\class Main { public static void main(String[] a) { } }
+        \\
+        ,
+        .tokens = &.{ "class ", "private ", "public ", "static ", "void ", "return ", "{", "}", "(", ")", ";", "// x\n", "\"s\"", "42", "=" },
+        .bracket = '{',
+        .openers = &.{ "\"", "'", "// ", "/* ", "\"\"\"" },
+    },
+    .{
+        .lang = .kotlin,
+        .text =
+        \\package demo
+        \\
+        \\data class Point(val x: Int, val y: Int)
+        \\
+        \\fun sum(p: Point): Int {
+        \\    // add the parts
+        \\    return p.x + p.y
+        \\}
+        \\
+        \\fun main() {
+        \\    println(sum(Point(3, 4)))
+        \\}
+        \\
+        ,
+        .tokens = &.{ "fun ", "class ", "val ", "var ", "return ", "{", "}", "(", ")", ":", "// x\n", "\"s\"", "42", "=" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "// ", "/* ", "\"\"\"" },
+    },
+    .{
+        .lang = .dockerfile,
+        .text =
+        \\# a small image
+        \\FROM alpine:3.19
+        \\
+        \\ARG version=1
+        \\
+        \\RUN apk add --no-cache curl \
+        \\    && echo done
+        \\
+        \\COPY app.sh /app.sh
+        \\CMD ["/bin/sh", "/app.sh"]
+        \\
+        ,
+        .tokens = &.{ "FROM ", "RUN ", "COPY ", "CMD ", "ARG ", "ENV ", "# x\n", "\\\n", "[", "]", "\"s\"", "=", " " },
+        .bracket = '[',
+        .openers = &.{ "\"", "'", "# " },
+    },
+    .{
+        .lang = .make,
+        .text = "# a small makefile\nCC = cc\nCFLAGS = -O2\n\nall: app\n\n" ++
+            "app: main.o\n\t$(CC) $(CFLAGS) -o app main.o\n\n" ++
+            "clean:\n\trm -f app main.o\n",
+        .tokens = &.{ "all:", "app:", "clean:", "$(CC)", "CFLAGS ", "=", "\t", "\n", "# x\n", ".PHONY:", " ", "$(CFLAGS) " },
+        .bracket = '(',
+        .openers = &.{ "# ", "$(" },
+    },
+    .{
+        .lang = .xml,
+        .text =
+        \\<?xml version="1.0"?>
+        \\<catalog>
+        \\  <!-- a book -->
+        \\  <book id="1">
+        \\    <title>Sample</title>
+        \\    <author>Ada</author>
+        \\  </book>
+        \\</catalog>
+        \\
+        ,
+        .tokens = &.{ "<book ", "</book>", "id=", "\"1\"", "<!-- x -->", ">", "<", "/>", "text", "\n", "=" },
+        .bracket = '<',
+        .openers = &.{ "\"", "'", "<!-- ", "<![CDATA[" },
+    },
+    .{
+        .lang = .lua,
+        .text =
+        \\-- a small module
+        \\local M = {}
+        \\
+        \\function M.add(a, b)
+        \\    return a + b
+        \\end
+        \\
+        \\for i = 1, 3 do
+        \\    print(M.add(i, 2))
+        \\end
+        \\
+        \\return M
+        \\
+        ,
+        .tokens = &.{ "local ", "function ", "return ", "end", "for ", "do", "if ", "then", "{", "}", "(", ")", "-- x\n", "\"s\"", "42", "=", "\n" },
+        .bracket = '{',
+        .openers = &.{ "\"", "'", "-- ", "[[", "--[[ " },
+    },
+    .{
+        .lang = .php,
+        .text =
+        \\<?php
+        \\// a small script
+        \\function add(int $a, int $b): int {
+        \\    return $a + $b;
+        \\}
+        \\
+        \\$name = "demo";
+        \\echo add(2, 3), " ", $name, "\n";
+        \\
+        ,
+        .tokens = &.{ "<?php\n", "function ", "return ", "echo ", "class ", "{", "}", "(", ")", ";", "// x\n", "\"s\"", "42", "=", "\n" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "// ", "/* ", "# " },
+    },
+    .{
+        .lang = .ruby,
+        .text =
+        \\# a small helper
+        \\def total(items)
+        \\  sum = 0
+        \\  items.each do |n|
+        \\    sum += n # add
+        \\  end
+        \\  sum
+        \\end
+        \\
+        \\puts total([1, 2, 3])
+        \\
+        ,
+        .tokens = &.{ "def ", "end", "do", "if ", "else", "class ", "(", ")", "[", "]", "# x\n", "\"s\"", "42", "=", "\n" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "# ", "=begin" },
+    },
+    .{
+        .lang = .swift,
+        .text =
+        \\import Foundation
+        \\
+        \\struct Point {
+        \\    let x: Int
+        \\    let y: Int
+        \\}
+        \\
+        \\func sum(_ p: Point) -> Int {
+        \\    // add the parts
+        \\    return p.x + p.y
+        \\}
+        \\
+        \\print(sum(Point(x: 3, y: 4)))
+        \\
+        ,
+        .tokens = &.{ "import ", "struct ", "let ", "var ", "func ", "return ", "{", "}", "(", ")", ":", "// x\n", "\"s\"", "42", "->" },
+        .bracket = '(',
+        .openers = &.{ "\"", "\"\"\"", "// ", "/* " },
+    },
+    .{
+        .lang = .haskell,
+        .text =
+        \\module Main where
+        \\
+        \\-- a small function
+        \\double :: Int -> Int
+        \\double n = n * 2
+        \\
+        \\main :: IO ()
+        \\main = do
+        \\  let xs = [1, 2, 3]
+        \\  print (map double xs)
+        \\
+        ,
+        .tokens = &.{ "module ", "where", "let ", "do", "import ", "::", "->", "{", "}", "(", ")", "[", "]", "-- x\n", "\"s\"", "42", "=" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "-- ", "{-" },
+    },
+    .{
+        .lang = .ocaml,
+        .text =
+        \\(* a small module *)
+        \\let double n = n * 2
+        \\
+        \\let rec total = function
+        \\  | [] -> 0
+        \\  | x :: rest -> x + total rest
+        \\
+        \\let () =
+        \\  Printf.printf "total = %d\n" (total [1; 2; 3])
+        \\
+        ,
+        .tokens = &.{ "let ", "rec ", "in", "match ", "with", "function", "fun ", "->", "|", "[", "]", ";;", "(* x *)", "\"s\"", "42", "=" },
+        .bracket = '(',
+        .openers = &.{ "\"", "(*", "{|" },
+    },
+    .{
+        .lang = .ocaml_interface,
+        .text =
+        \\(* the public part *)
+        \\val double : int -> int
+        \\
+        \\type point = { x : int; y : int }
+        \\
+        \\val origin : point
+        \\val sum : point -> int
+        \\
+        ,
+        .tokens = &.{ "val ", "type ", "module ", "->", ":", "{", "}", "(", ")", "int ", "(* x *)", "\"s\"", "42", "=", "\n" },
+        .bracket = '{',
+        .openers = &.{ "\"", "(*", "{|" },
+    },
+    .{
+        .lang = .elixir,
+        .text =
+        \\defmodule Demo do
+        \\  # add two numbers
+        \\  def add(a, b) do
+        \\    a + b
+        \\  end
+        \\
+        \\  def run do
+        \\    IO.puts(add(2, 3))
+        \\  end
+        \\end
+        \\
+        ,
+        .tokens = &.{ "defmodule ", "def ", "do", "end", "fn ", "->", "{", "}", "(", ")", "# x\n", "\"s\"", "42", "=", "\n" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "# ", "\"\"\"", "'''" },
+    },
+    .{
+        .lang = .proto,
+        .text =
+        \\syntax = "proto3";
+        \\package demo;
+        \\
+        \\// a point
+        \\message Point {
+        \\  int32 x = 1;
+        \\  int32 y = 2;
+        \\}
+        \\
+        \\service Points {
+        \\  rpc Get (Point) returns (Point);
+        \\}
+        \\
+        ,
+        .tokens = &.{ "syntax = ", "message ", "service ", "rpc ", "returns ", "enum ", "{", "}", "(", ")", ";", "// x\n", "\"s\"", "42", "=", "\n" },
+        .bracket = '{',
+        .openers = &.{ "\"", "'", "// ", "/* " },
+    },
+    .{
+        .lang = .nix,
+        .text =
+        \\# a small expression
+        \\{ pkgs ? import <nixpkgs> {} }:
+        \\
+        \\let
+        \\  name = "demo";
+        \\  version = "0.1.0";
+        \\in
+        \\pkgs.stdenv.mkDerivation {
+        \\  inherit name version;
+        \\  src = ./.;
+        \\}
+        \\
+        ,
+        .tokens = &.{ "let ", "in", "inherit ", "{", "}", "(", ")", ";", "=", "# x\n", "\"s\"", "''", "42", " " },
+        .bracket = '{',
+        .openers = &.{ "\"", "''", "# ", "/* " },
+    },
+    .{
+        .lang = .powershell,
+        .text =
+        \\# a small script
+        \\param($name = "demo")
+        \\
+        \\function Get-Total {
+        \\    param([int]$a, [int]$b)
+        \\    return $a + $b
+        \\}
+        \\
+        \\Write-Output "total = $(Get-Total 2 3)"
+        \\
+        ,
+        .tokens = &.{ "function ", "param(", "return ", "if ", "{", "}", "(", ")", "$x", "# x\n", "\"s\"", "'t'", "42", "=", "\n" },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "# ", "<#" },
+    },
+    .{
+        .lang = .glsl,
+        .text =
+        \\#version 450
+        \\
+        \\layout(location = 0) in vec3 position;
+        \\
+        \\// shade a point
+        \\void main() {
+        \\    vec3 p = position * 0.5;
+        \\    gl_Position = vec4(p, 1.0);
+        \\}
+        \\
+        ,
+        .tokens = &.{ "#version 450\n", "void ", "float ", "vec3 ", "layout(", "in ", "out ", "uniform ", "{", "}", "(", ")", ";", "// x\n", "42.0", "=", "\n" },
+        .bracket = '(',
+        .openers = &.{ "\"", "// ", "/* " },
+    },
+    .{
+        .lang = .scss,
+        .text =
+        \\// a small sheet
+        \\$base: 10px;
+        \\
+        \\@mixin box($pad) {
+        \\  padding: $pad;
+        \\  border: 1px solid red;
+        \\}
+        \\
+        \\.card {
+        \\  @include box($base);
+        \\  color: darken(red, 10%);
+        \\}
+        \\
+        ,
+        .tokens = &.{ "$base", "@mixin ", "@include ", "@each ", "{", "}", "(", ")", ";", ":", "// x\n", "\"s\"", "10px", " " },
+        .bracket = '(',
+        .openers = &.{ "\"", "'", "// ", "/* " },
+    },
 };
 
 comptime {
@@ -598,6 +1009,8 @@ test "incremental parses give the same colours as a fresh parse after random edi
             if (replay_seed) |want| {
                 if (seed != want) continue;
             }
+            // Known divergences have their own pin tests; only an explicit replay runs them here too.
+            if (replay_seed == null and isKnownDivergence(sample.lang, seed)) continue;
             oneSequence(gpa, sample, seed, &sx, &fresh_sx, &virgin, true) catch |err| switch (err) {
                 error.FuzzFailure => try failed.append(gpa, seed),
                 else => return err,
@@ -768,4 +1181,8 @@ test "known tree-sitter divergence: SQL, seed 6004 (reported, not a fugon bug)" 
 
 test "known tree-sitter divergence: TypeScript, seed 8001 (reported, not a fugon bug)" {
     try expectKnownDivergence(testing.allocator, .typescript, 8001);
+}
+
+test "known tree-sitter divergence: Kotlin, seed 19000 (reported, not a fugon bug)" {
+    try expectKnownDivergence(testing.allocator, .kotlin, 19000);
 }

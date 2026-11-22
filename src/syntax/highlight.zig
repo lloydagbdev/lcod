@@ -22,6 +22,9 @@ pub const Info = struct {
     server: ?[]const []const u8 = null,
     /// How to get the server, one line to copy: a command, or where to read about it (`docs/LANGUAGE_SERVERS.md`); empty for a language with no server.
     hint: []const u8 = "",
+    /// The program names a `#!` line may name for this language (`python3`, `bash`): matched against the interpreter's base name with a trailing version
+    /// (digits and dots) taken off, so `python3.11` and `lua5.4` are `python` and `lua` (`langForShebang`).
+    interpreters: []const []const u8 = &.{},
 };
 
 /// One row per `Lang`, in the order of the enum, so `info` is an index.
@@ -59,6 +62,7 @@ pub const table = [_]Info{
         .extensions = &.{ ".py", ".pyi", ".pyw" },
         .server = &.{ "pyright-langserver", "--stdio" },
         .hint = "npm i -g pyright",
+        .interpreters = &.{ "python", "pypy" },
     },
     .{
         .lang = .c_sharp,
@@ -76,6 +80,7 @@ pub const table = [_]Info{
         .extensions = &.{ ".js", ".mjs", ".cjs", ".jsx" },
         .server = &.{ "typescript-language-server", "--stdio" },
         .hint = "npm i -g typescript-language-server typescript",
+        .interpreters = &.{ "node", "nodejs", "deno", "bun" },
     },
     .{
         .lang = .typescript,
@@ -134,6 +139,7 @@ pub const table = [_]Info{
         .names = &.{ ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin" },
         .server = &.{ "bash-language-server", "start" },
         .hint = "npm i -g bash-language-server",
+        .interpreters = &.{ "sh", "bash", "zsh", "dash", "ksh", "ash" },
     },
     .{
         .lang = .rust,
@@ -200,6 +206,7 @@ pub const table = [_]Info{
         .extensions = &.{".lua"},
         .server = &.{"lua-language-server"},
         .hint = "lua-language-server: see docs/LANGUAGE_SERVERS.md",
+        .interpreters = &.{ "lua", "luajit" },
     },
     .{
         .lang = .php,
@@ -208,6 +215,7 @@ pub const table = [_]Info{
         .extensions = &.{ ".php", ".phtml" },
         .server = &.{ "intelephense", "--stdio" },
         .hint = "npm i -g intelephense",
+        .interpreters = &.{"php"},
     },
     .{
         .lang = .ruby,
@@ -217,12 +225,30 @@ pub const table = [_]Info{
         .names = &.{ "Gemfile", "Rakefile" },
         .server = &.{ "solargraph", "stdio" },
         .hint = "gem install solargraph",
+        .interpreters = &.{"ruby"},
     },
 };
 
 /// The row of a language.
 pub fn info(lang: Lang) *const Info {
     return &table[@backingInt(lang)];
+}
+
+/// The language a `#!` line names, or null. `line` is the first line of a file (a trailing `\r` or `\n` and anything after one is ignored; any bytes are fine). The line must
+/// start with `#!`; blanks may follow it. The interpreter is the first word's base name, except that `env` takes the first word after it that is not an option (starts with `-`,
+/// `-S` and its like) or an assignment (`NAME=value`): `#!/usr/bin/env -S python3 -u` is python. A trailing version of the name (digits and dots: `python3.11`, `lua5.4`) is taken off
+/// before it is looked up in the table's `interpreters`. An interpreter that no language lists, `#!` alone and `env` alone are null.
+pub fn langForShebang(line: []const u8) ?Lang {
+    _ = line;
+    @panic("TODO");
+}
+
+/// The language of a file: `langForPath(path)` when it has one; else, when the file's name has no extension at all (`deploy`, `configure`, `.envrc`: a name with an extension that
+/// says nothing, like `notes.txt`, is plain text), `langForShebang(first_line)`. `first_line` is the file's first line, or its start (the function stops at the first newline).
+pub fn langFor(path: []const u8, first_line: []const u8) ?Lang {
+    _ = path;
+    _ = first_line;
+    @panic("TODO");
 }
 
 /// The environment variable that replaces the server of a language: `FUGON_LSP_` and the language's name in capitals (`FUGON_LSP_ZIG`,
@@ -403,4 +429,66 @@ test "every language has a title; a language with a server has a hint on how to 
     try std.testing.expectEqualStrings("C#", info(.c_sharp).title);
     try std.testing.expectEqualStrings("Shell", info(.bash).title);
     try std.testing.expectEqualStrings("npm i -g pyright", info(.python).hint);
+}
+
+test "a #! line names the language: the interpreter, through env and its options, with a version taken off" {
+    const cases = [_]struct { []const u8, ?Lang }{
+        .{ "#!/bin/sh", .bash },
+        .{ "#!/bin/bash -e", .bash },
+        .{ "#!/usr/bin/env bash", .bash },
+        .{ "#!/usr/bin/env zsh\n", .bash },
+        .{ "#!/usr/bin/env -S python3 -u", .python },
+        .{ "#!/usr/bin/env FOO=1 python3", .python },
+        .{ "#!/usr/bin/python3.11", .python },
+        .{ "#! /usr/bin/ruby", .ruby },
+        .{ "#!/usr/bin/env node", .javascript },
+        .{ "#!/usr/bin/env lua5.4", .lua },
+        .{ "#!/usr/bin/php\r\n", .php },
+        .{ "#!/bin/sh\nimport os", .bash }, // only the first line counts
+        .{ "#!/usr/bin/perl", null },
+        .{ "#!/usr/bin/env", null },
+        .{ "#!/usr/bin/env -S", null },
+        .{ "#!", null },
+        .{ "#", null },
+        .{ "", null },
+        .{ "bash", null },
+        .{ " #!/bin/sh", null }, // not at the start
+        .{ "#!/", null },
+        .{ "#!////", null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c[1], langForShebang(c[0]));
+    // any bytes in, no panic out
+    var junk: [300]u8 = undefined;
+    for (&junk, 0..) |*b, i| b.* = @truncate(i *% 37 +% 11);
+    _ = langForShebang(&junk);
+    var long: [10_000]u8 = undefined;
+    for (&long, 0..) |*b, i| b.* = if (i % 2 == 0) '/' else 'x';
+    long[0] = '#';
+    long[1] = '!';
+    _ = langForShebang(&long);
+    var opts: [12_000]u8 = undefined;
+    for (&opts, 0..) |*b, i| b.* = if (i % 4 == 3) ' ' else if (i % 4 == 0) '-' else 'S';
+    @memcpy(opts[0..15], "#!/usr/bin/env ");
+    _ = langForShebang(&opts);
+}
+
+test "langFor: the name first; a shebang only for a name with no extension" {
+    try std.testing.expectEqual(@as(?Lang, .python), langFor("a.py", "#!/bin/sh")); // the name wins
+    try std.testing.expectEqual(@as(?Lang, .bash), langFor("deploy", "#!/usr/bin/env bash"));
+    try std.testing.expectEqual(@as(?Lang, .bash), langFor("bin/deploy", "#!/bin/sh"));
+    try std.testing.expectEqual(@as(?Lang, .bash), langFor(".envrc", "#!/bin/sh"));
+    try std.testing.expectEqual(@as(?Lang, null), langFor("notes.txt", "#!/bin/sh")); // an extension that says nothing is plain text
+    try std.testing.expectEqual(@as(?Lang, null), langFor("deploy", "echo hi"));
+    try std.testing.expectEqual(@as(?Lang, .make), langFor("Makefile", "#!/bin/sh")); // a name of the table
+    try std.testing.expectEqual(@as(?Lang, null), langFor("", ""));
+}
+
+test "the interpreters of the table: lower case, no version, no two languages claim one" {
+    for (table, 0..) |row, i| {
+        for (row.interpreters) |n| {
+            try std.testing.expect(n.len > 0);
+            for (n) |ch| try std.testing.expect(!std.ascii.isUpper(ch) and ch != '.');
+            for (table[i + 1 ..]) |other| for (other.interpreters) |m| try std.testing.expect(!std.mem.eql(u8, n, m));
+        }
+    }
 }

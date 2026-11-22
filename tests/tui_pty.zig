@@ -1639,6 +1639,31 @@ test "Tab on a row of the buffer list opens its actions; Esc goes back to the li
     try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
 }
 
+test "Alt+K l l lists the languages; typing narrows them; Tab offers the health check, Enter runs it, Esc goes back, Esc closes" {
+    var d = try Dir.init(&.{.{ "a.txt", "alpha\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.send(key.leader ++ "ll");
+    try s.waitForText("Languages");
+    try std.testing.expect(try s.screenHas("Zig")); // the first rows of the table
+    try std.testing.expect(try s.screenHas("highlighting only")); // JSON has no server: said as such, not as missing
+    try s.send("sql"); // narrow the list to the SQL row
+    try s.waitForText("SQL");
+    try std.testing.expect(!try s.screenHas("Zig"));
+    try s.send(key_tab);
+    try s.waitForText("Check health");
+    try std.testing.expect(!try s.screenHas("Copy server command")); // SQL has no server command and no hint
+    try s.send(key_enter); // Check health
+    try s.waitForText("syntax: built in");
+    try std.testing.expect(try s.screenHas("SQL: health"));
+    try s.send(key.escape); // back to the languages
+    try s.waitForText("highlighting only");
+    try std.testing.expect(!try s.screenHas("syntax: built in"));
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Languages"));
+}
+
 test "Alt+K f e lists the recent files, Enter opens one and closes the list" {
     var d = try Dir.init(&.{ .{ "a.txt", "alpha\n" }, .{ "b.txt", "beta\n" } });
     defer d.deinit();

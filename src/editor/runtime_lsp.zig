@@ -5,6 +5,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const core = @import("root.zig");
 const Runtime = @import("runtime.zig").Runtime;
+const runtime_syntax = @import("runtime_syntax.zig");
 const syntax = @import("syntax");
 const lsp = @import("lsp");
 const completion = @import("completion.zig");
@@ -280,9 +281,9 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
     while (k > 0) {
         k -= 1;
         const d = &rt.lsp.docs.items[k];
-        const keep = if (rt.ws.bufferOf(d.id) != null) blk: {
+        const keep = if (rt.ws.bufferOf(d.id)) |ed| blk: {
             const path = rt.ws.pathOf(d.id) orelse break :blk false;
-            break :blk syntax.langForPath(path) == d.lang;
+            break :blk runtime_syntax.langOf(path, ed) == d.lang;
         } else false;
         if (keep) continue;
         if (d.opened) {
@@ -316,7 +317,8 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
     while (i < rt.ws.count()) : (i += 1) {
         const id = rt.ws.idAt(i);
         const path = rt.ws.pathAtIndex(i) orelse continue;
-        const lang = syntax.langForPath(path) orelse continue;
+        const ed = rt.ws.bufferOf(id) orelse continue;
+        const lang = runtime_syntax.langOf(path, ed) orelse continue;
         if (rt.lsp.commands.get(lang) == null) continue;
         if (docOf(rt, id) != null) continue;
         const uri = lsp.proto.pathToUri(rt.gpa, path) catch return error.OutOfMemory;

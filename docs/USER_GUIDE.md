@@ -415,7 +415,7 @@ Recording records the commands that follow, including typing, movement and the t
 
 ### Syntax colours
 
-The language is chosen by the file name, not by its contents. In both editors the file is coloured by tree-sitter, and the colours follow your typing while the parser catches up.
+The language is chosen by the file name; a file whose name has no extension at all can also be chosen by a `#!` line at its start (see below). In both editors the file is coloured by tree-sitter, and the colours follow your typing while the parser catches up.
 
 | File name | Language |
 |---|---|
@@ -445,13 +445,25 @@ The language is chosen by the file name, not by its contents. In both editors th
 | `.lua` | Lua |
 | `.php`, `.phtml` | PHP |
 | `.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile` | Ruby |
+| `.swift` | Swift |
+| `.hs`, `.lhs` | Haskell |
+| `.ml` | OCaml |
+| `.mli` | OCaml interface |
+| `.ex`, `.exs` | Elixir |
+| `.proto` | Protocol Buffers |
+| `.nix` | Nix |
+| `.ps1`, `.psm1`, `.psd1` | PowerShell |
+| `.glsl`, `.vert`, `.frag`, `.comp` | GLSL |
+| `.scss` | SCSS |
 | Anything else | Plain text |
 
-A whole file name in the table wins over an extension. Shell files are chosen by their name too, the startup files among them (`.bashrc`, `.profile`, ...), and so are `Makefile`, `makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`, `Gemfile` and `Rakefile`; a `#!` line does not choose a language yet, so a script with another name is plain.
+A whole file name in the table wins over an extension. Shell files are chosen by their name too, the startup files among them (`.bashrc`, `.profile`, ...), and so are `Makefile`, `makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`, `Gemfile` and `Rakefile`.
 
-A `.h` file is C: C++ headers are `.hpp`, `.hh` and `.hxx`. XML covers the XML-shaped files as well as `.xml`: `.csproj`, `.fsproj`, `.vbproj`, `.props`, `.targets`, `.svg`, `.xaml`, `.xsl`, `.xslt`, `.plist`, `.resx` and `.nuspec`. Makefile is coloured only: it has no server by default.
+A file whose name has no extension at all (`deploy`, `configure`, `.envrc`) takes its language from a `#!` line instead: `#!/usr/bin/env python3` is Python, `#!/bin/sh` is Shell, `#!/usr/bin/env -S python3 -u` is Python (the first word after `env` that is not an option or a `NAME=value` assignment), and a trailing version is ignored (`python3.11`, `lua5.4`). The interpreters known are `python`, `pypy`, `node`, `nodejs`, `deno`, `bun`, `sh`, `bash`, `zsh`, `dash`, `ksh`, `ash`, `lua`, `luajit`, `php` and `ruby`; any other, or no `#!` line, leaves the file plain. A file name with an extension that says nothing, such as `notes.txt`, stays plain even with a `#!` line. The colours and the language server follow the shebang, and typing or deleting it changes both at once.
 
-Markdown is coloured by its block grammar: headings, list and quote markers, fences and the text around them. Emphasis, links and code spans inside a line are not coloured yet, and a fenced block is not coloured as its language (the `zig` on a fence is only a fence marker, not Zig code). HTML is coloured as HTML; what a `<script>` or `<style>` element holds is not coloured as JavaScript or CSS yet.
+A `.h` file is C: C++ headers are `.hpp`, `.hh` and `.hxx`. XML covers the XML-shaped files as well as `.xml`: `.csproj`, `.fsproj`, `.vbproj`, `.props`, `.targets`, `.svg`, `.xaml`, `.xsl`, `.xslt`, `.plist`, `.resx` and `.nuspec`. Makefile, PowerShell and GLSL are coloured only: they have no server by default. `.ml` and `.mli` are two grammars of the same OCaml package: the interface grammar colours `.mli`, and both start `ocamllsp`.
+
+Markdown is coloured by two grammars: the block one (headings, list and quote markers, fences and the text around them) and the inline one inside each paragraph (code spans and links). A fenced block is coloured as the language its info string names — `python`, `js`, `sh`, `c++`, `yml`, and the other names the editor knows — and a fence with no language or one it does not know stays plain. YAML front matter is coloured as YAML, TOML front matter as TOML, and a block of HTML as HTML. HTML is coloured as HTML; what a `<script>` element holds is coloured as JavaScript and what a `<style>` element holds as CSS. Bold and italic are not coloured (the themes have no group for them), and the injections of other grammars are not done yet (the inline grammar's HTML tags and LaTeX blocks, and the JSDoc, regular-expression and tagged-template injections of the code languages).
 
 In the terminal editor the colours are the terminal's own palette (red, green, yellow, blue, magenta, cyan and the grey of comments), so they follow the terminal's theme. Two choices say how: the **density**, how much is coloured, and the **variant**, a number that says which hue each part gets.
 
@@ -527,8 +539,18 @@ A server is started for a language the first time a file of that language is ope
 | Lua | `lua-language-server` | `FUGON_LSP_LUA` |
 | PHP | `intelephense --stdio` | `FUGON_LSP_PHP` |
 | Ruby | `solargraph stdio` | `FUGON_LSP_RUBY` |
+| Swift | `sourcekit-lsp` | `FUGON_LSP_SWIFT` |
+| Haskell | `haskell-language-server-wrapper --lsp` | `FUGON_LSP_HASKELL` |
+| OCaml | `ocamllsp` | `FUGON_LSP_OCAML` |
+| OCaml interface | `ocamllsp` | `FUGON_LSP_OCAML_INTERFACE` |
+| Elixir | `elixir-ls` | `FUGON_LSP_ELIXIR` |
+| Protocol Buffers | `protols` | `FUGON_LSP_PROTO` |
+| Nix | `nil` | `FUGON_LSP_NIX` |
+| PowerShell | none: highlighting only | `FUGON_LSP_POWERSHELL` names one |
+| GLSL | none: highlighting only | `FUGON_LSP_GLSL` names one |
+| SCSS | `some-sass-language-server --stdio` | `FUGON_LSP_SCSS` |
 
-JavaScript, TypeScript and TSX share one program, but each language starts its own copy of it: a `.ts` and a `.tsx` file open together run two servers. C and C++ share `clangd` the same way: each language starts its own copy. JSON, SQL and Makefile have no server by default, so there is nothing to replace, but their variables name one and switch it on. The variable is a command line, split at spaces.
+JavaScript, TypeScript and TSX share one program, but each language starts its own copy of it: a `.ts` and a `.tsx` file open together run two servers. C and C++ share `clangd` the same way: each language starts its own copy. OCaml and OCaml interface share `ocamllsp` the same way. JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The variable is a command line, split at spaces.
 
 A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover, definitions, references, rename, code actions or formatting.
 
@@ -560,7 +582,7 @@ Rename is `Alt+K l n`. The prompt (`Rename to`) starts with the name under the c
 
 Code actions are `Alt+K l x`. They ask the server what it can do for the selection, or at the caret when nothing is selected (`textDocument/codeAction`), and list the answers under the title `Code actions`: a row is the action's title, with its kind (`quickfix`, `refactor.extract`, ...) dimmed after it when it has one, and the action the server marks as preferred says `preferred` in the keys column. The rows keep the server's order; type to narrow the list, Up and Down move, `Enter` closes it and applies the selected action, and `Esc` closes it and applies nothing. The action's edits are applied as a rename's are: one undo step per file, and files that were not open are opened and left unsaved. Only actions that carry their own edit are listed: an action that is only a command, or that needs a second round trip (`codeAction/resolve`, which real servers use for many actions), is skipped, so some servers offer fewer actions than their own editor does. A list that arrives while a prompt or another list has the keys is dropped, with `code actions: close the prompt first`, so what you are typing is kept. A server that cannot answer sets `code actions failed: ...` with its message, and a text that changes before the answer comes sets `text changed while asking: no code actions`. Applying an action that was listed for an older text is refused (`text changed since the actions were listed: not applied`).
 
-The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_C_SHARP` for C#, `FUGON_LSP_JSON`, and so on for every language in the table above. Each is a command line, split at spaces, to run another server for that language. JSON, SQL and Makefile have no server by default, so there is nothing to replace, but their variables name one and switch it on. The full list is in section 12.
+The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_C_SHARP` for C#, `FUGON_LSP_JSON`, and so on for every language in the table above. Each is a command line, split at spaces, to run another server for that language. JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The full list is in section 12.
 
 ## 9. Debugging
 
@@ -737,7 +759,7 @@ The other configuration is the environment variables below.
 |---|---|---|
 | `FUGON_CONFIG` | Both editors | The settings file to read, instead of the one under the configuration folder (section 12) |
 | `FUGON_NO_LSP` | Both editors | Any value keeps every language server off |
-| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`, `FUGON_LSP_C_SHARP` (C#) replaces `csharp-ls`; JSON, SQL and Makefile have no server by default, so their variables name one to start (section 8 lists them all) |
+| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`, `FUGON_LSP_C_SHARP` (C#) replaces `csharp-ls`; JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so their variables name one to start (section 8 lists them all) |
 | `FUGON_NO_DAP` | Both editors | Any value turns debugging off |
 | `FUGON_DAP` | Both editors | A command line, split at spaces, to run instead of `lldb-dap` |
 | `FUGON_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
@@ -757,7 +779,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
-- A language server for JSON, SQL or Makefile (none has one by default).
+- A language server for JSON, SQL, Makefile, PowerShell or GLSL (none has one by default).
 - Files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.
 - In the terminal: `Ctrl+Backspace` and `Ctrl+Shift` plus a letter need a terminal that reports them (section 5); `Ctrl+/` depends on the terminal sending it; the system clipboard needs a terminal that allows OSC 52; and the leader needs Alt to arrive as Alt.
@@ -768,7 +790,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 
 **There are no colours in the terminal.** If `NO_COLOR` is set to a non-empty value, the terminal editor sends no colours. Unset it and start again. The window does not read `NO_COLOR`.
 
-**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install the server section 8 names for the language, or set its variable (`FUGON_LSP_<NAME>`, such as `FUGON_LSP_ZIG`, `FUGON_LSP_C` or `FUGON_LSP_C_SHARP`) at another server, and start the editor again. JSON, SQL and Makefile have no server by default; set `FUGON_LSP_JSON`, `FUGON_LSP_SQL` or `FUGON_LSP_MAKE` to one to have it, and start the editor again.
+**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install the server section 8 names for the language, or set its variable (`FUGON_LSP_<NAME>`, such as `FUGON_LSP_ZIG`, `FUGON_LSP_C` or `FUGON_LSP_C_SHARP`) at another server, and start the editor again. JSON, SQL, Makefile, PowerShell and GLSL have no server by default; set `FUGON_LSP_JSON`, `FUGON_LSP_SQL`, `FUGON_LSP_MAKE`, `FUGON_LSP_POWERSHELL` or `FUGON_LSP_GLSL` to one to have it, and start the editor again.
 
 **`zls` or `lldb-dap` is not found.** For a language server, see the previous item. For debugging, starting says `debug adapter not found: lldb-dap`; install `lldb-dap`, or set `FUGON_DAP` to its command line.
 

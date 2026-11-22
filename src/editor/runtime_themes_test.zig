@@ -101,7 +101,8 @@ test "the list is capped, so a folder of thousands of files is not a problem" {
     const names = try fx.rt.themeNames(testing.allocator);
     defer Runtime.freeNames(testing.allocator, names);
     try testing.expectEqual(core.max_theme_files, names.len);
-    try testing.expectEqualStrings("t0000", names[0]);
+    // which of the files are kept depends on the order the file system lists them: what is kept is sorted
+    for (names[1..], 0..) |n, k| try testing.expect(std.mem.lessThan(u8, names[k], n));
 }
 
 test "a theme's text is read; a missing one, a big one and a name that is not a file name are errors" {

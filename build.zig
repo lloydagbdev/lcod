@@ -446,6 +446,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
                 .{ .name = "tiles", .module = tiles },
+                .{ .name = "dap", .module = dap },
                 .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),

@@ -79,7 +79,22 @@ const Shape = struct {
     current_line_step: ?f32 = null,
     border_step: ?f32 = null,
     grab_step: ?f32 = null,
+    grab_dots_step: ?f32 = null,
     selection_step: ?f32 = null,
+    match_step: ?f32 = null,
+    match_current_step: ?f32 = null,
+    execution_line_step: ?f32 = null,
+    selection_chroma: ?f32 = null,
+    match_chroma: ?f32 = null,
+    match_current_chroma: ?f32 = null,
+    execution_line_chroma: ?f32 = null,
+    pair_step: ?f32 = null,
+    pair_chroma: ?f32 = null,
+    vcs_modified_step: ?f32 = null,
+    text_bright_step: ?f32 = null,
+    dim_step: ?f32 = null,
+    badge_step: ?f32 = null,
+    badge_leader_step: ?f32 = null,
     min_text: ?f32 = null,
     min_dim: ?f32 = null,
     min_mark: ?f32 = null,
@@ -87,7 +102,7 @@ const Shape = struct {
 
 /// Reads a theme file. `file_name` is how a message names it (`themes/night.zon`). Start from the `.base` built-in (`dark` when none) and apply each field the file gives (`.background`, `.foreground`, `.accent` as hex strings;
 /// every `Theme` number by its own name as a number). Bad (one line starting with `file_name:` and, when the parser knows it, the line and column): not valid `.zon` or not this shape, a colour that is not hex (the message
-/// names the field and the text), a `.base` that is not a built-in, a step outside -0.5 to 0.5, a minimum outside 1 to 21, text over `max_bytes`, nested deeper than `zon_guard` allows, not UTF-8. Any bytes are fine.
+/// names the field and the text), a `.base` that is not a built-in, a step outside -0.5 to 0.5, a chroma share outside 0 to 1, a minimum outside 1 to 21, text over `max_bytes`, nested deeper than `zon_guard` allows, not UTF-8. Any bytes are fine.
 pub fn parse(gpa: std.mem.Allocator, file_name: []const u8, text: []const u8) error{OutOfMemory}!Parsed {
     if (!std.unicode.utf8ValidateSlice(text)) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}:1:1: the file is not UTF-8 text", .{file_name}) };
     if (text.len > max_bytes) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}: the file is longer than {d} bytes", .{ file_name, max_bytes }) };
@@ -141,8 +156,9 @@ pub fn parse(gpa: std.mem.Allocator, file_name: []const u8, text: []const u8) er
         } else if (Raw == ?f32) {
             if (value) |number| {
                 const is_min = comptime std.mem.startsWith(u8, name, "min_");
-                const lo: f32 = if (is_min) 1.0 else -0.5;
-                const hi: f32 = if (is_min) 21.0 else 0.5;
+                const is_share = comptime std.mem.endsWith(u8, name, "_chroma"); // a share of the accent's or the warning's chroma: 0 to 1
+                const lo: f32 = if (is_min) 1.0 else if (is_share) 0.0 else -0.5;
+                const hi: f32 = if (is_min) 21.0 else if (is_share) 1.0 else 0.5;
                 if (!std.math.isFinite(number) or number < lo or number > hi) {
                     const problem = try std.fmt.allocPrint(gpa, "{s}: {s} {d} is outside {d} to {d}", .{ file_name, name, number, lo, hi });
                     arena.deinit();
@@ -285,6 +301,15 @@ test "a file starts from dark and gives only what differs" {
     try testing.expectEqual(@as(f32, 5.5), t.min_text);
     try testing.expectEqual(theme.dark_theme.gutter_step, t.gutter_step); // not named: the base's
     try testing.expectEqual(theme.dark_theme.foreground, t.foreground);
+}
+
+test "every derived number can be named by a file: the chroma shares are 0 to 1, the steps -0.5 to 0.5" {
+    const t = try expectTheme(".{ .selection_chroma = 0.73, .grab_dots_step = 0.32, .dim_step = 0.29, .badge_leader_step = 0.05 }");
+    try testing.expectEqual(@as(f32, 0.73), t.selection_chroma);
+    try testing.expectEqual(@as(f32, 0.32), t.grab_dots_step);
+    try expectBad(".{ .match_chroma = 1.5 }", "match_chroma");
+    try expectBad(".{ .pair_chroma = -0.1 }", "pair_chroma");
+    try expectBad(".{ .badge_step = 0.9 }", "badge_step");
 }
 
 test "a file may start from the light theme, and name a foreground" {

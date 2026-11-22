@@ -90,11 +90,23 @@ pub fn pane(frame: std.mem.Allocator, snap: *const editor.Snapshot) !Bar {
     return .{ .left = left.items, .right = right.items };
 }
 
+/// `path` with the home folder written as `~`: `~` for the folder itself and `~/rest` under it; anything else, and any path when `home` is
+/// empty or `/` (or ends in a separator that is not the whole of it), comes back as it is. Only whole path parts count (`/home/lloydx` is not
+/// under `/home/lloyd`); `\` also separates on Windows paths. Allocated from `frame` (or `path` itself).
+pub fn homeRelative(frame: std.mem.Allocator, path: []const u8, home: []const u8) ![]const u8 {
+    _ = frame;
+    _ = path;
+    _ = home;
+    @panic("TODO");
+}
+
 /// The one bar of the window, for the focused pane's state and the editor as a whole: no name and no place (the pane's bar has them).
-/// Left: the editor's own `message` when there is one, else the branch (`dev`), the diagnostic under the caret (`error: ...`) and the debugger's line, each after four spaces.
+/// Left: the editor's own `message` when there is one, else the root folder with `home` as `~` and the branch after a colon (`~/code/fugon:dev`; the
+/// folder alone when there is no branch, nothing when the snapshot has no root yet), the diagnostic under the caret (`error: ...`) and the debugger's line, each after four spaces.
 /// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `CRLF`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
 /// progress. Allocated from `frame`.
-pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool) !Bar {
+pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool, home: []const u8) !Bar {
+    _ = home;
     var left: std.ArrayList(Part) = .empty;
     try left.append(frame, .{ .text = " ", .tone = .plain });
     if (message.len > 0) {
@@ -199,7 +211,7 @@ test "the global bar: the branch, the diagnostic and the debugger on the left; t
     defer snap.deinit();
     snap.name = "a.zig";
 
-    const empty = try global(a, &snap, "", false);
+    const empty = try global(a, &snap, "", false, "");
     try std.testing.expectEqualStrings(" ", try joined(a, empty.left)); // nothing to say: no name, no place here
     try std.testing.expectEqualStrings(" ", try joined(a, empty.right));
 
@@ -207,7 +219,7 @@ test "the global bar: the branch, the diagnostic and the debugger on the left; t
     snap.diagnostic_kind = .diagnostic_warning;
     snap.diagnostic_message = "unused\nsecond";
     snap.debug_message = "stopped at main\nmore";
-    const left = try global(a, &snap, "", false);
+    const left = try global(a, &snap, "", false, "");
     try std.testing.expectEqualStrings(" dev    warning: unused    stopped at main", try joined(a, left.left));
     try std.testing.expect(hasTone(left.left, .dim, "dev") and hasTone(left.left, .warn, "warning: unused"));
 
@@ -218,13 +230,60 @@ test "the global bar: the branch, the diagnostic and the debugger on the left; t
     snap.crlf = true;
     snap.buffer_count = 2;
     snap.buffer_index = 1;
-    const full = try global(a, &snap, "", true);
+    const full = try global(a, &snap, "", true, "");
     try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2]  LEADER ", try joined(a, full.right));
     try std.testing.expect(hasTone(full.right, .badge_carets, "3 carets") and hasTone(full.right, .badge_leader, "LEADER"));
     try std.testing.expect(hasTone(full.right, .notice, "find 2/13"));
 
-    const said = try global(a, &snap, "saved", false);
+    const said = try global(a, &snap, "saved", false, "");
     try std.testing.expectEqualStrings(" saved", try joined(a, said.left)); // the message replaces the branch, the diagnostic and the debugger line
     try std.testing.expect(hasTone(said.left, .message, "saved"));
     try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2] ", try joined(a, said.right)); // and the states stay
+}
+
+test "homeRelative: the home folder is ~, only whole parts count, and without a home the path is as it is" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("~", try homeRelative(a, "/home/lloyd", "/home/lloyd"));
+    try std.testing.expectEqualStrings("~/code/fugon", try homeRelative(a, "/home/lloyd/code/fugon", "/home/lloyd"));
+    try std.testing.expectEqualStrings("~/code", try homeRelative(a, "/home/lloyd/code", "/home/lloyd/")); // a home with a trailing separator
+    try std.testing.expectEqualStrings("/home/lloydx/code", try homeRelative(a, "/home/lloydx/code", "/home/lloyd")); // not a whole part
+    try std.testing.expectEqualStrings("/home/lloyd", try homeRelative(a, "/home", "/home/lloyd")); // above home
+    try std.testing.expectEqualStrings("/srv/www", try homeRelative(a, "/srv/www", "/home/lloyd"));
+    try std.testing.expectEqualStrings("/home/lloyd/code", try homeRelative(a, "/home/lloyd/code", "")); // no home known
+    try std.testing.expectEqualStrings("/etc/x", try homeRelative(a, "/etc/x", "/")); // a home of `/` would make every path `~/...`
+    try std.testing.expectEqualStrings("", try homeRelative(a, "", "/home/lloyd"));
+    try std.testing.expectEqualStrings("C:\\Users\\me\\code", try homeRelative(a, "C:\\Users\\me\\code", "")); // any bytes in
+    try std.testing.expectEqualStrings("~\\code", try homeRelative(a, "C:\\Users\\me\\code", "C:\\Users\\me"));
+}
+
+test "the global bar starts with the root folder, home as ~, then a colon and the branch" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    _ = try snap.setRoot("/home/lloyd/code/fugon");
+    _ = try snap.setBranch("dev");
+
+    const bar = try global(a, &snap, "", false, "/home/lloyd");
+    try std.testing.expectEqualStrings(" ~/code/fugon:dev", try joined(a, bar.left));
+    try std.testing.expect(hasTone(bar.left, .dim, "~/code/fugon") and hasTone(bar.left, .dim, "dev"));
+
+    const far = try global(a, &snap, "", false, ""); // no home known: the whole path
+    try std.testing.expectEqualStrings(" /home/lloyd/code/fugon:dev", try joined(a, far.left));
+
+    _ = try snap.setBranch(""); // not in a repository: the folder alone, no colon
+    const plain = try global(a, &snap, "", false, "/home/lloyd");
+    try std.testing.expectEqualStrings(" ~/code/fugon", try joined(a, plain.left));
+
+    _ = try snap.setBranch("dev");
+    snap.diagnostic_kind = .diagnostic_error;
+    snap.diagnostic_message = "boom";
+    const diag = try global(a, &snap, "", false, "/home/lloyd");
+    try std.testing.expectEqualStrings(" ~/code/fugon:dev    error: boom", try joined(a, diag.left));
+
+    const said = try global(a, &snap, "saved", false, "/home/lloyd"); // a message still replaces the whole left
+    try std.testing.expectEqualStrings(" saved", try joined(a, said.left));
 }

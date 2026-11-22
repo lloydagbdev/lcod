@@ -2296,6 +2296,7 @@ test {
     _ = @import("eol.zig");
     _ = @import("runtime_settings_test.zig");
     _ = @import("runtime_servers_test.zig");
+    _ = @import("runtime_health_test.zig");
     _ = @import("runtime_root_test.zig");
     _ = @import("runtime_tidy_test.zig");
     _ = @import("runtime_bytes_test.zig");

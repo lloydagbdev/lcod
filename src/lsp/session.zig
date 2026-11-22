@@ -237,10 +237,59 @@ pub const CodeActionReply = struct {
     }
 };
 
+/// What a server says it can do in its `initialize` answer (`capabilities`): a provider that is `true` or an object counts, `false` or missing
+/// does not. (An empty options object may arrive as an empty array through `std.json`: that counts too, see `provider`.)
+pub const Features = struct {
+    completion: bool = false,
+    hover: bool = false,
+    definition: bool = false,
+    references: bool = false,
+    rename: bool = false,
+    formatting: bool = false,
+    range_formatting: bool = false,
+    code_actions: bool = false,
+    symbols: bool = false,
+    workspace_symbols: bool = false,
+    implementations: bool = false,
+    type_definition: bool = false,
+};
+
+/// Whether a `*Provider` capability is advertised: `true` or an object counts; `false`, `null` and a missing key do not.
+fn provider(v: ?proto.Value) bool {
+    const x = v orelse return false;
+    return switch (x) {
+        .bool => |b| b,
+        .object => true,
+        else => false,
+    };
+}
+
+/// What the `capabilities` of an `initialize` answer advertise.
+fn featuresOf(caps: proto.Value) Features {
+    return .{
+        .completion = provider(proto.get(caps, "completionProvider")),
+        .hover = provider(proto.get(caps, "hoverProvider")),
+        .definition = provider(proto.get(caps, "definitionProvider")),
+        .references = provider(proto.get(caps, "referencesProvider")),
+        .rename = provider(proto.get(caps, "renameProvider")),
+        .formatting = provider(proto.get(caps, "documentFormattingProvider")),
+        .range_formatting = provider(proto.get(caps, "documentRangeFormattingProvider")),
+        .code_actions = provider(proto.get(caps, "codeActionProvider")),
+        .symbols = provider(proto.get(caps, "documentSymbolProvider")),
+        .workspace_symbols = provider(proto.get(caps, "workspaceSymbolProvider")),
+        .implementations = provider(proto.get(caps, "implementationProvider")),
+        .type_definition = provider(proto.get(caps, "typeDefinitionProvider")),
+    };
+}
+
 pub const Session = struct {
     gpa: std.mem.Allocator,
     state: State = .starting,
     encoding: Encoding = .utf16,
+    /// What the server advertised in its `initialize` answer (`Features`); all false until it has answered.
+    features: Features = .{},
+    /// The server has answered `initialize` (it was ready at some time): a dead session that was is a server that went away, one that was not is one that failed to start.
+    was_ready: bool = false,
     next_id: i64 = 1,
     init_id: i64 = 0,
     /// Bodies waiting to go out, oldest first (framing is the transport's).
@@ -809,8 +858,10 @@ pub const Session = struct {
             if (proto.getString(c, "positionEncoding")) |enc| {
                 if (std.mem.eql(u8, enc, "utf-8")) s.encoding = .utf8;
             }
+            s.features = featuresOf(c);
         }
         s.state = .ready;
+        s.was_ready = true;
         try s.queue(try proto.message(s.gpa, null, "initialized", proto.empty));
     }
 
@@ -1676,4 +1727,50 @@ test "a workspace symbol request sends the query, and both answer shapes keep ea
     try testing.expectEqual(@as(usize, 1), s.workspace_symbol_replies.items.len);
     s.cancelWorkspaceSymbols(second); // a stored answer is freed
     try testing.expectEqual(@as(usize, 0), s.workspace_symbol_replies.items.len);
+}
+
+test "the features the server advertises are kept: true and objects count, false and missing do not" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+    try testing.expect(!s.was_ready);
+    try testing.expect(!s.features.hover);
+    try s.begin("file:///proj");
+    try s.receive(
+        \\{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"completionProvider":{"triggerCharacters":["."]},"hoverProvider":true,
+        \\"definitionProvider":true,"referencesProvider":{"workDoneProgress":false},"renameProvider":false,"documentFormattingProvider":true,
+        \\"documentRangeFormattingProvider":{},"codeActionProvider":{"codeActionKinds":["quickfix"]},"documentSymbolProvider":true,
+        \\"workspaceSymbolProvider":false,"typeDefinitionProvider":true}}}
+    );
+    try testing.expectEqual(State.ready, s.state);
+    try testing.expect(s.was_ready);
+    try testing.expectEqual(Features{
+        .completion = true,
+        .hover = true,
+        .definition = true,
+        .references = true,
+        .rename = false,
+        .formatting = true,
+        .range_formatting = true,
+        .code_actions = true,
+        .symbols = true,
+        .workspace_symbols = false,
+        .implementations = false, // missing
+        .type_definition = true,
+    }, s.features);
+}
+
+test "a server that advertises nothing has no features, and one that refuses to start never was ready" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+    try s.begin("file:///proj");
+    try s.receive("{\"id\":1,\"result\":{\"capabilities\":{}}}");
+    try testing.expect(s.was_ready);
+    try testing.expectEqual(Features{}, s.features);
+
+    var bad = Session.init(testing.allocator);
+    defer bad.deinit();
+    try bad.begin("file:///proj");
+    try bad.receive("{\"id\":1,\"error\":{\"code\":-1,\"message\":\"no\"}}");
+    try testing.expectEqual(State.dead, bad.state);
+    try testing.expect(!bad.was_ready);
 }

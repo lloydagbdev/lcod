@@ -121,7 +121,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, languages, language_report };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, languages, language_report, launch };
 
     /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
     /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
@@ -838,6 +838,7 @@ pub const Ui = struct {
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
                 .languages => try ui.showLanguages(gpa, rt),
+                .launch_pick => try ui.showLaunchPicker(gpa, rt),
                 .pane_mode => try ui.paneModeBegin(gpa),
                 .pane_resize => try ui.paneResizeBegin(gpa),
                 .pane_split_left => try ui.paneAction(gpa, rt, .{ .split = .left }),
@@ -1473,6 +1474,29 @@ pub const Ui = struct {
         return out;
     }
 
+    /// The launch picker, from `Runtime.launchList`: see `showLaunchPickerFrom`. Dropped while a prompt or a picker has the keys.
+    pub fn showLaunchPicker(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.modal()) return ui.say(gpa, "launch: close the prompt first", .{});
+        var list = try rt.launchList(gpa);
+        defer list.deinit(gpa);
+        try ui.showLaunchPickerFrom(gpa, &list);
+    }
+
+    /// The launch picker from data: a fuzzy list (`finder_kind == .launch`, title `Launch`). One row per entry of `list.entries`, in order: the label `{name}  {language or any}  {program}`
+    /// (`main  zig  ${workspaceFolder}/prog`), the detail `default` for `list.default_entry`, `last used` for `list.last_entry` (both when they are the same: `default, last used`), the
+    /// row's `value` the index into `entries`. Then, when `list.can_default`: a row `Run the built-in default for {language_title}` and, when the file is not there, a row `Create .fugon/launch.zon
+    /// for {language_title}` (values past the entries: the Ui knows which is which). The selected row at first is the last-used entry's, else the default's, else the first. With no rows
+    /// at all (no file and no default for the language) nothing opens and the message is `no .fugon/launch.zon, and no default launch configuration for {language_title or this file}`. The Ui keeps its
+    /// own copy of the list (strings owned, freed when the list closes, when another list replaces it and in `deinit`). Enter on an entry runs `Command.debug_start_with` with its file `index` and closes the
+    /// picker; on the built-in row `debug_start_builtin`, closing it; on the create row `debug_create_launch` and then the picker opens again from the runtime's new list (the file is there now, so
+    /// its entry is a row; it needs the runtime: `showLaunchPicker`). Tab on an entry opens its menu (`row_actions.zig`: `Start`, `Copy program path`, `Open launch.zon`). Esc closes. Public so a test can feed it.
+    pub fn showLaunchPickerFrom(ui: *Ui, gpa: std.mem.Allocator, list: *const editor.LaunchList) !void {
+        _ = ui;
+        _ = gpa;
+        _ = list;
+        @panic("TODO");
+    }
+
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
         if (ui.last_hits) |h| editor.Runtime.freeHits(gpa, h);
         ui.last_hits = null;
@@ -1634,6 +1658,7 @@ pub const Ui = struct {
                         try ui.say(gpa, "syntax colours: {s}", .{style.format(&buf)});
                     },
                     .languages => try ui.showLanguageReport(gpa, item.value),
+                    .launch => @panic("TODO"), // Enter: see `showLaunchPickerFrom`
                     .language_report => {}, // a report is read, not chosen from: Esc goes back
                     .project_hits => {
                         const hit = ui.finder_hits[item.value];

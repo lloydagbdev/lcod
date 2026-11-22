@@ -1,6 +1,7 @@
 //! What a host builds the launch picker from (`Alt+K d s`): the configurations of `.fugon/launch.zon`, which one `F5` would start, and what can be made when there is no file. Data only; the
 //! core knows no list. `Runtime.launchList` and `Runtime.launchPlan` fill them (`runtime_dap.zig`).
 const std = @import("std");
+const settings = @import("settings.zig");
 
 /// One configuration of the file, as the picker shows it (strings owned by the `LaunchList`).
 pub const LaunchEntry = struct {
@@ -36,6 +37,10 @@ pub const LaunchList = struct {
     last_entry: ?usize = null,
     /// The current buffer's language tag (`zig`; empty when it has no language or no file).
     language: []u8 = &.{},
+    /// The language's name to show (`Zig`, `Rust`; empty with no language). TODO: filled by `Runtime.launchList` (from the language table's `title`).
+    language_title: []u8 = &.{},
+    /// What `Settings.launch_default` says to do when there is no launch file (`ask`: a host opens the picker). TODO: filled by `Runtime.launchList`.
+    no_file: settings.LaunchDefault = .ask,
     /// The built-in default configuration for that language exists (`debug_start_builtin` and `debug_create_launch` can do something).
     can_default: bool = false,
 
@@ -48,6 +53,7 @@ pub const LaunchList = struct {
         }
         gpa.free(self.entries);
         gpa.free(self.language);
+        gpa.free(self.language_title);
         self.* = .{};
     }
 };

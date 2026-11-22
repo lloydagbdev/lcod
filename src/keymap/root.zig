@@ -92,6 +92,8 @@ pub const Shell = enum {
     diagnostics,
     /// A prompt for a text, then the list of the project's symbols that match it (the language server's `workspace/symbol`).
     workspace_symbols,
+    /// The launch picker (`Alt+K d s`): the configurations of `.fugon/launch.zon`, to start one, or when there is no file what can be made instead (`Ui.showLaunchPicker`).
+    launch_pick,
     /// Shows again the last list of places that was shown (search in files, references, diagnostics, symbols, changes, breakpoints), as it was.
     last_places,
     /// The changed hunks of the open files (git), and the breakpoints: lists of places, they stay open until Esc.
@@ -245,7 +247,8 @@ pub const root: []const Entry = &.{
     } } },
     .{ .key = 'd', .label = "debug", .node = .{ .menu = &.{
         .{ .key = 'b', .node = .{ .run = .{ .editor = "debug.breakpoint" } } },
-        .{ .key = 's', .node = .{ .run = .{ .editor = "debug.start" } } },
+        .{ .key = 's', .label = "launch...", .node = .{ .run = .{ .shell = .launch_pick } } },
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "debug.start" } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "debug.continue" } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "debug.next" } } },
         .{ .key = 'i', .node = .{ .run = .{ .editor = "debug.step_in" } } },
@@ -315,6 +318,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .rename => "Rename symbol...",
         .diagnostics => "Diagnostics...",
         .last_places => "Last list of places...",
+        .launch_pick => "Launch configurations...",
         .workspace_symbols => "Symbols in the project...",
         .changes => "Changes...",
         .breakpoints => "Breakpoints...",
@@ -366,6 +370,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .project_search => "Ask for text to find in the project's files.",
         .project_replace => "Ask for a text and its replacement, and replace it in every file of the project (in buffers, unsaved).",
         .workspace_symbols => "Ask for a text and list the symbols of the whole project that match it, to open one.",
+        .launch_pick => "List the launch configurations of .fugon/launch.zon to start one; with no file, offer to create one for this file's language or to run the language's default.",
         .last_places => "Show again the last list of places (search in files, references, diagnostics, ...), without searching again.",
         .changes => "List the changed hunks of the open files against the last commit, to open one.",
         .breakpoints => "List the breakpoints of the open files, to open one.",
@@ -841,7 +846,8 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "li", .runs = "lsp.implementations" },
     .{ .chord = "lt", .runs = "lsp.type_definition" },
     .{ .chord = "db", .runs = "debug.breakpoint" },
-    .{ .chord = "ds", .runs = "debug.start" },
+    .{ .chord = "ds", .runs = "shell:launch_pick" },
+    .{ .chord = "dr", .runs = "debug.start" },
     .{ .chord = "dc", .runs = "debug.continue" },
     .{ .chord = "dn", .runs = "debug.next" },
     .{ .chord = "di", .runs = "debug.step_in" },

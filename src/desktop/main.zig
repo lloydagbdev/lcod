@@ -3613,3 +3613,7 @@ test "a text size change in a window barely big enough to draw does not panic (h
         }
     }
 }
+
+test {
+    _ = @import("color.zig");
+}

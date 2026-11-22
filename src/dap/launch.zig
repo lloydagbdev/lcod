@@ -186,57 +186,13 @@ const ZonFile = struct {
 /// it 100 000 bytes, and one of 2 000 nested `.{` already overflows the stack (see `max_nesting`).
 const max_file_bytes: usize = 64 * 1024;
 
-/// How deep brackets may nest. `std.zig.Ast.parse` (which `std.zon` uses) recurses several frames per level on
-/// document-controlled input and overflows the stack at around 2 000 levels; a launch file's deepest is
-/// `configurations` of a configuration, two. 64 is far more than the file needs and far less than the parser can take.
-const max_nesting: usize = 64;
-
-/// True when the brackets of `text` nest deeper than `max_nesting`. A cheap pass before the real parser, which would
-/// recurse (and crash) on such a text. String literals and `//` comments are skipped, so their brackets do not count.
-fn nestsTooDeep(text: []const u8) bool {
-    var depth: usize = 0;
-    var i: usize = 0;
-    while (i < text.len) {
-        switch (text[i]) {
-            '"' => {
-                i += 1;
-                while (i < text.len) : (i += 1) {
-                    if (text[i] == '\\') {
-                        // The escaped byte cannot be the closing quote.
-                        i += 1;
-                        continue;
-                    }
-                    if (text[i] == '"') break;
-                }
-            },
-            '/' => {
-                if (i + 1 < text.len and text[i + 1] == '/') {
-                    i += 2;
-                    while (i < text.len and text[i] != '\n') i += 1;
-                    continue;
-                }
-            },
-            '{', '(', '[' => {
-                depth += 1;
-                if (depth > max_nesting) return true;
-            },
-            '}', ')', ']' => {
-                if (depth > 0) depth -= 1;
-            },
-            else => {},
-        }
-        i += 1;
-    }
-    return false;
-}
-
 /// Reads the text of a `launch.zon`: `.{ .default = "name", .configurations = .{ .{ .name = ..., .language = ..., .program = ..., .args = .{ ... }, .cwd = ..., .adapter = .{ ... } }, ... } }`
 /// (comments and trailing commas as in any `.zon`; unknown fields are ignored; `default` is optional). Bad: not valid `.zon` or not this shape, a configuration with no `program`, no
 /// configurations (`launch.zon: no configurations`), a `default` that names none (`launch.zon: default "x" is not a configuration`), text that is not valid UTF-8. Any bytes are fine.
 pub fn parseZon(gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Parsed {
     if (!std.unicode.utf8ValidateSlice(text)) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}:1:1: the file is not UTF-8 text", .{file_name}) };
     if (text.len > max_file_bytes) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}: the file is longer than {d} bytes", .{ file_name, max_file_bytes }) };
-    if (nestsTooDeep(text)) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}: the file nests deeper than {d}", .{ file_name, max_nesting }) };
+    if (rpc.zon_guard.nestsTooDeep(text)) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}: the file nests deeper than {d}", .{ file_name, rpc.zon_guard.max_nesting }) };
     // The ZON parser wants a sentinel after the source; the arena holds the values it builds (and the strings in them).
     const z = try gpa.dupeSentinel(u8, text, 0);
     defer gpa.free(z);

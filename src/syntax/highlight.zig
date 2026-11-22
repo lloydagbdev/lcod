@@ -4,7 +4,7 @@
 const std = @import("std");
 
 /// The languages with a grammar in this build. One more is a dependency in `build.zig.zon`, a line in `build.zig` and a row of `table`.
-pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby };
+pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby, swift, haskell, ocaml, ocaml_interface, elixir, proto, nix, powershell, glsl, scss };
 
 /// Everything the editor knows about a language, in one place: `langForPath`, the language-server table and the language id the server
 /// is told, the environment variables that replace a server, and `--help` all read it.
@@ -227,11 +227,121 @@ pub const table = [_]Info{
         .hint = "gem install solargraph",
         .interpreters = &.{"ruby"},
     },
+    .{
+        .lang = .swift,
+        .title = "Swift",
+        .id = "swift",
+        .extensions = &.{".swift"},
+        .server = &.{"sourcekit-lsp"},
+        .hint = "sourcekit-lsp ships with the Swift toolchain: https://www.swift.org/install/linux/",
+    },
+    .{
+        .lang = .haskell,
+        .title = "Haskell",
+        .id = "haskell",
+        .extensions = &.{ ".hs", ".lhs" },
+        .server = &.{ "haskell-language-server-wrapper", "--lsp" },
+        .hint = "ghcup install hls",
+    },
+    .{
+        .lang = .ocaml,
+        .title = "OCaml",
+        .id = "ocaml",
+        .extensions = &.{".ml"},
+        .server = &.{"ocamllsp"},
+        .hint = "opam install ocaml-lsp-server",
+    },
+    .{
+        .lang = .ocaml_interface,
+        .title = "OCaml interface",
+        .id = "ocaml",
+        .extensions = &.{".mli"},
+        .server = &.{"ocamllsp"},
+        .hint = "opam install ocaml-lsp-server",
+    },
+    .{
+        .lang = .elixir,
+        .title = "Elixir",
+        .id = "elixir",
+        .extensions = &.{ ".ex", ".exs" },
+        .server = &.{"elixir-ls"},
+        .hint = "elixir-ls: see docs/LANGUAGE_SERVERS.md",
+    },
+    .{
+        .lang = .proto,
+        .title = "Protocol Buffers",
+        .id = "proto",
+        .extensions = &.{".proto"},
+        .server = &.{"protols"},
+        .hint = "cargo install protols",
+    },
+    .{
+        .lang = .nix,
+        .title = "Nix",
+        .id = "nix",
+        .extensions = &.{".nix"},
+        .server = &.{"nil"},
+        .hint = "nix profile install nixpkgs#nil (or see docs/LANGUAGE_SERVERS.md)",
+    },
+    .{
+        .lang = .powershell,
+        .title = "PowerShell",
+        .id = "powershell",
+        .extensions = &.{ ".ps1", ".psm1", ".psd1" },
+    },
+    .{
+        .lang = .glsl,
+        .title = "GLSL",
+        .id = "glsl",
+        .extensions = &.{ ".glsl", ".vert", ".frag", ".comp" },
+    },
+    .{
+        .lang = .scss,
+        .title = "SCSS",
+        .id = "scss",
+        .extensions = &.{".scss"},
+        .server = &.{ "some-sass-language-server", "--stdio" },
+        .hint = "npm i -g some-sass-language-server",
+    },
 };
 
 /// The row of a language.
 pub fn info(lang: Lang) *const Info {
     return &table[@backingInt(lang)];
+}
+
+/// The longest name `langForName` looks at: the longest real name in the table is far shorter, and a fence's info string is
+/// text the writer chose, so the lookup has a bound (a name past it is simply no language).
+pub const max_name_bytes: usize = 64;
+
+/// Names a fence or an injection uses that are in none of a language's columns: the programs people write on a fence
+/// (`node`) and the spellings of a language outside its own files (`c++`, `c#`, `shell`).
+const aliases = [_]struct { name: []const u8, lang: Lang }{
+    .{ .name = "node", .lang = .javascript },
+    .{ .name = "nodejs", .lang = .javascript },
+    .{ .name = "shell", .lang = .bash },
+    .{ .name = "c++", .lang = .cpp },
+    .{ .name = "c#", .lang = .c_sharp },
+};
+
+/// The language a name stands for, as a code fence or an injection names it (`python`, `py`, `js`, `c++`, `C#`, `sh`, `yml`): ignoring case, the language's `title`, its tag name, its language `id`,
+/// one of its extensions without the dot, or one of its interpreters; a trailing version (digits and dots) is taken off the name first (`python3` is `python`). Null for a name no language has,
+/// for the empty name, and for a name of more than 64 bytes. Any bytes are fine.
+pub fn langForName(name: []const u8) ?Lang {
+    if (name.len == 0 or name.len > max_name_bytes) return null;
+    // "python3", "python3.11", "python3.11." -> "python"; a name of nothing but a version is no language
+    var end = name.len;
+    while (end > 0 and (std.ascii.isDigit(name[end - 1]) or name[end - 1] == '.')) end -= 1;
+    if (end == 0) return null;
+    const base = name[0..end];
+    for (table) |row| {
+        if (std.ascii.eqlIgnoreCase(base, @tagName(row.lang))) return row.lang;
+        if (std.ascii.eqlIgnoreCase(base, row.id)) return row.lang;
+        for (row.extensions) |e| if (std.ascii.eqlIgnoreCase(base, e[1..])) return row.lang;
+        for (row.names) |n| if (std.ascii.eqlIgnoreCase(base, n)) return row.lang;
+        for (aliases) |a| if (a.lang == row.lang and std.ascii.eqlIgnoreCase(base, a.name)) return row.lang;
+    }
+    return null;
 }
 
 /// The language a `#!` line names, or null. `line` is the first line of a file (a trailing `\r` or `\n` and anything after one is ignored; any bytes are fine). The line must
@@ -465,8 +575,38 @@ test "the common file names of each language find it" {
         .{ "Gemfile", .ruby },                 .{ "Rakefile", .ruby },
     };
     for (more) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
+    const third = [_]struct { []const u8, Lang }{
+        .{ "main.swift", .swift }, .{ "Main.hs", .haskell },       .{ "Main.lhs", .haskell },
+        .{ "a.ml", .ocaml },       .{ "a.mli", .ocaml_interface }, .{ "a.ex", .elixir },
+        .{ "test.exs", .elixir },  .{ "a.proto", .proto },         .{ "default.nix", .nix },
+        .{ "a.ps1", .powershell }, .{ "a.psm1", .powershell },     .{ "a.psd1", .powershell },
+        .{ "a.glsl", .glsl },      .{ "a.vert", .glsl },           .{ "a.frag", .glsl },
+        .{ "a.comp", .glsl },      .{ "a.scss", .scss },
+    };
+    for (third) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
     try std.testing.expectEqual(Lang.c, langForPath("x.h").?); // a header is C: C++ headers are told by their own extensions
     try std.testing.expect(langForPath("CMakeLists.txt") == null); // no grammar yet
+}
+
+test "a language by the name a code fence gives it" {
+    const cases = [_]struct { []const u8, ?Lang }{
+        .{ "python", .python },         .{ "py", .python },             .{ "Python", .python },  .{ "PY", .python },         .{ "python3", .python },
+        .{ "js", .javascript },         .{ "javascript", .javascript }, .{ "jsx", .javascript }, .{ "node", .javascript },   .{ "ts", .typescript },
+        .{ "typescript", .typescript }, .{ "tsx", .tsx },               .{ "sh", .bash },        .{ "bash", .bash },         .{ "zsh", .bash },
+        .{ "shell", .bash },            .{ "shellscript", .bash },      .{ "c++", .cpp },        .{ "cpp", .cpp },           .{ "cs", .c_sharp },
+        .{ "csharp", .c_sharp },        .{ "C#", .c_sharp },            .{ "yml", .yaml },       .{ "yaml", .yaml },         .{ "rs", .rust },
+        .{ "rust", .rust },             .{ "go", .go },                 .{ "md", .markdown },    .{ "markdown", .markdown }, .{ "html", .html },
+        .{ "json", .json },             .{ "zig", .zig },               .{ "c", .c },            .{ "make", .make },         .{ "makefile", .make },
+        .{ "dockerfile", .dockerfile }, .{ "toml", .toml },             .{ "sql", .sql },        .{ "css", .css },           .{ "xml", .xml },
+        .{ "nosuchlanguage", null },    .{ "", null },                  .{ "3", null },          .{ "{.python}", null },     .{ "python ", null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c[1], langForName(c[0]));
+    var long: [200]u8 = undefined;
+    @memset(&long, 'a');
+    try std.testing.expectEqual(@as(?Lang, null), langForName(&long));
+    var junk: [64]u8 = undefined;
+    for (&junk, 0..) |*b, i| b.* = @truncate(i *% 91 +% 3);
+    _ = langForName(&junk);
 }
 
 test "every language has a title; a language with a server has a hint on how to get it, one without has none" {

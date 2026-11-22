@@ -32,6 +32,7 @@ const ws_mod = @import("workspace.zig");
 const Workspace = ws_mod.Workspace;
 const Disk = ws_mod.Disk;
 const syntax = @import("syntax");
+const lsp = @import("lsp");
 const runtime_syntax = @import("runtime_syntax.zig");
 const runtime_pairs = @import("runtime_pairs.zig");
 const runtime_expand = @import("runtime_expand.zig");
@@ -292,10 +293,12 @@ pub const Runtime = struct {
 
     /// Turns the language servers on, unless the environment says not to (`FUGON_NO_LSP` set), and lets the environment name the
     /// server to run for any language (`FUGON_LSP_<NAME>`, from the language table: a command line, split at spaces). The host calls
-    /// it at startup with its environment; `arena` keeps the commands for as long as the runtime lives.
+    /// it at startup with its environment; `arena` keeps the commands for as long as the runtime lives. A second call replaces the
+    /// `PATH` copy the health check probes (no `PATH`: unknown again), and remembers which languages the environment named.
     pub fn configureServers(rt: *Runtime, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
         rt.lsp.enabled = env.get("FUGON_NO_LSP") == null;
         rt.dap.enabled = env.get("FUGON_NO_DAP") == null;
+        rt.lsp.path = if (env.get("PATH")) |path| try arena.dupe(u8, path) else null;
         if (env.get("FUGON_DAP")) |line| {
             var argv: std.ArrayList([]const u8) = .empty;
             var words = std.mem.tokenizeScalar(u8, line, ' ');
@@ -307,23 +310,104 @@ pub const Runtime = struct {
                 var argv: std.ArrayList([]const u8) = .empty;
                 var words = std.mem.tokenizeScalar(u8, line, ' ');
                 while (words.next()) |w| try argv.append(arena, w);
-                if (argv.items.len > 0) rt.lsp.commands.set(lang, argv.items);
+                if (argv.items.len > 0) {
+                    rt.lsp.commands.set(lang, argv.items);
+                    rt.lsp.from_environment.insert(lang);
+                }
             }
         }
     }
 
-    /// One `LanguageHealth` per language of the table, in the table's order; the caller frees the slice (the strings are borrowed). Nothing is started.
+    /// One `LanguageHealth` per language of the table, in the table's order; the caller frees the slice. Every string in it is
+    /// borrowed: the table's, or the runtime's (the commands and `PATH` live in the host's arena for as long as the runtime does).
+    /// Nothing is started: the `found` fields are `access` calls on `PATH`, and the state is what the server table already says.
     /// See `health.zig` for what each field means.
     pub fn languageHealth(rt: *const Runtime, gpa: std.mem.Allocator) ![]core.LanguageHealth {
-        _ = rt;
-        _ = gpa;
-        @panic("TODO");
+        const out = try gpa.alloc(core.LanguageHealth, syntax.table.len);
+        errdefer gpa.free(out);
+        for (syntax.table, out, 0..) |row, *h, i| {
+            const command = rt.lsp.commands.get(row.lang) orelse &.{};
+            h.* = .{
+                .title = row.title,
+                .variable = syntax.server_env_names[i],
+                .extensions = row.extensions,
+                .syntax = true,
+                .command = command,
+                .source = if (rt.lsp.from_environment.contains(row.lang)) .environment else .table,
+                .found = if (command.len == 0) null else lsp.program.availableIn(rt.io, command[0], rt.lsp.path),
+                .state = rt.serverState(row.lang, command.len != 0),
+                .features = rt.serverFeatures(row.lang),
+                .open_buffers = rt.openBuffersOf(row.lang),
+                .hint = row.hint,
+            };
+        }
+        return out;
     }
 
     /// The debugger's and git's state, and whether servers are on, for the health check.
     pub fn toolHealth(rt: *const Runtime) core.ToolHealth {
-        _ = rt;
-        @panic("TODO");
+        const command = rt.dap.command;
+        return .{
+            .servers_enabled = rt.lsp.enabled,
+            .debugger_enabled = rt.dap.enabled,
+            .debugger_command = command,
+            .debugger_found = if (command.len == 0) null else lsp.program.availableIn(rt.io, command[0], rt.lsp.path),
+            .git_enabled = rt.vcs.enabled,
+            .git_found = lsp.program.availableIn(rt.io, "git", rt.lsp.path),
+        };
+    }
+
+    /// What one language's server is doing this session: no command is `none` whatever the switch, servers off is `disabled`, a
+    /// language no file has needed is `not_started`; a server whose start failed (or whose session died before it was ready) is
+    /// `failed`, one that was ready and went away is `ended`, and one that is up (or still starting) is `running`.
+    fn serverState(rt: *const Runtime, lang: syntax.Lang, has_command: bool) core.ServerState {
+        if (!has_command) return .none;
+        if (!rt.lsp.enabled) return .disabled;
+        for (rt.lsp.servers.items) |sv| {
+            if (sv.lang != lang) continue;
+            if (sv.client) |client| {
+                if (client.session.state != .dead) return .running;
+                return if (client.session.was_ready) .ended else .failed;
+            }
+            return if (sv.was_ready) .ended else .failed;
+        }
+        return .not_started;
+    }
+
+    /// The capabilities one language's server advertised in its `initialize` answer; all false without a session.
+    fn serverFeatures(rt: *const Runtime, lang: syntax.Lang) core.ServerFeatures {
+        for (rt.lsp.servers.items) |sv| {
+            if (sv.lang != lang) continue;
+            const client = sv.client orelse return .{};
+            const f = client.session.features;
+            return .{
+                .completion = f.completion,
+                .hover = f.hover,
+                .definition = f.definition,
+                .references = f.references,
+                .rename = f.rename,
+                .formatting = f.formatting,
+                .range_formatting = f.range_formatting,
+                .code_actions = f.code_actions,
+                .symbols = f.symbols,
+                .workspace_symbols = f.workspace_symbols,
+                .implementations = f.implementations,
+                .type_definition = f.type_definition,
+            };
+        }
+        return .{};
+    }
+
+    /// How many open buffers are files of `lang`.
+    fn openBuffersOf(rt: *const Runtime, lang: syntax.Lang) usize {
+        var n: usize = 0;
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) {
+            const path = rt.ws.pathAtIndex(i) orelse continue;
+            const found = syntax.langForPath(path) orelse continue;
+            if (found == lang) n += 1;
+        }
+        return n;
     }
 
     // ---- reading ----

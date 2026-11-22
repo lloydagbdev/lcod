@@ -46,6 +46,8 @@ pub const Menu = struct {
     path: []u8 = &.{},
     /// The buffer `close_buffer` closes.
     buffer: ?editor.BufferId = null,
+    /// The language of the list of languages the actions are about (an index into the Ui's kept copy).
+    language: ?usize = null,
     /// What the header shows: the row's name.
     title: []u8 = &.{},
 
@@ -77,7 +79,22 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
         switch (ui.finder_kind) {
             // a choice of actions or a style: no row to act on
             .palette, .syntax_style, .code_actions, .language_report => return false,
-            .languages => return false, // TODO: Check health, Copy server command, Copy install hint (see the test at the end)
+            .languages => {
+                if (item.value >= ui.language_items.len) return false;
+                const h = ui.language_items[item.value];
+                m.title = try gpa.dupe(u8, h.title);
+                m.language = item.value;
+                m.actions[0] = .check_health;
+                m.len = 1;
+                if (h.command.len > 0) {
+                    m.actions[m.len] = .copy_server_command;
+                    m.len += 1;
+                }
+                if (h.hint.len > 0) {
+                    m.actions[m.len] = .copy_install_hint;
+                    m.len += 1;
+                }
+            },
             .quick_open, .recent_files, .recent_dirs => {
                 if (item.value >= ui.finder_paths.len) return false;
                 m.title = try gpa.dupe(u8, item.label);
@@ -136,11 +153,28 @@ pub fn key(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Ui.Nav) !v
                 .close_buffer => if (m.buffer) |id| try closeBuffer(ui, gpa, rt, id, m.title),
                 .copy_path => try copy(ui, gpa, rt, m.path, false),
                 .copy_relative_path => try copy(ui, gpa, rt, m.path, true),
-                .check_health, .copy_server_command, .copy_install_hint => @panic("TODO"),
+                .check_health => if (m.language) |index| try ui.showLanguageReport(gpa, index),
+                .copy_server_command => if (m.language) |index| {
+                    if (index >= ui.language_items.len) return;
+                    const command = try keymap.languages.commandLine(gpa, ui.language_items[index]);
+                    defer gpa.free(command);
+                    try copyText(ui, gpa, command, "copied server command");
+                },
+                .copy_install_hint => if (m.language) |index| {
+                    if (index >= ui.language_items.len) return;
+                    try copyText(ui, gpa, ui.language_items[index].hint, "copied install hint");
+                },
             }
         },
         else => {},
     }
+}
+
+/// Puts `text` on the clipboard (the ordinary one, and the system's where the host has one, as `Ui.copySystem` does) and says `message`.
+fn copyText(ui: *Ui, gpa: std.mem.Allocator, text: []const u8, message: []const u8) !void {
+    _ = ui.clipboard.set(text);
+    if (ui.clipboard.hasSystem()) _ = ui.clipboard.setSystem(text);
+    try ui.say(gpa, "{s}", .{message});
 }
 
 /// Puts `path` on the clipboard (the ordinary one, and the system's where the host has one, as `Ui.copySystem` does) and says what was copied.

@@ -62,6 +62,8 @@ const CodeActionList = struct {
 const LspServer = struct {
     lang: syntax.Lang,
     client: ?*lsp.Client,
+    /// The session answered `initialize` before its client went: the server ended, it did not fail to start.
+    was_ready: bool = false,
 };
 
 /// A buffer the language server of its language has been told about.
@@ -99,6 +101,11 @@ pub const State = struct {
         for (std.enums.values(syntax.Lang)) |lang| commands.set(lang, syntax.info(lang).server);
         break :blk commands;
     },
+    /// A copy of the host's `PATH` (`configureServers`), owned by the host's arena: the health check looks there. Null when no
+    /// PATH was given, and the probe cannot tell.
+    path: ?[]const u8 = null,
+    /// The languages whose command `FUGON_LSP_<NAME>` replaced (`configureServers`), for the health check's source.
+    from_environment: std.EnumSet(syntax.Lang) = .empty,
     servers: std.ArrayList(LspServer) = .empty,
     docs: std.ArrayList(LspDoc) = .empty,
     /// The completion request in flight, if any (a newer request replaces it).
@@ -324,9 +331,13 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         const client = (try serverFor(rt, d.lang)) orelse continue;
         if (client.session.state == .dead) {
             // the server went away: it is not started again, and what it said is no longer true
+            const was_ready = client.session.was_ready;
             client.deinit();
             for (rt.lsp.servers.items) |*sv| {
-                if (sv.lang == d.lang) sv.client = null;
+                if (sv.lang == d.lang) {
+                    sv.was_ready = sv.was_ready or was_ready;
+                    sv.client = null;
+                }
             }
             for (rt.lsp.docs.items) |*o| {
                 if (o.lang == d.lang) {

@@ -48,13 +48,48 @@ const Grammar = struct {
     queries: []const Query = &.{},
 };
 
+/// A grammar that is not a file language: one that only lives inside another, like Markdown's inline grammar. It has no
+/// extension, no language id and no server, so it is not a `Lang`; its C entry point is `tree_sitter_<name>` (the inline
+/// scanner's symbols are `tree_sitter_markdown_inline_*`, so they do not clash with the block grammar's) and query file `n`
+/// reaches `syntax.zig` as the embedded file `qi_<name>_<n>`.
+const InternalGrammar = struct {
+    name: []const u8,
+    dep: []const u8,
+    src: []const u8 = "src",
+    scanner: bool = false,
+    queries: []const Query = &.{},
+};
+
+/// One injection query to embed: where a file language holds another language (a Markdown fence or inline text, an HTML
+/// `<script>` or `<style>`). Only Markdown and HTML for now: the injection queries of the other packages inject a language
+/// into a comment or a string (JSDoc, regular expressions, tagged templates), which is not a language *inside* a file in the
+/// sense this build's colouring uses (their spans would sit inside the host's own comment/string spans).
+const Injection = struct { lang: []const u8, dep: []const u8, path: []const u8 };
+
+const injections = [_]Injection{
+    .{ .lang = "markdown", .dep = "ts_markdown", .path = "tree-sitter-markdown/queries/injections.scm" },
+    .{ .lang = "html", .dep = "ts_html", .path = "queries/injections.scm" },
+};
+
+/// The grammars that exist only to be injected into a file language (see `InternalGrammar`).
+const internal_grammars = [_]InternalGrammar{
+    // Markdown's inline text: paragraphs, code spans, links, emphasis. It is a second grammar in the markdown package.
+    .{
+        .name = "markdown_inline",
+        .dep = "ts_markdown",
+        .src = "tree-sitter-markdown-inline/src",
+        .scanner = true,
+        .queries = &.{.{ .dep = "ts_markdown", .path = "tree-sitter-markdown-inline/queries/highlights.scm" }},
+    },
+};
+
 /// The languages this build highlights. One more is a dependency in build.zig.zon, a row here and in `syntax/highlight.zig`
 /// (zcod, which this was ported from, carries eighteen).
 const grammars = [_]Grammar{
     .{ .lang = "zig", .dep = "ts_zig" },
     .{ .lang = "c", .dep = "ts_c" },
     .{ .lang = "json", .dep = "ts_json" },
-    // the block grammar and its scanner only: the inline grammar is a second grammar with its own scanner, not built here
+    // the block grammar; the package's inline grammar is in `internal_grammars`, not among the file languages
     .{
         .lang = "markdown",
         .dep = "ts_markdown",
@@ -120,6 +155,18 @@ const grammars = [_]Grammar{
     // the package holds php/ and php_only/: the first, whose query is at the package root
     .{ .lang = "php", .dep = "ts_php", .src = "php/src", .scanner = true },
     .{ .lang = "ruby", .dep = "ts_ruby", .scanner = true },
+    .{ .lang = "swift", .dep = "ts_swift", .scanner = true },
+    // Haskell's scanner is in `src/` next to its parser, and its query is the package's own
+    .{ .lang = "haskell", .dep = "ts_haskell", .scanner = true },
+    // the package holds three grammars: OCaml at `grammars/ocaml/`, its interface at `grammars/interface/`
+    .{ .lang = "ocaml", .dep = "ts_ocaml", .src = "grammars/ocaml/src", .scanner = true },
+    .{ .lang = "ocaml_interface", .dep = "ts_ocaml", .src = "grammars/interface/src", .scanner = true },
+    .{ .lang = "elixir", .dep = "ts_elixir", .scanner = true },
+    .{ .lang = "proto", .dep = "ts_proto" },
+    .{ .lang = "nix", .dep = "ts_nix", .scanner = true },
+    .{ .lang = "powershell", .dep = "ts_powershell", .scanner = true },
+    .{ .lang = "glsl", .dep = "ts_glsl" },
+    .{ .lang = "scss", .dep = "ts_scss", .scanner = true },
 };
 
 /// The query files of a grammar: its own list, or the one file every other grammar has.
@@ -127,8 +174,14 @@ fn queryFiles(comptime g: Grammar) []const Query {
     return if (g.queries.len > 0) g.queries else &.{.{ .dep = g.dep }};
 }
 
-/// The Zig source the syntax module imports as `queries`: which embedded file holds each language's query files, in order.
-/// Generated from `grammars`, so a new language needs no line in `syntax.zig`.
+/// The same for a grammar that is only injected.
+fn internalQueryFiles(comptime g: InternalGrammar) []const Query {
+    return if (g.queries.len > 0) g.queries else &.{.{ .dep = g.dep }};
+}
+
+/// The Zig source the syntax module imports as `queries`: which embedded file holds each language's query files, in order,
+/// the internal grammars' highlight queries, and the injection queries. Generated from `grammars`,
+/// `internal_grammars` and `injections`, so a new language needs no line in `syntax.zig`.
 fn queryNames(b: *std.Build) std.Build.LazyPath {
     const gpa = b.graph.arena;
     var src: std.ArrayList(u8) = .empty;
@@ -137,7 +190,8 @@ fn queryNames(b: *std.Build) std.Build.LazyPath {
             list.appendSlice(a, text) catch @panic("OOM");
         }
     }.f;
-    add(&src, gpa, "//! Generated by build.zig from `grammars`: the embedded highlight query files of each language, in order.\n\n");
+    add(&src, gpa, "//! Generated by build.zig from `grammars`, `internal_grammars` and `injections`: the embedded query files of\n");
+    add(&src, gpa, "//! each language, in order.\n\n");
     add(&src, gpa, "pub fn names(comptime lang: []const u8) []const []const u8 {\n");
     add(&src, gpa, "    const std = @import(\"std\");\n");
     inline for (grammars) |g| {
@@ -145,7 +199,27 @@ fn queryNames(b: *std.Build) std.Build.LazyPath {
         for (comptime queryFiles(g), 0..) |_, i| add(&src, gpa, b.fmt("        \"q_{s}_{d}\",\n", .{ g.lang, i }));
         add(&src, gpa, "    };\n");
     }
-    add(&src, gpa, "    @compileError(\"no highlight query files for language \" ++ lang);\n}\n");
+    add(&src, gpa, "    @compileError(\"no highlight query files for language \" ++ lang);\n}\n\n");
+    add(&src, gpa, "/// The highlight query files of a grammar that is only injected (`markdown_inline`), not a file language.\n");
+    add(&src, gpa, "pub fn internal(comptime name: []const u8) []const []const u8 {\n");
+    add(&src, gpa, "    const std = @import(\"std\");\n");
+    inline for (internal_grammars) |g| {
+        add(&src, gpa, b.fmt("    if (std.mem.eql(u8, name, \"{s}\")) return &.{{\n", .{g.name}));
+        for (comptime internalQueryFiles(g), 0..) |_, i| add(&src, gpa, b.fmt("        \"qi_{s}_{d}\",\n", .{ g.name, i }));
+        add(&src, gpa, "    };\n");
+    }
+    add(&src, gpa, "    @compileError(\"no highlight query files for internal grammar \" ++ name);\n}\n\n");
+    add(&src, gpa, "/// The injection query files of a file language, or none when it cannot hold another language.\n");
+    add(&src, gpa, "pub fn injectionNames(comptime lang: []const u8) []const []const u8 {\n");
+    add(&src, gpa, "    const std = @import(\"std\");\n");
+    inline for (grammars) |g| {
+        add(&src, gpa, b.fmt("    if (std.mem.eql(u8, lang, \"{s}\")) return &.{{\n", .{g.lang}));
+        inline for (injections, 0..) |q, i| {
+            if (comptime std.mem.eql(u8, q.lang, g.lang)) add(&src, gpa, b.fmt("        \"qinj_{d}\",\n", .{i}));
+        }
+        add(&src, gpa, "    };\n");
+    }
+    add(&src, gpa, "    @compileError(\"no grammar for language \" ++ lang);\n}\n");
     return b.addWriteFiles().add("query_names.zig", src.items);
 }
 
@@ -182,6 +256,25 @@ fn createSyntax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
                 .root_source_file = b.dependency(q.dep, .{}).path(q.path),
             });
         }
+    }
+    // the grammars that are only injected: their own parser and scanner, and their highlight query
+    inline for (internal_grammars) |g| {
+        const pkg = b.dependency(g.dep, .{});
+        m.addIncludePath(pkg.path(g.src));
+        m.addCSourceFile(.{ .file = pkg.path(b.pathJoin(&.{ g.src, "parser.c" })), .flags = c_flags });
+        if (g.scanner) m.addCSourceFile(.{ .file = pkg.path(b.pathJoin(&.{ g.src, "scanner.c" })), .flags = c_flags });
+        inline for (comptime internalQueryFiles(g), 0..) |q, i| {
+            m.addAnonymousImport(b.fmt("qi_{s}_{d}", .{ g.name, i }), .{
+                .root_source_file = b.dependency(q.dep, .{}).path(q.path),
+            });
+        }
+    }
+    // the injection queries: where a language holds another (named by their index in `injections`, which the generated
+    // `queries` module knows)
+    inline for (injections, 0..) |q, i| {
+        m.addAnonymousImport(b.fmt("qinj_{d}", .{i}), .{
+            .root_source_file = b.dependency(q.dep, .{}).path(q.path),
+        });
     }
     // which embedded query file belongs to which language, generated from the same table
     m.addImport("queries", b.createModule(.{

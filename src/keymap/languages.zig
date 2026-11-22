@@ -16,16 +16,36 @@ pub const Line = struct { tone: Tone, text: []const u8 };
 /// `not found` (not started, not on PATH), `found` (not started, on PATH; `found == null` counts as found), `running`, `failed to start`, `stopped`.
 /// Examples: `Python  pyright-langserver: running  2 open`, `Rust  rust-analyzer: not found`, `SQL  highlighting only`, `Zig  servers off`. Allocated from `frame`.
 pub fn rowText(frame: std.mem.Allocator, h: Health) ![]const u8 {
-    _ = frame;
-    _ = h;
-    @panic("TODO");
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(frame);
+    try out.print(frame, "{s}  ", .{h.title});
+    if (h.state == .disabled) {
+        try out.appendSlice(frame, "servers off");
+    } else if (h.state == .none or h.command.len == 0) {
+        try out.appendSlice(frame, "highlighting only");
+    } else {
+        const doing = switch (h.state) {
+            .disabled, .none => unreachable,
+            .not_started => if (h.found orelse true) "found" else "not found",
+            .running => "running",
+            .failed => "failed to start",
+            .ended => "stopped",
+        };
+        try out.print(frame, "{s}: {s}", .{ h.command[0], doing });
+    }
+    if (h.open_buffers > 0) try out.print(frame, "  {d} open", .{h.open_buffers});
+    return out.toOwnedSlice(frame);
 }
 
 /// The command as one line (`pyright-langserver --stdio`), words joined by a space; empty when the language has none. Allocated from `frame`.
 pub fn commandLine(frame: std.mem.Allocator, h: Health) ![]const u8 {
-    _ = frame;
-    _ = h;
-    @panic("TODO");
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(frame);
+    for (h.command, 0..) |word, i| {
+        if (i > 0) try out.append(frame, ' ');
+        try out.appendSlice(frame, word);
+    }
+    return out.toOwnedSlice(frame);
 }
 
 /// The health check of one language, as lines, in this order (a line is left out when it does not apply); `t` is the tools after it. Texts are exact:
@@ -45,13 +65,122 @@ pub fn commandLine(frame: std.mem.Allocator, h: Health) ![]const u8 {
 ///     (info) when not enabled; else `git: git is on PATH` (ok) when found is true, `git: not on PATH, no branch and no change marks` (warn) when false, no line for null.
 /// Allocated from `frame`.
 pub fn report(frame: std.mem.Allocator, h: Health, t: editor.ToolHealth) ![]Line {
-    _ = frame;
-    _ = h;
-    _ = t;
-    @panic("TODO");
+    var lines: std.ArrayList(Line) = .empty;
+    errdefer {
+        for (lines.items) |l| frame.free(l.text);
+        lines.deinit(frame);
+    }
+
+    try add(frame, &lines, if (h.syntax) .ok else .bad, "syntax: {s}", .{if (h.syntax) "built in" else "not in this build"});
+
+    if (h.command.len == 0) {
+        try add(frame, &lines, .info, "server: none, highlighting only; {s} names one", .{h.variable});
+    } else {
+        const cmd = try commandLine(frame, h);
+        defer frame.free(cmd);
+        if (h.source == .environment) {
+            try add(frame, &lines, .info, "server: {s} (from {s})", .{ cmd, h.variable });
+        } else {
+            try add(frame, &lines, .info, "server: {s} (from the language table)", .{cmd});
+        }
+    }
+
+    if (h.command.len > 0) {
+        if (h.found) |found| {
+            if (found) {
+                try add(frame, &lines, .ok, "{s} is on PATH", .{h.command[0]});
+            } else {
+                try add(frame, &lines, .bad, "{s} is not on PATH", .{h.command[0]});
+                if (h.hint.len > 0) try add(frame, &lines, .warn, "install: {s}", .{h.hint});
+            }
+        }
+    }
+
+    switch (h.state) {
+        .disabled => try add(frame, &lines, .warn, "servers are off (FUGON_NO_LSP)", .{}),
+        .none => {},
+        .not_started => try add(frame, &lines, .info, "server not started: it starts when a file of this language is opened", .{}),
+        .running => try add(frame, &lines, .ok, "server running", .{}),
+        .failed => try add(frame, &lines, .bad, "server failed to start", .{}),
+        .ended => try add(frame, &lines, .warn, "server stopped", .{}),
+    }
+
+    if (h.state == .running) {
+        var can_buf: [512]u8 = undefined;
+        var cannot_buf: [512]u8 = undefined;
+        var can_len: usize = 0;
+        var cannot_len: usize = 0;
+        inline for (feature_words) |feature| {
+            if (@field(h.features, feature.field)) {
+                addWord(&can_buf, &can_len, feature.word);
+            } else {
+                addWord(&cannot_buf, &cannot_len, feature.word);
+            }
+        }
+        if (can_len > 0) try add(frame, &lines, .ok, "can: {s}", .{can_buf[0..can_len]});
+        if (cannot_len > 0) try add(frame, &lines, .warn, "cannot: {s}", .{cannot_buf[0..cannot_len]});
+    }
+
+    if (!t.debugger_enabled) {
+        try add(frame, &lines, .info, "debugger: off (FUGON_NO_DAP)", .{});
+    } else if (t.debugger_command.len > 0) {
+        if (t.debugger_found) |found| {
+            if (found) {
+                try add(frame, &lines, .ok, "debugger: {s} is on PATH", .{t.debugger_command[0]});
+            } else {
+                try add(frame, &lines, .warn, "debugger: {s} is not on PATH", .{t.debugger_command[0]});
+            }
+        }
+    }
+
+    if (!t.git_enabled) {
+        try add(frame, &lines, .info, "git: off (FUGON_NO_VCS)", .{});
+    } else if (t.git_found) |found| {
+        if (found) {
+            try add(frame, &lines, .ok, "git: git is on PATH", .{});
+        } else {
+            try add(frame, &lines, .warn, "git: not on PATH, no branch and no change marks", .{});
+        }
+    }
+
+    return lines.toOwnedSlice(frame);
+}
+
+/// The features of `Features`, in its fields' order, with the words the report uses.
+const feature_words = [_]struct { field: []const u8, word: []const u8 }{
+    .{ .field = "completion", .word = "completion" },
+    .{ .field = "hover", .word = "hover" },
+    .{ .field = "definition", .word = "definition" },
+    .{ .field = "references", .word = "references" },
+    .{ .field = "rename", .word = "rename" },
+    .{ .field = "formatting", .word = "formatting" },
+    .{ .field = "range_formatting", .word = "range formatting" },
+    .{ .field = "code_actions", .word = "code actions" },
+    .{ .field = "symbols", .word = "symbols" },
+    .{ .field = "workspace_symbols", .word = "workspace symbols" },
+    .{ .field = "implementations", .word = "implementations" },
+    .{ .field = "type_definition", .word = "type definition" },
+};
+
+/// Appends `word` to the comma-and-space separated list in `buf`.
+fn addWord(buf: []u8, len: *usize, word: []const u8) void {
+    if (len.* > 0) {
+        @memcpy(buf[len.*..][0..2], ", ");
+        len.* += 2;
+    }
+    @memcpy(buf[len.*..][0..word.len], word);
+    len.* += word.len;
+}
+
+/// One line of the report, allocated from `frame`.
+fn add(frame: std.mem.Allocator, lines: *std.ArrayList(Line), tone: Tone, comptime fmt: []const u8, args: anytype) !void {
+    const text = try std.fmt.allocPrint(frame, fmt, args);
+    errdefer frame.free(text);
+    try lines.append(frame, .{ .tone = tone, .text = text });
 }
 
 // ---------------------------------------------------------------- tests
+// The tests are the specification of the texts above; three of them pin the whole report line by line.
 
 fn python() Health {
     return .{
@@ -65,6 +194,9 @@ fn python() Health {
         .hint = "pip install pyright",
     };
 }
+
+/// Tools that say nothing: enabled, and nothing known about them.
+const quiet: editor.ToolHealth = .{};
 
 fn texts(frame: std.mem.Allocator, lines: []const Line) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -156,7 +288,7 @@ test "report: a language with no server says highlighting only, not missing; ser
         \\info|server: none, highlighting only; FUGON_LSP_SQL names one
         \\warn|git: not on PATH, no branch and no change marks
         \\
-    , try texts(a, try report(a, sql, .{ .debugger_enabled = false, .git_found = false })));
+    , try texts(a, try report(a, sql, .{ .git_found = false })));
 
     var h = python();
     h.state = .disabled;
@@ -166,7 +298,7 @@ test "report: a language with no server says highlighting only, not missing; ser
         \\info|server: pyright-langserver --stdio (from the language table)
         \\warn|servers are off (FUGON_NO_LSP)
         \\
-    , try texts(a, try report(a, h, .{ .debugger_enabled = false, .git_enabled = false })));
+    , try texts(a, try report(a, h, quiet)));
     h.state = .failed;
     h.found = true;
     try std.testing.expectEqualStrings(
@@ -175,7 +307,7 @@ test "report: a language with no server says highlighting only, not missing; ser
         \\ok|pyright-langserver is on PATH
         \\bad|server failed to start
         \\
-    , try texts(a, try report(a, h, .{ .debugger_enabled = false, .git_enabled = false })));
+    , try texts(a, try report(a, h, quiet)));
     h.state = .ended;
     h.syntax = false;
     try std.testing.expectEqualStrings(
@@ -184,7 +316,7 @@ test "report: a language with no server says highlighting only, not missing; ser
         \\ok|pyright-langserver is on PATH
         \\warn|server stopped
         \\
-    , try texts(a, try report(a, h, .{ .debugger_enabled = false, .git_enabled = false })));
+    , try texts(a, try report(a, h, quiet)));
 }
 
 test "report: a server that advertises everything has only a can line; one that advertises nothing only a cannot line" {
@@ -206,7 +338,7 @@ test "report: a server that advertises everything has only a can line; one that 
         .implementations = true,
         .type_definition = true,
     };
-    const t: editor.ToolHealth = .{ .debugger_enabled = false, .git_enabled = false };
+    const t = quiet;
     const all = try report(a, h, t);
     try std.testing.expectEqualStrings("ok|can: completion, hover, definition, references, rename, formatting, range formatting, code actions, symbols, workspace symbols, implementations, type definition", (try texts(a, all[all.len - 1 .. all.len]))[0.."ok|can: completion, hover, definition, references, rename, formatting, range formatting, code actions, symbols, workspace symbols, implementations, type definition".len]);
     try std.testing.expectEqual(@as(usize, 5), all.len); // syntax, server, on PATH, running, can

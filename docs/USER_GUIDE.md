@@ -182,6 +182,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
 | `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
 | `Alt+K l s` | Syntax colours... | Pick how much the terminal editor colours and which hues, from a list that says what each colours. | shell |
+| `Alt+K l l` | Languages... | List the languages with the state of their servers; `Tab` offers their health check and what to copy. | shell |
 | `Alt+K c b` | Go to matching bracket | Move each caret next to a bracket or a quote to its partner, on the same side of it. | editor |
 | `Alt+K c s` | Select bracket pair | Select from a bracket or a quote next to each caret to its partner, both included. | editor |
 | `Alt+K c e` | Expand selection | Grow each selection to the next larger piece of the syntax tree. | editor |
@@ -530,6 +531,14 @@ A server is started for a language the first time a file of that language is ope
 JavaScript, TypeScript and TSX share one program, but each language starts its own copy of it: a `.ts` and a `.tsx` file open together run two servers. C and C++ share `clangd` the same way: each language starts its own copy. JSON, SQL and Makefile have no server by default, so there is nothing to replace, but their variables name one and switch it on. The variable is a command line, split at spaces.
 
 A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover, definitions, references, rename, code actions or formatting.
+
+### The list of languages
+
+`Alt+K l l` (or the palette's **Languages...**) lists every language of the table, one row each, in the table's order: its name, then what its server is doing, and (when open buffers use it) how many. The state is `servers off` when `FUGON_NO_LSP` is set, `highlighting only` for a language with no server (SQL, for instance: this is not an error), and otherwise the server program's name with `not found` (not on `PATH`), `found` (on `PATH`, not started), `running`, `failed to start` or `stopped`. A row therefore reads `Python  pyright-langserver: running  2 open` or `Rust  rust-analyzer: not found`. The list is how the editor says a missing program out loud: a missing server is never an error anywhere else.
+
+Type to narrow the list, Up and Down to move, `Enter` to see the health check of the selected language, and `Esc` to close the list. `Tab` on a row opens a small menu: **Check health** always; **Copy server command** when the language has one (it puts the command line, as the editor runs it, on the clipboard and says `copied server command`); **Copy install hint** when the table has a hint (it says `copied install hint`). Up and Down move in the menu, `Enter` does the action and goes back to the list, and `Esc` (or Left) goes back without doing anything.
+
+The health check is a list titled `<language>: health`, one row per fact, with `ok`, `warn`, `bad` or `info` after it. It says whether the syntax is in this build; the server command in force and where it came from (the language table or `FUGON_LSP_<NAME>`); whether the program is on `PATH` and, when it is not, the table's install hint; the server's state this session; and, while it runs, the features it said in its `initialize` answer that it has (`can: ...`) and those it does not (`cannot: ...`), which explains why one command works with one server and does nothing with another. Last come the editor's other tools: the debugger (`FUGON_DAP`) and git, found on `PATH` or not, and `debugger: off (FUGON_NO_DAP)` and `git: off (FUGON_NO_VCS)` while the server has not been started. `Esc` in the check goes back to the list on the same row; `Enter` does nothing there.
 
 In the terminal, diagnostics are underlined: errors and warnings with a curly underline, information and hints with a dotted one. In the window, each is a thin coloured bar under the text. A line with a diagnostic has a mark in the gutter's first column (where a breakpoint's dot is, when there is none): red for an error, yellow for a warning, blue for information and hints; it is a `!` or a dot in the terminal and a small square in the window. The message for the most serious diagnostic under the caret is shown in the status bar. A diagnostic is placed only while the text is still the text the server was told about.
 

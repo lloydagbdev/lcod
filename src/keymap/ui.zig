@@ -27,6 +27,12 @@ pub const Ui = struct {
     finder_bindings: std.ArrayList(keymap.Binding) = .empty,
     finder_paths: [][]u8 = &.{},
     finder_hits: []editor.SearchHit = &.{},
+    /// The list of languages' own copy (`showLanguagesFrom`): every string owned, freed with the list. It stays while the health check of
+    /// one language is shown, so Esc can build the list again.
+    language_items: []editor.LanguageHealth = &.{},
+    language_tools: editor.ToolHealth = .{},
+    /// Which language's row the list goes back to when the health check is closed.
+    language_row: usize = 0,
     /// The actions menu of the selected row of a list (`row_actions.zig`): while it is open it has the keys and is drawn instead of the list, which keeps its state.
     row_menu: row_actions.Menu = .{},
     /// The last list of places that was shown, kept (a copy, owned) so `Alt+K s l` can show it again: its hits and the title it had (without the `(first N)`).
@@ -115,7 +121,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, languages, language_report };
 
     /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
     /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
@@ -831,6 +837,7 @@ pub const Ui = struct {
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
+                .languages => try ui.showLanguages(gpa, rt),
                 .pane_mode => try ui.paneModeBegin(gpa),
                 .pane_resize => try ui.paneResizeBegin(gpa),
                 .pane_split_left => try ui.paneAction(gpa, rt, .{ .split = .left }),
@@ -1321,6 +1328,144 @@ pub const Ui = struct {
         try ui.showHits(gpa, hits, "Diagnostics");
     }
 
+    /// The list of languages (`Runtime.languageHealth` and `Runtime.toolHealth`), through `showLanguagesFrom`. Dropped while a prompt or a picker has the keys.
+    fn showLanguages(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.modal()) return ui.say(gpa, "languages: close the prompt first", .{});
+        const items = try rt.languageHealth(gpa);
+        defer gpa.free(items);
+        try ui.showLanguagesFrom(gpa, items, rt.toolHealth());
+    }
+
+    /// The list of languages from data: a fuzzy list (`finder_kind == .languages`, title `Languages`) with one row per item, the row's label `languages.rowText`, in the
+    /// order given, the row's `value` the item's index. The Ui keeps its own copy of the items and the tools (every string copied; the list outlives the caller's
+    /// data) until the list is closed. Enter on a row shows the health check of that language (`languages.report`) as a list of its own (`finder_kind == .language_report`,
+    /// title `{title}: health`, one row per line, the tone in the row's `detail`); Esc there goes back to the languages list on the same row, Esc in the list closes it.
+    /// Tab on a row opens the row's menu (`row_actions.zig`). Public so a test can feed it.
+    pub fn showLanguagesFrom(ui: *Ui, gpa: std.mem.Allocator, items: []const editor.LanguageHealth, tools: editor.ToolHealth) !void {
+        ui.hideFinder(gpa); // the list that was open, and the languages copy that went with it
+        errdefer ui.hideFinder(gpa);
+
+        var tools_copy = try copyTools(gpa, tools);
+        errdefer freeTools(gpa, &tools_copy);
+        const copies = try gpa.alloc(editor.LanguageHealth, items.len);
+        var made: usize = 0;
+        errdefer {
+            for (copies[0..made]) |h| freeLanguage(gpa, h);
+            gpa.free(copies);
+        }
+        for (items, copies) |h, *c| {
+            c.* = try copyLanguage(gpa, h);
+            made += 1;
+        }
+
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        defer rows.deinit(gpa);
+        try rows.ensureTotalCapacity(gpa, copies.len);
+        for (copies, 0..) |h, i| {
+            rows.appendAssumeCapacity(.{ .label = try keymap.languages.rowText(arena, h), .value = i });
+        }
+
+        ui.finder_kind = .languages;
+        try ui.finder.show(gpa, "Languages", rows.items); // copies the title and the rows
+
+        // Handed over: from here the Ui owns the copies (and `hideFinder` frees them).
+        ui.language_items = copies;
+        ui.language_tools = tools_copy;
+        ui.language_row = 0;
+    }
+
+    /// Shows the health check of the language at `index` of the kept copy as a list of its own (`finder_kind == .language_report`, title
+    /// `{title}: health`, a row per line with its tone in the detail), closing the rows of the list but keeping the copy (Esc goes back).
+    pub fn showLanguageReport(ui: *Ui, gpa: std.mem.Allocator, index: usize) !void {
+        if (index >= ui.language_items.len) return;
+        const h = ui.language_items[index];
+        ui.language_row = index;
+
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        const lines = try keymap.languages.report(arena, h, ui.language_tools);
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        defer rows.deinit(gpa);
+        try rows.ensureTotalCapacity(gpa, lines.len);
+        for (lines, 0..) |l, i| {
+            rows.appendAssumeCapacity(.{ .label = l.text, .detail = @tagName(l.tone), .value = i });
+        }
+        const title = try std.fmt.allocPrint(arena, "{s}: health", .{h.title});
+
+        ui.finder.hide(gpa); // the rows only: the copy stays for the list to come back to
+        ui.finder_kind = .language_report;
+        try ui.finder.show(gpa, title, rows.items); // copies the title and the rows
+    }
+
+    /// Shows the list of languages again from the kept copy, with the row it was left on selected (after its health check).
+    fn restoreLanguages(ui: *Ui, gpa: std.mem.Allocator) !void {
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        defer rows.deinit(gpa);
+        try rows.ensureTotalCapacity(gpa, ui.language_items.len);
+        for (ui.language_items, 0..) |h, i| {
+            rows.appendAssumeCapacity(.{ .label = try keymap.languages.rowText(arena, h), .value = i });
+        }
+
+        ui.finder.hide(gpa);
+        ui.finder_kind = .languages;
+        try ui.finder.show(gpa, "Languages", rows.items);
+        ui.finder.selected = @min(ui.language_row, ui.finder.shown.items.len -| 1);
+    }
+
+    /// Frees the list of languages' copy (and the tools that came with it).
+    fn freeLanguages(ui: *Ui, gpa: std.mem.Allocator) void {
+        for (ui.language_items) |h| freeLanguage(gpa, h);
+        if (ui.language_items.len > 0) gpa.free(ui.language_items);
+        ui.language_items = &.{};
+        freeTools(gpa, &ui.language_tools);
+        ui.language_tools = .{};
+        ui.language_row = 0;
+    }
+
+    /// A deep copy of one language: every string the list keeps is its own.
+    fn copyLanguage(gpa: std.mem.Allocator, h: editor.LanguageHealth) !editor.LanguageHealth {
+        const title = try gpa.dupe(u8, h.title);
+        errdefer gpa.free(title);
+        const variable = try gpa.dupe(u8, h.variable);
+        errdefer gpa.free(variable);
+        const extensions = try copyWords(gpa, h.extensions);
+        errdefer freeWords(gpa, extensions);
+        const command = try copyWords(gpa, h.command);
+        errdefer freeWords(gpa, command);
+        const hint = try gpa.dupe(u8, h.hint);
+        errdefer gpa.free(hint);
+        return .{
+            .title = title,
+            .variable = variable,
+            .extensions = extensions,
+            .syntax = h.syntax,
+            .command = command,
+            .source = h.source,
+            .found = h.found,
+            .state = h.state,
+            .features = h.features,
+            .open_buffers = h.open_buffers,
+            .hint = hint,
+        };
+    }
+
+    fn copyTools(gpa: std.mem.Allocator, t: editor.ToolHealth) !editor.ToolHealth {
+        var out = t;
+        out.debugger_command = try copyWords(gpa, t.debugger_command);
+        errdefer freeWords(gpa, out.debugger_command);
+        return out;
+    }
+
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
         if (ui.last_hits) |h| editor.Runtime.freeHits(gpa, h);
         ui.last_hits = null;
@@ -1434,6 +1579,7 @@ pub const Ui = struct {
         }
         if (ui.finder_hits.len > 0) gpa.free(ui.finder_hits);
         ui.finder_hits = &.{};
+        ui.freeLanguages(gpa);
     }
 
     /// A key in the fuzzy list: type to narrow, Backspace to widen, Up, Down, PageUp and PageDown to move, Enter to choose (the palette runs the
@@ -1441,7 +1587,10 @@ pub const Ui = struct {
     fn finderKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !void {
         const f = &ui.finder;
         switch (nav) {
-            .escape => ui.hideFinder(gpa),
+            .escape => if (ui.finder_kind == .language_report)
+                try ui.restoreLanguages(gpa) // back to the list, which keeps its copy
+            else
+                ui.hideFinder(gpa),
             .up => f.move(-1),
             .down => f.move(1),
             .page_up => f.move(-10),
@@ -1477,6 +1626,8 @@ pub const Ui = struct {
                         var buf: [16]u8 = undefined;
                         try ui.say(gpa, "syntax colours: {s}", .{style.format(&buf)});
                     },
+                    .languages => try ui.showLanguageReport(gpa, item.value),
+                    .language_report => {}, // a report is read, not chosen from: Esc goes back
                     .project_hits => {
                         const hit = ui.finder_hits[item.value];
                         const path = try gpa.dupe(u8, hit.path);
@@ -1656,6 +1807,41 @@ const cell_backend: keymap.panes.Backend.VTable = .{
 fn nameOf(infos: []const editor.BufferInfo, id: editor.BufferId) []const u8 {
     for (infos) |info| if (info.id == id) return info.name;
     return "a buffer";
+}
+
+/// A deep copy of a command (or of a list of extensions): every word is its own.
+fn copyWords(gpa: std.mem.Allocator, words: []const []const u8) ![]const []const u8 {
+    const copy = try gpa.alloc([]const u8, words.len);
+    var made: usize = 0;
+    errdefer {
+        for (copy[0..made]) |w| gpa.free(w);
+        gpa.free(copy);
+    }
+    for (words, copy) |w, *c| {
+        c.* = try gpa.dupe(u8, w);
+        made += 1;
+    }
+    return copy;
+}
+
+fn freeWords(gpa: std.mem.Allocator, words: []const []const u8) void {
+    for (words) |w| gpa.free(w);
+    if (words.len > 0) gpa.free(words);
+}
+
+/// Frees the debugger's command of a tools copy (as `copyTools` made it).
+fn freeTools(gpa: std.mem.Allocator, t: *editor.ToolHealth) void {
+    freeWords(gpa, t.debugger_command);
+    t.debugger_command = &.{};
+}
+
+/// Frees one language copy (as `copyLanguage` made it).
+fn freeLanguage(gpa: std.mem.Allocator, h: editor.LanguageHealth) void {
+    gpa.free(h.title);
+    gpa.free(h.variable);
+    freeWords(gpa, h.extensions);
+    freeWords(gpa, h.command);
+    gpa.free(h.hint);
 }
 
 /// A palette entry's keys column: `{direct}, {chord}`, with whichever there is; empty when there is neither. Copied into `arena`: a chord

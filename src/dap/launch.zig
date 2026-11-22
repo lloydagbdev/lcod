@@ -1,12 +1,18 @@
 //! Ported from the author's fcod, with the file at `.fugon/launch.json`.
 //! dap/launch: `.fugon/launch.json` in the workspace, in the VS Code shape. v1 reads the first configuration only, and
 //! replaces `${workspaceFolder}` in its paths. Pure: the caller reads the file.
+//!
+//! `.fugon/launch.zon` is the file the editor is moving to: several configurations, a `default` and `${...}` variables
+//! filled in when one starts (`Config`, `File`, `parseZon`, `render`; the runtime still reads the JSON for now).
 const std = @import("std");
 const rpc = @import("rpc");
 
 const Value = std.json.Value;
 
 pub const Error = error{ BadJson, NoConfiguration, NoProgram };
+
+/// What a bad `launch.zon` message starts with.
+const file_name = "launch.zon";
 
 /// What to run. Every string lives in `arena`.
 pub const Launch = struct {
@@ -93,22 +99,73 @@ pub const File = struct {
 
     /// The index of the configuration with this name, or null.
     pub fn indexOf(self: *const File, name: []const u8) ?usize {
-        _ = self;
-        _ = name;
-        @panic("TODO");
+        // No configuration is named by the empty name: that is what "no name given" means.
+        if (name.len == 0) return null;
+        for (self.configs, 0..) |config, i| {
+            if (std.mem.eql(u8, config.name, name)) return i;
+        }
+        return null;
     }
 
     /// The configuration `index` with the variables filled in (`${workspaceFolder}`, `${file}`, `${fileDirname}`, `${fileBasenameNoExtension}`: in the program, every argument and the
     /// folder; a variable with nothing to stand for (`${file}` when `vars.file` is empty) and any other `${...}` stay as written), as the `Launch` the session begins with:
     /// name (`launch` when the file gives none), program, args, cwd (the workspace folder when the file gives none). Everything in the result's own arena.
     pub fn resolve(self: *const File, gpa: std.mem.Allocator, index: usize, vars: Vars) !Launch {
-        _ = self;
-        _ = gpa;
-        _ = index;
-        _ = vars;
-        @panic("TODO");
+        const config = self.configs[index];
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        // Every allocation happens before `arena` is copied into the result (see `parse`).
+        const name = try a.dupe(u8, if (config.name.len > 0) config.name else "launch");
+        const program = try expand(a, config.program, vars);
+        var args: std.ArrayList([]const u8) = .empty;
+        try args.ensureTotalCapacity(a, config.args.len);
+        for (config.args) |arg| args.appendAssumeCapacity(try expand(a, arg, vars));
+        const cwd = if (config.cwd.len > 0)
+            try expand(a, config.cwd, vars)
+        else
+            try a.dupe(u8, vars.workspace);
+        return .{
+            .arena = arena,
+            .name = name,
+            .program = program,
+            .args = args.items,
+            .cwd = cwd,
+        };
     }
 };
+
+/// `s` with the variables `variable` knows filled in from `vars`; everything else, an unknown `${...}` and one with
+/// nothing to stand for included, stays as written. One pass: a value is never looked at for variables itself.
+fn expand(a: std.mem.Allocator, s: []const u8, vars: Vars) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < s.len) {
+        if (s[i] == '$' and i + 1 < s.len and s[i + 1] == '{') {
+            if (std.mem.indexOfScalarPos(u8, s, i + 2, '}')) |end| {
+                if (variable(s[i + 2 .. end], vars)) |value| {
+                    try out.appendSlice(a, value);
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        try out.append(a, s[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// What `${name}` stands for, or null when it stays as written (an unknown variable, or `${file}` and its parts when
+/// there is no current file).
+fn variable(name: []const u8, vars: Vars) ?[]const u8 {
+    if (std.mem.eql(u8, name, "workspaceFolder")) return vars.workspace;
+    if (vars.file.len == 0) return null;
+    if (std.mem.eql(u8, name, "file")) return vars.file;
+    if (std.mem.eql(u8, name, "fileDirname")) return std.fs.path.dirname(vars.file) orelse "";
+    if (std.mem.eql(u8, name, "fileBasenameNoExtension")) return std.fs.path.stem(vars.file);
+    return null;
+}
 
 /// The outcome of reading a file: a `File`, or one line saying what is wrong (owned by the caller's allocator), starting with `launch.zon:` and, when the parser knows where, the line and
 /// column (`launch.zon:4:9: ...`).
@@ -117,21 +174,227 @@ pub const Parsed = union(enum) {
     bad: []u8,
 };
 
+/// The shape `std.zon` reads a `launch.zon` into; `Config` is the configuration itself, whose defaults fill what the
+/// file leaves out.
+const ZonFile = struct {
+    default: []const u8 = "",
+    configurations: []const Config = &.{},
+};
+
+/// The longest `launch.zon` read: a file listing configurations is a few hundred bytes per configuration, so 64 KiB is
+/// far more than any real one. It also keeps `std.zon`'s recursive parser away from a document-sized text: a test hands
+/// it 100 000 bytes, and one of 2 000 nested `.{` already overflows the stack (see `max_nesting`).
+const max_file_bytes: usize = 64 * 1024;
+
+/// How deep brackets may nest. `std.zig.Ast.parse` (which `std.zon` uses) recurses several frames per level on
+/// document-controlled input and overflows the stack at around 2 000 levels; a launch file's deepest is
+/// `configurations` of a configuration, two. 64 is far more than the file needs and far less than the parser can take.
+const max_nesting: usize = 64;
+
+/// True when the brackets of `text` nest deeper than `max_nesting`. A cheap pass before the real parser, which would
+/// recurse (and crash) on such a text. String literals and `//` comments are skipped, so their brackets do not count.
+fn nestsTooDeep(text: []const u8) bool {
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        switch (text[i]) {
+            '"' => {
+                i += 1;
+                while (i < text.len) : (i += 1) {
+                    if (text[i] == '\\') {
+                        // The escaped byte cannot be the closing quote.
+                        i += 1;
+                        continue;
+                    }
+                    if (text[i] == '"') break;
+                }
+            },
+            '/' => {
+                if (i + 1 < text.len and text[i + 1] == '/') {
+                    i += 2;
+                    while (i < text.len and text[i] != '\n') i += 1;
+                    continue;
+                }
+            },
+            '{', '(', '[' => {
+                depth += 1;
+                if (depth > max_nesting) return true;
+            },
+            '}', ')', ']' => {
+                if (depth > 0) depth -= 1;
+            },
+            else => {},
+        }
+        i += 1;
+    }
+    return false;
+}
+
 /// Reads the text of a `launch.zon`: `.{ .default = "name", .configurations = .{ .{ .name = ..., .language = ..., .program = ..., .args = .{ ... }, .cwd = ..., .adapter = .{ ... } }, ... } }`
 /// (comments and trailing commas as in any `.zon`; unknown fields are ignored; `default` is optional). Bad: not valid `.zon` or not this shape, a configuration with no `program`, no
 /// configurations (`launch.zon: no configurations`), a `default` that names none (`launch.zon: default "x" is not a configuration`), text that is not valid UTF-8. Any bytes are fine.
 pub fn parseZon(gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Parsed {
-    _ = gpa;
-    _ = text;
-    @panic("TODO");
+    if (!std.unicode.utf8ValidateSlice(text)) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}:1:1: the file is not UTF-8 text", .{file_name}) };
+    if (text.len > max_file_bytes) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}: the file is longer than {d} bytes", .{ file_name, max_file_bytes }) };
+    if (nestsTooDeep(text)) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}: the file nests deeper than {d}", .{ file_name, max_nesting }) };
+    // The ZON parser wants a sentinel after the source; the arena holds the values it builds (and the strings in them).
+    const z = try gpa.dupeSentinel(u8, text, 0);
+    defer gpa.free(z);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const parsed = std.zon.parse.fromSlice(ZonFile, .{
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .source = z,
+        .diagnostics = &diag,
+        .ignore_unknown_fields = true,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseZon => {
+            // The messages live in the arena, so format ours first, then let the half-built values go.
+            const problem = try firstProblem(gpa, text, &diag);
+            arena.deinit();
+            return .{ .bad = problem };
+        },
+    };
+    if (parsed.configurations.len == 0) {
+        const problem = try std.fmt.allocPrint(gpa, "{s}: no configurations", .{file_name});
+        arena.deinit();
+        return .{ .bad = problem };
+    }
+    // An escape in the `.zon` can put bytes that are not UTF-8 into a string the source check above cannot see.
+    if (utf8Strings(parsed)) |what| {
+        const problem = try std.fmt.allocPrint(gpa, "{s}: {s} is not UTF-8 text", .{ file_name, what });
+        arena.deinit();
+        return .{ .bad = problem };
+    }
+    var file: File = .{ .arena = arena, .default = parsed.default, .configs = parsed.configurations };
+    if (file.default.len > 0 and file.indexOf(file.default) == null) {
+        // `file.default` lives in the arena, so the message is formatted before it goes.
+        const problem = try std.fmt.allocPrint(gpa, "{s}: default \"{s}\" is not a configuration", .{ file_name, file.default });
+        file.arena.deinit();
+        return .{ .bad = problem };
+    }
+    return .{ .ok = file };
+}
+
+/// Null when every string of the file is UTF-8, else what the offending one is.
+fn utf8Strings(file: ZonFile) ?[]const u8 {
+    if (!std.unicode.utf8ValidateSlice(file.default)) return "the default name";
+    for (file.configurations) |config| {
+        if (!std.unicode.utf8ValidateSlice(config.name)) return "a configuration's name";
+        if (!std.unicode.utf8ValidateSlice(config.language)) return "a configuration's language";
+        if (!std.unicode.utf8ValidateSlice(config.program)) return "a configuration's program";
+        for (config.args) |arg| if (!std.unicode.utf8ValidateSlice(arg)) return "an argument";
+        if (!std.unicode.utf8ValidateSlice(config.cwd)) return "a configuration's folder";
+        for (config.adapter) |arg| if (!std.unicode.utf8ValidateSlice(arg)) return "an adapter command";
+    }
+    return null;
+}
+
+/// The first diagnostic error as one line, "launch.zon:3:5: ...". A wrong value is named by its field, since the
+/// parser's message ("expected type '[]const u8'") does not say which field it was about. The parser's `msg` strings
+/// live in the arena given to it, so this must run before that arena is freed.
+fn firstProblem(gpa: std.mem.Allocator, source: []const u8, diag: *const std.zon.parse.Diagnostics) error{OutOfMemory}![]u8 {
+    if (diag.errors.len == 0) return std.fmt.allocPrint(gpa, "{s}: cannot parse the file", .{file_name});
+    const e = diag.errors[0];
+    if (fieldBefore(source, e.loc.line, e.loc.column)) |field| {
+        if (std.mem.indexOf(u8, e.msg, field) == null)
+            return std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}: {s}", .{ file_name, e.loc.line + 1, e.loc.column + 1, field, e.msg });
+    }
+    return std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}", .{ file_name, e.loc.line + 1, e.loc.column + 1, e.msg });
+}
+
+/// How far back from a bad value the field it belongs to is looked for. A launch file is a short list of `.name = value`;
+/// a value nested deeper than this in one object is not worth the scan, and the bound keeps a pathological file from
+/// making the message quadratic.
+const field_scan_limit = 4096;
+
+/// The name of the field whose `=` is before the byte at `line`/`column` (the parser's 0-based position), if any:
+/// `.program` for the `3` in `.{ .program = 3 }`. Null when there is no such field on the way back.
+fn fieldBefore(source: []const u8, line: usize, column: usize) ?[]const u8 {
+    var start: usize = 0;
+    var l: usize = 0;
+    while (l < line) : (l += 1) {
+        const nl = std.mem.indexOfScalar(u8, source[start..], '\n') orelse return null;
+        start += nl + 1;
+    }
+    const end = @min(start + column, source.len);
+    const from = if (end > field_scan_limit) @max(end - field_scan_limit, start) else start;
+    var i = end;
+    while (i > from) {
+        i -= 1;
+        if (source[i] != '.') continue;
+        const name_start = i + 1;
+        var j = name_start;
+        while (j < end and (std.ascii.isAlphanumeric(source[j]) or source[j] == '_')) j += 1;
+        if (j == name_start) continue;
+        var k = j;
+        while (k < end and (source[k] == ' ' or source[k] == '\t')) k += 1;
+        if (k < end and source[k] == '=' and (k + 1 >= end or source[k + 1] != '=')) return source[name_start..j];
+    }
+    return null;
 }
 
 /// The text of a `launch.zon` holding this configuration: a first line comment saying what the file is (`// Launch configurations of the debugger (Alt+K d s).`), then the `.zon`.
 /// Strings are escaped as `.zon` wants them, so `parseZon(render(c))` gives `c` back for any bytes that are valid UTF-8. Allocated from `gpa`.
 pub fn render(gpa: std.mem.Allocator, config: Config) error{OutOfMemory}![]u8 {
-    _ = gpa;
-    _ = config;
-    @panic("TODO");
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    const w = &out.writer;
+    // The allocating writer reports a failed allocation as `error.WriteFailed`; the only failure it can have here is
+    // running out of memory.
+    try emit(w, "// Launch configurations of the debugger (Alt+K d s).\n");
+    try emit(w, ".{\n    .configurations = .{\n        .{");
+    if (config.name.len > 0) {
+        try emit(w, " .name = ");
+        try emitString(w, config.name);
+        try emit(w, ",");
+    }
+    if (config.language.len > 0) {
+        try emit(w, " .language = ");
+        try emitString(w, config.language);
+        try emit(w, ",");
+    }
+    try emit(w, " .program = ");
+    try emitString(w, config.program);
+    try emit(w, ",");
+    if (config.args.len > 0) {
+        try emit(w, " .args = .{ ");
+        for (config.args, 0..) |arg, i| {
+            if (i > 0) try emit(w, ", ");
+            try emitString(w, arg);
+        }
+        try emit(w, " },");
+    }
+    if (config.cwd.len > 0) {
+        try emit(w, " .cwd = ");
+        try emitString(w, config.cwd);
+        try emit(w, ",");
+    }
+    if (config.adapter.len > 0) {
+        try emit(w, " .adapter = .{ ");
+        for (config.adapter, 0..) |arg, i| {
+            if (i > 0) try emit(w, ", ");
+            try emitString(w, arg);
+        }
+        try emit(w, " },");
+    }
+    try emit(w, " },\n    },\n}\n");
+    return try out.toOwnedSlice();
+}
+
+/// `bytes` into `w`, with the writer's one failure mapped back to `OutOfMemory`.
+fn emit(w: *std.Io.Writer, bytes: []const u8) error{OutOfMemory}!void {
+    w.writeAll(bytes) catch return error.OutOfMemory;
+}
+
+/// `s` as a `.zon` string literal: quoted, every byte that needs it escaped.
+fn emitString(w: *std.Io.Writer, s: []const u8) error{OutOfMemory}!void {
+    try emit(w, "\"");
+    std.zig.stringEscape(s, w) catch return error.OutOfMemory;
+    try emit(w, "\"");
 }
 
 // ---------------------------------------------------------------- tests

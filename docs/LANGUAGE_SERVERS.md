@@ -144,7 +144,8 @@ Shell is in the table; the table command is `bash-language-server start`.
 ## Pointing the editor at another program
 
 Every language in the table has a variable `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals. It replaces the program of that
-language for the session. It is a command line, split at spaces, so the program and its arguments go in one string:
+language for the session. It is a command line, split at spaces, tabs and line breaks (a value with no words keeps the default), so the program
+and its arguments go in one string:
 
 ```
 FUGON_LSP_PYTHON="pyright-langserver --stdio" fugon file.py

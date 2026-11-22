@@ -25,9 +25,12 @@ pub const State = struct {
     enabled: bool = true,
     /// A parse was left unfinished: call `poll` again soon (see `Runtime.busy`).
     busy: bool = false,
-    /// How many times a `Syntax` was created (or tried: `init` can fail). A language whose parser or query cannot load must be tried once, not on every round. TODO: count, and remember a failure.
+    /// How many times a `Syntax` was created (or tried: `init` can fail). A language whose parser or query cannot load is tried once, not on every round.
     init_attempts: usize = 0,
-    /// A test seam: while set, creating a parser for this language fails as a broken query would (`error.BadQuery`).
+    /// The languages whose parser could not be made this session: a grammar or query that does not load is a fact of the build, not of the
+    /// file, so it is never cleared and the language is not tried again (an out-of-memory failure is not remembered).
+    failed: std.EnumSet(syntax.Lang) = .empty,
+    /// A test seam: while set to a language, making a parser for it fails as a broken query would (`error.BadQuery`), and counts as an attempt.
     fail_init: ?syntax.Lang = null,
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
@@ -138,9 +141,15 @@ fn syntaxFor(rt: *Runtime, id: core.BufferId, lang: syntax.Lang, ed: *core.Buffe
             break;
         }
     } else {
-        const sx = syntax.Syntax.init(rt.gpa, lang) catch |err| switch (err) {
+        if (rt.syn.failed.contains(lang)) return; // the language's parser could not be made earlier this session
+        rt.syn.init_attempts += 1;
+        const made: ?syntax.Syntax = if (rt.syn.fail_init == lang) null else syntax.Syntax.init(rt.gpa, lang) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return, // a grammar that does not load: the buffer stays plain
+            else => null, // a grammar that does not load: the buffer stays plain
+        };
+        const sx = made orelse {
+            rt.syn.failed.insert(lang); // tried once; the cause is the build, not this file
+            return;
         };
         try rt.syn.entries.append(rt.gpa, .{ .id = id, .lang = lang, .sx = sx, .seq = null });
         entry = &rt.syn.entries.items[rt.syn.entries.items.len - 1];

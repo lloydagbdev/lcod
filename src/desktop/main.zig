@@ -100,20 +100,35 @@ fn metrics(font: *gris.Font) Metrics {
 
 /// The text size key a press is, or null: Ctrl and no Alt, and the character the key types unshifted (`char`: `=` or `+` for bigger, `-` for smaller, `0` for reset), or, when the layer reports
 /// none (`char` 0), the key by position (`equal`, the keypad's plus; `minus`, the keypad's minus; `n0`). Shift does not matter (`Ctrl+Shift+=` is the plus on a US keyboard); Alt does (Ctrl+Alt is
-/// AltGr on some layouts and types characters). Pure. TODO.
+/// AltGr on some layouts and types characters).
 fn fontKeyAction(key: gris.Key, char: u21, mods: gris.Mods) ?keymap.FontAction {
-    _ = key;
-    _ = char;
-    _ = mods;
-    @panic("TODO");
+    if (!mods.ctrl or mods.alt) return null;
+    // The typed character wins over the key's position: on a Spanish keyboard `+` is a key of its own.
+    switch (char) {
+        '=', '+' => return .bigger,
+        '-' => return .smaller,
+        '0' => return .reset,
+        0 => {},
+        else => return null,
+    }
+    return switch (key) {
+        .equal, .kp_add => .bigger,
+        .minus, .kp_subtract => .smaller,
+        .n0 => .reset,
+        else => null,
+    };
 }
 
-/// The font size after an action: one pixel more or less, clamped to `settings.font_size_min` to `font_size_max`; `reset` is `setting`. Pure. TODO.
+/// The font size after an action: one pixel more or less, clamped to `settings.font_size_min` to `font_size_max`; `reset` is `setting`.
 fn stepFontSize(current: f32, action: keymap.FontAction, setting: f32) f32 {
-    _ = current;
-    _ = action;
-    _ = setting;
-    @panic("TODO");
+    const lo: f32 = @floatFromInt(editor.settings.font_size_min);
+    const hi: f32 = @floatFromInt(editor.settings.font_size_max);
+    return switch (action) {
+        // A size outside the range (a font the system changed) comes back in.
+        .bigger => @min(hi, @max(lo, current) + 1),
+        .smaller => @max(lo, @max(lo, current) - 1),
+        .reset => setting,
+    };
 }
 
 /// The direct bindings: the editor core's command for a gris key. The interface owns them (and the shortcuts, like
@@ -196,25 +211,26 @@ const Layout = struct {
     status: gris.Rect,
     text: gris.Rect,
     line_h: f32,
+    /// The buffer face's cell width: a cell of text, and the unit a click-to-cell or completion position counts in.
+    cell_w: f32,
 
     fn compute(win_w: f32, win_h: f32, font: *gris.Font, lines: usize) Layout {
         const m = metrics(font);
-        const line_h = m.line_height;
+        return computeWith(win_w, win_h, m, m, lines);
+    }
+
+    /// `compute` with two faces: the buffer's (the rows, the gutter's width, `line_h`) and the shell's (the height of the pane's bar).
+    fn computeWith(win_w: f32, win_h: f32, buffer: Metrics, shell: Metrics, lines: usize) Layout {
         const digits: f32 = @floatFromInt(@max(3, std.fmt.count("{d}", .{lines})));
-        const gutter_w = m.cell_width * (digits + 2);
-        const status_h = barHeight(line_h);
+        const gutter_w = buffer.cell_width * (digits + 2);
+        const status_h = barHeight(shell.line_height);
         return .{
             .gutter_w = gutter_w,
             .status = .{ .y = win_h - status_h, .w = win_w, .h = status_h },
             .text = .{ .x = gutter_w + 8, .w = @max(0, win_w - gutter_w - 8), .h = @max(0, win_h - status_h) },
-            .line_h = line_h,
+            .line_h = buffer.line_height,
+            .cell_w = buffer.cell_width,
         };
-    }
-
-    /// `compute` with two faces: the buffer's (the rows, the gutter's width, `line_h`) and the shell's (the height of the pane's bar). `compute` is this with one face for both. TODO.
-    fn computeWith(win_w: f32, win_h: f32, buffer: Metrics, shell: Metrics, lines: usize) Layout {
-        _ = .{ win_w, win_h, buffer, shell, lines };
-        @panic("TODO");
     }
 
     fn lineRect(l: Layout, row: usize) gris.Rect {
@@ -508,9 +524,10 @@ test "the window hands its shortcuts to the Ui" {
     try std.testing.expect(ui.shortcuts.len == shortcuts.len);
 }
 
-/// What the window gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`).
+/// What the window gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`) and that its font can change (the terminal's cannot).
 fn initUi(ui: *keymap.Ui) void {
     ui.shortcuts = shortcuts;
+    ui.font_supported = true;
 }
 
 /// The leader: Alt+K, or Ctrl+K as a fallback.
@@ -712,15 +729,21 @@ fn overlayBottom(lay: Layout) f32 {
     return lay.status.y + lay.status.h;
 }
 
-/// How many rows of text height the list may take: the pane's area, its bar included.
-fn overlayFit(lay: Layout) usize {
-    return @intFromFloat(@max(0, @floor(overlayBottom(lay) / lay.line_h)));
+/// How many rows of the shell's text height the list may take: the pane's area, its bar included.
+fn overlayFitFor(bottom: f32, line_h: f32) usize {
+    if (line_h <= 0) return 0; // a face with no metrics: no row fits, rather than a division that cannot become an integer
+    return @intFromFloat(@max(0, @floor(bottom / line_h)));
 }
 
-/// How many of the text rows (from the bottom of the text area) a list of `list_rows` rows covers: the caret is kept above them.
-fn overlayReserved(lay: Layout, list_rows: usize) usize {
-    if (list_rows == 0) return 0;
-    const top = overlayBottom(lay) - @as(f32, @floatFromInt(list_rows)) * lay.line_h;
+/// `overlayFitFor` for a layout whose two faces are the same: the tests that use one font.
+fn overlayFit(lay: Layout) usize {
+    return overlayFitFor(overlayBottom(lay), lay.line_h);
+}
+
+/// How many of the buffer's text rows (from the bottom of the text area) a list `list_h` pixels high covers: the caret is kept above them.
+fn overlayReserved(lay: Layout, list_h: f32) usize {
+    if (list_h <= 0 or lay.line_h <= 0) return 0;
+    const top = overlayBottom(lay) - list_h;
     const covered = lay.text.h - top;
     return if (covered > 0) @intFromFloat(@ceil(covered / lay.line_h)) else 0;
 }
@@ -731,18 +754,19 @@ fn overlayReserved(lay: Layout, list_rows: usize) usize {
 /// each row's detail two spaces after the text in `colors.dim`; with no rows, the note `ov.empty` on the first row after the header,
 /// in `colors.dim`. The rows scroll so the selected one is shown. Height: the rows plus the header, at most the text area's.
 fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overlay, lay: Layout, w: f32, tab_width: u8) void {
-    const fit = overlayFit(lay);
+    const line_h = metrics(font).line_height;
+    const fit = overlayFitFor(overlayBottom(lay), line_h);
     const rows = ov.height(fit);
     if (rows == 0) return; // no room even for the header
-    const height = @as(f32, @floatFromInt(rows)) * lay.line_h;
+    const height = @as(f32, @floatFromInt(rows)) * line_h;
     const top = overlayBottom(lay) - height;
     canvas.rect(.{ .x = 0, .y = top, .w = w, .h = height }, .{ .fill = colors.popup });
-    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = lay.line_h };
+    const bar: gris.Rect = .{ .x = 0, .y = top, .w = w, .h = line_h };
     canvas.rect(bar, .{ .fill = colors.status });
     drawText(canvas, font, ov.header, bar, false, colors.text);
     if (rows == 1) return; // the header fills the area: no room for a row or the note
     if (ov.rows.len == 0) {
-        drawText(canvas, font, ov.empty, .{ .x = 0, .y = top + lay.line_h, .w = w, .h = lay.line_h }, false, colors.dim);
+        drawText(canvas, font, ov.empty, .{ .x = 0, .y = top + line_h, .w = w, .h = line_h }, false, colors.dim);
         return;
     }
     const visible = rows - 1;
@@ -751,7 +775,7 @@ fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overla
     for (ov.rows[first..], first..) |row, i| {
         const r = i - first;
         if (r >= visible) break;
-        const row_rect: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * lay.line_h, .w = w, .h = lay.line_h };
+        const row_rect: gris.Rect = .{ .x = 0, .y = top + @as(f32, @floatFromInt(r + 1)) * line_h, .w = w, .h = line_h };
         const selected = ov.selected != null and ov.selected.? == i;
         if (selected) canvas.rect(row_rect, .{ .fill = colors.selection });
         const color: gris.Color = if (selected) colors.text else switch (row.style) {
@@ -769,17 +793,17 @@ fn drawOverlay(canvas: *gris.Canvas, font: *gris.Font, ov: keymap.overlay.Overla
 }
 
 /// The completion list: a box under the word being completed (or above it when there is no room below), one row per entry, the selected
-/// row highlighted. Geometry (the tests check it): the box's left edge is where the word starts, `lay.text.x + completion_cell * cell_width`;
-/// its first row is the row below the word's line, `(completion_line - snap.top + 1)` rows from the top of the text area (when that and
-/// the rows after it do not fit above `lay.text.h`, the box is put above the word's line instead, ending where that line starts); a row is
-/// one `lay.line_h` high. Its width is `(longest + 2) * cell_width` where `longest` is the longest row text in characters: the label, then,
-/// when there is a detail, two spaces and the detail; clipped to the window's right edge. The box is `colors.popup`; the selected row
-/// (`snap.completion_selected`) is `colors.selection`; the text is `colors.text` (the detail `colors.dim`), one `cell_width` in from the
-/// left edge.
+/// row highlighted. Geometry (the tests check it): the box's left edge is where the word starts, `lay.text.x + completion_cell * lay.cell_w`
+/// (the buffer's cell); its first row is the row below the word's line, `(completion_line - snap.top + 1)` buffer rows from the top of the text
+/// area (when that and the rows after it do not fit above `lay.text.h`, the box is put above the word's line instead, ending where that line
+/// starts). Its text is the shell's: a row is one `line_height` of `font` high, its width is `(longest + 2) * cell_width` where `longest` is the
+/// longest row text in characters: the label, then, when there is a detail, two spaces and the detail; clipped to the window's right edge. The
+/// box is `colors.popup`; the selected row (`snap.completion_selected`) is `colors.selection`; the text is `colors.text` (the detail
+/// `colors.dim`), one shell `cell_width` in from the left edge.
 fn drawCompletion(canvas: *gris.Canvas, font: *gris.Font, snap: *const editor.Snapshot, lay: Layout, w: f32) void {
     const rows = snap.completion_rows;
     if (rows.len == 0) return;
-    const cw = metrics(font).cell_width;
+    const m = metrics(font);
 
     // The widest row's text in characters: the label, then two spaces and the detail when there is one.
     var longest: usize = 0;
@@ -789,9 +813,9 @@ fn drawCompletion(canvas: *gris.Canvas, font: *gris.Font, snap: *const editor.Sn
         longest = @max(longest, label_len + if (row.detail.len > 0) 2 + detail_len else 0);
     }
 
-    const x = lay.text.x + @as(f32, @floatFromInt(snap.completion_cell)) * cw;
-    const width = @min(@as(f32, @floatFromInt(longest + 2)) * cw, @max(0, w - x));
-    const height = @as(f32, @floatFromInt(rows.len)) * lay.line_h;
+    const x = lay.text.x + @as(f32, @floatFromInt(snap.completion_cell)) * lay.cell_w;
+    const width = @min(@as(f32, @floatFromInt(longest + 2)) * m.cell_width, @max(0, w - x));
+    const height = @as(f32, @floatFromInt(rows.len)) * m.line_height;
 
     // Below the word's line, or above it (ending where that line starts) when the rows do not fit below.
     const line = if (snap.completion_line >= snap.top) snap.completion_line - snap.top else 0;
@@ -802,13 +826,13 @@ fn drawCompletion(canvas: *gris.Canvas, font: *gris.Font, snap: *const editor.Sn
     canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = colors.popup });
 
     for (rows, 0..) |row, i| {
-        const r: gris.Rect = .{ .x = x, .y = y + @as(f32, @floatFromInt(i)) * lay.line_h, .w = width, .h = lay.line_h };
+        const r: gris.Rect = .{ .x = x, .y = y + @as(f32, @floatFromInt(i)) * m.line_height, .w = width, .h = m.line_height };
         if (i == snap.completion_selected) canvas.rect(r, .{ .fill = colors.selection });
-        const text_x = r.x + cw;
+        const text_x = r.x + m.cell_width;
         drawText(canvas, font, row.label, .{ .x = text_x, .y = r.y, .w = @max(0, r.x + r.w - text_x), .h = r.h }, false, colors.text);
         if (row.detail.len > 0) {
             const label_len = std.unicode.utf8CountCodepoints(row.label) catch row.label.len;
-            const detail_x = text_x + @as(f32, @floatFromInt(label_len + 2)) * cw;
+            const detail_x = text_x + @as(f32, @floatFromInt(label_len + 2)) * m.cell_width;
             drawText(canvas, font, row.detail, .{ .x = detail_x, .y = r.y, .w = @max(0, r.x + r.w - detail_x), .h = r.h }, false, colors.dim);
         }
     }
@@ -863,30 +887,30 @@ fn drawChangeBar(canvas: *gris.Canvas, lay: Layout, r: gris.Rect, snap_row: edit
     }
 }
 
-/// The hover box at `view.spot` (cells and rows of the text area, in the grid): a cell of padding on each side, `colors.popup` behind,
-/// the lines in `colors.text`; when the text is longer than the box, a thin bar at the right edge of the box, its size and place from
-/// `first`, `lines.len` and `total`.
+/// The hover box at `view.spot` (cells and rows of the text area, counted in the shell's cells and rows): a cell of padding on each side,
+/// `colors.popup` behind, the lines in `colors.text` with the shell's face; when the text is longer than the box, a thin bar at the right edge
+/// of the box, its size and place from `first`, `lines.len` and `total`.
 fn drawHover(canvas: *gris.Canvas, font: *gris.Font, view: keymap.hover.View, lay: Layout) void {
     const spot = view.spot;
     if (spot.w == 0 or spot.h == 0) return;
-    const cw = metrics(font).cell_width;
-    const x = lay.text.x + @as(f32, @floatFromInt(spot.x)) * cw;
-    const y = @as(f32, @floatFromInt(spot.y)) * lay.line_h;
-    const width = @as(f32, @floatFromInt(spot.w)) * cw;
-    const height = @as(f32, @floatFromInt(spot.h)) * lay.line_h;
+    const m = metrics(font);
+    const x = lay.text.x + @as(f32, @floatFromInt(spot.x)) * m.cell_width;
+    const y = @as(f32, @floatFromInt(spot.y)) * m.line_height;
+    const width = @as(f32, @floatFromInt(spot.w)) * m.cell_width;
+    const height = @as(f32, @floatFromInt(spot.h)) * m.line_height;
     canvas.rect(.{ .x = x, .y = y, .w = width, .h = height }, .{ .fill = colors.popup });
     for (view.lines, 0..) |line, i| {
         const r: gris.Rect = .{
-            .x = x + cw,
-            .y = y + @as(f32, @floatFromInt(i)) * lay.line_h,
-            .w = @max(0, width - 2 * cw),
-            .h = lay.line_h,
+            .x = x + m.cell_width,
+            .y = y + @as(f32, @floatFromInt(i)) * m.line_height,
+            .w = @max(0, width - 2 * m.cell_width),
+            .h = m.line_height,
         };
         drawText(canvas, font, line, r, false, colors.text);
     }
     if (view.total > view.lines.len) {
-        const bar_w = @max(@as(f32, 2), cw / 6);
-        const bar_h = @max(lay.line_h, height * @as(f32, @floatFromInt(view.lines.len)) / @as(f32, @floatFromInt(view.total)));
+        const bar_w = @max(@as(f32, 2), m.cell_width / 6);
+        const bar_h = @max(m.line_height, height * @as(f32, @floatFromInt(view.lines.len)) / @as(f32, @floatFromInt(view.total)));
         const room = height - bar_h;
         const hidden = view.total - view.lines.len;
         const bar_y = y + room * @as(f32, @floatFromInt(view.first)) / @as(f32, @floatFromInt(hidden));
@@ -906,65 +930,65 @@ fn drawText(canvas: *gris.Canvas, font: *gris.Font, s: []const u8, r: gris.Rect,
 /// and the text area's width in cells is what lets the view follow the caret sideways, so the snapshot is built again
 /// once the layout is known (cheap when nothing else moved).
 fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: *gris.Font, w: f32, h: f32) !Layout {
-    return refreshRows(rt, snap, font, w, h, 0);
+    return refreshRowsWith(rt, snap, font, font, w, h, 0);
 }
 
-/// `refresh` for a window with a list at its bottom: `reserved` rows of the text area are covered, so the snapshot is told to fit the
-/// text above them and the core keeps the caret's line clear of the list.
-fn refreshRows(rt: *editor.Runtime, snap: *editor.Snapshot, font: *gris.Font, w: f32, h: f32, reserved: usize) !Layout {
-    const probe = Layout.compute(w, h, font, 1);
+/// `refresh` with the two faces: the rows and the columns the core is told are the buffer's, the pane's bar the shell's.
+fn refreshRowsWith(rt: *editor.Runtime, snap: *editor.Snapshot, buffer: *gris.Font, shell: *gris.Font, w: f32, h: f32, reserved: usize) !Layout {
+    const probe = Layout.computeWith(w, h, metrics(buffer), metrics(shell), 1);
     const fit: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
     const visible: usize = @max(1, fit -| reserved);
     _ = try rt.snapshot(snap, visible, 1);
-    const lay = Layout.compute(w, h, font, snap.total_lines);
-    const cw = metrics(font).cell_width;
-    const cols: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
+    const lay = Layout.computeWith(w, h, metrics(buffer), metrics(shell), snap.total_lines);
+    const cols: usize = @intFromFloat(@max(0, @floor(lay.text.w / lay.cell_w)));
     rt.setViewWidth(cols);
     _ = try rt.snapshot(snap, visible, 1);
     return lay;
 }
 
 /// One window with one pane: everything the window draws is that pane's (the original look: no gap, no border).
-/// `refresh` for any view that has a pane (its own scroll and carets), in the room of `w` by `h`.
-fn refreshView(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, font: *gris.Font, w: f32, h: f32) !Layout {
-    return refreshViewRows(rt, snap, view, font, w, h, 0);
+/// `refresh` for any view that has a pane (its own scroll and carets), in the room of `w` by `h`, with the two faces.
+fn refreshViewWith(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, buffer: *gris.Font, shell: *gris.Font, w: f32, h: f32) !Layout {
+    return refreshViewRowsWith(rt, snap, view, buffer, shell, w, h, 0);
 }
 
-/// `refreshView` for a pane with a list over its bottom `reserved` rows: the snapshot fits the rows above the list.
-fn refreshViewRows(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, font: *gris.Font, w: f32, h: f32, reserved: usize) !Layout {
-    const probe = Layout.compute(w, h, font, 1);
+/// `refreshViewWith` for a pane with a list over its bottom `reserved` rows: the snapshot fits the rows above the list.
+fn refreshViewRowsWith(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, buffer: *gris.Font, shell: *gris.Font, w: f32, h: f32, reserved: usize) !Layout {
+    const probe = Layout.computeWith(w, h, metrics(buffer), metrics(shell), 1);
     const fit: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
     const visible: usize = @max(1, fit -| reserved);
     _ = try rt.snapshotOf(view, snap, visible, 1);
-    const lay = Layout.compute(w, h, font, snap.total_lines);
-    const cw = metrics(font).cell_width;
-    const cols: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
+    const lay = Layout.computeWith(w, h, metrics(buffer), metrics(shell), snap.total_lines);
+    const cols: usize = @intFromFloat(@max(0, @floor(lay.text.w / lay.cell_w)));
     rt.setViewWidthOf(view, cols);
     _ = try rt.snapshotOf(view, snap, visible, 1);
     return lay;
 }
 
-fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
+fn desktopDraw(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
     const body: gris.Rect = .{ .w = w, .h = h };
-    const pane = panesBody(body, metrics(font).line_height);
-    const probe = Layout.compute(pane.w, pane.h, font, 1);
-    const fit = @max(1, overlayFit(probe));
+    const shell_line_h = metrics(shell).line_height;
+    const pane = panesBody(body, shell_line_h);
+    const probe = Layout.computeWith(pane.w, pane.h, metrics(buffer), metrics(shell), 1);
+    const fit = @max(1, overlayFitFor(overlayBottom(probe), shell_line_h));
     const ov = try ui.overlay(frame, rt);
-    const reserved = overlayReserved(probe, if (ov) |o| o.height(fit) else 0);
-    const lay = try refreshRows(rt, snap, font, pane.w, pane.h, reserved);
+    const list_h = if (ov) |o| @as(f32, @floatFromInt(o.height(fit))) * shell_line_h else 0;
+    const reserved = overlayReserved(probe, list_h);
+    const lay = try refreshRowsWith(rt, snap, buffer, shell, pane.w, pane.h, reserved);
     canvas.rect(body, .{ .fill = colors.window }); // the window's own colour, which shows behind the global bar
     canvas.pushClip(pane);
-    try drawContent(canvas, font, rt, snap, ui, frame, lay, pane.w, pane.h, true);
+    try drawContent(canvas, buffer, shell, rt, snap, ui, frame, lay, pane.w, pane.h, true);
     // the pane's bar, then the list (over it), then the window's bar: the prompt takes the window's row, the list stays above it
-    drawBar(canvas, font, snap, lay, true);
-    if (ov) |o| drawOverlay(canvas, font, o, lay, pane.w, snap.tab_width);
+    drawBar(canvas, shell, snap, lay, true);
+    if (ov) |o| drawOverlay(canvas, shell, o, lay, pane.w, snap.tab_width);
     canvas.popClip();
-    if (ui.prompt.open) drawPromptRow(canvas, font, ui, snap, body, metrics(font).line_height) else drawGlobalBar(canvas, font, ui, snap, body, metrics(font).line_height);
+    if (ui.prompt.open) drawPromptRow(canvas, shell, ui, snap, body, shell_line_h) else drawGlobalBar(canvas, shell, ui, snap, body, shell_line_h);
 }
 
 /// A pane's text area: the background, the gutter, the rows with their selections, marks and carets, and, in the pane that has the focus, the completion list and the
-/// hover box. In a window of its own `w` and `h` are the window's; in a split they are the pane's, with the canvas translated to its corner.
-fn drawContent(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, lay: Layout, w: f32, h: f32, focused: bool) !void {
+/// hover box. In a window of its own `w` and `h` are the window's; in a split they are the pane's, with the canvas translated to its corner. The rows, gutter, marks,
+/// carets and selections are drawn in `buffer`; the completion list and the hover box in `shell`.
+fn drawContent(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, lay: Layout, w: f32, h: f32, focused: bool) !void {
     _ = rt;
     const chord = &ui.chord;
     const pos = snap.position;
@@ -981,38 +1005,42 @@ fn drawContent(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap
         drawExecutionLine(canvas, lay, r, snap_row, w);
         drawChangeBar(canvas, lay, r, snap_row);
         const label = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch "";
-        drawText(canvas, font, label, .{ .y = r.y, .w = lay.gutter_w - metrics(font).cell_width, .h = r.h }, true, if (n == cur_line) colors.text_bright else colors.dim);
-        drawLineMarks(canvas, font, r, snap_row);
+        drawText(canvas, buffer, label, .{ .y = r.y, .w = lay.gutter_w - metrics(buffer).cell_width, .h = r.h }, true, if (n == cur_line) colors.text_bright else colors.dim);
+        drawLineMarks(canvas, buffer, r, snap_row);
         for (snap_row.ranges) |range| {
             if (snap_row.cell(range.end) <= snap_row.left) continue; // wholly left of the view
-            const x0 = cellX(font, r, snap_row.col(range.start));
-            const x1 = cellX(font, r, snap_row.col(range.end));
+            const x0 = cellX(buffer, r, snap_row.col(range.start));
+            const x1 = cellX(buffer, r, snap_row.col(range.end));
             canvas.rect(.{ .x = x0, .y = r.y, .w = @max(x1 - x0, 1), .h = r.h }, .{ .fill = colors.selection });
         }
-        drawRowText(canvas, font, snap_row, r);
-        for (snap_row.carets) |at| drawCaret(canvas, font, snap_row, r, at, colors.caret_extra);
-        if (snap_row.primary) |at| drawCaret(canvas, font, snap_row, r, at, colors.caret);
+        drawRowText(canvas, buffer, snap_row, r);
+        for (snap_row.carets) |at| drawCaret(canvas, buffer, snap_row, r, at, colors.caret_extra);
+        if (snap_row.primary) |at| drawCaret(canvas, buffer, snap_row, r, at, colors.caret);
     }
 
     if (!focused) return;
-    if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, font, snap, lay, w);
+    if (snap.completion_open and !ui.modal() and !chord.active()) drawCompletion(canvas, shell, snap, lay, w);
 
     // the hover box: after the text, before the status bar and the lists; a list, the prompt or the completion list wins
     var hovered = false;
     if (!ui.modal() and !chord.active() and !snap.completion_open) {
-        const cw = metrics(font).cell_width;
+        const m = metrics(shell);
         var caret: ?struct { x: usize, y: usize } = null;
         for (snap.rows(), 0..) |snap_row, row| {
             if (snap_row.primary) |at| {
-                caret = .{ .x = snap_row.col(at), .y = row };
+                // the caret's place in the shell's cells and rows: the box is chrome, drawn in the shell's face
+                caret = .{
+                    .x = @intFromFloat(@floor(@as(f32, @floatFromInt(snap_row.col(at))) * lay.cell_w / m.cell_width)),
+                    .y = @intFromFloat(@floor(@as(f32, @floatFromInt(row)) * lay.line_h / m.line_height)),
+                };
                 break;
             }
         }
         if (caret) |c| {
-            const area_w: usize = @intFromFloat(@max(0, @floor(lay.text.w / cw)));
-            const area_h: usize = @intFromFloat(@max(0, @floor(lay.text.h / lay.line_h)));
+            const area_w: usize = @intFromFloat(@max(0, @floor(lay.text.w / m.cell_width)));
+            const area_h: usize = @intFromFloat(@max(0, @floor(lay.text.h / m.line_height)));
             if (try ui.hoverView(frame, snap.hover_text, c.x, c.y, area_w, area_h)) |view| {
-                drawHover(canvas, font, view, lay);
+                drawHover(canvas, shell, view, lay);
                 hovered = true;
             }
         }
@@ -1085,14 +1113,22 @@ fn toneColor(tone: keymap.status.Tone) gris.Color {
     };
 }
 
+/// The line and display cell under a pointer.
+const Hit = struct { line: usize, cell: usize };
+
 /// The line and display cell a click at `(x, y)` lands on: the cell that covers the point (the editor decides which side of a
 /// wide character or a tab it is), counted from the line's start, so the view's left edge is added to the cell the pointer
 /// is over.
-fn hit(snap: *const editor.Snapshot, font: *gris.Font, w: f32, h: f32, x: f32, y: f32) ?struct { line: usize, cell: usize } {
-    const lay = Layout.compute(w, h, font, snap.total_lines);
+fn hit(snap: *const editor.Snapshot, font: *gris.Font, w: f32, h: f32, x: f32, y: f32) ?Hit {
+    return hitWith(snap, font, font, w, h, x, y);
+}
+
+/// `hit` with the two faces: the cells and rows are the buffer's, the bar at the bottom of the pane the shell's.
+fn hitWith(snap: *const editor.Snapshot, buffer: *gris.Font, shell: *gris.Font, w: f32, h: f32, x: f32, y: f32) ?Hit {
+    const lay = Layout.computeWith(w, h, metrics(buffer), metrics(shell), snap.total_lines);
     if (y >= lay.text.h or y < 0 or snap.rows().len == 0) return null;
     const row = snap.rows()[@min(@as(usize, @intFromFloat(y / lay.line_h)), snap.rows().len - 1)];
-    const cell: usize = if (x <= lay.text.x) 0 else @intFromFloat(@floor((x - lay.text.x) / metrics(font).cell_width));
+    const cell: usize = if (x <= lay.text.x) 0 else @intFromFloat(@floor((x - lay.text.x) / lay.cell_w));
     return .{ .line = row.line, .cell = cell + snap.left };
 }
 
@@ -1181,7 +1217,9 @@ fn maskCorner(canvas: *gris.Canvas, x: f32, y: f32, r: f32, sx: f32, sy: f32) vo
 /// corners rounded and a border, brighter on the pane that has the focus. The lists and the prompt belong to the window: over the panes, over the full width.
 fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !void {
     const tiles_ = &app.tiles.?;
-    const font = g.fonts.mono;
+    const buffer = g.fonts.mono;
+    const shell = g.fonts.sans;
+    const shell_line_h = metrics(shell).line_height;
     const frame = app.frame_arena.allocator();
     const radius: f32 = @floatFromInt(app.rt.settings.pane_radius);
     const border: f32 = @floatFromInt(app.rt.settings.pane_border);
@@ -1192,13 +1230,13 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
         const view = tiles_.viewOf(leaf.pane) orelse continue;
         const snap = app.snaps.find(view) orelse continue;
         const r = leaf.rect;
-        const lay = Layout.compute(r.w, r.h, font, snap.total_lines);
+        const lay = Layout.computeWith(r.w, r.h, metrics(buffer), metrics(shell), snap.total_lines);
         const here = view == focused;
         canvas.save();
         canvas.translate(r.x, r.y);
         canvas.pushClip(.{ .w = r.w, .h = r.h });
-        try drawContent(canvas, font, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
-        drawBar(canvas, font, snap, lay, here);
+        try drawContent(canvas, buffer, shell, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
+        drawBar(canvas, shell, snap, lay, here);
         canvas.popClip();
         canvas.restore();
         // the corners the square content left outside the rounded pane, then the border
@@ -1233,20 +1271,20 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
     }
     // the window's own: the list of a chord or the palette (or the suggestions under a path prompt), inside the window's margin; then the
     // window's bar at the very bottom, where the prompt takes the row and the list stays above it
-    const line_h = metrics(font).line_height;
+    const line_h = shell_line_h;
     const pane_body = panesBody(g.body, line_h);
     const snap = app.snaps.find(focused) orelse app.snap;
     {
         const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
         const room_w = @max(0, pane_body.w - 2 * gap);
         const room_h = @max(0, pane_body.h - gap);
-        const wlay = Layout.compute(room_w, room_h, font, 1);
+        const wlay = Layout.computeWith(room_w, room_h, metrics(buffer), metrics(shell), 1);
         canvas.save();
         canvas.translate(gap, 0);
-        if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, font, ov, wlay, room_w, snap.tab_width);
+        if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, shell, ov, wlay, room_w, snap.tab_width);
         canvas.restore();
     }
-    if (app.ui.prompt.open) drawPromptRow(canvas, font, app.ui, snap, g.body, line_h) else drawGlobalBar(canvas, font, app.ui, snap, g.body, line_h);
+    if (app.ui.prompt.open) drawPromptRow(canvas, shell, app.ui, snap, g.body, line_h) else drawGlobalBar(canvas, shell, app.ui, snap, g.body, line_h);
 }
 
 // ---- the loop ----
@@ -1273,8 +1311,36 @@ const Desktop = struct {
     divider: ?tiles.Layout.Divider = null,
     /// The view whose pane is being dragged by its bar, from the press on the bar to the release.
     grab: ?editor.ViewId = null,
+    /// The settings' text sizes have been put on the context's faces (the first turn, whether `main` made the window or a test's driver did).
+    fonts_applied: bool = false,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
     failed: ?anyerror = null,
+
+    /// Puts the settings' sizes on the context's two faces, once, and then any size a chord or the palette asked for. The buffer's face is the
+    /// context's `mono`, the chrome's its `sans` (both in the monospace family today). A face that cannot be reloaded is left as it is: the editor keeps working.
+    fn applyFonts(app: *Desktop, cx: *gris.Context) void {
+        if (!app.fonts_applied) {
+            app.fonts_applied = true;
+            // This host can change its text size: the palette offers the entries and the chords ask it (`takeFontRequest`). `main` also
+            // says so in `initUi`; a headless driver makes its own `Ui`, so the window says it here too.
+            app.ui.font_supported = true;
+            cx.setFontSize(.mono, @floatFromInt(app.rt.settings.font_size)) catch |err| {
+                std.log.warn("cannot set the buffer text size: {s}", .{@errorName(err)});
+            };
+            cx.setFontSize(.sans, @floatFromInt(app.rt.settings.shell_font_size)) catch |err| {
+                std.log.warn("cannot set the shell text size: {s}", .{@errorName(err)});
+            };
+        }
+        if (app.ui.takeFontRequest()) |action| app.applyFontAction(cx, action);
+    }
+
+    /// One text size action on the buffer's face: a pixel more or less, or back to the setting. The shell's face is never touched here.
+    fn applyFontAction(app: *Desktop, cx: *gris.Context, action: keymap.FontAction) void {
+        const setting: f32 = @floatFromInt(app.rt.settings.font_size);
+        cx.setFontSize(.mono, stepFontSize(cx.fonts().mono.px(), action, setting)) catch |err| {
+            std.log.warn("cannot set the buffer text size: {s}", .{@errorName(err)});
+        };
+    }
 
     fn bind(app: *Desktop, cx: *gris.Context) void {
         app.clip.cx = cx;
@@ -1298,8 +1364,9 @@ const Desktop = struct {
     /// snapshot is brought up to date for its own rectangle.
     fn syncPanes(app: *Desktop, cx: *gris.Context) !void {
         const body = cx.body();
-        const font = cx.fonts().mono;
-        const pane_body = panesBody(body, metrics(font).line_height);
+        const buffer = cx.fonts().mono;
+        const shell = cx.fonts().sans;
+        const pane_body = panesBody(body, metrics(shell).line_height);
         if (app.tiles == null) {
             app.tiles = panes.Tiles.init(app.rt.focusedView(), pane_body, app.tuning());
             app.ui.pane_backend = app.tiles.?.backend();
@@ -1318,12 +1385,13 @@ const Desktop = struct {
         const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
         const room_w = @max(0, pane_body.w - 2 * gap);
         const room_h = @max(0, pane_body.h - gap);
-        const wlay = Layout.compute(room_w, room_h, font, 1);
-        const fit = @max(1, overlayFit(wlay));
+        const shell_line_h = metrics(shell).line_height;
+        const wlay = Layout.computeWith(room_w, room_h, metrics(buffer), metrics(shell), 1);
+        const fit = @max(1, overlayFitFor(overlayBottom(wlay), shell_line_h));
         var overlay_arena: std.heap.ArenaAllocator = .init(app.gpa);
         defer overlay_arena.deinit();
         const list_rows: usize = if (try app.ui.overlay(overlay_arena.allocator(), app.rt)) |ov| ov.height(fit) else 0;
-        const list_top = overlayBottom(wlay) - @as(f32, @floatFromInt(list_rows)) * wlay.line_h;
+        const list_top = overlayBottom(wlay) - @as(f32, @floatFromInt(list_rows)) * shell_line_h;
         const focused = app.rt.focusedView();
         for (layout.leafList()) |leaf| {
             const view = t.viewOf(leaf.pane) orelse continue;
@@ -1333,7 +1401,7 @@ const Desktop = struct {
                 const covered = (leaf.rect.y + leaf.rect.h) - list_top;
                 if (covered > 0) reserved = @intFromFloat(@ceil(covered / wlay.line_h));
             }
-            _ = try refreshViewRows(app.rt, snap, view, font, leaf.rect.w, leaf.rect.h, reserved);
+            _ = try refreshViewRowsWith(app.rt, snap, view, buffer, shell, leaf.rect.w, leaf.rect.h, reserved);
         }
         app.snaps.retain(app.gpa, t);
     }
@@ -1343,7 +1411,7 @@ const Desktop = struct {
 
     fn paneAt(app: *const Desktop, cx: *const gris.Context, x: f32, y: f32) ?Spot {
         if (!app.multi()) {
-            const pane = panesBody(cx.body(), metrics(cx.fonts().mono).line_height);
+            const pane = panesBody(cx.body(), metrics(cx.fonts().sans).line_height);
             if (!pane.contains(x, y)) return null;
             return .{ .view = app.rt.focusedView(), .rect = pane };
         }
@@ -1355,7 +1423,7 @@ const Desktop = struct {
 
     /// The pane of a view: its rectangle (the panes' area when there is one pane).
     fn rectOf(app: *const Desktop, cx: *const gris.Context, view: editor.ViewId) gris.Rect {
-        if (!app.multi()) return panesBody(cx.body(), metrics(cx.fonts().mono).line_height);
+        if (!app.multi()) return panesBody(cx.body(), metrics(cx.fonts().sans).line_height);
         const t = &app.tiles.?;
         const pane = t.paneOf(view) orelse return cx.body();
         const layout = t.layout();
@@ -1389,16 +1457,24 @@ const Desktop = struct {
         const gpa = app.gpa;
         const rt = app.rt;
         const ui = app.ui;
-        const font = cx.fonts().mono;
+        const buffer = cx.fonts().mono;
+        const shell = cx.fonts().sans;
         const body = cx.body();
         switch (ev) {
             .close => {}, // the window goes; the run ends with it
             .key => |k| if (k.action != .release) {
-                // a chord is not typing: drop the text a platform may also report for it
-                // (the Alt+W mode swallows every key, so the letter it takes is no text either)
-                const in_chord = ui.chord.active() or ui.paneModal();
-                try handleKey(gpa, rt, ui, k.key, k.char, k.mods);
-                if (in_chord or ui.chord.active() or ui.paneModal() or k.mods.ctrl or k.mods.alt) app.drop_text = true;
+                if (fontKeyAction(k.key, k.char, k.mods)) |action| {
+                    // The text size keys are the window's, before any typing or chord: the key is consumed, and the text a platform
+                    // may also report for it is dropped, as for the other Ctrl keys.
+                    app.applyFontAction(cx, action);
+                    app.drop_text = true;
+                } else {
+                    // a chord is not typing: drop the text a platform may also report for it
+                    // (the Alt+W mode swallows every key, so the letter it takes is no text either)
+                    const in_chord = ui.chord.active() or ui.paneModal();
+                    try handleKey(gpa, rt, ui, k.key, k.char, k.mods);
+                    if (in_chord or ui.chord.active() or ui.paneModal() or k.mods.ctrl or k.mods.alt) app.drop_text = true;
+                }
             },
             .text => |cp| if (!app.drop_text) try handleText(gpa, rt, ui, cp),
             .scroll => |s| if (!ui.modal()) {
@@ -1406,13 +1482,13 @@ const Desktop = struct {
                 var scrolled_box = false;
                 if (ui.hover_visible and !app.multi()) {
                     const p = cx.pointer;
-                    const pane = panesBody(body, metrics(font).line_height);
-                    const lay = Layout.compute(pane.w, pane.h, font, app.snap.total_lines);
-                    const cw = metrics(font).cell_width;
-                    const x0 = lay.text.x + @as(f32, @floatFromInt(ui.hover_spot.x)) * cw;
-                    const y0 = @as(f32, @floatFromInt(ui.hover_spot.y)) * lay.line_h;
-                    const x1 = x0 + @as(f32, @floatFromInt(ui.hover_spot.w)) * cw;
-                    const y1 = y0 + @as(f32, @floatFromInt(ui.hover_spot.h)) * lay.line_h;
+                    const m = metrics(shell);
+                    const pane = panesBody(body, m.line_height);
+                    const lay = Layout.computeWith(pane.w, pane.h, metrics(buffer), m, app.snap.total_lines);
+                    const x0 = lay.text.x + @as(f32, @floatFromInt(ui.hover_spot.x)) * m.cell_width;
+                    const y0 = @as(f32, @floatFromInt(ui.hover_spot.y)) * m.line_height;
+                    const x1 = x0 + @as(f32, @floatFromInt(ui.hover_spot.w)) * m.cell_width;
+                    const y1 = y0 + @as(f32, @floatFromInt(ui.hover_spot.h)) * m.line_height;
                     if (p.x >= x0 and p.x < x1 and p.y >= y0 and p.y < y1) {
                         ui.hoverScroll(delta);
                         scrolled_box = true;
@@ -1456,8 +1532,8 @@ const Desktop = struct {
                     const spot = app.paneAt(cx, b.x, b.y) orelse return;
                     if (spot.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = spot.view } });
                     const snap = try app.snapOf(spot.view);
-                    _ = try refreshView(rt, snap, spot.view, font, spot.rect.w, spot.rect.h); // the rows as they are now, after the keys in this batch
-                    if (hit(snap, font, spot.rect.w, spot.rect.h, b.x - spot.rect.x, b.y - spot.rect.y)) |at| {
+                    _ = try refreshViewWith(rt, snap, spot.view, buffer, shell, spot.rect.w, spot.rect.h); // the rows as they are now, after the keys in this batch
+                    if (hitWith(snap, buffer, shell, spot.rect.w, spot.rect.h, b.x - spot.rect.x, b.y - spot.rect.y)) |at| {
                         const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
                         try rt.run(app.pointer.press(now_ms, at.line, at.cell, b.mods.shift));
                     }
@@ -1494,8 +1570,11 @@ const Desktop = struct {
         const rt = app.rt;
         const ui = app.ui;
         cx.wakeAfter(0.25); // the runtime looks at the disk now and then, with the window idle
+        // the sizes from the settings (once) and any a chord or the palette asked for, before anything measures the faces
+        app.applyFonts(cx);
         try app.syncPanes(cx);
-        const font = cx.fonts().mono;
+        const buffer = cx.fonts().mono;
+        const shell = cx.fonts().sans;
 
         if (app.grab != null) {
             cx.wakeAfter(0.03);
@@ -1519,8 +1598,8 @@ const Desktop = struct {
             const view = rt.focusedView();
             const rect = app.rectOf(cx, view);
             const snap = try app.snapOf(view);
-            _ = try refreshView(rt, snap, view, font, rect.w, rect.h);
-            if (hit(snap, font, rect.w, rect.h, cx.pointer.x - rect.x, @min(cx.pointer.y - rect.y, rect.h - 1))) |at| {
+            _ = try refreshViewWith(rt, snap, view, buffer, shell, rect.w, rect.h);
+            if (hitWith(snap, buffer, shell, rect.w, rect.h, cx.pointer.x - rect.x, @min(cx.pointer.y - rect.y, rect.h - 1))) |at| {
                 if (app.pointer.drag(at.line, at.cell)) |c| try rt.run(c);
             }
         }
@@ -1542,7 +1621,7 @@ const Desktop = struct {
 
     fn paint(app: *const Desktop, g: *const gris.Frame, c: *gris.Canvas) !void {
         if (app.multi()) return drawPanes(app, g, c);
-        try desktopDraw(c, g.fonts.mono, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
+        try desktopDraw(c, g.fonts.mono, g.fonts.sans, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
     }
 };
 
@@ -1620,7 +1699,9 @@ pub fn main(init: std.process.Init) !void {
         .env_prefix = "FUGON",
         .width = 800,
         .height = 520,
-        .mono = .{ .family = "monospace", .px = 13 },
+        // the buffer's face is the monospace one; the chrome uses the sans face in the monospace family until the themes give it one of its own
+        .mono = .{ .family = "monospace", .px = @floatFromInt(rt.settings.font_size) },
+        .sans = .{ .family = "monospace", .px = @floatFromInt(rt.settings.shell_font_size) },
     });
     if (app.failed) |err| return err;
 }
@@ -2827,8 +2908,9 @@ test "the pane's bar is a band at the pane's bottom; the window's bar below it i
     h.step();
     try h.pixels(&pixels);
     try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
-    // the chord's list covers the pane's bar (it ends just above the window's bar)
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, 397, lay.status.y + 3));
+    // the chord's list covers the pane's bar (it ends just above the window's bar); a row's first cells are spaces,
+    // so no glyph is ever drawn there at any text size
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, 2, lay.status.y + 3));
     app.ui.chord.cancel();
 
     // the prompt takes the window's bar row; the pane's bar stays where it is
@@ -2916,11 +2998,13 @@ test "the list of a chord covers the lowest bar, ends above the window's bar and
     const layout = h.desktop.tiles.?.layout();
     const right = layout.leafList()[1].rect;
     const lay = Layout.compute(right.w, right.h, h.font(), 2);
-    // the list covers the focused pane's bar: it ends just above the window's bar (the popup colour, at points no glyph reaches)
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, right.x + right.w * 0.7, right.y + lay.status.y + 1));
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, right.x + right.w * 0.7, right.y + lay.status.y + lay.status.h - 2));
+    // the list covers the focused pane's bar: it ends just above the window's bar (the popup colour, in the rows' first cells,
+    // which are spaces, so no glyph reaches them)
+    const inside = 7; // the list starts after the window's gap of 6 pixels
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y + 1));
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y + lay.status.h - 2));
     // and it is there above the bar too
-    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, right.x + right.w * 0.7, right.y + lay.status.y - 3));
+    try std.testing.expectEqual(rgb(colors.popup), pixelAt(&pixels, 400, inside, right.y + lay.status.y - 3));
     // inside the margin: the list does not reach the window's edge
     try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 1, right.y + lay.status.y - 3));
 }
@@ -3340,7 +3424,7 @@ test "the layout with two faces: the bars follow the shell's, the rows and the g
 
 test "Ctrl+= and Ctrl+- resize the buffer's font by a pixel, Ctrl+0 returns to the setting, the shell's font stays; the chords and the clamp (headless)" {
     var app: App = undefined;
-    try app.init("t", "abcdef\n");
+    try app.init("t", "abcdef");
     defer app.deinit();
     app.rt.settings.font_size = 20;
     app.rt.settings.shell_font_size = 11;
@@ -3377,6 +3461,7 @@ test "Ctrl+= and Ctrl+- resize the buffer's font by a pixel, Ctrl+0 returns to t
     h.driver.key(.k, .{ .alt = true });
     h.driver.key(.a, .{});
     h.driver.key(.o, .{});
+    h.step(); // a request is kept until the frame takes it: the last of a frame wins, so one chord a frame
     h.driver.key(.k, .{ .alt = true });
     h.driver.key(.a, .{});
     h.driver.key(.o, .{});
@@ -3389,15 +3474,142 @@ test "Ctrl+= and Ctrl+- resize the buffer's font by a pixel, Ctrl+0 returns to t
     try std.testing.expectEqual(@as(f32, 20), mono.px());
 
     // the range
+    // (gris holds 64 injected events a frame and a key is a press and a release: ten keys a frame, then a step)
     var i: usize = 0;
-    while (i < 60) : (i += 1) h.driver.key(.equal, .{ .ctrl = true });
-    h.step();
+    while (i < 6) : (i += 1) {
+        var k: usize = 0;
+        while (k < 10) : (k += 1) h.driver.key(.equal, .{ .ctrl = true });
+        h.step();
+    }
     try std.testing.expectEqual(@as(f32, 48), mono.px());
     i = 0;
-    while (i < 60) : (i += 1) h.driver.key(.minus, .{ .ctrl = true });
-    h.step();
+    while (i < 6) : (i += 1) {
+        var k: usize = 0;
+        while (k < 10) : (k += 1) h.driver.key(.minus, .{ .ctrl = true });
+        h.step();
+    }
     try std.testing.expectEqual(@as(f32, 8), mono.px());
     try std.testing.expectEqual(@as(f32, 11), sans.px());
     // and a frame at each extreme draws without a panic, in a tiny window too
     h.step();
+}
+
+test "the pane's bar follows the shell's size and the rows a pane shows the buffer's, at two sizes (headless)" {
+    for ([_]struct { font: u8, shell: u8 }{ .{ .font = 20, .shell = 29 }, .{ .font = 11, .shell = 17 } }) |sizes| {
+        var app: App = undefined;
+        try app.init("t", "x\n"); // one line, so the text area below it is plain background
+        defer app.deinit();
+        app.rt.settings.font_size = sizes.font;
+        app.rt.settings.shell_font_size = sizes.shell;
+        var h: Rig = undefined;
+        try h.init(&app, 480, 300);
+        defer h.deinit();
+        h.step();
+
+        const buffer = h.driver.cx().fonts().mono;
+        const shell = h.driver.cx().fonts().sans;
+        try std.testing.expectEqual(@as(f32, @floatFromInt(sizes.font)), buffer.px());
+        try std.testing.expectEqual(@as(f32, @floatFromInt(sizes.shell)), shell.px());
+
+        const body: gris.Rect = .{ .w = 480, .h = 300 };
+        const shell_line_h = metrics(shell).line_height;
+        const pane = panesBody(body, shell_line_h);
+        const lay = Layout.computeWith(pane.w, pane.h, metrics(buffer), metrics(shell), 1);
+        // the rows the core was told are the buffer's, not the shell's
+        const want_rows: usize = @intFromFloat(@max(1, @floor(lay.text.h / lay.line_h)));
+        try std.testing.expectEqual(want_rows, h.snap.visible);
+
+        var pixels: [480 * 300 * 4]u8 = undefined;
+        try h.pixels(&pixels);
+        const bar_top = pane.h - barHeight(shell_line_h);
+        const buffer_bar_top = pane.h - barHeight(metrics(buffer).line_height);
+        try std.testing.expect(bar_top < buffer_bar_top); // the shell's line is the taller one here
+        // the bar is where the shell's line height puts it: its band is there, and the text area just above it is not
+        try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 480, pane.w - 5, bar_top + 2));
+        try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 480, pane.w - 5, buffer_bar_top + 2));
+        try std.testing.expectEqual(rgb(colors.bg), pixelAt(&pixels, 480, pane.w - 5, bar_top - 2));
+    }
+}
+
+test "the size keys and the appearance chords change only the buffer's face, to the smallest size and back (headless)" {
+    var app: App = undefined;
+    try app.init("t", "x");
+    defer app.deinit();
+    app.rt.settings.font_size = 20;
+    app.rt.settings.shell_font_size = 11;
+    var h: Rig = undefined;
+    try h.init(&app, 320, 160);
+    defer h.deinit();
+    h.step();
+    const mono = h.driver.cx().fonts().mono;
+    const sans = h.driver.cx().fonts().sans;
+    try std.testing.expectEqual(@as(f32, 20), mono.px());
+    try std.testing.expectEqual(@as(f32, 11), sans.px());
+
+    // the keys, by position when the driver reports no character (in batches: a frame's input queue holds 64 events)
+    h.driver.key(.equal, .{ .ctrl = true });
+    h.step();
+    try std.testing.expectEqual(@as(f32, 21), mono.px());
+    var batch: usize = 0;
+    while (batch < 6) : (batch += 1) {
+        for (0..10) |_| h.driver.key(.equal, .{ .ctrl = true });
+        h.step();
+    }
+    try std.testing.expectEqual(@as(f32, 48), mono.px());
+    batch = 0;
+    while (batch < 6) : (batch += 1) {
+        for (0..10) |_| h.driver.key(.minus, .{ .ctrl = true });
+        h.step();
+    }
+    try std.testing.expectEqual(@as(f32, 8), mono.px());
+    try std.testing.expectEqual(@as(f32, 11), sans.px()); // the shell's face is never touched
+
+    // the leader's appearance menu: a r resets, a i is one bigger, a o one smaller
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.r, .{});
+    h.step();
+    try std.testing.expectEqual(@as(f32, 20), mono.px());
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.i, .{});
+    h.step();
+    try std.testing.expectEqual(@as(f32, 21), mono.px());
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.o, .{});
+    h.step();
+    try std.testing.expectEqual(@as(f32, 20), mono.px());
+
+    // the window says its font can change, so the palette offers the entries
+    h.driver.key(.f1, .{});
+    h.step();
+    try std.testing.expect(app.ui.finder.open);
+    var found = false;
+    for (app.ui.finder.items.items) |item| found = found or std.mem.eql(u8, item.label, "Bigger text");
+    try std.testing.expect(found);
+    h.driver.key(.escape, .{});
+    h.step();
+    try std.testing.expect(!app.ui.finder.open);
+}
+
+test "a text size change in a window barely big enough to draw does not panic (headless)" {
+    for ([_]u8{ 8, 48 }) |size| {
+        {
+            var app: App = undefined;
+            try app.init("t", "x");
+            defer app.deinit();
+            app.rt.settings.font_size = size;
+            app.rt.settings.shell_font_size = size;
+            var h: Rig = undefined;
+            try h.init(&app, 48, 26);
+            defer h.deinit();
+            h.step();
+            h.driver.key(.minus, .{ .ctrl = true });
+            h.driver.key(.minus, .{ .ctrl = true });
+            h.step();
+            h.driver.key(.equal, .{ .ctrl = true });
+            h.step();
+        }
+    }
 }

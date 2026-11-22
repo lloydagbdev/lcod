@@ -202,6 +202,8 @@ pub fn parse(gpa: std.mem.Allocator, source: []const u8) error{OutOfMemory}!Outc
         .{ .name = "pane_border", .value = parsed.pane_border, .lo = 0, .hi = pane_border_max },
         .{ .name = "pane_grab", .value = parsed.pane_grab, .lo = pane_grab_min, .hi = pane_grab_max },
         .{ .name = "pane_dim", .value = parsed.pane_dim, .lo = 0, .hi = pane_dim_max },
+        .{ .name = "font_size", .value = parsed.font_size, .lo = font_size_min, .hi = font_size_max },
+        .{ .name = "shell_font_size", .value = parsed.shell_font_size, .lo = font_size_min, .hi = font_size_max },
     };
     for (ranges) |r| {
         if (r.value < r.lo or r.value > r.hi) {

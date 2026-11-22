@@ -347,7 +347,9 @@ Each language comes with a highlight test, a detection test and a line in README
 - **Tests:** the `.zon` parser (good files, comments, several configurations, a bad one with its position, `${...}` variables), the picker (rows and their order by language, `Enter`, the `Tab` menu, `F5` with a last-used or `.default` configuration and with neither), each `launch_default` mode with a temporary root (the file created with the guessed `program`, not overwritten when it exists, nothing written for `builtin` and `off`), the guesses for each language from small fixture projects, the fake debug adapter (`tests/fake_dap.zig`) for the start with a built-in default, and a pty test of the picker (`Alt+K d s`, Enter, Esc).
 - **Both interfaces or neither (rule 6):** the picker is shared list code in `src/keymap`; the core gets `Runtime.launchDefault`-like data (the configuration to create or run, and the file's text), not a prompt.
 
-### Next: font sizes in the desktop editor (decided 2026-11-22; first of two, the themes follow)
+### Done: font sizes in the desktop editor (decided 2026-11-22, done 2026-11-22; first of two, the themes follow)
+
+Done: the two settings, the two faces, the keys and their leader chords (`Alt+K a i`, `a o`, `a r`) and palette entries, the layout in two sets of metrics, and the headless tests. What is left: the shell's own font family (today the chrome is the monospace family at `shell_font_size`), which belongs to the themes step below.
 
 Desktop only; the terminal editor has nothing to do here (the terminal owns its font). Two sizes, because what a person reads in a buffer and the editor's own chrome are not the same size to choose:
 

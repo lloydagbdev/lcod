@@ -1608,18 +1608,18 @@ pub const Ui = struct {
     }
 
     /// A text size chord or palette entry. In a host with `font_supported` it keeps the request for the host (`takeFontRequest`) and says nothing; in one without (the terminal) it changes nothing and says
-    /// `the terminal's font is the terminal's`. TODO.
+    /// `the terminal's font is the terminal's`.
     fn askFont(ui: *Ui, gpa: std.mem.Allocator, what: keymap.FontAction) !void {
-        _ = ui;
-        _ = gpa;
-        _ = what;
-        @panic("TODO");
+        if (!ui.font_supported) return ui.say(gpa, "the terminal's font is the terminal's", .{});
+        // The last request wins: a chord or a held key asks for the size from where the last one left it.
+        ui.font_request = what;
     }
 
-    /// The text size change a chord or the palette asked for since the last call, and forgets it; null for none. The window calls it every update. TODO.
+    /// The text size change a chord or the palette asked for since the last call, and forgets it; null for none. The window calls it every update.
     pub fn takeFontRequest(ui: *Ui) ?keymap.FontAction {
-        _ = ui;
-        @panic("TODO");
+        const request = ui.font_request;
+        ui.font_request = null;
+        return request;
     }
 
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {

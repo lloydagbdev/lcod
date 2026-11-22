@@ -78,6 +78,14 @@ pub const Ui = struct {
     syntax_supported: bool = false,
     /// The window editor sets it: the text size keys and chords do something (`takeFontRequest`). The terminal leaves it false and says its font is the terminal's.
     font_supported: bool = false,
+    /// The window sets it: themes can be switched (`theme_pick`, `theme_reload`); the terminal leaves it false and says themes are the window's.
+    theme_supported: bool = false,
+    /// The names of the built-in themes the host has (`dark`, `light`), in the order the picker lists them; borrowed, the host keeps them alive.
+    theme_builtins: []const []const u8 = &.{},
+    /// The name of the theme in force, as the host last said (`setThemeCurrent`; owned; empty before the host says), marked in the picker and what a reload asks for.
+    theme_current: []u8 = &.{},
+    /// The theme a pick or a reload asked for, until the host takes it (`takeThemeRequest`; owned).
+    theme_request: ?[]u8 = null,
     /// A text size change a chord or the palette asked for, until the host takes it (`takeFontRequest`).
     font_request: ?keymap.FontAction = null,
     /// The panes (split views): the tree of which view is drawn where (`keymap.panes`), made on the first `syncPanes`. The host says how big the place for
@@ -127,7 +135,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, languages, language_report, launch };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, languages, language_report, launch, themes };
 
     /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
     /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
@@ -860,6 +868,8 @@ pub const Ui = struct {
                 .syntax_pick => try ui.openSyntaxPicker(gpa),
                 .languages => try ui.showLanguages(gpa, rt),
                 .launch_pick => try ui.showLaunchPicker(gpa, rt),
+                .theme_pick => try ui.showThemePicker(gpa, rt),
+                .theme_reload => try ui.askThemeReload(gpa),
                 .font_bigger => try ui.askFont(gpa, .bigger),
                 .font_smaller => try ui.askFont(gpa, .smaller),
                 .font_reset => try ui.askFont(gpa, .reset),
@@ -1217,7 +1227,8 @@ pub const Ui = struct {
         inline for (std.meta.tags(keymap.Shell)) |s| {
             // the syntax colours are the terminal editor's: a host without them does not offer the actions
             const hidden = ((s == .syntax_next_density or s == .syntax_next_variant or s == .syntax_pick) and !ui.syntax_supported) or
-                ((s == .font_bigger or s == .font_smaller or s == .font_reset) and !ui.font_supported);
+                ((s == .font_bigger or s == .font_smaller or s == .font_reset) and !ui.font_supported) or
+                ((s == .theme_pick or s == .theme_reload) and !ui.theme_supported);
             if (s != .palette and !hidden) {
                 const binding = keymap.Binding{ .shell = s };
                 var hint_buf: [64]u8 = undefined;
@@ -1622,6 +1633,45 @@ pub const Ui = struct {
         return request;
     }
 
+    /// Tells the Ui which theme is in force (a copy is kept; the picker marks it and a reload asks for it). TODO.
+    pub fn setThemeCurrent(ui: *Ui, gpa: std.mem.Allocator, name: []const u8) !void {
+        _ = ui;
+        _ = gpa;
+        _ = name;
+        @panic("TODO");
+    }
+
+    /// The list of themes: a fuzzy list (`finder_kind == .themes`, title `Themes`) with a row per built-in (`theme_builtins`, in order, detail `built-in`) and then per theme file (`Runtime.themeNames`, in its order, detail `file`);
+    /// the one in force has `, current` added to its detail; the selected row at first is the current one's. Enter closes the list and keeps the name as the request (`takeThemeRequest`); Esc closes it. In the terminal (`theme_supported`
+    /// false) nothing opens and the message is `themes are a window editor feature`; while a prompt or a picker has the keys, `themes: close the prompt first`. A file named like a built-in is listed once, as the built-in. TODO.
+    pub fn showThemePicker(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        _ = ui;
+        _ = gpa;
+        _ = rt;
+        @panic("TODO");
+    }
+
+    /// `Alt+K a l`: asks the host to read the theme in force again (the request is its name). In the terminal: `themes are a window editor feature`. With no theme in force yet: `no theme to reload`. TODO.
+    fn askThemeReload(ui: *Ui, gpa: std.mem.Allocator) !void {
+        _ = ui;
+        _ = gpa;
+        @panic("TODO");
+    }
+
+    /// A request for a theme by name as the picker makes it, for tests of the host. TODO.
+    pub fn askThemeForTest(ui: *Ui, gpa: std.mem.Allocator, name: []const u8) !void {
+        _ = ui;
+        _ = gpa;
+        _ = name;
+        @panic("TODO");
+    }
+
+    /// The theme the host is asked to switch to (a pick, or a reload), and forgets it; null for none. The caller frees it with the allocator it gave the Ui's methods. TODO.
+    pub fn takeThemeRequest(ui: *Ui) ?[]u8 {
+        _ = ui;
+        @panic("TODO");
+    }
+
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
         if (ui.last_hits) |h| editor.Runtime.freeHits(gpa, h);
         ui.last_hits = null;
@@ -1784,6 +1834,7 @@ pub const Ui = struct {
                         try ui.say(gpa, "syntax colours: {s}", .{style.format(&buf)});
                     },
                     .languages => try ui.showLanguageReport(gpa, item.value),
+                    .themes => @panic("TODO"), // Enter: see `showThemePicker`
                     .launch => {
                         const value = item.value;
                         const entries_len = ui.launch_items.entries.len;
@@ -3399,4 +3450,90 @@ test "the text size chords: in the window they ask the host, in the terminal the
     var found = false;
     for (win.finder.items.items) |item| found = found or std.mem.eql(u8, item.label, "Bigger text");
     try std.testing.expect(found);
+}
+
+test "themes in the terminal: a message, and the palette does not offer them" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "scratch", "");
+    defer rt.deinit();
+    var term: Ui = .{};
+    defer term.deinit(gpa);
+    try term.runBinding(gpa, &rt, .{ .shell = .theme_pick });
+    try std.testing.expectEqualStrings("themes are a window editor feature", term.message.items);
+    try std.testing.expect(!term.finder.open);
+    try term.runBinding(gpa, &rt, .{ .shell = .theme_reload });
+    try std.testing.expectEqualStrings("themes are a window editor feature", term.message.items);
+    try std.testing.expect(term.takeThemeRequest() == null);
+    try term.openPalette(gpa, &rt);
+    for (term.finder.items.items) |item| {
+        try std.testing.expect(!std.mem.eql(u8, item.label, "Themes..."));
+        try std.testing.expect(!std.mem.eql(u8, item.label, "Reload theme"));
+    }
+}
+
+test "the theme picker: the built-ins, then the files; the current one marked and selected; Enter asks the host for it; reload asks for the current one" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "cfg/themes");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cfg/themes/night.zon", .data = ".{}" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cfg/themes/Amber.zon", .data = ".{}" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cfg/themes/light.zon", .data = ".{}" }); // named like a built-in: the built-in wins
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "scratch", "");
+    defer rt.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    const path = try std.fs.path.join(gpa, &.{ root, "cfg", "settings.zon" });
+    defer gpa.free(path);
+    try env.put("FUGON_CONFIG", path);
+    if (try rt.loadSettings(&env)) |problem| gpa.free(problem);
+
+    var ui: Ui = .{ .theme_supported = true, .theme_builtins = &.{ "dark", "light" } };
+    defer ui.deinit(gpa);
+    try ui.setThemeCurrent(gpa, "light");
+    try ui.showThemePicker(gpa, &rt);
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqual(Ui.FinderKind.themes, ui.finder_kind);
+    try std.testing.expectEqualStrings("Themes", ui.finder.title);
+    const items = ui.finder.items.items;
+    try std.testing.expectEqual(@as(usize, 4), items.len);
+    try std.testing.expectEqualStrings("dark", items[0].label);
+    try std.testing.expectEqualStrings("built-in", items[0].detail);
+    try std.testing.expectEqualStrings("light", items[1].label);
+    try std.testing.expectEqualStrings("built-in, current", items[1].detail);
+    try std.testing.expectEqualStrings("Amber", items[2].label);
+    try std.testing.expectEqualStrings("file", items[2].detail);
+    try std.testing.expectEqualStrings("night", items[3].label);
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.selected); // the current one
+
+    _ = try ui.modalKey(gpa, &rt, .down);
+    _ = try ui.modalKey(gpa, &rt, .down); // night
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
+    const asked = ui.takeThemeRequest().?;
+    defer gpa.free(asked);
+    try std.testing.expectEqualStrings("night", asked);
+    try std.testing.expect(ui.takeThemeRequest() == null); // taken once
+
+    try ui.showThemePicker(gpa, &rt);
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(ui.takeThemeRequest() == null); // Esc asks for nothing
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .theme_reload });
+    const again = ui.takeThemeRequest().?;
+    defer gpa.free(again);
+    try std.testing.expectEqualStrings("light", again); // the current one
+
+    var fresh: Ui = .{ .theme_supported = true, .theme_builtins = &.{ "dark", "light" } };
+    defer fresh.deinit(gpa);
+    try fresh.runBinding(gpa, &rt, .{ .shell = .theme_reload });
+    try std.testing.expectEqualStrings("no theme to reload", fresh.message.items);
+    try std.testing.expect(fresh.takeThemeRequest() == null);
 }

@@ -19,6 +19,7 @@ const keymap = @import("keymap");
 const build_options = @import("build_options");
 const panes = @import("panes.zig");
 const theme = @import("theme.zig");
+const theme_file = @import("theme_file.zig");
 const tiles = @import("tiles");
 
 /// The environment variables the desktop editor reads, in the order `--help` lists them: the ones of its own, and one per language
@@ -1261,6 +1262,8 @@ const Desktop = struct {
     fonts_applied: bool = false,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
     failed: ?anyerror = null,
+    /// The name of the theme in force (owned by `gpa`), "" before the first frame sets it.
+    theme_name: []u8 = &.{},
 
     /// Puts the settings' sizes on the context's two faces, once, and then any size a chord or the palette asked for. The buffer's face is the
     /// context's `mono`, the chrome's its `sans` (both in the monospace family today). A face that cannot be reloaded is left as it is: the editor keeps working.
@@ -1278,6 +1281,14 @@ const Desktop = struct {
             };
         }
         if (app.ui.takeFontRequest()) |action| app.applyFontAction(cx, action);
+    }
+
+    /// The theme: once, at the first frame, the setting's (`rt.settings.theme`: a built-in by name, else the file `themes/<name>.zon`; a theme that cannot be had says why through the Ui and the window starts
+    /// as `dark`), and then whatever the Ui was asked for (`takeThemeRequest`: a pick or a reload). A theme is made by `theme.derive` from the built-in or from `theme_file.parse` of the file's text (`rt.readTheme`); it is applied
+    /// only whole: a missing, unreadable or bad file leaves the palette and the name as they were and says one line (`themes/<name>.zon:3:5: ...`, `no theme file night`). On success the palette is the new one, `theme_name`
+    /// and `ui.setThemeCurrent` follow, and the next frame is drawn with it. `ui.theme_supported` is true and `ui.theme_builtins` is `theme_file.builtin_names` (set here too: a headless driver makes its own `Ui`). TODO.
+    fn applyThemes(app: *Desktop) void {
+        _ = app;
     }
 
     /// One text size action on the buffer's face: a pixel more or less, or back to the setting. The shell's face is never touched here.
@@ -1518,6 +1529,7 @@ const Desktop = struct {
         cx.wakeAfter(0.25); // the runtime looks at the disk now and then, with the window idle
         // the sizes from the settings (once) and any a chord or the palette asked for, before anything measures the faces
         app.applyFonts(cx);
+        app.applyThemes();
         try app.syncPanes(cx);
         const buffer = cx.fonts().mono;
         const shell = cx.fonts().sans;
@@ -3652,4 +3664,149 @@ test {
 
 test {
     _ = @import("theme_file.zig");
+}
+
+/// A temporary settings place with theme files, for the tests: `cfg/settings.zon` (absent) and `cfg/themes/<name>.zon` for each pair, loaded into the runtime.
+fn themeFixture(app: *App, tmp: *std.testing.TmpDir, files: []const [2][]const u8) !void {
+    try tmp.dir.createDirPath(std.testing.io, "cfg/themes");
+    for (files) |f| {
+        const sub = try std.fmt.allocPrint(std.testing.allocator, "cfg/themes/{s}.zon", .{f[0]});
+        defer std.testing.allocator.free(sub);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = sub, .data = f[1] });
+    }
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    const path = try std.fs.path.join(std.testing.allocator, &.{ root, "cfg", "settings.zon" });
+    defer std.testing.allocator.free(path);
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("FUGON_CONFIG", path);
+    if (try app.rt.loadSettings(&env)) |problem| std.testing.allocator.free(problem);
+}
+
+/// The pane's background pixel of the last frame (inside the text area of a 480 by 240 window).
+fn paneBackground(h: *Rig) ![3]u8 {
+    var pixels: [480 * 240 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    return pixelAt(&pixels, 480, 470, 150);
+}
+
+test "the window starts with the theme the setting names: dark by default, light when it says so (headless)" {
+    {
+        var app: App = undefined;
+        try app.init("t", "abc");
+        defer app.deinit();
+        var h: Rig = undefined;
+        try h.init(&app, 480, 240);
+        defer h.deinit();
+        h.step();
+        try std.testing.expectEqual(rgb(theme.dark.bg), try paneBackground(&h));
+        try std.testing.expectEqualStrings("dark", h.desktop.theme_name);
+    }
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    app.rt.settings.theme = "light";
+    var h: Rig = undefined;
+    try h.init(&app, 480, 240);
+    defer h.deinit();
+    h.step();
+    try std.testing.expectEqual(rgb(theme.derive(theme.light_theme).bg), try paneBackground(&h));
+    try std.testing.expectEqualStrings("light", h.desktop.theme_name);
+    try std.testing.expectEqualStrings("light", app.ui.theme_current);
+    try std.testing.expect(app.ui.theme_supported);
+}
+
+test "Alt+K a t lists the themes and Enter switches to one: a built-in, then a file (headless)" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    try themeFixture(&app, &tmp, &.{.{ "night", ".{ .background = \"#102030\", .accent = \"#f80\" }" }});
+    var h: Rig = undefined;
+    try h.init(&app, 480, 240);
+    defer h.deinit();
+    h.step();
+    const dark_bg = try paneBackground(&h);
+
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.t, .{});
+    h.step();
+    try std.testing.expect(app.ui.finder.open and app.ui.finder_kind == .themes);
+    try std.testing.expectEqual(@as(usize, 3), app.ui.finder.items.items.len); // dark, light, night
+    h.driver.key(.down, .{}); // light
+    h.driver.key(.enter, .{});
+    h.step();
+    h.step();
+    try std.testing.expect(!app.ui.finder.open);
+    try std.testing.expectEqual(rgb(theme.derive(theme.light_theme).bg), try paneBackground(&h));
+    try std.testing.expect(!std.mem.eql(u8, &dark_bg, &(try paneBackground(&h))));
+
+    // a theme file: its background is the pane's, exactly
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.t, .{});
+    h.step();
+    h.driver.key(.down, .{});
+    h.driver.key(.enter, .{}); // light was selected (the current one): down is night
+    h.step();
+    h.step();
+    try std.testing.expectEqual([3]u8{ 0x10, 0x20, 0x30 }, try paneBackground(&h));
+    try std.testing.expectEqualStrings("night", h.desktop.theme_name);
+}
+
+test "a bad theme file keeps the theme and says why; a missing one too; a file changed on disk is read again by the reload (headless)" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    try themeFixture(&app, &tmp, &.{
+        .{ "broken", ".{ .background = \"#12\" }" },
+        .{ "night", ".{ .background = \"#102030\" }" },
+    });
+    app.rt.settings.theme = "night";
+    var h: Rig = undefined;
+    try h.init(&app, 480, 240);
+    defer h.deinit();
+    h.step();
+    try std.testing.expectEqual([3]u8{ 0x10, 0x20, 0x30 }, try paneBackground(&h));
+
+    // a bad file: the pane keeps its colour and the message says what is wrong, naming the file
+    try app.ui.askThemeForTest(std.testing.allocator, "broken");
+    h.step();
+    try std.testing.expectEqual([3]u8{ 0x10, 0x20, 0x30 }, try paneBackground(&h));
+    try std.testing.expect(std.mem.startsWith(u8, app.ui.message.items, "themes/broken.zon"));
+    try std.testing.expectEqualStrings("night", h.desktop.theme_name);
+    // a name nothing has
+    try app.ui.askThemeForTest(std.testing.allocator, "nothing");
+    h.step();
+    try std.testing.expectEqual([3]u8{ 0x10, 0x20, 0x30 }, try paneBackground(&h));
+    try std.testing.expect(std.mem.indexOf(u8, app.ui.message.items, "nothing") != null);
+    try std.testing.expectEqualStrings("night", h.desktop.theme_name);
+
+    // the reload reads the file again
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cfg/themes/night.zon", .data = ".{ .background = \"#304050\" }" });
+    h.driver.key(.k, .{ .alt = true });
+    h.driver.key(.a, .{});
+    h.driver.key(.l, .{});
+    h.step();
+    h.step();
+    try std.testing.expectEqual([3]u8{ 0x30, 0x40, 0x50 }, try paneBackground(&h));
+
+    // a setting that names a theme that cannot be had: the window starts as dark and says so
+    var app2: App = undefined;
+    try app2.init("t", "abc");
+    defer app2.deinit();
+    try themeFixture(&app2, &tmp, &.{});
+    app2.rt.settings.theme = "broken";
+    var h2: Rig = undefined;
+    try h2.init(&app2, 480, 240);
+    defer h2.deinit();
+    h2.step();
+    try std.testing.expectEqual(rgb(theme.dark.bg), try paneBackground(&h2));
+    try std.testing.expectEqualStrings("dark", h2.desktop.theme_name);
+    try std.testing.expect(std.mem.startsWith(u8, app2.ui.message.items, "themes/broken.zon"));
 }

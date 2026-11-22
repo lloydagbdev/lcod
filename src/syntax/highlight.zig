@@ -434,8 +434,11 @@ pub const server_env_names: []const []const u8 = blk: {
     break :blk &final;
 };
 
-/// The language for a file name, or null (plain text): an exact name first, then the extension.
+/// The language for a file name, or null (plain text): an exact whole name first, then the extension. Names are matched
+/// exactly (case included) and extensions ignoring case. A path that ends in a separator names a folder, not a file of a
+/// language, so it is null.
 pub fn langForPath(path: []const u8) ?Lang {
+    if (path.len > 0 and std.fs.path.isSep(path[path.len - 1])) return null;
     const base = std.fs.path.basename(path);
     for (table) |row| {
         for (row.names) |name| if (std.mem.eql(u8, name, base)) return row.lang;
@@ -460,6 +463,10 @@ pub fn groupOf(name: []const u8) ?Group {
     if (sw(u8, name, "string") or sw(u8, name, "character") or sw(u8, name, "text.literal") or
         sw(u8, name, "markup.raw") or eq(u8, name, "escape")) return .string;
     if (sw(u8, name, "number") or sw(u8, name, "float") or sw(u8, name, "constant.numeric")) return .number;
+    // `tag.attribute` names an attribute (a type), `tag.delimiter` its brackets (punctuation); plain `tag` and
+    // `tag.builtin` are the element name, a keyword. Both must be read before the `tag` prefix below.
+    if (sw(u8, name, "tag.attribute")) return .type;
+    if (sw(u8, name, "tag.delimiter")) return .punctuation;
     if (sw(u8, name, "keyword") or sw(u8, name, "conditional") or sw(u8, name, "repeat") or
         sw(u8, name, "include") or sw(u8, name, "exception") or sw(u8, name, "storageclass") or
         sw(u8, name, "import") or sw(u8, name, "tag") or sw(u8, name, "text.title") or

@@ -9,6 +9,11 @@
 //! The layers are parsed in the same time slices as the root, with limits on depth, count and bytes; past a limit, or for a
 //! language no grammar has, the text is plain.
 //!
+//! Locals are not tracked: the `#is-not? local` predicate (JavaScript and TypeScript gate `@variable.builtin` with it) is
+//! ignored, so a local or a parameter named `console` is coloured as the builtin, not as an ordinary name. Tracking locals
+//! needs a locals query and a scope walk, which this does not do; the test at the end records the current behaviour on
+//! purpose, so the day locals are tracked it is changed knowingly.
+//!
 //! The parser is *time-sliced*: `work` parses for at most a budget and, if the file is not done, returns true; the caller
 //! calls it again soon. While it is unfinished the previous tree (moved through the edits by `ts_tree_edit`) still answers
 //! `highlights`, so colours stay roughly right instead of flashing off. Everything runs on the caller's thread.
@@ -190,6 +195,46 @@ pub const max_inject_bytes: usize = max_bytes;
 
 pub const Error = error{ OutOfMemory, BadLanguage, BadQuery, BadRanges };
 
+/// Where a query failed to compile, as tree-sitter says it and in the files that were joined to make it. The core keeps
+/// no log: this is what a test or a developer can read after `error.BadQuery` (from `initWithSources`), or in
+/// `Syntax.last_query_error` for an injection or layer query compiled after `init`.
+pub const QueryError = struct {
+    /// Tree-sitter's kind of error; `.none` when no query has failed.
+    kind: c.TSQueryError = c.TSQueryErrorNone,
+    /// Byte offset in the joined query source.
+    offset: usize = 0,
+    /// Which of the sources given to the compiler, 0 the first; null when the offset is past them all.
+    file: ?usize = null,
+    /// Byte offset in that source.
+    file_offset: usize = 0,
+};
+
+/// Joins `sources` with newlines (the way a language's query files are attached, in order) and compiles them for
+/// `language`. On failure `err_out` says what tree-sitter complained about, the offset in the joined text, and which
+/// source that is and where in it.
+fn compileQuery(gpa: std.mem.Allocator, language: *const c.TSLanguage, sources: []const []const u8, err_out: *QueryError) Error!*c.TSQuery {
+    err_out.* = .{};
+    const joined = std.mem.join(gpa, "\n", sources) catch return error.OutOfMemory;
+    defer gpa.free(joined);
+    var off: u32 = 0;
+    var kind: c.TSQueryError = c.TSQueryErrorNone;
+    const query = c.ts_query_new(language, joined.ptr, @intCast(joined.len), &off, &kind) orelse {
+        err_out.* = .{ .kind = kind, .offset = @intCast(off) };
+        var base: usize = 0;
+        for (sources, 0..) |source, i| {
+            const end = base + source.len;
+            if (off >= base and off <= end) {
+                err_out.file = i;
+                err_out.file_offset = @as(usize, @intCast(off)) - base;
+                break;
+            }
+            base = end + 1; // the newline the join put after this source
+        }
+        return error.BadQuery;
+    };
+    return query;
+}
+
 /// The text, as the parser reads it: pieces, not one slice, so any storage can be read in place.
 pub const Source = struct {
     ctx: *const anyopaque,
@@ -216,6 +261,13 @@ pub const Edit = struct {
 };
 
 // ------------------------------------------------------------ predicates
+
+/// How many bytes of a node a predicate may read (`#match?`, `#eq?`, `#any-of?` and their negative forms). Identifiers,
+/// operators and comment markers are short; the reason for a bound is that the text of a node split across chunks is
+/// copied, both into `scratch` and into a buffer on the stack (for the second capture of `#eq?`), and a stray huge node
+/// must not cost the stack. A node longer than this is not read; `matchPasses` then drops its capture, whichever way the
+/// predicate points: unknown is neither a match nor a non-match.
+pub const max_predicate_bytes: usize = 256;
 
 const Op = enum { eq, not_eq, any_of, not_any_of, match, not_match };
 
@@ -257,7 +309,8 @@ const Layer = struct {
     scanned: bool = false,
 
     /// A layer over `ranges` at `depth`. On success the layer owns `ranges`; on error it does not, and the caller frees them.
-    fn create(gpa: std.mem.Allocator, grammar: Grammar, ranges: []c.TSRange, depth: u8) Error!Layer {
+    /// A query that does not compile reports where in `query_error`.
+    fn create(gpa: std.mem.Allocator, grammar: Grammar, ranges: []c.TSRange, depth: u8, query_error: *QueryError) Error!Layer {
         if (ranges.len == 0 or ranges.len > std.math.maxInt(u32)) return error.BadRanges;
         const parser = c.ts_parser_new() orelse return error.OutOfMemory;
         errdefer c.ts_parser_delete(parser);
@@ -266,11 +319,7 @@ const Layer = struct {
         // the parser copies the ranges: an edit to our copy does not reach it, which is right (a new parse is set up anew)
         if (!c.ts_parser_set_included_ranges(parser, ranges.ptr, @intCast(ranges.len))) return error.BadRanges;
 
-        const joined = std.mem.join(gpa, "\n", grammarQuerySources(grammar)) catch return error.OutOfMemory;
-        defer gpa.free(joined);
-        var err_off: u32 = 0;
-        var err_type: c.TSQueryError = c.TSQueryErrorNone;
-        const query = c.ts_query_new(language, joined.ptr, @intCast(joined.len), &err_off, &err_type) orelse return error.BadQuery;
+        const query = try compileQuery(gpa, language, grammarQuerySources(grammar), query_error);
         errdefer c.ts_query_delete(query);
 
         const cursor = c.ts_query_cursor_new() orelse return error.OutOfMemory;
@@ -310,12 +359,8 @@ const InjectionQuery = struct {
     /// One entry per pattern: the directive's language (owned by the query), or null.
     directives: []?[]const u8,
 
-    fn create(gpa: std.mem.Allocator, lang: Lang) Error!InjectionQuery {
-        const joined = std.mem.join(gpa, "\n", injectionSources(lang)) catch return error.OutOfMemory;
-        defer gpa.free(joined);
-        var err_off: u32 = 0;
-        var err_type: c.TSQueryError = c.TSQueryErrorNone;
-        const query = c.ts_query_new(languageOf(lang), joined.ptr, @intCast(joined.len), &err_off, &err_type) orelse return error.BadQuery;
+    fn create(gpa: std.mem.Allocator, lang: Lang, query_error: *QueryError) Error!InjectionQuery {
+        const query = try compileQuery(gpa, languageOf(lang), injectionSources(lang), query_error);
         errdefer c.ts_query_delete(query);
         const cursor = c.ts_query_cursor_new() orelse return error.OutOfMemory;
         errdefer c.ts_query_cursor_delete(cursor);
@@ -391,17 +436,26 @@ pub const Syntax = struct {
     inject_bytes: usize = 0,
     /// The injection queries built so far, one per host grammar that has one, built when first needed.
     inject_queries: std.ArrayListUnmanaged(*InjectionQuery) = .empty,
+    /// Where a query compiled after `init` (an injection's or a layer's) failed, if it did: the core logs nothing.
+    last_query_error: QueryError = .{},
 
     pub fn init(gpa: std.mem.Allocator, lang: Lang) Error!Syntax {
+        return initWithSources(gpa, lang, querySources(lang), null);
+    }
+
+    /// `init` over the query files given, joined with newlines in order: what `init` passes for the language, and what a
+    /// test can give a broken one. On `error.BadQuery` `err_out` (when given) says what tree-sitter complained about and
+    /// in which file and offset; no `Syntax` comes back to carry it.
+    pub fn initWithSources(gpa: std.mem.Allocator, lang: Lang, sources: []const []const u8, err_out: ?*QueryError) Error!Syntax {
         const parser = c.ts_parser_new() orelse return error.OutOfMemory;
         errdefer c.ts_parser_delete(parser);
         if (!c.ts_parser_set_language(parser, languageOf(lang))) return error.BadLanguage;
 
-        const joined = std.mem.join(gpa, "\n", querySources(lang)) catch return error.OutOfMemory;
-        defer gpa.free(joined);
-        var err_off: u32 = 0;
-        var err_type: c.TSQueryError = c.TSQueryErrorNone;
-        const query = c.ts_query_new(languageOf(lang), joined.ptr, @intCast(joined.len), &err_off, &err_type) orelse return error.BadQuery;
+        var query_error: QueryError = .{};
+        const query = compileQuery(gpa, languageOf(lang), sources, &query_error) catch |err| {
+            if (err_out) |e| e.* = query_error;
+            return err;
+        };
         errdefer c.ts_query_delete(query);
 
         const cursor = c.ts_query_cursor_new() orelse return error.OutOfMemory;
@@ -654,7 +708,7 @@ pub const Syntax = struct {
             if (self.inject_bytes + bytes > max_inject_bytes) continue;
             if (self.building.items.len + self.layers.items.len + 1 > max_inject_layers) continue;
             const ranges = try self.gpa.dupe(c.TSRange, f.ranges.items);
-            var layer = Layer.create(self.gpa, f.grammar, ranges, depth) catch |err| {
+            var layer = Layer.create(self.gpa, f.grammar, ranges, depth, &self.last_query_error) catch |err| {
                 self.gpa.free(ranges);
                 return err;
             };
@@ -676,7 +730,7 @@ pub const Syntax = struct {
         }
         if (injectionSources(lang).len == 0) return null;
         const q = self.gpa.create(InjectionQuery) catch return null;
-        q.* = InjectionQuery.create(self.gpa, lang) catch {
+        q.* = InjectionQuery.create(self.gpa, lang, &self.last_query_error) catch {
             self.gpa.destroy(q);
             return null;
         };
@@ -744,6 +798,9 @@ pub const Syntax = struct {
     ) !void {
         _ = c.ts_query_cursor_set_byte_range(cursor, @intCast(first), @intCast(last));
         c.ts_query_cursor_exec(cursor, query, c.ts_tree_root_node(tree));
+        // where this query's own spans begin: a `@none` clears only what this query painted before it, never a host's
+        // spans or another layer's
+        const base = out.items.len;
 
         var match: c.TSQueryMatch = undefined;
         var cap_index: u32 = 0;
@@ -752,13 +809,20 @@ pub const Syntax = struct {
             const cap = match.captures[cap_index];
             var name_len: u32 = 0;
             const name = c.ts_query_capture_name_for_id(query, cap.index, &name_len)[0..name_len];
-            const group = highlight.groupOf(name) orelse continue;
             const s = c.ts_node_start_byte(cap.node);
             const e = c.ts_node_end_byte(cap.node);
             if (e <= s) continue;
             if (ranges) |rs| {
                 if (!insideRanges(rs, s, e)) continue;
             }
+            // `@none` is the query saying "no colour here": take the range out of what this same query's earlier
+            // captures painted (Markdown's fence content, under the block's `@text.literal`, before an injected language
+            // may paint it). A span it cuts in two becomes two spans; the other layers and the host's spans stay.
+            if (std.mem.eql(u8, name, "none")) {
+                try clearSpans(self.gpa, out, base, s, e);
+                continue;
+            }
+            const group = highlight.groupOf(name) orelse continue;
             try out.append(self.gpa, .{ .start = s, .end = e, .group = group });
         }
     }
@@ -767,14 +831,16 @@ pub const Syntax = struct {
         const pp = preds[m.pattern_index];
         if (pp.disabled) return false;
         for (pp.list) |p| {
-            const a = (try self.nodeText(src, m, p.capture)) orelse return p.op == .not_eq or p.op == .not_any_of or p.op == .not_match;
+            // a node whose text cannot be read is unknown, and unknown drops the capture: it is not a match, and it is
+            // not a non-match either
+            const a = (try self.nodeText(src, m, p.capture)) orelse return false;
             const ok = switch (p.op) {
                 .eq, .not_eq => blk: {
                     const same = if (p.other) |o| other: {
                         // `a` may live in the scratch buffer, which the second text would overwrite: copy it out
-                        var mine: [256]u8 = undefined;
+                        var mine: [max_predicate_bytes]u8 = undefined;
                         @memcpy(mine[0..a.len], a);
-                        const b = (try self.nodeText(src, m, o)) orelse break :other false;
+                        const b = (try self.nodeText(src, m, o)) orelse return false;
                         break :other std.mem.eql(u8, mine[0..a.len], b);
                     } else (p.strings.len > 0 and std.mem.eql(u8, a, p.strings[0]));
                     break :blk same == (p.op == .eq);
@@ -796,8 +862,10 @@ pub const Syntax = struct {
         return true;
     }
 
-    /// The text of capture `id` in a match, if it is short (predicates test identifiers and tokens). In the text itself when it
-    /// lies in one chunk, else joined in `scratch`; valid until the next call.
+    /// The text of capture `id` in a match, if it is at most `max_predicate_bytes` (predicates test identifiers and
+    /// tokens). In the text itself when it lies in one chunk, else joined in `scratch`; valid until the next call. Null
+    /// when it is longer than the bound or the text cannot be read: the predicate then cannot run, and its capture is
+    /// dropped (see `matchPasses`).
     fn nodeText(self: *Syntax, src: Source, m: *const c.TSQueryMatch, id: u32) !?[]const u8 {
         var i: usize = 0;
         while (i < m.capture_count) : (i += 1) {
@@ -805,7 +873,7 @@ pub const Syntax = struct {
             if (cap.index != id) continue;
             const s: usize = c.ts_node_start_byte(cap.node);
             const e: usize = c.ts_node_end_byte(cap.node);
-            if (e < s or e - s > 256) return null;
+            if (e < s or e - s > max_predicate_bytes) return null;
             const first = src.chunk(s);
             if (first.len >= e - s) return first[0 .. e - s];
             self.scratch.clearRetainingCapacity();
@@ -877,6 +945,28 @@ fn insideRanges(ranges: []const c.TSRange, s: u32, e: u32) bool {
     if (lo >= ranges.len) return false;
     const r = ranges[lo];
     return s >= r.start_byte and e <= r.end_byte;
+}
+
+/// Takes the bytes `[start, end)` out of the spans at and after `base` in `out`, which are the ones the current query
+/// painted before a `@none` capture; a span the clear cuts in two becomes two spans, and order is kept so a later capture
+/// still paints over what is left. The prefix before `base` is not touched. A span is at most split once, so one spare
+/// slot of capacity is enough.
+fn clearSpans(gpa: std.mem.Allocator, out: *std.ArrayList(Span), base: usize, start: usize, end: usize) !void {
+    if (base >= out.items.len or start >= end) return;
+    var kept: std.ArrayList(Span) = .empty;
+    defer kept.deinit(gpa);
+    try kept.ensureTotalCapacity(gpa, out.items.len + 1);
+    kept.appendSliceAssumeCapacity(out.items[0..base]);
+    for (out.items[base..]) |span| {
+        if (span.end <= start or span.start >= end) {
+            kept.appendAssumeCapacity(span);
+            continue;
+        }
+        if (span.start < start) kept.appendAssumeCapacity(.{ .start = span.start, .end = start, .group = span.group });
+        if (span.end > end) kept.appendAssumeCapacity(.{ .start = end, .end = span.end, .group = span.group });
+    }
+    out.clearRetainingCapacity();
+    try out.appendSlice(gpa, kept.items);
 }
 
 fn compilePreds(gpa: std.mem.Allocator, q: *c.TSQuery) ![]PatternPreds {
@@ -1078,6 +1168,23 @@ test "every grammar loads and its highlight query compiles against it" {
         var sx = try Syntax.init(testing.allocator, lang);
         sx.deinit();
     }
+}
+
+test "a broken query reports what is wrong and which joined file and offset it is in" {
+    const sources = [_][]const u8{
+        "((identifier) @comment)",
+        "(no_such_node) @comment",
+    };
+    var info: QueryError = .{};
+    try testing.expectError(error.BadQuery, Syntax.initWithSources(testing.allocator, .javascript, &sources, &info));
+    try testing.expect(info.kind != c.TSQueryErrorNone);
+    try testing.expectEqual(@as(?usize, 1), info.file); // the second file, not the first
+    try testing.expectEqual(@as(usize, 1), info.file_offset); // the bad node type starts after its `(`
+    // `file_offset` is the offset in that file, `offset` the one in the joined text (the newline between the files)
+    try testing.expectEqual(sources[0].len + 1 + info.file_offset, info.offset);
+    // the same source compiles when nothing is wrong: the report is about the broken query, not the grammar
+    var sx = try Syntax.initWithSources(testing.allocator, .javascript, sources[0..1], null);
+    sx.deinit();
 }
 
 test "zig: keywords, numbers and comments are found, in bytes" {
@@ -1595,4 +1702,68 @@ test "markdown: the code of a fence in no known language is plain: no colour cov
     try expectNoColourOver(.markdown, "```nosuch\nconst x = 1;\n```\n", "const x = 1;");
     try expectNoColourOver(.markdown, "```\nconst x = 1;\n```\n", "const x = 1;");
     try expectSpan(.markdown, "```nosuch\nconst x = 1;\n```\n", "```", .punctuation); // the fence itself is still coloured
+}
+
+test "@none takes its bytes out of the earlier spans, splitting one it cuts in two, and only after `base`" {
+    const gpa = testing.allocator;
+    var out: std.ArrayList(Span) = .empty;
+    defer out.deinit(gpa);
+    try out.appendSlice(gpa, &.{
+        .{ .start = 0, .end = 10, .group = .string },
+        .{ .start = 12, .end = 15, .group = .comment },
+    });
+    try clearSpans(gpa, &out, 0, 3, 5);
+    try testing.expectEqual(@as(usize, 3), out.items.len);
+    try testing.expect(hasSpan(out.items, 0, 3, .string));
+    try testing.expect(hasSpan(out.items, 5, 5, .string));
+    try testing.expect(hasSpan(out.items, 12, 3, .comment));
+
+    // the spans before `base` are another layer's (or the host's) and stay as they are
+    out.clearRetainingCapacity();
+    try out.appendSlice(gpa, &.{
+        .{ .start = 0, .end = 10, .group = .comment },
+        .{ .start = 0, .end = 10, .group = .string },
+    });
+    try clearSpans(gpa, &out, 1, 3, 5);
+    try testing.expectEqual(@as(usize, 3), out.items.len);
+    try testing.expect(hasSpan(out.items, 0, 10, .comment));
+    try testing.expect(hasSpan(out.items, 0, 3, .string));
+    try testing.expect(hasSpan(out.items, 5, 5, .string));
+}
+
+test "a predicate that cannot read a long node drops the capture, whether it points positive or negative" {
+    // No shipped highlight query guards a visible capture with a negative predicate on a node that can be long, so
+    // this query over JavaScript's grammar exercises both directions on one identifier past the limit.
+    const query =
+        \\((identifier) @comment (#match? @comment "^x"))
+        \\((identifier) @string (#not-match? @string "^x"))
+    ;
+    var text: [max_predicate_bytes + 16]u8 = undefined;
+    @memset(&text, 'a');
+    text[text.len - 2] = ';';
+    text[text.len - 1] = '\n';
+    const slice: Slice = .{ .bytes = &text };
+    var sx = try Syntax.initWithSources(testing.allocator, .javascript, &.{query}, null);
+    defer sx.deinit();
+    sx.sync(&.{}, true);
+    parseAll(&sx, slice.source());
+    var spans = try spansOf(&sx, slice.source(), text.len);
+    defer spans.deinit(testing.allocator);
+    // the identifier is longer than max_predicate_bytes: neither predicate can read it, so neither colours it (without
+    // the rule, the negative one would colour the whole identifier as a string)
+    try testing.expectEqual(@as(usize, 0), spans.items.len);
+
+    // the same direction on a shipped query: JavaScript's `#match?` for `@constructor` cannot read this name either
+    var long: [max_predicate_bytes + 16]u8 = undefined;
+    @memset(&long, 'A');
+    long[long.len - 2] = ';';
+    long[long.len - 1] = '\n';
+    try expectNoColourOver(.javascript, long[0..], long[0 .. long.len - 2]);
+}
+
+test "a local named console is coloured as the builtin: `#is-not? local` is ignored" {
+    // JavaScript's query gates `@variable.builtin` with `(#is-not? local)`, which this runtime does not track (see the
+    // module comment). The visible effect today: a local shadows nothing, and the declaration reads as the builtin.
+    // Change this test when locals are tracked.
+    try expectSpan(.javascript, "const console = 1;\nconsole.log(console);\n", "console", .constant);
 }

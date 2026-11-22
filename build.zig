@@ -100,12 +100,19 @@ const grammars = [_]Grammar{
     .{ .lang = "python", .dep = "ts_python", .scanner = true },
     .{ .lang = "c_sharp", .dep = "ts_c_sharp", .scanner = true },
     .{ .lang = "sql", .dep = "ts_sql", .scanner = true },
-    // JSX is a second query file; TypeScript keeps its grammar at `typescript/`, TSX at `tsx/`, and both reuse JavaScript's query
+    // JSX is a second query file, and the parameters a third (JavaScript's own query does not colour them). TypeScript
+    // keeps its grammar at `typescript/`, TSX at `tsx/`, and both reuse JavaScript's query; their own query already
+    // colours parameters (`required_parameter` and `optional_parameter`), so `highlights-params.scm` would only duplicate
+    // those captures there.
     .{
         .lang = "javascript",
         .dep = "ts_javascript",
         .scanner = true,
-        .queries = &.{ .{ .dep = "ts_javascript" }, .{ .dep = "ts_javascript", .path = "queries/highlights-jsx.scm" } },
+        .queries = &.{
+            .{ .dep = "ts_javascript" },
+            .{ .dep = "ts_javascript", .path = "queries/highlights-jsx.scm" },
+            .{ .dep = "ts_javascript", .path = "queries/highlights-params.scm" },
+        },
     },
     .{
         .lang = "typescript",
@@ -223,9 +230,41 @@ fn queryNames(b: *std.Build) std.Build.LazyPath {
     return b.addWriteFiles().add("query_names.zig", src.items);
 }
 
+/// Checks that the names of the anonymous query imports are all distinct. The names are generated from `grammars`,
+/// `internal_grammars` and `injections` (`q_<tag>_<n>`, `qi_<name>_<n>`, `qinj_<n>`); two equal names would make the
+/// build silently attach the last import to both languages. With today's tables they cannot collide: the three prefixes
+/// differ, no language or internal grammar is listed twice, and no row has two query files at one index. It is checked
+/// anyway, because adding a row is one line and the collision would only show as a query compiled against the wrong
+/// grammar.
+fn checkQueryImportNames(b: *std.Build) void {
+    const arena = b.graph.arena;
+    var seen: std.StringHashMap([]const u8) = .init(arena);
+    const check = struct {
+        fn f(map: *std.StringHashMap([]const u8), b2: *std.Build, name: []const u8, what: []const u8) void {
+            const got = map.getOrPut(name) catch @panic("OOM");
+            if (got.found_existing) @panic(b2.fmt("two query imports are named \"{s}\": {s} and {s}", .{ name, got.value_ptr.*, what }));
+            got.value_ptr.* = what;
+        }
+    }.f;
+    inline for (grammars) |g| {
+        inline for (comptime queryFiles(g), 0..) |_, i| {
+            check(&seen, b, b.fmt("q_{s}_{d}", .{ g.lang, i }), b.fmt("language \"{s}\" query file {d}", .{ g.lang, i }));
+        }
+    }
+    inline for (internal_grammars) |g| {
+        inline for (comptime internalQueryFiles(g), 0..) |_, i| {
+            check(&seen, b, b.fmt("qi_{s}_{d}", .{ g.name, i }), b.fmt("internal grammar \"{s}\" query file {d}", .{ g.name, i }));
+        }
+    }
+    inline for (injections, 0..) |_, i| {
+        check(&seen, b, b.fmt("qinj_{d}", .{i}), b.fmt("injection query {d}", .{i}));
+    }
+}
+
 /// The tree-sitter runtime (vendored: its own build.zig does not build here) and the grammars, as a module that has the C in it.
 /// Only the editor module imports it.
 fn createSyntax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    checkQueryImportNames(b);
     const m = b.addModule("syntax", .{
         .root_source_file = b.path("src/syntax/root.zig"),
         .target = target,

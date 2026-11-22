@@ -40,8 +40,7 @@ Fedora's `npm` comes with the `nodejs` package (`nodejs-npm` is pulled in as a r
 | Kotlin | `kotlin-language-server` | `mkdir -p ~/.local/share/kls ~/.local/bin && curl -fLo /tmp/kls.zip https://github.com/fwcd/kotlin-language-server/releases/download/1.3.13/server.zip && unzip -q -o /tmp/kls.zip -d ~/.local/share/kls && ln -sf ~/.local/share/kls/bin/kotlin-language-server ~/.local/bin/kotlin-language-server` |
 | C# | `csharp-ls` | `dotnet tool install -g csharp-ls` |
 
-Zig, C and C# are in the editor's table already. Rust, Go, Java and Kotlin are being added, as are C++ files (the same `clangd` serves them; the Rust,
-Go, Java, Kotlin and C++ entries are in the tier 2 and 3 list in `docs/ROADMAP.md`).
+All of these are in the editor's table. C++ files use the same `clangd` as C (each language starts its own copy).
 
 - `zls` must match the Zig version closely; Zig 0.17.1 goes with zls 0.17.0. A mismatched pair often refuses to start or reports odd parses.
 - `clangd` is in Fedora's `clang-tools-extra` package; the `clang` package is not needed for it, but the project needs a `compile_commands.json` to be
@@ -63,7 +62,7 @@ Go, Java, Kotlin and C++ entries are in the tier 2 and 3 list in `docs/ROADMAP.m
 | PHP | `intelephense` | `npm i -g intelephense` |
 | Ruby | `solargraph` | `gem install solargraph` (after `sudo dnf install ruby`) |
 
-Python is in the table; Lua, PHP and Ruby are being added.
+Python, Lua, PHP and Ruby are in the table.
 
 - `pyright` is a JavaScript program, so it needs node even when installed from PyPI. The `pyright` and `pyright-langserver` programs are both in the
   npm package. Do not mix interpreters: a `pip --user` install made with one Python does not run under another (see "On this machine").
@@ -100,7 +99,7 @@ All of these are in the table.
 | SQL | none | - |
 | Makefile | none | - |
 
-YAML, TOML, Markdown and JSON are in the table. XML and Dockerfile are being added.
+YAML, TOML, XML, Markdown, Dockerfile, JSON, SQL and Makefile are in the table.
 
 - YAML's table command is `yaml-language-server --stdio`; the npm package is `yaml-language-server`.
 - TOML's table command is `taplo lsp stdio`; the npm package `@taplo/cli` puts `taplo` on the `PATH`.
@@ -109,8 +108,7 @@ YAML, TOML, Markdown and JSON are in the table. XML and Dockerfile are being add
   runtime (OpenJDK 25 is installed here). There is no Fedora package and no GitHub release asset for it today; get the jar from the Eclipse download
   area, at a versioned URL such as the 0.31.2 one above.
 - Dockerfile's program is `docker-langserver`, from the npm package `dockerfile-language-server-nodejs`.
-- JSON and SQL have a row in the table with no server; SQL highlights only, because dialects differ. Makefile files are not a language row at all
-  today, so they are plain text. JSON can be given a server with `FUGON_LSP_JSON="vscode-json-language-server --stdio"` after installing
+- JSON and SQL have a row in the table with no server; SQL highlights only, because dialects differ. Makefile has a row too and no server. JSON can be given a server with `FUGON_LSP_JSON="vscode-json-language-server --stdio"` after installing
   `vscode-langservers-extracted`.
 - The `lemminx` and `marksman` commands above were checked as URLs and package names, not run to completion.
 
@@ -144,9 +142,8 @@ FUGON_LSP_PYTHON="pyright-langserver --stdio" fugon file.py
 FUGON_LSP_JSON="vscode-json-language-server --stdio" fugon file.json
 ```
 
-`FUGON_NO_LSP` (any value) keeps every server off. `fugon --help` lists the variables. The names for the languages in the table today are `ZIG`, `C`,
-`JSON`, `MARKDOWN`, `PYTHON`, `C_SHARP`, `SQL`, `JAVASCRIPT`, `TYPESCRIPT`, `TSX`, `HTML`, `CSS`, `YAML`, `TOML` and `BASH`. The languages being
-added (Rust, Go, Java, Kotlin, XML, Dockerfile, Lua, PHP, Ruby) get theirs when their row arrives. The rules are in `docs/USER_GUIDE.md`, section 8.
+`FUGON_NO_LSP` (any value) keeps every server off. `fugon --help` lists the variables. The names are `ZIG`, `C`, `JSON`, `MARKDOWN`, `PYTHON`, `C_SHARP`, `SQL`, `JAVASCRIPT`, `TYPESCRIPT`, `TSX`, `HTML`, `CSS`, `YAML`, `TOML`, `BASH`,
+`RUST`, `GO`, `CPP`, `JAVA`, `KOTLIN`, `DOCKERFILE`, `MAKE`, `XML`, `LUA`, `PHP` and `RUBY`. The rules are in `docs/USER_GUIDE.md`, section 8.
 
 ## Checking that it worked
 

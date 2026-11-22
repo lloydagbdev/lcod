@@ -26,6 +26,18 @@ fn languageOf(l: Lang) *const c.TSLanguage {
         .zig => tree_sitter_zig(),
         .c => tree_sitter_c(),
         .json => tree_sitter_json(),
+        .markdown => @panic("TODO"),
+        .python => @panic("TODO"),
+        .c_sharp => @panic("TODO"),
+        .sql => @panic("TODO"),
+        .javascript => @panic("TODO"),
+        .typescript => @panic("TODO"),
+        .tsx => @panic("TODO"),
+        .html => @panic("TODO"),
+        .css => @panic("TODO"),
+        .yaml => @panic("TODO"),
+        .toml => @panic("TODO"),
+        .bash => @panic("TODO"),
     };
 }
 
@@ -35,6 +47,18 @@ fn querySources(l: Lang) []const []const u8 {
         .zig => &.{@embedFile("q_zig")},
         .c => &.{@embedFile("q_c")},
         .json => &.{@embedFile("q_json")},
+        .markdown => @panic("TODO"),
+        .python => @panic("TODO"),
+        .c_sharp => @panic("TODO"),
+        .sql => @panic("TODO"),
+        .javascript => @panic("TODO"),
+        .typescript => @panic("TODO"),
+        .tsx => @panic("TODO"),
+        .html => @panic("TODO"),
+        .css => @panic("TODO"),
+        .yaml => @panic("TODO"),
+        .toml => @panic("TODO"),
+        .bash => @panic("TODO"),
     };
 }
 
@@ -601,4 +625,117 @@ test "overlapping spans are resolved the way painting them in order would" {
     out.clearRetainingCapacity();
     try flatten(gpa, &.{}, &out);
     try testing.expectEqual(@as(usize, 0), out.items.len);
+}
+
+/// Parses `text` as `lang` and expects the first `needle` in it to be a whole span of `group`.
+fn expectSpan(lang: Lang, text: []const u8, needle: []const u8, group: Group) !void {
+    const slice: Slice = .{ .bytes = text };
+    var sx = try Syntax.init(testing.allocator, lang);
+    defer sx.deinit();
+    sx.sync(&.{}, true);
+    parseAll(&sx, slice.source());
+    var spans = try spansOf(&sx, slice.source(), text.len);
+    defer spans.deinit(testing.allocator);
+    const start = std.mem.indexOf(u8, text, needle) orelse return error.NeedleNotInText;
+    if (!hasSpan(spans.items, start, needle.len, group)) {
+        std.debug.print("{s}: no {s} span for \"{s}\" at {d}; the spans:\n", .{ @tagName(lang), @tagName(group), needle, start });
+        for (spans.items) |s| std.debug.print("  {d}..{d} {s} \"{s}\"\n", .{ s.start, s.end, @tagName(s.group), text[s.start..@min(s.end, text.len)] });
+        return error.SpanNotFound;
+    }
+}
+
+test "python: keywords, numbers and comments" {
+    const t = "def f(x):  # hi\n    return 42\n";
+    try expectSpan(.python, t, "def", .keyword);
+    try expectSpan(.python, t, "return", .keyword);
+    try expectSpan(.python, t, "42", .number);
+    try expectSpan(.python, t, "# hi", .comment);
+}
+
+test "c#: keywords, numbers and comments" {
+    const t = "class A { int x = 42; // hi\n}\n";
+    try expectSpan(.c_sharp, t, "class", .keyword);
+    try expectSpan(.c_sharp, t, "42", .number);
+    try expectSpan(.c_sharp, t, "// hi", .comment);
+}
+
+test "sql: keywords, numbers and comments" {
+    const t = "SELECT a FROM t WHERE x = 1; -- hi\n";
+    try expectSpan(.sql, t, "SELECT", .keyword);
+    try expectSpan(.sql, t, "1", .number);
+    try expectSpan(.sql, t, "-- hi", .comment);
+}
+
+test "javascript: keywords, numbers, strings and comments" {
+    const t = "function f() { return 42; } // hi\nconst s = 'a';\n";
+    try expectSpan(.javascript, t, "function", .keyword);
+    try expectSpan(.javascript, t, "return", .keyword);
+    try expectSpan(.javascript, t, "42", .number);
+    try expectSpan(.javascript, t, "// hi", .comment);
+    try expectSpan(.javascript, t, "'a'", .string);
+}
+
+test "typescript: the JavaScript colours and its own keywords" {
+    const t = "interface A { x: number }\nconst y: string = \"s\"; // hi\n";
+    try expectSpan(.typescript, t, "interface", .keyword);
+    try expectSpan(.typescript, t, "const", .keyword);
+    try expectSpan(.typescript, t, "\"s\"", .string);
+    try expectSpan(.typescript, t, "// hi", .comment);
+}
+
+test "tsx: the TypeScript colours in a file with JSX" {
+    const t = "const a = <div>{\"s\"}</div>; // hi\n";
+    try expectSpan(.tsx, t, "const", .keyword);
+    try expectSpan(.tsx, t, "\"s\"", .string);
+    try expectSpan(.tsx, t, "// hi", .comment);
+}
+
+test "html: comments, tags and attribute values" {
+    const t = "<!-- hi -->\n<div class=\"a\">text</div>\n";
+    try expectSpan(.html, t, "<!-- hi -->", .comment);
+    try expectSpan(.html, t, "div", .keyword);
+    try expectSpan(.html, t, "\"a\"", .string);
+}
+
+test "css: comments, properties and numbers" {
+    const t = "a { margin: 10px; } /* hi */\n";
+    try expectSpan(.css, t, "/* hi */", .comment);
+    try expectSpan(.css, t, "margin", .property);
+    try expectSpan(.css, t, "10", .number);
+}
+
+test "yaml: comments, keys, strings and numbers" {
+    const t = "# hi\nkey: \"v\"\nn: 42\n";
+    try expectSpan(.yaml, t, "# hi", .comment);
+    try expectSpan(.yaml, t, "key", .property);
+    try expectSpan(.yaml, t, "\"v\"", .string);
+    try expectSpan(.yaml, t, "42", .number);
+}
+
+test "toml: comments, keys, strings and numbers" {
+    const t = "# hi\n[table]\nkey = \"v\"\nn = 42\n";
+    try expectSpan(.toml, t, "# hi", .comment);
+    try expectSpan(.toml, t, "key", .property);
+    try expectSpan(.toml, t, "\"v\"", .string);
+    try expectSpan(.toml, t, "42", .number);
+}
+
+test "bash: comments, keywords and strings" {
+    const t = "# hi\nif [ -f x ]; then echo \"a\"; fi\n";
+    try expectSpan(.bash, t, "# hi", .comment);
+    try expectSpan(.bash, t, "if", .keyword);
+    try expectSpan(.bash, t, "\"a\"", .string);
+}
+
+test "markdown: headings, list markers and fences" {
+    const t = "# Title\n\n- item\n\n```zig\nconst x = 1;\n```\n";
+    try expectSpan(.markdown, t, "Title", .keyword);
+    try expectSpan(.markdown, t, "```", .punctuation);
+}
+
+test "the languages share one parse path: a second language in the same process does not disturb the first" {
+    const a = "const x = 42;\n";
+    try expectSpan(.zig, a, "const", .keyword);
+    try expectSpan(.python, "x = 42\n", "42", .number);
+    try expectSpan(.zig, a, "42", .number);
 }

@@ -10,6 +10,7 @@ pub const Session = @import("session.zig").Session;
 pub const Client = @import("client.zig").Client;
 pub const Encoding = @import("session.zig").Encoding;
 pub const State = @import("session.zig").State;
+pub const Features = @import("session.zig").Features;
 pub const Diagnostic = @import("session.zig").Diagnostic;
 pub const Published = @import("session.zig").Published;
 pub const Completion = @import("session.zig").Completion;

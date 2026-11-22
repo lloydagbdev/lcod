@@ -41,9 +41,9 @@ pub fn main(init: std.process.Init) !void {
             if (std.mem.eql(u8, method, "exit")) return;
             if (std.mem.eql(u8, method, "initialize")) {
                 const reply = if (offer_utf8)
-                    try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id.?, .result = .{ .capabilities = .{ .positionEncoding = "utf-8", .textDocumentSync = 1 } } }, .{})
+                    try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id.?, .result = .{ .capabilities = .{ .positionEncoding = "utf-8", .textDocumentSync = 1, .completionProvider = .{}, .hoverProvider = true, .definitionProvider = true, .referencesProvider = true, .documentFormattingProvider = true, .renameProvider = false, .documentSymbolProvider = true } } }, .{})
                 else
-                    try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id.?, .result = .{ .capabilities = .{ .textDocumentSync = 1 } } }, .{});
+                    try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id.?, .result = .{ .capabilities = .{ .textDocumentSync = 1, .completionProvider = .{}, .hoverProvider = true, .definitionProvider = true, .referencesProvider = true, .documentFormattingProvider = true, .renameProvider = false, .documentSymbolProvider = true } } }, .{});
                 defer gpa.free(reply);
                 try send(gpa, out, reply);
             } else if (std.mem.eql(u8, method, "textDocument/didOpen") or std.mem.eql(u8, method, "textDocument/didChange")) {

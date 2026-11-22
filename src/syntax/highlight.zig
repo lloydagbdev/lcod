@@ -29,31 +29,38 @@ pub const table = [_]Info{
 
 /// The row of a language.
 pub fn info(lang: Lang) *const Info {
-    _ = lang;
-    @panic("TODO");
+    return &table[@backingInt(lang)];
 }
 
 /// The environment variable that replaces the server of a language: `FUGON_LSP_` and the language's name in capitals (`FUGON_LSP_ZIG`,
 /// `FUGON_LSP_C_SHARP`). A string known at compile time.
 pub fn serverEnvName(comptime lang: Lang) []const u8 {
-    _ = lang;
-    @panic("TODO");
+    const name = comptime blk: {
+        var upper: [@tagName(lang).len]u8 = undefined;
+        for (@tagName(lang), 0..) |ch, i| upper[i] = std.ascii.toUpper(ch);
+        break :blk upper;
+    };
+    return std.fmt.comptimePrint("FUGON_LSP_{s}", .{name});
 }
 
 /// `serverEnvName` of every language, for `--help` and for `Runtime.configureServers`.
-pub const server_env_names: []const []const u8 = &.{};
+pub const server_env_names: []const []const u8 = blk: {
+    var names: [table.len][]const u8 = undefined;
+    for (table, 0..) |row, i| names[i] = serverEnvName(row.lang);
+    const final = names;
+    break :blk &final;
+};
 
 /// The language for a file name, or null (plain text): an exact name first, then the extension.
 pub fn langForPath(path: []const u8) ?Lang {
     const base = std.fs.path.basename(path);
+    for (table) |row| {
+        for (row.names) |name| if (std.mem.eql(u8, name, base)) return row.lang;
+    }
     const ext = std.fs.path.extension(base);
-    const by_ext = [_]struct { []const u8, Lang }{
-        .{ ".zig", .zig },   .{ ".zon", .zig },
-        .{ ".c", .c },       .{ ".h", .c },
-        .{ ".json", .json }, .{ ".jsonc", .json },
-    };
-    for (by_ext) |e| if (std.ascii.eqlIgnoreCase(ext, e[0])) return e[1];
-    if (std.mem.eql(u8, base, "build.zig.zon")) return .zig;
+    for (table) |row| {
+        for (row.extensions) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return row.lang;
+    }
     return null;
 }
 

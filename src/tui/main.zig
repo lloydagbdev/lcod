@@ -29,9 +29,17 @@ test {
 const build_options = @import("build_options");
 const embed = @import("embed.zig");
 
-/// The environment variables the terminal editor reads, in the order `--help` lists them.
-const cli_env: []const []const u8 = &.{
-    "FUGON_CONFIG", "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_DAP", "FUGON_SYNTAX", "FUGON_TUI_TRACE",
+/// The environment variables the terminal editor reads, in the order `--help` lists them: the ones of its own, and one per language
+/// that replaces that language's server (the editor core names them).
+const cli_env: []const []const u8 = blk: {
+    const before = [_][]const u8{ "FUGON_CONFIG", "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS" };
+    const after = [_][]const u8{ "FUGON_DAP", "FUGON_SYNTAX", "FUGON_TUI_TRACE" };
+    var names: [before.len + editor.server_env_names.len + after.len][]const u8 = undefined;
+    @memcpy(names[0..before.len], &before);
+    @memcpy(names[before.len .. before.len + editor.server_env_names.len], editor.server_env_names);
+    @memcpy(names[before.len + editor.server_env_names.len ..], &after);
+    const final = names;
+    break :blk &final;
 };
 
 /// Restores the terminal before the default panic handler runs.

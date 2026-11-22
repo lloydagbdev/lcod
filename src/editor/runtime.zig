@@ -291,8 +291,8 @@ pub const Runtime = struct {
     }
 
     /// Turns the language servers on, unless the environment says not to (`FUGON_NO_LSP` set), and lets the environment name the
-    /// server to run for a language (`FUGON_LSP_ZIG`, `FUGON_LSP_C`: a command line, split at spaces). The host calls it at startup
-    /// with its environment; `arena` keeps the commands for as long as the runtime lives.
+    /// server to run for any language (`FUGON_LSP_<NAME>`, from the language table: a command line, split at spaces). The host calls
+    /// it at startup with its environment; `arena` keeps the commands for as long as the runtime lives.
     pub fn configureServers(rt: *Runtime, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
         rt.lsp.enabled = env.get("FUGON_NO_LSP") == null;
         rt.dap.enabled = env.get("FUGON_NO_DAP") == null;
@@ -302,13 +302,13 @@ pub const Runtime = struct {
             while (words.next()) |w| try argv.append(arena, w);
             if (argv.items.len > 0) rt.dap.command = argv.items;
         }
-        const vars = [_]struct { name: []const u8, lang: syntax.Lang }{ .{ .name = "FUGON_LSP_ZIG", .lang = .zig }, .{ .name = "FUGON_LSP_C", .lang = .c } };
-        for (vars) |v| {
-            const line = env.get(v.name) orelse continue;
-            var argv: std.ArrayList([]const u8) = .empty;
-            var words = std.mem.tokenizeScalar(u8, line, ' ');
-            while (words.next()) |w| try argv.append(arena, w);
-            if (argv.items.len > 0) rt.lsp.commands.set(v.lang, argv.items);
+        inline for (std.enums.values(syntax.Lang)) |lang| {
+            if (env.get(syntax.serverEnvName(lang))) |line| {
+                var argv: std.ArrayList([]const u8) = .empty;
+                var words = std.mem.tokenizeScalar(u8, line, ' ');
+                while (words.next()) |w| try argv.append(arena, w);
+                if (argv.items.len > 0) rt.lsp.commands.set(lang, argv.items);
+            }
         }
     }
 

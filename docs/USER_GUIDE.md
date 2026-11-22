@@ -473,7 +473,7 @@ A server is started for a language the first time a file of that language is ope
 |---|---|
 | Zig | `zls` |
 | C | `clangd` |
-| JSON | none |
+| JSON | none (`FUGON_LSP_JSON` names one) |
 
 A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover, definitions, references, rename, code actions or formatting.
 
@@ -497,7 +497,7 @@ Rename is `Alt+K l n`. The prompt (`Rename to`) starts with the name under the c
 
 Code actions are `Alt+K l x`. They ask the server what it can do for the selection, or at the caret when nothing is selected (`textDocument/codeAction`), and list the answers under the title `Code actions`: a row is the action's title, with its kind (`quickfix`, `refactor.extract`, ...) dimmed after it when it has one, and the action the server marks as preferred says `preferred` in the keys column. The rows keep the server's order; type to narrow the list, Up and Down move, `Enter` closes it and applies the selected action, and `Esc` closes it and applies nothing. The action's edits are applied as a rename's are: one undo step per file, and files that were not open are opened and left unsaved. Only actions that carry their own edit are listed: an action that is only a command, or that needs a second round trip (`codeAction/resolve`, which real servers use for many actions), is skipped, so some servers offer fewer actions than their own editor does. A list that arrives while a prompt or another list has the keys is dropped, with `code actions: close the prompt first`, so what you are typing is kept. A server that cannot answer sets `code actions failed: ...` with its message, and a text that changes before the answer comes sets `text changed while asking: no code actions`. Applying an action that was listed for an older text is refused (`text changed since the actions were listed: not applied`).
 
-The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off), `FUGON_LSP_ZIG` and `FUGON_LSP_C` (a command line, split at spaces, to run another server for that language). The full list is in section 12.
+The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_JSON`. Each is a command line, split at spaces, to run another server for that language. JSON has no server by default, so there is nothing to replace, but `FUGON_LSP_JSON` names one and switches it on. The full list is in section 12.
 
 ## 9. Debugging
 
@@ -674,8 +674,7 @@ The other configuration is the environment variables below.
 |---|---|---|
 | `FUGON_CONFIG` | Both editors | The settings file to read, instead of the one under the configuration folder (section 12) |
 | `FUGON_NO_LSP` | Both editors | Any value keeps every language server off |
-| `FUGON_LSP_ZIG` | Both editors | A command line, split at spaces, to run instead of `zls` |
-| `FUGON_LSP_C` | Both editors | A command line, split at spaces, to run instead of `clangd` |
+| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`; JSON has no server by default, so `FUGON_LSP_JSON` names one to start |
 | `FUGON_NO_DAP` | Both editors | Any value turns debugging off |
 | `FUGON_DAP` | Both editors | A command line, split at spaces, to run instead of `lldb-dap` |
 | `FUGON_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
@@ -706,7 +705,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 
 **There are no colours in the terminal.** If `NO_COLOR` is set to a non-empty value, the terminal editor sends no colours. Unset it and start again. The window does not read `NO_COLOR`.
 
-**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install `zls` or `clangd`, or point `FUGON_LSP_ZIG` or `FUGON_LSP_C` at another server, and start the editor again.
+**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install `zls` or `clangd`, or set the language's variable (`FUGON_LSP_ZIG`, `FUGON_LSP_C`) at another server, and start the editor again. JSON has no server by default; set `FUGON_LSP_JSON` to one to have it, and start the editor again.
 
 **`zls` or `lldb-dap` is not found.** For a language server, see the previous item. For debugging, starting says `debug adapter not found: lldb-dap`; install `lldb-dap`, or set `FUGON_DAP` to its command line.
 

@@ -86,18 +86,18 @@ const LspDoc = struct {
 const lsp_quiet_ns: i96 = 150 * std.time.ns_per_ms;
 
 pub fn languageId(lang: syntax.Lang) []const u8 {
-    return switch (lang) {
-        .zig => "zig",
-        .c => "c",
-        .json => "json",
-    };
+    return syntax.info(lang).id;
 }
 
 /// Language servers: off unless the host turns them on (`FUGON_NO_LSP` in a host's environment keeps them off). The command to
 /// start for each language can be replaced (`commands`); a language with none has no server.
 pub const State = struct {
     enabled: bool = false,
-    commands: std.EnumArray(syntax.Lang, ?[]const []const u8) = .init(.{ .zig = &.{"zls"}, .c = &.{"clangd"}, .json = null }),
+    commands: std.EnumArray(syntax.Lang, ?[]const []const u8) = blk: {
+        var commands = std.EnumArray(syntax.Lang, ?[]const []const u8).initUndefined();
+        for (std.enums.values(syntax.Lang)) |lang| commands.set(lang, syntax.info(lang).server);
+        break :blk commands;
+    },
     servers: std.ArrayList(LspServer) = .empty,
     docs: std.ArrayList(LspDoc) = .empty,
     /// The completion request in flight, if any (a newer request replaces it).

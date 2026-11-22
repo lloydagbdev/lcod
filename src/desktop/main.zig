@@ -18,6 +18,7 @@ const editor = @import("editor");
 const keymap = @import("keymap");
 const build_options = @import("build_options");
 const panes = @import("panes.zig");
+const theme = @import("theme.zig");
 const tiles = @import("tiles");
 
 /// The environment variables the desktop editor reads, in the order `--help` lists them: the ones of its own, and one per language
@@ -1293,6 +1294,8 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
 /// The state is the runtime and the shared UI, which `main` makes and this only points at (`draw` gets a `*const` app, so what it writes through these
 /// pointers is the layout's feedback to the UI: where the hover box was drawn).
 const Desktop = struct {
+    /// The window's colours. TODO: every draw reads this (a `*const theme.Palette` passed down), none reads the file-level `colors` (which goes).
+    palette: theme.Palette = theme.dark,
     gpa: std.mem.Allocator,
     rt: *editor.Runtime,
     ui: *keymap.Ui,
@@ -3612,4 +3615,90 @@ test "a text size change in a window barely big enough to draw does not panic (h
             h.step();
         }
     }
+}
+
+test {
+    _ = @import("theme.zig");
+}
+
+const palette_names = @typeInfo(theme.Palette).@"struct".field_names;
+
+/// The colours of a palette in the order of its fields.
+fn colourList(p: theme.Palette) [palette_names.len]gris.Color {
+    var out: [palette_names.len]gris.Color = undefined;
+    inline for (palette_names, 0..) |name, i| out[i] = @field(p, name);
+    return out;
+}
+
+/// A palette whose every colour is one the old look did not have: the colours the window draws with must be these, or the draw code still has a colour of its own.
+fn strangePalette() theme.Palette {
+    var p = theme.dark;
+    inline for (palette_names, 0..) |name, i| {
+        @field(p, name) = gris.Color.rgb(@truncate(i * 7 + 3), @truncate(250 - i * 5), @truncate(i * 11 + 101));
+    }
+    return p;
+}
+
+/// Fails when a pixel of the frame is exactly a colour of the old look: after `strangePalette` swapped them all, none can be there unless something draws with a colour that is not the palette's.
+fn expectNoOldColour(pixels: []const u8, width: usize, what: []const u8) !void {
+    const old = colourList(theme.dark);
+    var i: usize = 0;
+    while (i + 3 < pixels.len) : (i += 4) {
+        for (old, 0..) |c, k| {
+            if (pixels[i] == c.r and pixels[i + 1] == c.g and pixels[i + 2] == c.b) {
+                std.debug.print("{s}: the pixel ({d}, {d}) is `dark.{s}`, a colour of the old look\n", .{ what, (i / 4) % width, (i / 4) / width, palette_names[k] });
+                return error.OldColourStillDrawn;
+            }
+        }
+    }
+}
+
+test "the draw code takes its colours from the window's palette: change it and the next frame is drawn in the new ones (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc(def)\nsecond line\nthird");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 480, 240);
+    defer h.deinit();
+    h.step();
+    const old = theme.dark;
+    var pixels: [480 * 240 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    // the first frame is the look the window had: the pane's background is `dark.bg`
+    try std.testing.expectEqual(rgb(old.bg), pixelAt(&pixels, 480, 470, 200));
+
+    const strange = strangePalette();
+    // the strange colours must not coincide with the old ones, or the scan below proves nothing
+    for (colourList(strange)) |x| {
+        for (colourList(old)) |y| try std.testing.expect(x.r != y.r or x.g != y.g or x.b != y.b);
+    }
+    h.desktop.palette = strange;
+    // a scene that draws a good part of the palette: a selection, an extra caret, the bracket pair, two panes (the window colour, borders, dimming), the bars
+    try app.rt.run(.{ .move = .{ .to = 2 } });
+    try app.rt.run(.{ .extend = .right });
+    try app.rt.run(.{ .extend = .right });
+    try app.rt.run(.add_cursor_below);
+    h.step();
+    try h.pixels(&pixels);
+    try std.testing.expectEqual(rgb(strange.bg), pixelAt(&pixels, 480, 470, 200));
+    try expectNoOldColour(&pixels, 480, "one pane");
+
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    try h.pixels(&pixels);
+    try expectNoOldColour(&pixels, 480, "two panes");
+    try std.testing.expectEqual(rgb(strange.window), pixelAt(&pixels, 480, 1, 1));
+
+    // the leader's list is drawn over the text: its colours too
+    h.driver.key(.k, .{ .alt = true });
+    h.step();
+    try h.pixels(&pixels);
+    try expectNoOldColour(&pixels, 480, "the which-key list");
+
+    // the palette can go back: the window is as it was
+    h.driver.key(.escape, .{});
+    h.desktop.palette = theme.dark;
+    h.step();
+    try h.pixels(&pixels);
+    try std.testing.expectEqual(rgb(old.window), pixelAt(&pixels, 480, 1, 1));
 }

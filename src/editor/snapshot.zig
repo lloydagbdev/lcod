@@ -428,9 +428,14 @@ pub const Snapshot = struct {
 
     /// Sets the root folder's path (copied). True if it changed.
     pub fn setRoot(s: *Snapshot, path: []const u8) !bool {
-        _ = s;
-        _ = path;
-        @panic("TODO");
+        if (std.mem.eql(u8, path, s.root)) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, path);
+        s.root_pool.deinit(s.gpa);
+        s.root_pool = fresh;
+        s.root = s.root_pool.items;
+        return true;
     }
 
     /// Sets the branch text ("" for none). True if it changed.

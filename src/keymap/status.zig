@@ -94,10 +94,22 @@ pub fn pane(frame: std.mem.Allocator, snap: *const editor.Snapshot) !Bar {
 /// empty or `/` (or ends in a separator that is not the whole of it), comes back as it is. Only whole path parts count (`/home/lloydx` is not
 /// under `/home/lloyd`); `\` also separates on Windows paths. Allocated from `frame` (or `path` itself).
 pub fn homeRelative(frame: std.mem.Allocator, path: []const u8, home: []const u8) ![]const u8 {
-    _ = frame;
-    _ = path;
-    _ = home;
-    @panic("TODO");
+    // The home without its trailing separators, unless it is nothing but separators.
+    var base = home;
+    while (base.len > 0 and isSep(base[base.len - 1])) base = base[0 .. base.len - 1];
+    if (base.len == 0) return path; // no home, or a home of `/` (`C:\` is `C:`, which still separates)
+    if (!std.mem.startsWith(u8, path, base)) return path;
+    const rest = path[base.len..];
+    if (rest.len == 0) return try frame.dupe(u8, "~");
+    if (!isSep(rest[0])) return path;
+    const inner = std.mem.trimStart(u8, rest, "/\\");
+    if (inner.len == 0) return try frame.dupe(u8, "~");
+    return try std.fmt.allocPrint(frame, "~{s}", .{rest});
+}
+
+/// Whether `c` separates the parts of a path (`/`, and `\` on Windows paths; taking both everywhere keeps the two hosts' bars alike).
+fn isSep(c: u8) bool {
+    return c == '/' or c == '\\';
 }
 
 /// The one bar of the window, for the focused pane's state and the editor as a whole: no name and no place (the pane's bar has them).
@@ -106,13 +118,18 @@ pub fn homeRelative(frame: std.mem.Allocator, path: []const u8, home: []const u8
 /// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `CRLF`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
 /// progress. Allocated from `frame`.
 pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool, home: []const u8) !Bar {
-    _ = home;
     var left: std.ArrayList(Part) = .empty;
     try left.append(frame, .{ .text = " ", .tone = .plain });
     if (message.len > 0) {
         try left.append(frame, .{ .text = message, .tone = .message });
     } else {
-        if (snap.branch.len > 0) try left.append(frame, .{ .text = snap.branch, .tone = .dim });
+        if (snap.root.len > 0) {
+            try left.append(frame, .{ .text = try homeRelative(frame, snap.root, home), .tone = .dim });
+            if (snap.branch.len > 0) {
+                try left.append(frame, .{ .text = ":", .tone = .dim });
+                try left.append(frame, .{ .text = snap.branch, .tone = .dim });
+            }
+        } else if (snap.branch.len > 0) try left.append(frame, .{ .text = snap.branch, .tone = .dim });
         if (snap.diagnostic_kind) |kind| {
             if (left.items.len > 1) try left.append(frame, .{ .text = "    ", .tone = .plain });
             try left.append(frame, .{

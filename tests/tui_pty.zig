@@ -308,6 +308,12 @@ const Session = struct {
         defer gpa.free(exe);
         const exe_z = try gpa.dupeSentinel(u8, exe, 0);
         defer gpa.free(exe_z);
+        // The editor's window bar shows the root folder, with HOME written as `~`. A test session's root is a temporary directory
+        // with a long path, which would push the diagnostic or the debugger's words off the 80 cells: make the session's own directory
+        // its home, so the bar says `~` (this is where the child runs, so the root is exactly it).
+        const home = if (effective_dir) |d| std.mem.span(d) else cwd;
+        const home_z = try gpa.dupeSentinel(u8, home, 0);
+        defer gpa.free(home_z);
         const size: std.posix.winsize = .{ .row = rows, .col = cols, .xpixel = 0, .ypixel = 0 };
         const pid = forkpty(&master, null, null, &size);
         if (pid < 0) return error.ForkptyFailed;
@@ -327,6 +333,7 @@ const Session = struct {
             }
             if (env) |pair| _ = setenv(pair[0], pair[1], 1);
             if (effective_dir) |d| if (chdir(d) != 0) std.c._exit(126);
+            _ = setenv("HOME", home_z.ptr, 1);
             var argv = [_:null]?[*:0]const u8{ exe_z, null, null, null, null };
             var arg_count: usize = 1;
             if (sample_arg) |a| {

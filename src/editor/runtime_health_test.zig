@@ -197,7 +197,7 @@ test "toolHealth: the switches, the debugger's command and whether it and git ar
     fx.rt.vcs.enabled = true;
     var t = fx.rt.toolHealth();
     try testing.expect(t.servers_enabled and t.debugger_enabled and t.git_enabled);
-    try testing.expectEqual(@as(usize, 2), t.debugger_command.len);
+    try testing.expectEqual(@as(usize, 3), t.debugger_command.len); // the line is split at spaces: `fakedap`, `--port`, `1`
     try testing.expectEqualStrings("fakedap", t.debugger_command[0]);
     try testing.expectEqual(@as(?bool, true), t.debugger_found);
     try testing.expectEqual(@as(?bool, true), t.git_found);

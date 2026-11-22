@@ -237,7 +237,8 @@ pub const CodeActionReply = struct {
     }
 };
 
-/// What a server says it can do in its `initialize` answer (`capabilities`): a provider that is `true` or an object counts, `false` or missing does not.
+/// What a server says it can do in its `initialize` answer (`capabilities`): a provider that is `true` or an object counts, `false` or missing
+/// does not. (An empty options object may arrive as an empty array through `std.json`: that counts too, see `provider`.)
 pub const Features = struct {
     completion: bool = false,
     hover: bool = false,
@@ -253,13 +254,41 @@ pub const Features = struct {
     type_definition: bool = false,
 };
 
+/// Whether a `*Provider` capability is advertised: `true` or an object counts; `false`, `null` and a missing key do not.
+fn provider(v: ?proto.Value) bool {
+    const x = v orelse return false;
+    return switch (x) {
+        .bool => |b| b,
+        .object => true,
+        else => false,
+    };
+}
+
+/// What the `capabilities` of an `initialize` answer advertise.
+fn featuresOf(caps: proto.Value) Features {
+    return .{
+        .completion = provider(proto.get(caps, "completionProvider")),
+        .hover = provider(proto.get(caps, "hoverProvider")),
+        .definition = provider(proto.get(caps, "definitionProvider")),
+        .references = provider(proto.get(caps, "referencesProvider")),
+        .rename = provider(proto.get(caps, "renameProvider")),
+        .formatting = provider(proto.get(caps, "documentFormattingProvider")),
+        .range_formatting = provider(proto.get(caps, "documentRangeFormattingProvider")),
+        .code_actions = provider(proto.get(caps, "codeActionProvider")),
+        .symbols = provider(proto.get(caps, "documentSymbolProvider")),
+        .workspace_symbols = provider(proto.get(caps, "workspaceSymbolProvider")),
+        .implementations = provider(proto.get(caps, "implementationProvider")),
+        .type_definition = provider(proto.get(caps, "typeDefinitionProvider")),
+    };
+}
+
 pub const Session = struct {
     gpa: std.mem.Allocator,
     state: State = .starting,
     encoding: Encoding = .utf16,
-    /// What the server advertised in its `initialize` answer (`Features`); all false until it has answered. TODO: read from the answer.
+    /// What the server advertised in its `initialize` answer (`Features`); all false until it has answered.
     features: Features = .{},
-    /// The server has answered `initialize` (it was ready at some time): a dead session that was is a server that went away, one that was not is one that failed to start. TODO: set it.
+    /// The server has answered `initialize` (it was ready at some time): a dead session that was is a server that went away, one that was not is one that failed to start.
     was_ready: bool = false,
     next_id: i64 = 1,
     init_id: i64 = 0,
@@ -829,8 +858,10 @@ pub const Session = struct {
             if (proto.getString(c, "positionEncoding")) |enc| {
                 if (std.mem.eql(u8, enc, "utf-8")) s.encoding = .utf8;
             }
+            s.features = featuresOf(c);
         }
         s.state = .ready;
+        s.was_ready = true;
         try s.queue(try proto.message(s.gpa, null, "initialized", proto.empty));
     }
 

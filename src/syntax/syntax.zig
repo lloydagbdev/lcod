@@ -60,6 +60,10 @@ fn querySources(l: Lang) []const []const u8 {
 /// caller says so.
 pub const max_bytes: usize = 2 << 20;
 
+/// How deep a language inside another may go: the document is depth 0, a fenced block in it 1, a Markdown block inside that fence 2, and so on. Past it the text is left plain, so a file
+/// made of fences inside fences costs a bounded amount of work and stack.
+pub const max_inject_depth: u8 = 4;
+
 pub const Error = error{ OutOfMemory, BadLanguage, BadQuery };
 
 /// The text, as the parser reads it: pieces, not one slice, so any storage can be read in place.
@@ -815,4 +819,97 @@ test "ruby: keywords, numbers and comments" {
     try expectSpan(.ruby, t, "def", .keyword);
     try expectSpan(.ruby, t, "42", .number);
     try expectSpan(.ruby, t, "# hi", .comment);
+}
+
+/// Expects that no span starts inside the first `needle` of `text` (its text is left plain).
+fn expectPlainInside(lang: Lang, text: []const u8, needle: []const u8) !void {
+    const slice: Slice = .{ .bytes = text };
+    var sx = try Syntax.init(testing.allocator, lang);
+    defer sx.deinit();
+    sx.sync(&.{}, true);
+    parseAll(&sx, slice.source());
+    var spans = try spansOf(&sx, slice.source(), text.len);
+    defer spans.deinit(testing.allocator);
+    const start = std.mem.indexOf(u8, text, needle) orelse return error.NeedleNotInText;
+    for (spans.items) |s| {
+        if (s.start >= start and s.start < start + needle.len) {
+            std.debug.print("{s}: a span {d}..{d} {s} inside \"{s}\"\n", .{ @tagName(lang), s.start, s.end, @tagName(s.group), needle });
+            return error.SpanInsidePlain;
+        }
+    }
+}
+
+test "markdown: the inline grammar colours code spans and links inside the paragraphs" {
+    const t = "A `code` and [link](http://example.com) here.\n";
+    try expectSpan(.markdown, t, "code", .string);
+    try expectSpan(.markdown, t, "http://example.com", .constant);
+    try expectSpan(.markdown, t, "link", .constant);
+}
+
+test "markdown: a fenced block is coloured as the language its info string names, at the right bytes" {
+    const t = "# T\n\nText.\n\n```python\ndef f(): return 42\n```\n";
+    try expectSpan(.markdown, t, "def", .keyword);
+    try expectSpan(.markdown, t, "return", .keyword);
+    try expectSpan(.markdown, t, "42", .number);
+    try expectSpan(.markdown, t, "T", .keyword); // the heading is still the block grammar's
+}
+
+test "markdown: the names a fence may use" {
+    const cases = [_]struct { []const u8, []const u8, []const u8, Group }{
+        .{ "js", "const x = 1;", "const", .keyword },
+        .{ "ts", "const x: number = 1;", "const", .keyword },
+        .{ "sh", "if true; then echo; fi", "if", .keyword },
+        .{ "c++", "class A {};", "class", .keyword },
+        .{ "yml", "key: 1", "key", .property },
+        .{ "rs", "fn main() {}", "fn", .keyword },
+        .{ "cs", "class A {}", "class", .keyword },
+        .{ "Python", "def f(): pass", "def", .keyword },
+    };
+    for (cases) |case| {
+        const text = try std.fmt.allocPrint(testing.allocator, "```{s}\n{s}\n```\n", .{ case[0], case[1] });
+        defer testing.allocator.free(text);
+        try expectSpan(.markdown, text, case[2], case[3]);
+    }
+}
+
+test "markdown: a fence with an unknown language or none is left plain, and an unterminated one is no trouble" {
+    try expectPlainInside(.markdown, "```nosuch\nconst x = 1;\n```\n", "const x = 1;");
+    try expectPlainInside(.markdown, "```\nconst x = 1;\n```\n", "const x = 1;");
+    try expectPlainInside(.markdown, "``` {.python}\nconst x = 1;\n```\n", "const x = 1;");
+    try expectSpan(.markdown, "```python\ndef f(): pass\n", "def", .keyword); // never closed: the block runs to the end
+}
+
+test "markdown: front matter is YAML, and a block of HTML is HTML" {
+    try expectSpan(.markdown, "---\ntitle: Hello\n---\n\n# H\n", "title", .property);
+    try expectSpan(.markdown, "<div class=\"a\">x</div>\n\ntext\n", "div", .keyword);
+}
+
+test "html: a script is JavaScript and a style is CSS" {
+    const t = "<script>const x = 42;</script>\n<style>a { color: red; }</style>\n";
+    try expectSpan(.html, t, "const", .keyword);
+    try expectSpan(.html, t, "42", .number);
+    try expectSpan(.html, t, "color", .property);
+    try expectSpan(.html, t, "<script>", .punctuation); // the tags are still HTML's
+}
+
+test "a language inside a language inside a language stops at max_inject_depth" {
+    // `levels` Markdown fences, one inside the other (each with one more backtick than the one inside it), then a Python fence at the bottom
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    const levels = max_inject_depth + 8;
+    var i: usize = 0;
+    while (i < levels) : (i += 1) {
+        try text.appendNTimes(testing.allocator, '`', levels - i + 3);
+        try text.appendSlice(testing.allocator, "markdown\n");
+    }
+    try text.appendSlice(testing.allocator, "```python\ndef f(): pass\n```\n");
+    i = levels;
+    while (i > 0) : (i -= 1) {
+        try text.appendNTimes(testing.allocator, '`', levels - i + 4);
+        try text.append(testing.allocator, '\n');
+    }
+    try expectPlainInside(.markdown, text.items, "def f(): pass"); // too deep: plain, and no hang, no overflow
+
+    // one level in is fine
+    try expectSpan(.markdown, "````markdown\n```python\ndef f(): pass\n```\n````\n", "def", .keyword);
 }

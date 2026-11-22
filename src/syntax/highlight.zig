@@ -66,6 +66,14 @@ pub fn info(lang: Lang) *const Info {
     return &table[@backingInt(lang)];
 }
 
+/// The language a name stands for, as a code fence or an injection names it (`python`, `py`, `js`, `c++`, `C#`, `sh`, `yml`): ignoring case, the language's `title`, its tag name, its language `id`,
+/// one of its extensions without the dot, or one of its interpreters; a trailing version (digits and dots) is taken off the name first (`python3` is `python`). Null for a name no language has,
+/// for the empty name, and for a name of more than 64 bytes. Any bytes are fine.
+pub fn langForName(name: []const u8) ?Lang {
+    _ = name;
+    @panic("TODO");
+}
+
 /// The environment variable that replaces the server of a language: `FUGON_LSP_` and the language's name in capitals (`FUGON_LSP_ZIG`,
 /// `FUGON_LSP_C_SHARP`). A string known at compile time.
 pub fn serverEnvName(comptime lang: Lang) []const u8 {
@@ -228,4 +236,25 @@ test "the common file names of each language find it" {
     for (more) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
     try std.testing.expectEqual(Lang.c, langForPath("x.h").?); // a header is C: C++ headers are told by their own extensions
     try std.testing.expect(langForPath("CMakeLists.txt") == null); // no grammar yet
+}
+
+test "a language by the name a code fence gives it" {
+    const cases = [_]struct { []const u8, ?Lang }{
+        .{ "python", .python },         .{ "py", .python },             .{ "Python", .python },  .{ "PY", .python },         .{ "python3", .python },
+        .{ "js", .javascript },         .{ "javascript", .javascript }, .{ "jsx", .javascript }, .{ "node", .javascript },   .{ "ts", .typescript },
+        .{ "typescript", .typescript }, .{ "tsx", .tsx },               .{ "sh", .bash },        .{ "bash", .bash },         .{ "zsh", .bash },
+        .{ "shell", .bash },            .{ "shellscript", .bash },      .{ "c++", .cpp },        .{ "cpp", .cpp },           .{ "cs", .c_sharp },
+        .{ "csharp", .c_sharp },        .{ "C#", .c_sharp },            .{ "yml", .yaml },       .{ "yaml", .yaml },         .{ "rs", .rust },
+        .{ "rust", .rust },             .{ "go", .go },                 .{ "md", .markdown },    .{ "markdown", .markdown }, .{ "html", .html },
+        .{ "json", .json },             .{ "zig", .zig },               .{ "c", .c },            .{ "make", .make },         .{ "makefile", .make },
+        .{ "dockerfile", .dockerfile }, .{ "toml", .toml },             .{ "sql", .sql },        .{ "css", .css },           .{ "xml", .xml },
+        .{ "nosuchlanguage", null },    .{ "", null },                  .{ "3", null },          .{ "{.python}", null },     .{ "python ", null },
+    };
+    for (cases) |c| try std.testing.expectEqual(c[1], langForName(c[0]));
+    var long: [200]u8 = undefined;
+    @memset(&long, 'a');
+    try std.testing.expectEqual(@as(?Lang, null), langForName(&long));
+    var junk: [64]u8 = undefined;
+    for (&junk, 0..) |*b, i| b.* = @truncate(i *% 91 +% 3);
+    _ = langForName(&junk);
 }

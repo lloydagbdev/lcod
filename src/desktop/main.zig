@@ -3649,3 +3649,7 @@ test "the draw code takes its colours from the window's palette: change it and t
 test {
     _ = @import("color.zig");
 }
+
+test {
+    _ = @import("theme_file.zig");
+}

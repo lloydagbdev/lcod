@@ -59,6 +59,9 @@ pub const Settings = struct {
     /// which-key list). The terminal editor reads and ignores them (the terminal owns its font). `Ctrl+=` and `Ctrl+-` change the buffer's for the session only; the file is written by the person.
     font_size: u8 = 13,
     shell_font_size: u8 = 13,
+    /// The window editor's theme: `"dark"`, `"light"` or the name of a file `themes/<name>.zon` next to the settings file (`Runtime.themeNames`). The name is checked here only for its shape (no folders, at most
+    /// `theme_name_max` bytes, not empty: it names a file); whether it exists is the window's business (a missing one keeps the previous theme and says so). The terminal editor ignores it.
+    theme: []const u8 = "dark",
     /// What debugging does when `.fugon/launch.zon` is not there: `ask` (a host opens the launch picker, which offers to create one or to run the language's default), `create` (write the default file and
     /// start it), `builtin` (run the language's default configuration from memory, writing nothing), `off` (say there is no launch file).
     launch_default: LaunchDefault = .ask,
@@ -86,6 +89,7 @@ pub const pane_border_max: u8 = 8;
 pub const pane_grab_min: u8 = 4;
 pub const pane_grab_max: u8 = 40;
 pub const pane_dim_max: u8 = 80;
+pub const theme_name_max: usize = 64;
 pub const font_size_min: u8 = 8;
 pub const font_size_max: u8 = 48;
 
@@ -135,6 +139,9 @@ pub const template =
     \\    // The window editor's font sizes, in pixels (8 to 48): the text of the buffers, and the editor's own chrome (bars, lists, prompts). The terminal editor ignores them.
     \\    // .font_size = 13,
     \\    // .shell_font_size = 13,
+    \\
+    \\    // The window editor's theme: "dark", "light", or the name of a file themes/<name>.zon next to this one. The terminal editor ignores it.
+    \\    // .theme = "dark",
     \\
     \\    // Leader chords of your own: a chord is the letters pressed after Alt+K ("xu" is Alt+K, x, u), and an action is a
     \\    // catalog id ("text.upper"), a shell action as "shell:find", or "none" to take a built-in chord away.
@@ -652,5 +659,62 @@ test "font sizes: two settings, 13 by default, 8 to 48, a wrong one is named" {
                 try std.testing.expect(std.mem.indexOf(u8, m, "8 to 48") != null);
             },
         }
+    }
+}
+
+test "theme: a name, dark by default; a name that is not a file name is bad and the field is named" {
+    const gpa = std.testing.allocator;
+    var d = try parse(gpa, ".{}");
+    switch (d) {
+        .ok => |*ok| {
+            defer ok.deinit();
+            try std.testing.expectEqualStrings("dark", ok.settings.theme);
+        },
+        .bad => |m| {
+            gpa.free(m);
+            return error.TestUnexpectedResult;
+        },
+    }
+    for ([_][]const u8{ "light", "solarized", "my theme-2" }) |name| {
+        const text = try std.fmt.allocPrint(gpa, ".{{ .theme = \"{s}\" }}", .{name});
+        defer gpa.free(text);
+        var o = try parse(gpa, text);
+        switch (o) {
+            .ok => |*ok| {
+                defer ok.deinit();
+                try std.testing.expectEqualStrings(name, ok.settings.theme);
+            },
+            .bad => |m| {
+                gpa.free(m);
+                return error.TestUnexpectedResult;
+            },
+        }
+    }
+    for ([_][]const u8{ ".{ .theme = \"\" }", ".{ .theme = \"../x\" }", ".{ .theme = \"a/b\" }", ".{ .theme = \"a\\\\b\" }", ".{ .theme = \"..\" }", ".{ .theme = \"a.zon\" }" }) |text| {
+        switch (try parse(gpa, text)) {
+            .ok => |*ok| {
+                var k = ok.*;
+                k.deinit();
+                std.debug.print("accepted: {s}\n", .{text});
+                return error.TestUnexpectedResult;
+            },
+            .bad => |m| {
+                defer gpa.free(m);
+                try std.testing.expect(std.mem.indexOf(u8, m, "theme") != null);
+            },
+        }
+    }
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(gpa);
+    try long.appendSlice(gpa, ".{ .theme = \"");
+    try long.appendNTimes(gpa, 'a', theme_name_max + 1);
+    try long.appendSlice(gpa, "\" }");
+    switch (try parse(gpa, long.items)) {
+        .ok => |*ok| {
+            var k = ok.*;
+            k.deinit();
+            return error.TestUnexpectedResult;
+        },
+        .bad => |m| gpa.free(m),
     }
 }

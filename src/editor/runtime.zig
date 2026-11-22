@@ -111,6 +111,9 @@ pub const binary_probe: usize = 8192;
 
 /// The most the settings file can be. It is a handful of lines; anything larger is not a settings file, and reading it is not worth the memory.
 pub const max_settings_size: usize = 64 * 1024;
+/// How many theme files are listed, and the biggest read: a theme is a few hundred bytes (the settings' own limit applies to a file this size too).
+pub const max_theme_files: usize = 200;
+pub const max_theme_bytes: usize = 64 * 1024;
 
 pub const Runtime = struct {
     gpa: std.mem.Allocator,
@@ -443,6 +446,28 @@ pub const Runtime = struct {
             if (found == lang) n += 1;
         }
         return n;
+    }
+
+    /// The names of the theme files: the `.zon` files (not folders, not other files) of the `themes` folder next to the settings file (`settings_path`), without the extension, sorted, at most `max_theme_files`.
+    /// Empty when there is no settings place or no folder. Free with `freeNames`. TODO.
+    pub fn themeNames(rt: *Runtime, gpa: std.mem.Allocator) ![][]u8 {
+        _ = rt;
+        _ = gpa;
+        @panic("TODO");
+    }
+
+    /// The text of `themes/<name>.zon` next to the settings file; owned by `gpa`. `error.NotFound` for no such file (and for no settings place), `error.TooBig` for a file over `max_theme_bytes`, and
+    /// `error.BadName` for a name that is not a plain file name (empty, a separator, `..`, longer than `settings.theme_name_max`): it never reads outside the folder. TODO.
+    pub fn readTheme(rt: *Runtime, gpa: std.mem.Allocator, name: []const u8) ![]u8 {
+        _ = rt;
+        _ = gpa;
+        _ = name;
+        @panic("TODO");
+    }
+
+    pub fn freeNames(gpa: std.mem.Allocator, names: [][]u8) void {
+        for (names) |n| gpa.free(n);
+        gpa.free(names);
     }
 
     // ---- reading ----

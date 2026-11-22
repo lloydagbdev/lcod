@@ -26,6 +26,9 @@ const std = @import("std");
 /// The core as a host sees it: `run`, `available`, `snapshot`, `poll`, `events`, `buffers`, `listDir`. See `runtime.zig`.
 pub const CodeActionItem = @import("runtime.zig").CodeActionItem;
 pub const Runtime = @import("runtime.zig").Runtime;
+/// How many theme files the window lists, and the biggest it reads (`Runtime.themeNames`, `readTheme`).
+pub const max_theme_files = @import("runtime.zig").max_theme_files;
+pub const max_theme_bytes = @import("runtime.zig").max_theme_bytes;
 /// What the editor says about its languages and tools (the list of languages and its health check): see `health.zig`.
 pub const LanguageHealth = @import("health.zig").LanguageHealth;
 /// What the launch picker is built from: `Runtime.launchList`, `launchPlan` (see `launch_info.zig`).
@@ -2313,6 +2316,7 @@ test {
     _ = @import("runtime_inject_test.zig");
     _ = @import("runtime_health_test.zig");
     _ = @import("runtime_launch_test.zig");
+    _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");
     _ = @import("runtime_why_test.zig");
     _ = @import("runtime_shebang_test.zig");

@@ -112,6 +112,42 @@
             .url = "git+https://github.com/tree-sitter/tree-sitter-ruby?ref=v0.23.1#ad907a69da0c8a4f7a943a7fe012712208da6dee",
             .hash = "N-V-__8AAB_S8QDTw_FIWZfx_eKtcAvrPJuTP12QEMVN2LDS",
         },
+        .ts_swift = .{
+            .url = "git+https://github.com/alex-pinkus/tree-sitter-swift#82bb3a533e0801fd2bbaa11dc49676e10bf41948",
+            .hash = "N-V-__8AAH14NwT08iYBxIQwBx0pk5_0DlIXXqkTOHtgBGbh",
+        },
+        .ts_haskell = .{
+            .url = "git+https://github.com/tree-sitter/tree-sitter-haskell#97288e585b0bd44199720280d067fa35bacd81ff",
+            .hash = "N-V-__8AADhWQwHaBflc--PrcAFAeAsjvvjQ1b0ClG8lABZK",
+        },
+        .ts_ocaml = .{
+            .url = "git+https://github.com/tree-sitter/tree-sitter-ocaml#e3c9cf368f68bffd2f81188229aefa7b434eda65",
+            .hash = "N-V-__8AAE69AATqcyEC1MwCHzJjZF_vQpay8twU8i7seKnJ",
+        },
+        .ts_elixir = .{
+            .url = "git+https://github.com/elixir-lang/tree-sitter-elixir#e2d9e6e0e76b0c436fa48a0b8c32a031d0cbdf49",
+            .hash = "N-V-__8AANw_zAD-C4vTbwxYb4ByK7azMVTzHbu8gTrzfCn5",
+        },
+        .ts_proto = .{
+            .url = "git+https://github.com/coder3101/tree-sitter-proto?ref=0.6.1#68a898a1715f1b0fce0d21ae6d1f4e24c60fcb2c",
+            .hash = "N-V-__8AAH6TCQA_TknqITu4Xut5iUw65ChuoS0wi1GRIcH5",
+        },
+        .ts_nix = .{
+            .url = "git+https://github.com/nix-community/tree-sitter-nix#ea1d87f7996be1329ef6555dcacfa63a69bd55c6",
+            .hash = "N-V-__8AALFvCwC2emRL95X_BumYg4j2s-aFZgF2BTmZWEZO",
+        },
+        .ts_powershell = .{
+            .url = "git+https://github.com/airbus-cert/tree-sitter-powershell?ref=v0.26.6#65ea6919e816a7ac142acec7ee72757f89db8439",
+            .hash = "N-V-__8AAMbSUgCLvP7qyEufBMxriKpldsfxJ4Y0LulGkInT",
+        },
+        .ts_glsl = .{
+            .url = "git+https://github.com/tree-sitter-grammars/tree-sitter-glsl#e47b8b62b59d0e3529f1c31b03e025d6bd475044",
+            .hash = "N-V-__8AAFafWgCuc6TgrzsfRRpqlbIKRazB9W4S5slwor8Z",
+        },
+        .ts_scss = .{
+            .url = "git+https://github.com/tree-sitter-grammars/tree-sitter-scss#eb69c8f55ecc17235f43358c65ec644578554f92",
+            .hash = "N-V-__8AABSjEgCjvovjqTwoFOLLUNO8rt4RT_FMJbW6iWeJ",
+        },
     },
     .paths = .{
         "build.zig",

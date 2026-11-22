@@ -1485,3 +1485,82 @@ test "a language inside a language inside a language stops at max_inject_depth" 
     // one level in is fine
     try expectSpan(.markdown, "````markdown\n```python\ndef f(): pass\n```\n````\n", "def", .keyword);
 }
+
+test "swift: keywords, numbers, strings and comments" {
+    // this grammar captures the quotes of a string separately from what they hold
+    const t = "import Foundation\n// hi\nlet x = 42\nfunc f() -> String { return \"zz\" }\n";
+    try expectSpan(.swift, t, "import", .keyword);
+    try expectSpan(.swift, t, "42", .number);
+    try expectSpan(.swift, t, "zz", .string);
+    try expectSpan(.swift, t, "// hi", .comment);
+}
+
+test "haskell: keywords, numbers, strings and comments" {
+    const t = "module Main where\n-- hi\nf :: Int\nf = 42\ns = \"a\"\n";
+    try expectSpan(.haskell, t, "module", .keyword);
+    try expectSpan(.haskell, t, "42", .number);
+    try expectSpan(.haskell, t, "\"a\"", .string);
+    try expectSpan(.haskell, t, "-- hi", .comment);
+}
+
+test "ocaml: keywords, numbers, strings and comments" {
+    const t = "(* hi *)\nlet x = 42\nlet f s = s ^ \"a\"\n";
+    try expectSpan(.ocaml, t, "let", .keyword);
+    try expectSpan(.ocaml, t, "42", .number);
+    try expectSpan(.ocaml, t, "\"a\"", .string);
+    try expectSpan(.ocaml, t, "(* hi *)", .comment);
+}
+
+test "ocaml interface: keywords, types and comments" {
+    const t = "(* hi *)\nval x : int\nval f : string -> string\n";
+    try expectSpan(.ocaml_interface, t, "val", .keyword);
+    try expectSpan(.ocaml_interface, t, "string", .type);
+    try expectSpan(.ocaml_interface, t, "(* hi *)", .comment);
+}
+
+test "elixir: keywords, numbers, strings and comments" {
+    const t = "# hi\ndefmodule A do\n  def f, do: 42\n  s = \"a\"\nend\n";
+    try expectSpan(.elixir, t, "defmodule", .keyword);
+    try expectSpan(.elixir, t, "42", .number);
+    try expectSpan(.elixir, t, "\"a\"", .string);
+    try expectSpan(.elixir, t, "# hi", .comment);
+}
+
+test "proto: keywords, numbers, strings and comments" {
+    const t = "// hi\nsyntax = \"proto3\";\nmessage A { int32 x = 1; }\n";
+    try expectSpan(.proto, t, "message", .keyword);
+    try expectSpan(.proto, t, "\"proto3\"", .string);
+    try expectSpan(.proto, t, "1", .number);
+    try expectSpan(.proto, t, "// hi", .comment);
+}
+
+test "nix: keywords, numbers, strings and comments" {
+    const t = "# hi\n{ pkgs }: let x = 42; in \"a\"\n";
+    try expectSpan(.nix, t, "let", .keyword);
+    try expectSpan(.nix, t, "42", .number);
+    try expectSpan(.nix, t, "\"a\"", .string);
+    try expectSpan(.nix, t, "# hi", .comment);
+}
+
+test "powershell: keywords, numbers, strings and comments" {
+    const t = "# hi\n$s = \"a\"\nfunction f { return 42 }\n";
+    try expectSpan(.powershell, t, "function", .keyword);
+    try expectSpan(.powershell, t, "\"a\"", .string);
+    try expectSpan(.powershell, t, "42", .number);
+    try expectSpan(.powershell, t, "# hi", .comment);
+}
+
+test "glsl: keywords, numbers, types and comments" {
+    const t = "// hi\n#version 450\nvoid main() { float x = 42.0; }\n";
+    try expectSpan(.glsl, t, "#version", .keyword);
+    try expectSpan(.glsl, t, "float", .type);
+    try expectSpan(.glsl, t, "42.0", .number);
+    try expectSpan(.glsl, t, "// hi", .comment);
+}
+
+test "scss: keywords, strings and comments" {
+    const t = "// hi\n@mixin a { color: red; }\n@include a;\n";
+    try expectSpan(.scss, t, "@mixin", .keyword);
+    try expectSpan(.scss, t, "red", .string);
+    try expectSpan(.scss, t, "// hi", .comment);
+}

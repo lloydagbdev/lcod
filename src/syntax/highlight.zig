@@ -4,12 +4,14 @@
 const std = @import("std");
 
 /// The languages with a grammar in this build. One more is a dependency in `build.zig.zon`, a line in `build.zig` and a row of `table`.
-pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby };
+pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby, swift, haskell, ocaml, ocaml_interface, elixir, proto, nix, powershell, glsl, scss };
 
 /// Everything the editor knows about a language, in one place: `langForPath`, the language-server table and the language id the server
 /// is told, the environment variables that replace a server, and `--help` all read it.
 pub const Info = struct {
     lang: Lang,
+    /// The name to show for the language (`C#`, `Shell`, `TypeScript`).
+    title: []const u8,
     /// The language id a server is told in `textDocument/didOpen` (`zig`, `csharp`, `typescriptreact`...).
     id: []const u8,
     /// Extensions with their dot, lower case (`.zig`); matched ignoring case.
@@ -18,47 +20,280 @@ pub const Info = struct {
     names: []const []const u8 = &.{},
     /// The command that starts the language's server, or null when it has none. Replaceable with `FUGON_LSP_<NAME>` (`serverEnvName`).
     server: ?[]const []const u8 = null,
+    /// How to get the server, one line to copy: a command, or where to read about it (`docs/LANGUAGE_SERVERS.md`); empty for a language with no server.
+    hint: []const u8 = "",
 };
 
 /// One row per `Lang`, in the order of the enum, so `info` is an index.
 pub const table = [_]Info{
-    .{ .lang = .zig, .id = "zig", .extensions = &.{ ".zig", ".zon" }, .names = &.{"build.zig.zon"}, .server = &.{"zls"} },
-    .{ .lang = .c, .id = "c", .extensions = &.{ ".c", ".h" }, .server = &.{"clangd"} },
-    .{ .lang = .json, .id = "json", .extensions = &.{ ".json", ".jsonc" } },
-    .{ .lang = .markdown, .id = "markdown", .extensions = &.{ ".md", ".markdown" }, .server = &.{ "marksman", "server" } },
-    .{ .lang = .python, .id = "python", .extensions = &.{ ".py", ".pyi", ".pyw" }, .server = &.{ "pyright-langserver", "--stdio" } },
-    .{ .lang = .c_sharp, .id = "csharp", .extensions = &.{ ".cs", ".csx" }, .server = &.{"csharp-ls"} },
-    .{ .lang = .sql, .id = "sql", .extensions = &.{".sql"} },
-    .{ .lang = .javascript, .id = "javascript", .extensions = &.{ ".js", ".mjs", ".cjs", ".jsx" }, .server = &.{ "typescript-language-server", "--stdio" } },
-    .{ .lang = .typescript, .id = "typescript", .extensions = &.{ ".ts", ".mts", ".cts" }, .server = &.{ "typescript-language-server", "--stdio" } },
-    .{ .lang = .tsx, .id = "typescriptreact", .extensions = &.{".tsx"}, .server = &.{ "typescript-language-server", "--stdio" } },
-    .{ .lang = .html, .id = "html", .extensions = &.{ ".html", ".htm" }, .server = &.{ "vscode-html-language-server", "--stdio" } },
-    .{ .lang = .css, .id = "css", .extensions = &.{".css"}, .server = &.{ "vscode-css-language-server", "--stdio" } },
-    .{ .lang = .yaml, .id = "yaml", .extensions = &.{ ".yml", ".yaml" }, .server = &.{ "yaml-language-server", "--stdio" } },
-    .{ .lang = .toml, .id = "toml", .extensions = &.{".toml"}, .names = &.{"Cargo.lock"}, .server = &.{ "taplo", "lsp", "stdio" } },
+    .{
+        .lang = .zig,
+        .title = "Zig",
+        .id = "zig",
+        .extensions = &.{ ".zig", ".zon" },
+        .names = &.{"build.zig.zon"},
+        .server = &.{"zls"},
+        .hint = "zls: download the release that matches your Zig from https://github.com/zigtools/zls/releases",
+    },
+    .{
+        .lang = .c,
+        .title = "C",
+        .id = "c",
+        .extensions = &.{ ".c", ".h" },
+        .server = &.{"clangd"},
+        .hint = "sudo dnf install clang-tools-extra",
+    },
+    .{ .lang = .json, .title = "JSON", .id = "json", .extensions = &.{ ".json", ".jsonc" } },
+    .{
+        .lang = .markdown,
+        .title = "Markdown",
+        .id = "markdown",
+        .extensions = &.{ ".md", ".markdown" },
+        .server = &.{ "marksman", "server" },
+        .hint = "marksman: download the release binary from https://github.com/artempyanykh/marksman/releases",
+    },
+    .{
+        .lang = .python,
+        .title = "Python",
+        .id = "python",
+        .extensions = &.{ ".py", ".pyi", ".pyw" },
+        .server = &.{ "pyright-langserver", "--stdio" },
+        .hint = "npm i -g pyright",
+    },
+    .{
+        .lang = .c_sharp,
+        .title = "C#",
+        .id = "csharp",
+        .extensions = &.{ ".cs", ".csx" },
+        .server = &.{"csharp-ls"},
+        .hint = "dotnet tool install -g csharp-ls",
+    },
+    .{ .lang = .sql, .title = "SQL", .id = "sql", .extensions = &.{".sql"} },
+    .{
+        .lang = .javascript,
+        .title = "JavaScript",
+        .id = "javascript",
+        .extensions = &.{ ".js", ".mjs", ".cjs", ".jsx" },
+        .server = &.{ "typescript-language-server", "--stdio" },
+        .hint = "npm i -g typescript-language-server typescript",
+    },
+    .{
+        .lang = .typescript,
+        .title = "TypeScript",
+        .id = "typescript",
+        .extensions = &.{ ".ts", ".mts", ".cts" },
+        .server = &.{ "typescript-language-server", "--stdio" },
+        .hint = "npm i -g typescript-language-server typescript",
+    },
+    .{
+        .lang = .tsx,
+        .title = "TSX",
+        .id = "typescriptreact",
+        .extensions = &.{".tsx"},
+        .server = &.{ "typescript-language-server", "--stdio" },
+        .hint = "npm i -g typescript-language-server typescript",
+    },
+    .{
+        .lang = .html,
+        .title = "HTML",
+        .id = "html",
+        .extensions = &.{ ".html", ".htm" },
+        .server = &.{ "vscode-html-language-server", "--stdio" },
+        .hint = "npm i -g vscode-langservers-extracted",
+    },
+    .{
+        .lang = .css,
+        .title = "CSS",
+        .id = "css",
+        .extensions = &.{".css"},
+        .server = &.{ "vscode-css-language-server", "--stdio" },
+        .hint = "npm i -g vscode-langservers-extracted",
+    },
+    .{
+        .lang = .yaml,
+        .title = "YAML",
+        .id = "yaml",
+        .extensions = &.{ ".yml", ".yaml" },
+        .server = &.{ "yaml-language-server", "--stdio" },
+        .hint = "npm i -g yaml-language-server",
+    },
+    .{
+        .lang = .toml,
+        .title = "TOML",
+        .id = "toml",
+        .extensions = &.{".toml"},
+        .names = &.{"Cargo.lock"},
+        .server = &.{ "taplo", "lsp", "stdio" },
+        .hint = "npm i -g @taplo/cli",
+    },
     .{
         .lang = .bash,
+        .title = "Shell",
         .id = "shellscript",
         .extensions = &.{ ".sh", ".bash", ".zsh" },
         .names = &.{ ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin" },
         .server = &.{ "bash-language-server", "start" },
+        .hint = "npm i -g bash-language-server",
     },
-    .{ .lang = .rust, .id = "rust", .extensions = &.{".rs"}, .server = &.{"rust-analyzer"} },
-    .{ .lang = .go, .id = "go", .extensions = &.{".go"}, .server = &.{"gopls"} },
-    .{ .lang = .cpp, .id = "cpp", .extensions = &.{ ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".ipp", ".tpp", ".inl" }, .server = &.{"clangd"} },
-    .{ .lang = .java, .id = "java", .extensions = &.{".java"}, .server = &.{"jdtls"} },
-    .{ .lang = .kotlin, .id = "kotlin", .extensions = &.{ ".kt", ".kts" }, .server = &.{"kotlin-language-server"} },
-    .{ .lang = .dockerfile, .id = "dockerfile", .extensions = &.{".dockerfile"}, .names = &.{ "Dockerfile", "Containerfile" }, .server = &.{ "docker-langserver", "--stdio" } },
-    .{ .lang = .make, .id = "makefile", .extensions = &.{ ".mk", ".mak" }, .names = &.{ "Makefile", "makefile", "GNUmakefile" } },
+    .{
+        .lang = .rust,
+        .title = "Rust",
+        .id = "rust",
+        .extensions = &.{".rs"},
+        .server = &.{"rust-analyzer"},
+        .hint = "rustup component add rust-analyzer",
+    },
+    .{
+        .lang = .go,
+        .title = "Go",
+        .id = "go",
+        .extensions = &.{".go"},
+        .server = &.{"gopls"},
+        .hint = "sudo dnf install gopls",
+    },
+    .{
+        .lang = .cpp,
+        .title = "C++",
+        .id = "cpp",
+        .extensions = &.{ ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".ipp", ".tpp", ".inl" },
+        .server = &.{"clangd"},
+        .hint = "sudo dnf install clang-tools-extra",
+    },
+    .{
+        .lang = .java,
+        .title = "Java",
+        .id = "java",
+        .extensions = &.{".java"},
+        .server = &.{"jdtls"},
+        .hint = "jdtls: see docs/LANGUAGE_SERVERS.md",
+    },
+    .{
+        .lang = .kotlin,
+        .title = "Kotlin",
+        .id = "kotlin",
+        .extensions = &.{ ".kt", ".kts" },
+        .server = &.{"kotlin-language-server"},
+        .hint = "kotlin-language-server: see docs/LANGUAGE_SERVERS.md",
+    },
+    .{
+        .lang = .dockerfile,
+        .title = "Dockerfile",
+        .id = "dockerfile",
+        .extensions = &.{".dockerfile"},
+        .names = &.{ "Dockerfile", "Containerfile" },
+        .server = &.{ "docker-langserver", "--stdio" },
+        .hint = "npm i -g dockerfile-language-server-nodejs",
+    },
+    .{ .lang = .make, .title = "Makefile", .id = "makefile", .extensions = &.{ ".mk", ".mak" }, .names = &.{ "Makefile", "makefile", "GNUmakefile" } },
     .{
         .lang = .xml,
+        .title = "XML",
         .id = "xml",
         .extensions = &.{ ".xml", ".csproj", ".fsproj", ".vbproj", ".props", ".targets", ".svg", ".xaml", ".xsl", ".xslt", ".plist", ".resx", ".nuspec" },
         .server = &.{"lemminx"},
+        .hint = "lemminx: see docs/LANGUAGE_SERVERS.md",
     },
-    .{ .lang = .lua, .id = "lua", .extensions = &.{".lua"}, .server = &.{"lua-language-server"} },
-    .{ .lang = .php, .id = "php", .extensions = &.{ ".php", ".phtml" }, .server = &.{ "intelephense", "--stdio" } },
-    .{ .lang = .ruby, .id = "ruby", .extensions = &.{ ".rb", ".rake", ".gemspec" }, .names = &.{ "Gemfile", "Rakefile" }, .server = &.{ "solargraph", "stdio" } },
+    .{
+        .lang = .lua,
+        .title = "Lua",
+        .id = "lua",
+        .extensions = &.{".lua"},
+        .server = &.{"lua-language-server"},
+        .hint = "lua-language-server: see docs/LANGUAGE_SERVERS.md",
+    },
+    .{
+        .lang = .php,
+        .title = "PHP",
+        .id = "php",
+        .extensions = &.{ ".php", ".phtml" },
+        .server = &.{ "intelephense", "--stdio" },
+        .hint = "npm i -g intelephense",
+    },
+    .{
+        .lang = .ruby,
+        .title = "Ruby",
+        .id = "ruby",
+        .extensions = &.{ ".rb", ".rake", ".gemspec" },
+        .names = &.{ "Gemfile", "Rakefile" },
+        .server = &.{ "solargraph", "stdio" },
+        .hint = "gem install solargraph",
+    },
+    .{
+        .lang = .swift,
+        .title = "Swift",
+        .id = "swift",
+        .extensions = &.{".swift"},
+        .server = &.{"sourcekit-lsp"},
+        .hint = "sourcekit-lsp ships with the Swift toolchain: https://www.swift.org/install/linux/",
+    },
+    .{
+        .lang = .haskell,
+        .title = "Haskell",
+        .id = "haskell",
+        .extensions = &.{ ".hs", ".lhs" },
+        .server = &.{ "haskell-language-server-wrapper", "--lsp" },
+        .hint = "ghcup install hls",
+    },
+    .{
+        .lang = .ocaml,
+        .title = "OCaml",
+        .id = "ocaml",
+        .extensions = &.{".ml"},
+        .server = &.{"ocamllsp"},
+        .hint = "opam install ocaml-lsp-server",
+    },
+    .{
+        .lang = .ocaml_interface,
+        .title = "OCaml interface",
+        .id = "ocaml",
+        .extensions = &.{".mli"},
+        .server = &.{"ocamllsp"},
+        .hint = "opam install ocaml-lsp-server",
+    },
+    .{
+        .lang = .elixir,
+        .title = "Elixir",
+        .id = "elixir",
+        .extensions = &.{ ".ex", ".exs" },
+        .server = &.{"elixir-ls"},
+        .hint = "elixir-ls: see docs/LANGUAGE_SERVERS.md",
+    },
+    .{
+        .lang = .proto,
+        .title = "Protocol Buffers",
+        .id = "proto",
+        .extensions = &.{".proto"},
+        .server = &.{"protols"},
+        .hint = "cargo install protols",
+    },
+    .{
+        .lang = .nix,
+        .title = "Nix",
+        .id = "nix",
+        .extensions = &.{".nix"},
+        .server = &.{"nil"},
+        .hint = "nix profile install nixpkgs#nil (or see docs/LANGUAGE_SERVERS.md)",
+    },
+    .{
+        .lang = .powershell,
+        .title = "PowerShell",
+        .id = "powershell",
+        .extensions = &.{ ".ps1", ".psm1", ".psd1" },
+    },
+    .{
+        .lang = .glsl,
+        .title = "GLSL",
+        .id = "glsl",
+        .extensions = &.{ ".glsl", ".vert", ".frag", ".comp" },
+    },
+    .{
+        .lang = .scss,
+        .title = "SCSS",
+        .id = "scss",
+        .extensions = &.{".scss"},
+        .server = &.{ "some-sass-language-server", "--stdio" },
+        .hint = "npm i -g some-sass-language-server",
+    },
 };
 
 /// The row of a language.
@@ -260,6 +495,15 @@ test "the common file names of each language find it" {
         .{ "Gemfile", .ruby },                 .{ "Rakefile", .ruby },
     };
     for (more) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
+    const third = [_]struct { []const u8, Lang }{
+        .{ "main.swift", .swift }, .{ "Main.hs", .haskell },       .{ "Main.lhs", .haskell },
+        .{ "a.ml", .ocaml },       .{ "a.mli", .ocaml_interface }, .{ "a.ex", .elixir },
+        .{ "test.exs", .elixir },  .{ "a.proto", .proto },         .{ "default.nix", .nix },
+        .{ "a.ps1", .powershell }, .{ "a.psm1", .powershell },     .{ "a.psd1", .powershell },
+        .{ "a.glsl", .glsl },      .{ "a.vert", .glsl },           .{ "a.frag", .glsl },
+        .{ "a.comp", .glsl },      .{ "a.scss", .scss },
+    };
+    for (third) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
     try std.testing.expectEqual(Lang.c, langForPath("x.h").?); // a header is C: C++ headers are told by their own extensions
     try std.testing.expect(langForPath("CMakeLists.txt") == null); // no grammar yet
 }
@@ -283,4 +527,20 @@ test "a language by the name a code fence gives it" {
     var junk: [64]u8 = undefined;
     for (&junk, 0..) |*b, i| b.* = @truncate(i *% 91 +% 3);
     _ = langForName(&junk);
+}
+
+test "every language has a title; a language with a server has a hint on how to get it, one without has none" {
+    for (table, 0..) |row, i| {
+        try std.testing.expect(row.title.len > 0);
+        for (table[i + 1 ..]) |other| try std.testing.expect(!std.mem.eql(u8, row.title, other.title));
+        if (row.server != null) {
+            try std.testing.expect(row.hint.len > 0);
+            try std.testing.expect(std.mem.indexOfScalar(u8, row.hint, '\n') == null); // one line, to copy
+        } else {
+            try std.testing.expectEqual(@as(usize, 0), row.hint.len);
+        }
+    }
+    try std.testing.expectEqualStrings("C#", info(.c_sharp).title);
+    try std.testing.expectEqualStrings("Shell", info(.bash).title);
+    try std.testing.expectEqualStrings("npm i -g pyright", info(.python).hint);
 }

@@ -22,13 +22,18 @@ pub const State = struct {
     synced: std.ArrayList(core.BufferId) = .empty,
     /// `FUGON_DAP` was set by the host: it replaces every adapter (`Runtime.debuggerCommand`); `configureServers` sets it.
     command_from_env: bool = false,
-    /// The file index of the configuration run last in this session (`launch.zon`), null before one was. A file that is gone, bad or
-    /// shorter simply finds no last configuration (`Runtime.launchPlan`).
+    /// The configuration run last in this session (`launch.zon`): its file index, and its name (`launch` when the file gave none) and program as written (owned), null before one was.
+    /// It counts only while the file still has that configuration at that index with that name and program: a file that is gone, bad, shorter or rewritten finds no last configuration
+    /// (`Runtime.launchPlan`), so `F5` never runs a different configuration than the one that was run.
     last_launch: ?usize = null,
+    last_launch_name: []u8 = &.{},
+    last_launch_program: []u8 = &.{},
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         if (self.client) |c| c.deinit();
         gpa.free(self.message);
+        gpa.free(self.last_launch_name);
+        gpa.free(self.last_launch_program);
         self.synced.deinit(gpa);
     }
 };
@@ -210,9 +215,21 @@ fn startFromFile(rt: *Runtime, index: usize) Runtime.Error!void {
             var launch = try file.resolve(rt.gpa, index, launchVars(rt));
             defer launch.deinit();
             try startSession(rt, launch, adapter);
-            rt.dap.last_launch = index;
+            try rememberLaunch(rt, index, config);
         },
     }
+}
+
+/// Keeps which configuration was run last (see `State.last_launch`): its index, name and program. The previous strings go.
+fn rememberLaunch(rt: *Runtime, index: usize, config: dap.launch.Config) Runtime.Error!void {
+    const name = try rt.gpa.dupe(u8, if (config.name.len > 0) config.name else "launch");
+    errdefer rt.gpa.free(name);
+    const program = try rt.gpa.dupe(u8, config.program);
+    rt.gpa.free(rt.dap.last_launch_name);
+    rt.gpa.free(rt.dap.last_launch_program);
+    rt.dap.last_launch_name = name;
+    rt.dap.last_launch_program = program;
+    rt.dap.last_launch = index;
 }
 
 /// Runs the current language's built-in default configuration from memory, writing nothing.
@@ -395,7 +412,7 @@ pub fn launchList(rt: *Runtime, gpa: std.mem.Allocator) Runtime.Error!core.Launc
             }
             if (rt.dap.last_launch) |file_index| {
                 for (list.entries, 0..) |e, pos| {
-                    if (e.index == file_index) {
+                    if (e.index == file_index and std.mem.eql(u8, e.name, rt.dap.last_launch_name) and std.mem.eql(u8, e.program, rt.dap.last_launch_program)) {
                         list.last_entry = pos;
                         break;
                     }

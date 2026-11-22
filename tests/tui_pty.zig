@@ -1923,13 +1923,16 @@ test "debugging in the terminal: F9 puts a dot in the gutter, F5 runs to it and 
     try std.testing.expect(!try s.screenHas("\u{25b6}"));
 }
 
-test "Shift+F5 stops debugging, and F5 with no launch file says so" {
+test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
     defer d.deinit();
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer s.deinit();
     try s.send(key.f5);
-    try s.waitForText("no .fugon/launch.zon");
+    try s.waitForText("Run the built-in default for Zig");
+    try std.testing.expect(try s.screenHas("Create .fugon/launch.zon for Zig"));
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Run the built-in default for Zig"));
     try s.send(key.shift_f5);
     try s.waitForText("not debugging");
 }

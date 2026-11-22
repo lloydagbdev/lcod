@@ -4,7 +4,7 @@
 const std = @import("std");
 
 /// The languages with a grammar in this build. One more is a dependency in `build.zig.zon`, a line in `build.zig` and a row of `table`.
-pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash };
+pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby };
 
 /// Everything the editor knows about a language, in one place: `langForPath`, the language-server table and the language id the server
 /// is told, the environment variables that replace a server, and `--help` all read it.
@@ -43,6 +43,22 @@ pub const table = [_]Info{
         .names = &.{ ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin" },
         .server = &.{ "bash-language-server", "start" },
     },
+    .{ .lang = .rust, .id = "rust", .extensions = &.{".rs"}, .server = &.{"rust-analyzer"} },
+    .{ .lang = .go, .id = "go", .extensions = &.{".go"}, .server = &.{"gopls"} },
+    .{ .lang = .cpp, .id = "cpp", .extensions = &.{ ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".ipp", ".tpp", ".inl" }, .server = &.{"clangd"} },
+    .{ .lang = .java, .id = "java", .extensions = &.{".java"}, .server = &.{"jdtls"} },
+    .{ .lang = .kotlin, .id = "kotlin", .extensions = &.{ ".kt", ".kts" }, .server = &.{"kotlin-language-server"} },
+    .{ .lang = .dockerfile, .id = "dockerfile", .extensions = &.{".dockerfile"}, .names = &.{ "Dockerfile", "Containerfile" }, .server = &.{ "docker-langserver", "--stdio" } },
+    .{ .lang = .make, .id = "makefile", .extensions = &.{ ".mk", ".mak" }, .names = &.{ "Makefile", "makefile", "GNUmakefile" } },
+    .{
+        .lang = .xml,
+        .id = "xml",
+        .extensions = &.{ ".xml", ".csproj", ".fsproj", ".vbproj", ".props", ".targets", ".svg", ".xaml", ".xsl", ".xslt", ".plist", ".resx", ".nuspec" },
+        .server = &.{"lemminx"},
+    },
+    .{ .lang = .lua, .id = "lua", .extensions = &.{".lua"}, .server = &.{"lua-language-server"} },
+    .{ .lang = .php, .id = "php", .extensions = &.{ ".php", ".phtml" }, .server = &.{ "intelephense", "--stdio" } },
+    .{ .lang = .ruby, .id = "ruby", .extensions = &.{ ".rb", ".rake", ".gemspec" }, .names = &.{ "Gemfile", "Rakefile" }, .server = &.{ "solargraph", "stdio" } },
 };
 
 /// The row of a language.
@@ -202,5 +218,14 @@ test "the common file names of each language find it" {
         .{ ".zshrc", .bash },        .{ ".profile", .bash },               .{ "setup.zsh", .bash },
     };
     for (cases) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
-    try std.testing.expect(langForPath("Makefile") == null); // not in this build yet
+    const more = [_]struct { []const u8, Lang }{
+        .{ "main.rs", .rust },                 .{ "server.go", .go },   .{ "a.cpp", .cpp },               .{ "a.HPP", .cpp },
+        .{ "App.java", .java },                .{ "Main.kt", .kotlin }, .{ "build.gradle.kts", .kotlin }, .{ "Dockerfile", .dockerfile },
+        .{ "dir/Containerfile", .dockerfile }, .{ "Makefile", .make },  .{ "rules.mk", .make },           .{ "app.csproj", .xml },
+        .{ "logo.svg", .xml },                 .{ "init.lua", .lua },   .{ "index.php", .php },           .{ "app.rb", .ruby },
+        .{ "Gemfile", .ruby },                 .{ "Rakefile", .ruby },
+    };
+    for (more) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
+    try std.testing.expectEqual(Lang.c, langForPath("x.h").?); // a header is C: C++ headers are told by their own extensions
+    try std.testing.expect(langForPath("CMakeLists.txt") == null); // no grammar yet
 }

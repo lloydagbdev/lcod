@@ -468,10 +468,11 @@ test "the window hands its shortcuts to the Ui" {
     try std.testing.expect(ui.shortcuts.len == shortcuts.len);
 }
 
-/// What the window gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`) and that its font can change (the terminal's cannot).
+/// What the window gives the shared `Ui` at startup besides its clipboard: its shortcuts (`ui.shortcuts`), and that its font and its themes can change (the terminal's cannot).
 fn initUi(ui: *keymap.Ui) void {
     ui.shortcuts = shortcuts;
     ui.font_supported = true;
+    ui.theme_supported = true;
 }
 
 /// The leader: Alt+K, or Ctrl+K as a fallback.
@@ -1260,6 +1261,8 @@ const Desktop = struct {
     grab: ?editor.ViewId = null,
     /// The settings' text sizes have been put on the context's faces (the first turn, whether `main` made the window or a test's driver did).
     fonts_applied: bool = false,
+    /// The theme has been set from the settings (the first turn; a headless driver makes its own `Ui`, so the window sets its theme support here too).
+    themes_applied: bool = false,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
     failed: ?anyerror = null,
     /// The name of the theme in force (owned by `gpa`), "" before the first frame sets it.
@@ -1284,11 +1287,83 @@ const Desktop = struct {
     }
 
     /// The theme: once, at the first frame, the setting's (`rt.settings.theme`: a built-in by name, else the file `themes/<name>.zon`; a theme that cannot be had says why through the Ui and the window starts
-    /// as `dark`), and then whatever the Ui was asked for (`takeThemeRequest`: a pick or a reload). A theme is made by `theme.derive` from the built-in or from `theme_file.parse` of the file's text (`rt.readTheme`); it is applied
-    /// only whole: a missing, unreadable or bad file leaves the palette and the name as they were and says one line (`themes/<name>.zon:3:5: ...`, `no theme file night`). On success the palette is the new one, `theme_name`
-    /// and `ui.setThemeCurrent` follow, and the next frame is drawn with it. `ui.theme_supported` is true and `ui.theme_builtins` is `theme_file.builtin_names` (set here too: a headless driver makes its own `Ui`). TODO.
+    /// as `dark`), and then whatever the Ui was asked for (`takeThemeRequest`: a pick or a reload). A theme is made by `theme.derive` from the built-in or from `theme_file.parse` of the file's text (`rt.readTheme`); the built-in `dark` is the
+    /// palette the window has always had (`theme.dark`) and is applied as it is. It is applied only whole: a missing, unreadable or bad file leaves the palette and the name as they were and says one line (`themes/<name>.zon:3:5: ...`, `no theme file night`). On success the palette is the new one, `theme_name`
+    /// and `ui.setThemeCurrent` follow, and the next frame is drawn with it. `ui.theme_supported` is true and `ui.theme_builtins` is `theme_file.builtin_names` (set here too: a headless driver makes its own `Ui`).
     fn applyThemes(app: *Desktop) void {
-        _ = app;
+        if (!app.themes_applied) {
+            app.themes_applied = true;
+            // This host can change its theme: the palette offers the entries and the chords ask it (`takeThemeRequest`). `main` also says
+            // so in `initUi`; a headless driver makes its own `Ui`, so the window says it here too.
+            app.ui.theme_supported = true;
+            app.ui.theme_builtins = &theme_file.builtin_names;
+            const applied = app.applyTheme(app.rt.settings.theme) catch |err| blk: {
+                std.log.warn("cannot apply the theme: {s}", .{@errorName(err)});
+                break :blk false;
+            };
+            if (!applied) {
+                // the theme the setting names cannot be had: it said why; the window starts dark
+                if (app.applyTheme("dark")) |_| {} else |err| std.log.warn("cannot apply the dark theme: {s}", .{@errorName(err)});
+            }
+        }
+        while (app.ui.takeThemeRequest()) |name| {
+            defer app.gpa.free(name);
+            if (app.applyTheme(name)) |_| {} else |err| std.log.warn("cannot apply the theme {s}: {s}", .{ name, @errorName(err) });
+        }
+    }
+
+    /// The palette `name` asks for (a built-in by name, else the file `themes/<name>.zon`), or null when it cannot be had: the Ui said why in
+    /// one line and the theme in force stays. A built-in always wins over a file of its name.
+    fn themePalette(app: *Desktop, name: []const u8) !?theme.Palette {
+        if (theme_file.builtin(name)) |built| {
+            // `dark` is the look the window has always had (`theme.dark`, the golden palette), so it is applied as it is; the other
+            // built-ins are derived from their `Theme`. A theme file's `.base = "dark"` still starts from `dark_theme` and derives.
+            if (std.mem.eql(u8, name, "dark")) return theme.dark;
+            return theme.derive(built);
+        }
+        const text = app.rt.readTheme(app.gpa, name) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotFound => {
+                try app.ui.say(app.gpa, "no theme file {s}", .{name});
+                return null;
+            },
+            error.BadName => {
+                try app.ui.say(app.gpa, "not a theme name: {s}", .{name});
+                return null;
+            },
+            error.TooBig => {
+                try app.ui.say(app.gpa, "themes/{s}.zon is too big", .{name});
+                return null;
+            },
+            else => {
+                try app.ui.say(app.gpa, "cannot read themes/{s}.zon", .{name});
+                return null;
+            },
+        };
+        defer app.gpa.free(text);
+        const file_name = try std.fmt.allocPrint(app.gpa, "themes/{s}.zon", .{name});
+        defer app.gpa.free(file_name);
+        return switch (try theme_file.parse(app.gpa, file_name, text)) {
+            .ok => |t| theme.derive(t),
+            .bad => |message| blk: {
+                defer app.gpa.free(message);
+                try app.ui.say(app.gpa, "{s}", .{message});
+                break :blk @as(?theme.Palette, null);
+            },
+        };
+    }
+
+    /// Applies the theme `name` whole: its palette, the name (a copy the window owns) and the Ui's current theme. False when it cannot be had
+    /// (the Ui said why) and the palette and the name stay as they were.
+    fn applyTheme(app: *Desktop, name: []const u8) !bool {
+        const pal = (try app.themePalette(name)) orelse return false;
+        const copy = try app.gpa.dupe(u8, name);
+        errdefer app.gpa.free(copy);
+        try app.ui.setThemeCurrent(app.gpa, name);
+        app.gpa.free(app.theme_name);
+        app.theme_name = copy;
+        app.palette = pal;
+        return true;
     }
 
     /// One text size action on the buffer's face: a pixel more or less, or back to the setting. The shell's face is never touched here.
@@ -1651,6 +1726,7 @@ pub fn main(init: std.process.Init) !void {
 
     var app: Desktop = .{ .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
     defer app.snaps.deinit(gpa);
+    defer gpa.free(app.theme_name);
     try gris.run(Desktop, &app, init, .{
         .title = "fugon",
         .app_id = "fugon",
@@ -1813,6 +1889,7 @@ const Rig = struct {
     fn deinit(rig: *Rig) void {
         rig.driver.deinit();
         rig.desktop.snaps.deinit(std.testing.allocator);
+        std.testing.allocator.free(rig.desktop.theme_name);
         rig.snap.deinit();
         rig.arena.deinit();
     }
@@ -3608,6 +3685,24 @@ fn expectNoOldColour(pixels: []const u8, width: usize, what: []const u8) !void {
     }
 }
 
+/// Fails when a pixel is exactly a colour of the old dark look that the palette now in force does not also have: every drawn colour must
+/// come from the palette, and the two palettes may only coincide where they actually agree on a colour.
+fn expectNoDarkOnlyColour(pixels: []const u8, width: usize, now: theme.Palette, what: []const u8) !void {
+    const old = colourList(theme.dark);
+    const in_force = colourList(now);
+    var i: usize = 0;
+    while (i + 3 < pixels.len) : (i += 4) {
+        for (old, 0..) |c, k| {
+            if (pixels[i] != c.r or pixels[i + 1] != c.g or pixels[i + 2] != c.b) continue;
+            var shared = false;
+            for (in_force) |n| shared = shared or (n.r == c.r and n.g == c.g and n.b == c.b);
+            if (shared) continue;
+            std.debug.print("{s}: the pixel ({d}, {d}) is `dark.{s}`, a colour of the old look\n", .{ what, (i / 4) % width, (i / 4) / width, palette_names[k] });
+            return error.OldColourStillDrawn;
+        }
+    }
+}
+
 test "the draw code takes its colours from the window's palette: change it and the next frame is drawn in the new ones (headless)" {
     var app: App = undefined;
     try app.init("t", "abc(def)\nsecond line\nthird");
@@ -3809,4 +3904,34 @@ test "a bad theme file keeps the theme and says why; a missing one too; a file c
     try std.testing.expectEqual(rgb(theme.dark.bg), try paneBackground(&h2));
     try std.testing.expectEqualStrings("dark", h2.desktop.theme_name);
     try std.testing.expect(std.mem.startsWith(u8, app2.ui.message.items, "themes/broken.zon"));
+}
+
+test "a window in the light theme draws no colour of the old dark look (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc(def)\nsecond line\nthird");
+    defer app.deinit();
+    app.rt.settings.theme = "light";
+    var h: Rig = undefined;
+    try h.init(&app, 480, 240);
+    defer h.deinit();
+    h.step();
+    try std.testing.expectEqualStrings("light", h.desktop.theme_name);
+    const light = theme.derive(theme.light_theme);
+    try std.testing.expectEqual(rgb(light.bg), try paneBackground(&h));
+
+    // A scene that draws a good part of the palette: a selection, an extra caret, the gutter and both bars.
+    try app.rt.run(.{ .move = .{ .to = 2 } });
+    try app.rt.run(.{ .extend = .right });
+    try app.rt.run(.{ .extend = .right });
+    try app.rt.run(.add_cursor_below);
+    h.step();
+    var pixels: [480 * 240 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    try expectNoDarkOnlyColour(&pixels, 480, light, "the light theme");
+
+    // The leader's list is drawn over the text: its colours must be the light palette's too.
+    h.driver.key(.k, .{ .alt = true });
+    h.step();
+    try h.pixels(&pixels);
+    try expectNoDarkOnlyColour(&pixels, 480, light, "the leader's list in the light theme");
 }

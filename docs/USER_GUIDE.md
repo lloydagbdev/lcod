@@ -221,6 +221,8 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K a i` | Bigger text | Make the buffer text one pixel bigger in the window (not the shell's). | shell |
 | `Alt+K a o` | Smaller text | Make the buffer text one pixel smaller in the window. | shell |
 | `Alt+K a r` | Reset text size | Put the buffer text back to the `font_size` setting in the window. | shell |
+| `Alt+K a t` | Themes... | List the window's built-in themes and theme files, and switch to one. | shell |
+| `Alt+K a l` | Reload theme | Read the current theme again from its file, to see a change without restarting. | shell |
 | `Alt+K v` | Selection mode | Toggle selection mode: moves extend the selection until it is turned off. | editor |
 | `Alt+K p` | Command palette | List every action that applies now. | shell |
 | `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
@@ -262,7 +264,9 @@ A theme file is a Zig object literal like the settings file. It names a built-in
 }
 ```
 
-A bad file — not valid `.zon`, a colour that is not hex, a `.base` that is not a built-in, a step or a minimum outside its range, a file over 64 KiB or one that nests too deep — is named in one line with its place when the parser knows it (`themes/night.zon:3:5: ...`). The window will say so and keep the theme it had; it never applies half a theme.
+A bad file — not valid `.zon`, a colour that is not hex, a `.base` that is not a built-in, a step or a minimum outside its range, a file over 64 KiB or one that nests too deep — is named in one line with its place when the parser knows it (`themes/night.zon:3:5: ...`). The window says so and keeps the theme it had; it never applies half a theme. The same is true of a theme the setting names that cannot be had: the window starts in `dark` and says why. A theme file named like a built-in is listed and read once, as the built-in.
+
+`Alt+K a t` opens the theme picker: the built-in `dark` and `light`, then the theme files found in the `themes` folder, with the one in force marked `current` and selected at first. Type to narrow the list, move with Up and Down, Enter to switch; Esc closes it without changing anything. The palette has the same entry ("Themes..."). `Alt+K a l` re-reads the theme in force from its file (or the built-in, which has no file), so a theme file edited while the editor runs can be seen without restarting; it re-reads the theme only, not `settings.zon`. The terminal editor answers both chords with `themes are a window editor feature`.
 
 ### Changed chords since 0.0.1a
 

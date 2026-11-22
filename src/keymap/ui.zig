@@ -178,6 +178,8 @@ pub const Ui = struct {
         ui.message.deinit(gpa);
         ui.last_query.deinit(gpa);
         ui.replace_query.deinit(gpa);
+        gpa.free(ui.theme_current);
+        if (ui.theme_request) |request| gpa.free(request);
     }
 
     /// Forgets the find text replace in files keeps between its two prompts.
@@ -1633,43 +1635,85 @@ pub const Ui = struct {
         return request;
     }
 
-    /// Tells the Ui which theme is in force (a copy is kept; the picker marks it and a reload asks for it). TODO.
+    /// Tells the Ui which theme is in force (a copy is kept; the picker marks it and a reload asks for it).
     pub fn setThemeCurrent(ui: *Ui, gpa: std.mem.Allocator, name: []const u8) !void {
-        _ = ui;
-        _ = gpa;
-        _ = name;
-        @panic("TODO");
+        const kept = try gpa.dupe(u8, name);
+        gpa.free(ui.theme_current);
+        ui.theme_current = kept;
+    }
+
+    /// Keeps `name` as the theme the host is asked to switch to (a pick, or a reload); the request it replaces goes. Copies first, so a
+    /// failed allocation leaves the old request in place.
+    fn setThemeRequest(ui: *Ui, gpa: std.mem.Allocator, name: []const u8) !void {
+        const kept = try gpa.dupe(u8, name);
+        if (ui.theme_request) |old| gpa.free(old);
+        ui.theme_request = kept;
     }
 
     /// The list of themes: a fuzzy list (`finder_kind == .themes`, title `Themes`) with a row per built-in (`theme_builtins`, in order, detail `built-in`) and then per theme file (`Runtime.themeNames`, in its order, detail `file`);
     /// the one in force has `, current` added to its detail; the selected row at first is the current one's. Enter closes the list and keeps the name as the request (`takeThemeRequest`); Esc closes it. In the terminal (`theme_supported`
-    /// false) nothing opens and the message is `themes are a window editor feature`; while a prompt or a picker has the keys, `themes: close the prompt first`. A file named like a built-in is listed once, as the built-in. TODO.
+    /// false) nothing opens and the message is `themes are a window editor feature`; while a prompt or a picker has the keys, `themes: close the prompt first`. A file named like a built-in is listed once, as the built-in.
     pub fn showThemePicker(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        _ = ui;
-        _ = gpa;
-        _ = rt;
-        @panic("TODO");
+        if (!ui.theme_supported) return ui.say(gpa, "themes are a window editor feature", .{});
+        if (ui.modal()) return ui.say(gpa, "themes: close the prompt first", .{});
+        const names = try rt.themeNames(gpa);
+        defer editor.Runtime.freeNames(gpa, names);
+
+        ui.hideFinder(gpa);
+        errdefer ui.hideFinder(gpa);
+
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        defer rows.deinit(gpa);
+        var current_row: usize = 0;
+        for (ui.theme_builtins) |name| {
+            const current = std.mem.eql(u8, name, ui.theme_current);
+            if (current) current_row = rows.items.len;
+            try rows.append(gpa, .{
+                .label = name,
+                .detail = if (current) "built-in, current" else "built-in",
+                .value = rows.items.len,
+            });
+        }
+        for (names) |name| {
+            var is_builtin = false;
+            for (ui.theme_builtins) |builtin| {
+                if (std.mem.eql(u8, name, builtin)) {
+                    is_builtin = true;
+                    break;
+                }
+            }
+            if (is_builtin) continue; // the built-in wins
+            const current = std.mem.eql(u8, name, ui.theme_current);
+            if (current) current_row = rows.items.len;
+            try rows.append(gpa, .{
+                .label = name,
+                .detail = if (current) "file, current" else "file",
+                .value = rows.items.len,
+            });
+        }
+
+        ui.finder_kind = .themes;
+        try ui.finder.show(gpa, "Themes", rows.items); // copies the title and the rows
+        ui.finder.selected = @min(current_row, ui.finder.shown.items.len -| 1);
     }
 
-    /// `Alt+K a l`: asks the host to read the theme in force again (the request is its name). In the terminal: `themes are a window editor feature`. With no theme in force yet: `no theme to reload`. TODO.
+    /// `Alt+K a l`: asks the host to read the theme in force again (the request is its name). In the terminal: `themes are a window editor feature`. With no theme in force yet: `no theme to reload`.
     fn askThemeReload(ui: *Ui, gpa: std.mem.Allocator) !void {
-        _ = ui;
-        _ = gpa;
-        @panic("TODO");
+        if (!ui.theme_supported) return ui.say(gpa, "themes are a window editor feature", .{});
+        if (ui.theme_current.len == 0) return ui.say(gpa, "no theme to reload", .{});
+        try ui.setThemeRequest(gpa, ui.theme_current);
     }
 
-    /// A request for a theme by name as the picker makes it, for tests of the host. TODO.
+    /// A request for a theme by name as the picker makes it, for tests of the host.
     pub fn askThemeForTest(ui: *Ui, gpa: std.mem.Allocator, name: []const u8) !void {
-        _ = ui;
-        _ = gpa;
-        _ = name;
-        @panic("TODO");
+        try ui.setThemeRequest(gpa, name);
     }
 
-    /// The theme the host is asked to switch to (a pick, or a reload), and forgets it; null for none. The caller frees it with the allocator it gave the Ui's methods. TODO.
+    /// The theme the host is asked to switch to (a pick, or a reload), and forgets it; null for none. The caller frees it with the allocator it gave the Ui's methods.
     pub fn takeThemeRequest(ui: *Ui) ?[]u8 {
-        _ = ui;
-        @panic("TODO");
+        const request = ui.theme_request;
+        ui.theme_request = null;
+        return request;
     }
 
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
@@ -1834,7 +1878,10 @@ pub const Ui = struct {
                         try ui.say(gpa, "syntax colours: {s}", .{style.format(&buf)});
                     },
                     .languages => try ui.showLanguageReport(gpa, item.value),
-                    .themes => @panic("TODO"), // Enter: see `showThemePicker`
+                    .themes => {
+                        try ui.setThemeRequest(gpa, item.label); // copies it before the list's rows go
+                        ui.hideFinder(gpa);
+                    },
                     .launch => {
                         const value = item.value;
                         const entries_len = ui.launch_items.entries.len;

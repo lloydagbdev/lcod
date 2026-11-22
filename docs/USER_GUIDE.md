@@ -421,7 +421,23 @@ The language is chosen by the file name, not by its contents. In both editors th
 | `.zig`, `.zon`, `build.zig.zon` | Zig |
 | `.c`, `.h` | C |
 | `.json`, `.jsonc` | JSON |
+| `.md`, `.markdown` | Markdown |
+| `.py`, `.pyi`, `.pyw` | Python |
+| `.cs`, `.csx` | C# |
+| `.sql` | SQL |
+| `.js`, `.mjs`, `.cjs`, `.jsx` | JavaScript |
+| `.ts`, `.mts`, `.cts` | TypeScript |
+| `.tsx` | TSX |
+| `.html`, `.htm` | HTML |
+| `.css` | CSS |
+| `.yml`, `.yaml` | YAML |
+| `.toml`, `Cargo.lock` | TOML |
+| `.sh`, `.bash`, `.zsh`, `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin` | Shell |
 | Anything else | Plain text |
+
+A whole file name in the table wins over an extension. Shell files are chosen by their name too, the startup files among them (`.bashrc`, `.profile`, ...); a `#!` line does not choose a language yet, so a script with another name is plain.
+
+Markdown is coloured by its block grammar: headings, list and quote markers, fences and the text around them. Emphasis, links and code spans inside a line are not coloured yet, and a fenced block is not coloured as its language (the `zig` on a fence is only a fence marker, not Zig code). HTML is coloured as HTML; what a `<script>` or `<style>` element holds is not coloured as JavaScript or CSS yet.
 
 In the terminal editor the colours are the terminal's own palette (red, green, yellow, blue, magenta, cyan and the grey of comments), so they follow the terminal's theme. Two choices say how: the **density**, how much is coloured, and the **variant**, a number that says which hue each part gets.
 
@@ -452,7 +468,7 @@ The `code` chords (`Alt+K c`) and the editor's marks use the structure of the co
 
 **The pair next to the caret.** When the caret is next to a bracket or a quote, both delimiters of the pair are marked: bold and underlined in the terminal, a bar under each in the window. Next to means the byte after the caret, or else the byte before it, so a caret just inside or just outside either delimiter finds it. The mark is drawn for the primary caret only. The pairs are `()`, `[]`, `{}`, `<>`, `""`, `''` and backticks.
 
-- With a language (a `.zig`, `.c` or `.json` file, section 8), the pairs come from the syntax tree. A bracket inside a string or a comment is not a bracket, so it has no partner and the real one skips it. `a < b` and `a >> 1` have no pair, because the `<` and `>` there are operators; `<stdio.h>` in C is a pair. While the tree is not ready (the first moments of a big file) the text is read instead, as below.
+- With a language (a file whose name the editor knows, section 8), the pairs come from the syntax tree. A bracket inside a string or a comment is not a bracket, so it has no partner and the real one skips it. `a < b` and `a >> 1` have no pair, because the `<` and `>` there are operators; `<stdio.h>` in C is a pair. While the tree is not ready (the first moments of a big file) the text is read instead, as below.
 - Without a language, for a file over 2 MiB, or before the first parse is done, the text is read: a bracket pairs with the next one of its own kind, counting nesting; a quote pairs within its line, and a backslash escapes it; `<` and `>` pair only on one line; and a partner more than 64 KiB away is not found.
 
 **`Alt+K c b`, go to the matching bracket,** moves every caret next to a pair to its partner and keeps its side: a caret just outside the opener goes just outside the closer, and one just inside goes just inside, so pressing it twice returns. **`Alt+K c s`, select the bracket pair,** selects from the opener to the closer, delimiters included. Carets that are not next to a pair stay where they are.
@@ -467,13 +483,27 @@ The `code` chords (`Alt+K c`) and the editor's marks use the structure of the co
 
 ### The language server
 
-A server is started for a language the first time a file of that language is opened, if the program is on the `PATH` and runs in the project root. It is not started again if it is not installed, and a server that dies is not restarted.
+A server is started for a language the first time a file of that language is opened, if the program is on the `PATH` and runs in the project root. It is not started again if it is not installed, and a server that dies is not restarted. Servers are optional: a missing one leaves the editor plain; the colours stay.
 
-| Language | Server |
-|---|---|
-| Zig | `zls` |
-| C | `clangd` |
-| JSON | none (`FUGON_LSP_JSON` names one) |
+| Language | Server | Variable to replace it |
+|---|---|---|
+| Zig | `zls` | `FUGON_LSP_ZIG` |
+| C | `clangd` | `FUGON_LSP_C` |
+| JSON | none: highlighting only | `FUGON_LSP_JSON` names one |
+| Markdown | `marksman server` | `FUGON_LSP_MARKDOWN` |
+| Python | `pyright-langserver --stdio` | `FUGON_LSP_PYTHON` |
+| C# | `csharp-ls` | `FUGON_LSP_C_SHARP` |
+| SQL | none: highlighting only | `FUGON_LSP_SQL` names one |
+| JavaScript | `typescript-language-server --stdio` | `FUGON_LSP_JAVASCRIPT` |
+| TypeScript | `typescript-language-server --stdio` | `FUGON_LSP_TYPESCRIPT` |
+| TSX | `typescript-language-server --stdio` | `FUGON_LSP_TSX` |
+| HTML | `vscode-html-language-server --stdio` | `FUGON_LSP_HTML` |
+| CSS | `vscode-css-language-server --stdio` | `FUGON_LSP_CSS` |
+| YAML | `yaml-language-server --stdio` | `FUGON_LSP_YAML` |
+| TOML | `taplo lsp stdio` | `FUGON_LSP_TOML` |
+| Shell | `bash-language-server start` | `FUGON_LSP_BASH` |
+
+JavaScript, TypeScript and TSX share one program, but each language starts its own copy of it: a `.ts` and a `.tsx` file open together run two servers. JSON and SQL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The variable is a command line, split at spaces.
 
 A missing server changes nothing else: the editor keeps working without diagnostics, completion, hover, definitions, references, rename, code actions or formatting.
 
@@ -497,7 +527,7 @@ Rename is `Alt+K l n`. The prompt (`Rename to`) starts with the name under the c
 
 Code actions are `Alt+K l x`. They ask the server what it can do for the selection, or at the caret when nothing is selected (`textDocument/codeAction`), and list the answers under the title `Code actions`: a row is the action's title, with its kind (`quickfix`, `refactor.extract`, ...) dimmed after it when it has one, and the action the server marks as preferred says `preferred` in the keys column. The rows keep the server's order; type to narrow the list, Up and Down move, `Enter` closes it and applies the selected action, and `Esc` closes it and applies nothing. The action's edits are applied as a rename's are: one undo step per file, and files that were not open are opened and left unsaved. Only actions that carry their own edit are listed: an action that is only a command, or that needs a second round trip (`codeAction/resolve`, which real servers use for many actions), is skipped, so some servers offer fewer actions than their own editor does. A list that arrives while a prompt or another list has the keys is dropped, with `code actions: close the prompt first`, so what you are typing is kept. A server that cannot answer sets `code actions failed: ...` with its message, and a text that changes before the answer comes sets `text changed while asking: no code actions`. Applying an action that was listed for an older text is refused (`text changed since the actions were listed: not applied`).
 
-The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_JSON`. Each is a command line, split at spaces, to run another server for that language. JSON has no server by default, so there is nothing to replace, but `FUGON_LSP_JSON` names one and switches it on. The full list is in section 12.
+The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_C_SHARP` for C#, `FUGON_LSP_JSON`, and so on for every language in the table above. Each is a command line, split at spaces, to run another server for that language. JSON and SQL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The full list is in section 12.
 
 ## 9. Debugging
 
@@ -674,7 +704,7 @@ The other configuration is the environment variables below.
 |---|---|---|
 | `FUGON_CONFIG` | Both editors | The settings file to read, instead of the one under the configuration folder (section 12) |
 | `FUGON_NO_LSP` | Both editors | Any value keeps every language server off |
-| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`; JSON has no server by default, so `FUGON_LSP_JSON` names one to start |
+| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`, `FUGON_LSP_C_SHARP` (C#) replaces `csharp-ls`; JSON and SQL have no server by default, so their variables name one to start (section 8 lists them all) |
 | `FUGON_NO_DAP` | Both editors | Any value turns debugging off |
 | `FUGON_DAP` | Both editors | A command line, split at spaces, to run instead of `lldb-dap` |
 | `FUGON_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
@@ -694,7 +724,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 - Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
-- A language server for JSON.
+- A language server for JSON or SQL (neither has one by default).
 - Files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.
 - A complete display-width table. The current table covers common ranges only.
 - In the terminal: `Ctrl+Backspace` and `Ctrl+Shift` plus a letter need a terminal that reports them (section 5); `Ctrl+/` depends on the terminal sending it; the system clipboard needs a terminal that allows OSC 52; and the leader needs Alt to arrive as Alt.
@@ -705,7 +735,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 
 **There are no colours in the terminal.** If `NO_COLOR` is set to a non-empty value, the terminal editor sends no colours. Unset it and start again. The window does not read `NO_COLOR`.
 
-**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install `zls` or `clangd`, or set the language's variable (`FUGON_LSP_ZIG`, `FUGON_LSP_C`) at another server, and start the editor again. JSON has no server by default; set `FUGON_LSP_JSON` to one to have it, and start the editor again.
+**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install the server section 8 names for the language, or set its variable (`FUGON_LSP_<NAME>`, such as `FUGON_LSP_ZIG`, `FUGON_LSP_C` or `FUGON_LSP_C_SHARP`) at another server, and start the editor again. JSON and SQL have no server by default; set `FUGON_LSP_JSON` or `FUGON_LSP_SQL` to one to have it, and start the editor again.
 
 **`zls` or `lldb-dap` is not found.** For a language server, see the previous item. For debugging, starting says `debug adapter not found: lldb-dap`; install `lldb-dap`, or set `FUGON_DAP` to its command line.
 

@@ -45,7 +45,7 @@ test "the terminal editor prints its version and exits without a terminal" {
 
 test "the terminal editor prints a usage that names the options and its environment" {
     try expectHelp(std.testing.allocator, options.tui_bin, "fugon", &.{
-        "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_LSP_JSON", "FUGON_DAP", "FUGON_TUI_TRACE",
+        "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_LSP_JSON", "FUGON_LSP_C_SHARP", "FUGON_LSP_TYPESCRIPT", "FUGON_DAP", "FUGON_TUI_TRACE",
     });
 }
 
@@ -55,7 +55,7 @@ test "the desktop editor prints its version and exits without a window" {
 
 test "the desktop editor prints a usage that names the options and its environment" {
     try expectHelp(std.testing.allocator, options.desktop_bin, "fugon-desktop", &.{
-        "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_LSP_JSON", "FUGON_DAP",
+        "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_LSP_JSON", "FUGON_LSP_C_SHARP", "FUGON_LSP_TYPESCRIPT", "FUGON_DAP",
     });
 }
 

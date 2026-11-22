@@ -4,7 +4,7 @@
 const std = @import("std");
 
 /// The languages with a grammar in this build. One more is a dependency in `build.zig.zon`, a line in `build.zig` and a row of `table`.
-pub const Lang = enum { zig, c, json };
+pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash };
 
 /// Everything the editor knows about a language, in one place: `langForPath`, the language-server table and the language id the server
 /// is told, the environment variables that replace a server, and `--help` all read it.
@@ -25,6 +25,24 @@ pub const table = [_]Info{
     .{ .lang = .zig, .id = "zig", .extensions = &.{ ".zig", ".zon" }, .names = &.{"build.zig.zon"}, .server = &.{"zls"} },
     .{ .lang = .c, .id = "c", .extensions = &.{ ".c", ".h" }, .server = &.{"clangd"} },
     .{ .lang = .json, .id = "json", .extensions = &.{ ".json", ".jsonc" } },
+    .{ .lang = .markdown, .id = "markdown", .extensions = &.{ ".md", ".markdown" }, .server = &.{ "marksman", "server" } },
+    .{ .lang = .python, .id = "python", .extensions = &.{ ".py", ".pyi", ".pyw" }, .server = &.{ "pyright-langserver", "--stdio" } },
+    .{ .lang = .c_sharp, .id = "csharp", .extensions = &.{ ".cs", ".csx" }, .server = &.{"csharp-ls"} },
+    .{ .lang = .sql, .id = "sql", .extensions = &.{".sql"} },
+    .{ .lang = .javascript, .id = "javascript", .extensions = &.{ ".js", ".mjs", ".cjs", ".jsx" }, .server = &.{ "typescript-language-server", "--stdio" } },
+    .{ .lang = .typescript, .id = "typescript", .extensions = &.{ ".ts", ".mts", ".cts" }, .server = &.{ "typescript-language-server", "--stdio" } },
+    .{ .lang = .tsx, .id = "typescriptreact", .extensions = &.{".tsx"}, .server = &.{ "typescript-language-server", "--stdio" } },
+    .{ .lang = .html, .id = "html", .extensions = &.{ ".html", ".htm" }, .server = &.{ "vscode-html-language-server", "--stdio" } },
+    .{ .lang = .css, .id = "css", .extensions = &.{".css"}, .server = &.{ "vscode-css-language-server", "--stdio" } },
+    .{ .lang = .yaml, .id = "yaml", .extensions = &.{ ".yml", ".yaml" }, .server = &.{ "yaml-language-server", "--stdio" } },
+    .{ .lang = .toml, .id = "toml", .extensions = &.{".toml"}, .names = &.{"Cargo.lock"}, .server = &.{ "taplo", "lsp", "stdio" } },
+    .{
+        .lang = .bash,
+        .id = "shellscript",
+        .extensions = &.{ ".sh", ".bash", ".zsh" },
+        .names = &.{ ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin" },
+        .server = &.{ "bash-language-server", "start" },
+    },
 };
 
 /// The row of a language.
@@ -172,4 +190,17 @@ test "the server of a language is replaced by FUGON_LSP_ and its name in capital
     inline for (std.enums.values(Lang), 0..) |lang, i| {
         if (i < server_env_names.len) try std.testing.expectEqualStrings(serverEnvName(lang), server_env_names[i]);
     }
+}
+
+test "the common file names of each language find it" {
+    const cases = [_]struct { []const u8, Lang }{
+        .{ "README.md", .markdown }, .{ "a/b/notes.markdown", .markdown }, .{ "app.py", .python },       .{ "types.pyi", .python },
+        .{ "Program.cs", .c_sharp }, .{ "query.SQL", .sql },               .{ "index.js", .javascript }, .{ "mod.mjs", .javascript },
+        .{ "App.jsx", .javascript }, .{ "main.ts", .typescript },          .{ "App.tsx", .tsx },         .{ "index.html", .html },
+        .{ "old.htm", .html },       .{ "site.css", .css },                .{ "ci.yml", .yaml },         .{ "ci.yaml", .yaml },
+        .{ "Cargo.toml", .toml },    .{ "Cargo.lock", .toml },             .{ "run.sh", .bash },         .{ "x/.bashrc", .bash },
+        .{ ".zshrc", .bash },        .{ ".profile", .bash },               .{ "setup.zsh", .bash },
+    };
+    for (cases) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
+    try std.testing.expect(langForPath("Makefile") == null); // not in this build yet
 }

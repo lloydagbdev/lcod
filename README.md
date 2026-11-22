@@ -1,6 +1,6 @@
 # Fugon
 
-A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same behaviour in a terminal and in a window. It has tree-sitter colours, a terminal chrome (status bar, selection, matches, line numbers) that follows the terminal's own colours and theme, language-server support (diagnostics, completion, hover, go to definition, find references, rename), a debugger, and git awareness (change marks and the branch).
+A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same behaviour in a terminal and in a window. It has tree-sitter colours for Zig, C, JSON, Markdown, Python, C#, SQL, JavaScript, TypeScript, TSX, HTML, CSS, YAML, TOML and shell files, a terminal chrome (status bar, selection, matches, line numbers) that follows the terminal's own colours and theme, language-server support (diagnostics, completion, hover, go to definition, find references, rename), a debugger, and git awareness (change marks and the branch).
 
 **Status:** version 0.0.2a, an alpha for **Linux and Windows (x86_64)**, written for its author's daily use. **Not open source: all rights reserved** (see `LICENSE`; the bundled third-party components keep their own licenses, in `THIRD_PARTY_NOTICES.md`).
 
@@ -39,7 +39,7 @@ scripts\package-windows.ps1                                # builds the zip into
 ```
 
 
-**Requirements.** The terminal editor needs only glibc. The window editor needs the GL/EGL, X11 or Wayland, xkbcommon, FreeType, Fontconfig and HarfBuzz runtime libraries (the tarball's `README.txt` has the list, checked with `ldd`, with Fedora and Debian/Ubuntu package names). Optional, found on `PATH`: `zls` (Zig), `clangd` (C), `lldb-dap` (debugging), `git`. Without one of them that feature is off and the editor works. Building needs Zig 0.17.1 (and, for the window editor, `wayland-scanner`, wayland-protocols and the development headers of that stack).
+**Requirements.** The terminal editor needs only glibc. The window editor needs the GL/EGL, X11 or Wayland, xkbcommon, FreeType, Fontconfig and HarfBuzz runtime libraries (the tarball's `README.txt` has the list, checked with `ldd`, with Fedora and Debian/Ubuntu package names). Optional, found on `PATH`: a language server for each language that has one (`zls` for Zig, `clangd` for C, `pyright-langserver` for Python, and the rest in section 8 of the [user guide](docs/USER_GUIDE.md)), `lldb-dap` (debugging), `git`. Without one of them that feature is off and the editor works. Building needs Zig 0.17.1 (and, for the window editor, `wayland-scanner`, wayland-protocols and the development headers of that stack).
 
 ## Using it
 

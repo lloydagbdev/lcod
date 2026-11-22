@@ -52,3 +52,19 @@ test "a host's --help can list the variables" {
     for (core.server_env_names) |n| found_json = found_json or std.mem.eql(u8, n, "FUGON_LSP_JSON");
     try testing.expect(found_json);
 }
+
+test "the servers of the common languages" {
+    const state: runtime_lsp.State = .{};
+    try testing.expectEqualStrings("pyright-langserver", state.commands.get(.python).?[0]);
+    try testing.expectEqualStrings("csharp-ls", state.commands.get(.c_sharp).?[0]);
+    try testing.expect(state.commands.get(.sql) == null); // dialects differ: highlighting only
+    // JavaScript, TypeScript and TSX are three languages with one server program (each gets its own session, told its own language id)
+    for ([_]syntax.Lang{ .javascript, .typescript, .tsx }) |l| try testing.expectEqualStrings("typescript-language-server", state.commands.get(l).?[0]);
+    try testing.expectEqualStrings("typescriptreact", runtime_lsp.languageId(.tsx));
+    try testing.expectEqualStrings("csharp", runtime_lsp.languageId(.c_sharp));
+    try testing.expectEqualStrings("shellscript", runtime_lsp.languageId(.bash));
+}
+
+test "a language with an underscore in its name has the variable FUGON_LSP_C_SHARP" {
+    try testing.expectEqualStrings("FUGON_LSP_C_SHARP", syntax.serverEnvName(.c_sharp));
+}

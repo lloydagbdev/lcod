@@ -737,3 +737,82 @@ test "the languages share one parse path: a second language in the same process 
     try expectSpan(.python, "x = 42\n", "42", .number);
     try expectSpan(.zig, a, "42", .number);
 }
+
+test "rust: keywords, strings and comments" {
+    const t = "fn main() { let s = \"a\"; } // hi\n";
+    try expectSpan(.rust, t, "fn", .keyword);
+    try expectSpan(.rust, t, "let", .keyword);
+    try expectSpan(.rust, t, "\"a\"", .string);
+    try expectSpan(.rust, t, "// hi", .comment);
+}
+
+test "go: keywords, numbers and comments" {
+    const t = "package main\n// hi\nfunc f() int { return 42 }\n";
+    try expectSpan(.go, t, "package", .keyword);
+    try expectSpan(.go, t, "func", .keyword);
+    try expectSpan(.go, t, "42", .number);
+    try expectSpan(.go, t, "// hi", .comment);
+}
+
+test "c++: the C colours and its own keywords" {
+    const t = "class A { int x = 42; }; // hi\n";
+    try expectSpan(.cpp, t, "class", .keyword);
+    try expectSpan(.cpp, t, "int", .type);
+    try expectSpan(.cpp, t, "42", .number);
+    try expectSpan(.cpp, t, "// hi", .comment);
+}
+
+test "java: keywords, numbers and comments" {
+    const t = "class A { int x = 42; } // hi\n";
+    try expectSpan(.java, t, "class", .keyword);
+    try expectSpan(.java, t, "42", .number);
+    try expectSpan(.java, t, "// hi", .comment);
+}
+
+test "kotlin: keywords, numbers and comments" {
+    const t = "fun f(): Int { return 42 } // hi\n";
+    try expectSpan(.kotlin, t, "fun", .keyword);
+    try expectSpan(.kotlin, t, "42", .number);
+    try expectSpan(.kotlin, t, "// hi", .comment);
+}
+
+test "dockerfile: instructions and comments" {
+    const t = "FROM alpine\n# hi\nRUN echo hi\n";
+    try expectSpan(.dockerfile, t, "FROM", .keyword);
+    try expectSpan(.dockerfile, t, "RUN", .keyword);
+    try expectSpan(.dockerfile, t, "# hi", .comment);
+}
+
+test "make: comments and targets" {
+    const t = "# hi\nall: dep\n\techo hi\n";
+    try expectSpan(.make, t, "# hi", .comment);
+    try expectSpan(.make, t, "all", .function);
+}
+
+test "xml: comments, tags and attribute values" {
+    const t = "<!-- hi -->\n<a b=\"c\">t</a>\n";
+    try expectSpan(.xml, t, "<!-- hi -->", .comment);
+    try expectSpan(.xml, t, "a", .keyword);
+}
+
+test "lua: keywords, numbers and comments" {
+    const t = "local x = 42 -- hi\n";
+    try expectSpan(.lua, t, "local", .keyword);
+    try expectSpan(.lua, t, "42", .number);
+    try expectSpan(.lua, t, "-- hi", .comment);
+}
+
+test "php: keywords, numbers and comments" {
+    const t = "<?php\n// hi\nfunction f() { return 42; }\n";
+    try expectSpan(.php, t, "function", .keyword);
+    try expectSpan(.php, t, "return", .keyword);
+    try expectSpan(.php, t, "42", .number);
+    try expectSpan(.php, t, "// hi", .comment);
+}
+
+test "ruby: keywords, numbers and comments" {
+    const t = "def f\n  42 # hi\nend\n";
+    try expectSpan(.ruby, t, "def", .keyword);
+    try expectSpan(.ruby, t, "42", .number);
+    try expectSpan(.ruby, t, "# hi", .comment);
+}

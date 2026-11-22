@@ -95,6 +95,31 @@ const grammars = [_]Grammar{
     .{ .lang = "yaml", .dep = "ts_yaml", .scanner = true },
     .{ .lang = "toml", .dep = "ts_toml", .scanner = true },
     .{ .lang = "bash", .dep = "ts_bash", .scanner = true },
+    .{ .lang = "rust", .dep = "ts_rust", .scanner = true },
+    .{ .lang = "go", .dep = "ts_go" },
+    // C++ adds to C's query: C's first, then its own
+    .{
+        .lang = "cpp",
+        .dep = "ts_cpp",
+        .scanner = true,
+        .queries = &.{ .{ .dep = "ts_c" }, .{ .dep = "ts_cpp" } },
+    },
+    .{ .lang = "java", .dep = "ts_java" },
+    .{ .lang = "kotlin", .dep = "ts_kotlin", .scanner = true },
+    .{ .lang = "dockerfile", .dep = "ts_dockerfile", .scanner = true },
+    .{ .lang = "make", .dep = "ts_make" },
+    // the package holds the XML and DTD grammars: the XML one, whose query is under queries/xml/
+    .{
+        .lang = "xml",
+        .dep = "ts_xml",
+        .src = "xml/src",
+        .scanner = true,
+        .queries = &.{.{ .dep = "ts_xml", .path = "queries/xml/highlights.scm" }},
+    },
+    .{ .lang = "lua", .dep = "ts_lua", .scanner = true },
+    // the package holds php/ and php_only/: the first, whose query is at the package root
+    .{ .lang = "php", .dep = "ts_php", .src = "php/src", .scanner = true },
+    .{ .lang = "ruby", .dep = "ts_ruby", .scanner = true },
 };
 
 /// The query files of a grammar: its own list, or the one file every other grammar has.
@@ -148,6 +173,8 @@ fn createSyntax(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addIncludePath(b.path("vendor/grammars/include"));
     inline for (grammars) |g| {
         const pkg = b.dependency(g.dep, .{});
+        // a grammar that ships `tree_sitter/array.h` (php does, its common scanner includes it) finds it next to its sources
+        m.addIncludePath(pkg.path(g.src));
         m.addCSourceFile(.{ .file = pkg.path(b.pathJoin(&.{ g.src, "parser.c" })), .flags = c_flags });
         if (g.scanner) m.addCSourceFile(.{ .file = pkg.path(b.pathJoin(&.{ g.src, "scanner.c" })), .flags = c_flags });
         inline for (comptime queryFiles(g), 0..) |q, i| {

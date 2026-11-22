@@ -45,6 +45,8 @@ pub const SyntaxDensity = @import("syntax_style.zig").Density;
 pub const variants_count = @import("syntax_style.zig").variants;
 /// The command line both editors share: files to open, `--version`, `--help`, an unknown option.
 pub const cli = @import("cli.zig");
+/// The words of the list of languages and its health check.
+pub const languages = @import("languages.zig");
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
 pub const Ui = @import("ui.zig").Ui;
 
@@ -105,6 +107,8 @@ pub const Shell = enum {
     syntax_next_variant,
     /// A picker over every syntax style, with what each colours; the choice is applied when picked.
     syntax_pick,
+    /// The list of the languages the editor knows, with the state of each one's server; Enter on one runs its health check (`languages.zig`, `Ui.showLanguages`).
+    languages,
     /// Panes (split views): a new pane on that side of the focused one, the focus to the neighbouring pane on that side, and the focused pane trading places
     /// with its neighbour there. The host's layout is `keymap.panes`; the editor's views are the core's (`docs/design-views.md`).
     /// The `Alt+W` mode, and the mode where arrows move the seams (resize). The window and the terminal have both.
@@ -226,6 +230,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'n', .label = "rename symbol...", .node = .{ .run = .{ .shell = .rename } } },
         .{ .key = 'a', .node = .{ .run = .{ .editor = "lsp.auto_complete" } } },
         .{ .key = 's', .label = "syntax colours...", .node = .{ .run = .{ .shell = .syntax_pick } } },
+        .{ .key = 'l', .label = "languages...", .node = .{ .run = .{ .shell = .languages } } },
         .{ .key = 'e', .label = "diagnostics...", .node = .{ .run = .{ .shell = .diagnostics } } },
         .{ .key = 'o', .node = .{ .run = .{ .editor = "lsp.symbols" } } },
         .{ .key = 'w', .label = "symbols in the project...", .node = .{ .run = .{ .shell = .workspace_symbols } } },
@@ -319,6 +324,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
         .syntax_pick => "Syntax colours...",
+        .languages => "Languages...",
         .pane_mode => "Pane mode",
         .pane_resize => "Resize panes",
         .pane_split_left => "Split pane left",
@@ -369,6 +375,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .rename => "Ask for a new name for the name under the caret and rename it everywhere, as the language server does.",
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
+        .languages => "List the languages with the state of their servers; Tab on one offers its health check, and to copy the server command or how to install it.",
         .syntax_pick => "Pick how much the terminal editor colours and which hues, from a list that says what each colours.",
         .pane_mode => "Pane commands, one key each: an arrow splits that way, w closes, s resizes, Shift+arrow moves, Esc cancels.",
         .pane_resize => "Resize the panes: arrows move the focused pane's edges, Esc ends. The mouse drags a seam.",
@@ -813,6 +820,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "ce", .runs = "select.expand" },
     .{ .chord = "cr", .runs = "select.shrink" },
     .{ .chord = "ls", .runs = "shell:syntax_pick" },
+    .{ .chord = "ll", .runs = "shell:languages" },
     .{ .chord = "lc", .runs = "completion.request" },
     .{ .chord = "lh", .runs = "lsp.hover" },
     .{ .chord = "ld", .runs = "lsp.definition" },

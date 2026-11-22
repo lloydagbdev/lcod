@@ -9,11 +9,19 @@ const builtin = @import("builtin");
 /// (where the spawn tries the extensions itself), nothing is checked and the spawn decides.
 pub fn available(io: std.Io, name: []const u8, environ: ?*const std.process.Environ.Map) bool {
     if (builtin.os.tag == .windows) return true;
+    const path = if (environ) |env| env.get("PATH") else null;
+    return availableIn(io, name, path) orelse true;
+}
+
+/// `available` from a known PATH, without a whole environment: null when it cannot be told (no PATH, or Windows, where the
+/// spawn tries the extensions itself), otherwise whether `name` is there. A name with a `/` is a path, checked whatever the
+/// PATH. Only `access` calls: no process is started.
+pub fn availableIn(io: std.Io, name: []const u8, path: ?[]const u8) ?bool {
+    if (builtin.os.tag == .windows) return null;
     const dir = std.Io.Dir.cwd();
     if (std.mem.indexOfScalar(u8, name, '/') != null) return access(io, dir, name);
-    const env = environ orelse return true;
-    const path = env.get("PATH") orelse return true;
-    var it = std.mem.tokenizeScalar(u8, path, ':');
+    const search = path orelse return null;
+    var it = std.mem.tokenizeScalar(u8, search, ':');
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     while (it.next()) |d| {
         const probe = std.fmt.bufPrint(&buf, "{s}/{s}", .{ d, name }) catch continue;
@@ -44,4 +52,15 @@ test "a program on PATH is available, one that is not is not, and a path is chec
 
 test "without an environment nothing is checked: the spawn decides" {
     try testing.expect(available(testing.io, "definitely-not-a-program-xyz", null));
+}
+
+test "availableIn says nothing without a PATH, and a path is checked whatever the PATH" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    try testing.expectEqual(@as(?bool, null), availableIn(testing.io, "sh", null));
+    try testing.expectEqual(@as(?bool, null), availableIn(testing.io, "definitely-not-a-program-xyz", null));
+    try testing.expectEqual(@as(?bool, true), availableIn(testing.io, "sh", "/nonexistent-dir-for-test:/bin:/usr/bin"));
+    try testing.expectEqual(@as(?bool, false), availableIn(testing.io, "definitely-not-a-program-xyz", "/bin:/usr/bin"));
+    // a name with a slash is a path: it does not need a PATH
+    try testing.expectEqual(@as(?bool, true), availableIn(testing.io, "/bin/sh", null));
+    try testing.expectEqual(@as(?bool, false), availableIn(testing.io, "/nonexistent-dir-for-test/sh", null));
 }

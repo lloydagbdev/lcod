@@ -4,7 +4,7 @@
 const std = @import("std");
 
 /// The languages with a grammar in this build. One more is a dependency in `build.zig.zon`, a line in `build.zig` and a row of `table`.
-pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby };
+pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby, swift, haskell, ocaml, ocaml_interface, elixir, proto, nix, powershell, glsl, scss };
 
 /// Everything the editor knows about a language, in one place: `langForPath`, the language-server table and the language id the server
 /// is told, the environment variables that replace a server, and `--help` all read it.
@@ -218,6 +218,82 @@ pub const table = [_]Info{
         .server = &.{ "solargraph", "stdio" },
         .hint = "gem install solargraph",
     },
+    .{
+        .lang = .swift,
+        .title = "Swift",
+        .id = "swift",
+        .extensions = &.{".swift"},
+        .server = &.{"sourcekit-lsp"},
+        .hint = "sourcekit-lsp ships with the Swift toolchain: https://www.swift.org/install/linux/",
+    },
+    .{
+        .lang = .haskell,
+        .title = "Haskell",
+        .id = "haskell",
+        .extensions = &.{ ".hs", ".lhs" },
+        .server = &.{ "haskell-language-server-wrapper", "--lsp" },
+        .hint = "ghcup install hls",
+    },
+    .{
+        .lang = .ocaml,
+        .title = "OCaml",
+        .id = "ocaml",
+        .extensions = &.{".ml"},
+        .server = &.{"ocamllsp"},
+        .hint = "opam install ocaml-lsp-server",
+    },
+    .{
+        .lang = .ocaml_interface,
+        .title = "OCaml interface",
+        .id = "ocaml",
+        .extensions = &.{".mli"},
+        .server = &.{"ocamllsp"},
+        .hint = "opam install ocaml-lsp-server",
+    },
+    .{
+        .lang = .elixir,
+        .title = "Elixir",
+        .id = "elixir",
+        .extensions = &.{ ".ex", ".exs" },
+        .server = &.{"elixir-ls"},
+        .hint = "elixir-ls: see docs/LANGUAGE_SERVERS.md",
+    },
+    .{
+        .lang = .proto,
+        .title = "Protocol Buffers",
+        .id = "proto",
+        .extensions = &.{".proto"},
+        .server = &.{"protols"},
+        .hint = "cargo install protols",
+    },
+    .{
+        .lang = .nix,
+        .title = "Nix",
+        .id = "nix",
+        .extensions = &.{".nix"},
+        .server = &.{"nil"},
+        .hint = "nix profile install nixpkgs#nil (or see docs/LANGUAGE_SERVERS.md)",
+    },
+    .{
+        .lang = .powershell,
+        .title = "PowerShell",
+        .id = "powershell",
+        .extensions = &.{ ".ps1", ".psm1", ".psd1" },
+    },
+    .{
+        .lang = .glsl,
+        .title = "GLSL",
+        .id = "glsl",
+        .extensions = &.{ ".glsl", ".vert", ".frag", ".comp" },
+    },
+    .{
+        .lang = .scss,
+        .title = "SCSS",
+        .id = "scss",
+        .extensions = &.{".scss"},
+        .server = &.{ "some-sass-language-server", "--stdio" },
+        .hint = "npm i -g some-sass-language-server",
+    },
 };
 
 /// The row of a language.
@@ -385,6 +461,15 @@ test "the common file names of each language find it" {
         .{ "Gemfile", .ruby },                 .{ "Rakefile", .ruby },
     };
     for (more) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
+    const third = [_]struct { []const u8, Lang }{
+        .{ "main.swift", .swift }, .{ "Main.hs", .haskell },       .{ "Main.lhs", .haskell },
+        .{ "a.ml", .ocaml },       .{ "a.mli", .ocaml_interface }, .{ "a.ex", .elixir },
+        .{ "test.exs", .elixir },  .{ "a.proto", .proto },         .{ "default.nix", .nix },
+        .{ "a.ps1", .powershell }, .{ "a.psm1", .powershell },     .{ "a.psd1", .powershell },
+        .{ "a.glsl", .glsl },      .{ "a.vert", .glsl },           .{ "a.frag", .glsl },
+        .{ "a.comp", .glsl },      .{ "a.scss", .scss },
+    };
+    for (third) |c| try std.testing.expectEqual(c[1], langForPath(c[0]).?);
     try std.testing.expectEqual(Lang.c, langForPath("x.h").?); // a header is C: C++ headers are told by their own extensions
     try std.testing.expect(langForPath("CMakeLists.txt") == null); // no grammar yet
 }

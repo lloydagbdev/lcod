@@ -351,6 +351,8 @@ pub fn launchList(rt: *Runtime, gpa: std.mem.Allocator) Runtime.Error!core.Launc
     var list: core.LaunchList = .{};
     errdefer list.deinit(gpa);
     list.language = if (cur) |c| try gpa.dupe(u8, @tagName(c)) else try gpa.dupe(u8, "");
+    list.language_title = if (cur) |c| try gpa.dupe(u8, syntax.info(c).title) else try gpa.dupe(u8, "");
+    list.no_file = rt.settings.launch_default;
     list.can_default = if (cur) |c| syntax.info(c).debugger != null else false;
 
     var read = try readLaunchFile(rt, gpa);

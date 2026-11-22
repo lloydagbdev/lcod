@@ -37,9 +37,9 @@ pub const LaunchList = struct {
     last_entry: ?usize = null,
     /// The current buffer's language tag (`zig`; empty when it has no language or no file).
     language: []u8 = &.{},
-    /// The language's name to show (`Zig`, `Rust`; empty with no language). TODO: filled by `Runtime.launchList` (from the language table's `title`).
+    /// The language's name to show (`Zig`, `Rust`; empty with no language), from the language table's `title`.
     language_title: []u8 = &.{},
-    /// What `Settings.launch_default` says to do when there is no launch file (`ask`: a host opens the picker). TODO: filled by `Runtime.launchList`.
+    /// What `Settings.launch_default` says to do when there is no launch file (`ask`: a host opens the picker).
     no_file: settings.LaunchDefault = .ask,
     /// The built-in default configuration for that language exists (`debug_start_builtin` and `debug_create_launch` can do something).
     can_default: bool = false,

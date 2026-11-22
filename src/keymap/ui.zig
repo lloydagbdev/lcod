@@ -33,6 +33,8 @@ pub const Ui = struct {
     language_tools: editor.ToolHealth = .{},
     /// Which language's row the list goes back to when the health check is closed.
     language_row: usize = 0,
+    /// The launch picker's own copy (`showLaunchPickerFrom`): every string owned, freed with the list.
+    launch_items: editor.LaunchList = .{},
     /// The actions menu of the selected row of a list (`row_actions.zig`): while it is open it has the keys and is drawn instead of the list, which keeps its state.
     row_menu: row_actions.Menu = .{},
     /// The last list of places that was shown, kept (a copy, owned) so `Alt+K s l` can show it again: its hits and the title it had (without the `(first N)`).
@@ -724,12 +726,27 @@ pub const Ui = struct {
     pub const Debug = enum { breakpoint, run, next, step_in, step_out, stop };
 
     /// A debugging key. The runtime says in its status message when it cannot (not stopped, debugging off, no launch file), so the command is
-    /// always run: the host shows `snapshot.debug_message`.
+    /// always run: the host shows `snapshot.debug_message`. `run` (F5) continues a stopped program; otherwise `Runtime.launchPlan` says whether
+    /// to start the last or default configuration without asking, or to open the launch picker (`LaunchList.problem` and `no_file`: a bad file
+    /// and a `launch_default` other than `ask` let the runtime say why there is nothing to start).
     pub fn debug(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, what: Debug) !void {
-        _ = .{ ui, gpa };
         switch (what) {
             .breakpoint => try rt.run(.debug_breakpoint),
-            .run => try rt.run(if (rt.available(.debug_continue)) .debug_continue else .debug_start),
+            .run => {
+                if (rt.available(.debug_continue)) return rt.run(.debug_continue);
+                var list = try rt.launchList(gpa);
+                defer list.deinit(gpa);
+                switch (try rt.launchPlan(gpa)) {
+                    .start_last, .start_default => try rt.run(.debug_start),
+                    .pick => {
+                        // A bad file says its line, and no file with a setting other than `ask` is the runtime's to answer: it does what the
+                        // setting says or says there is none. What is left is a choice only the user can make: the picker.
+                        if (list.problem.len > 0) return rt.run(.debug_start);
+                        if (!list.present and list.no_file != .ask) return rt.run(.debug_start);
+                        try ui.showLaunchPicker(gpa, rt);
+                    },
+                }
+            },
             .next => try rt.run(.debug_next),
             .step_in => try rt.run(.debug_step_in),
             .step_out => try rt.run(.debug_step_out),
@@ -1491,10 +1508,95 @@ pub const Ui = struct {
     /// picker; on the built-in row `debug_start_builtin`, closing it; on the create row `debug_create_launch` and then the picker opens again from the runtime's new list (the file is there now, so
     /// its entry is a row; it needs the runtime: `showLaunchPicker`). Tab on an entry opens its menu (`row_actions.zig`: `Start`, `Copy program path`, `Open launch.zon`). Esc closes. Public so a test can feed it.
     pub fn showLaunchPickerFrom(ui: *Ui, gpa: std.mem.Allocator, list: *const editor.LaunchList) !void {
-        _ = ui;
-        _ = gpa;
-        _ = list;
-        @panic("TODO");
+        ui.hideFinder(gpa); // the list that was open, and the launch copy that went with it
+        errdefer ui.hideFinder(gpa);
+
+        var kept = try copyLaunchList(gpa, list.*);
+        var handed_over = false;
+        defer if (!handed_over) kept.deinit(gpa);
+
+        const entries_len = kept.entries.len;
+        const extra: usize = if (!kept.can_default) 0 else if (kept.present) 1 else 2; // the built-in row, and the create row with no file
+        if (entries_len + extra == 0) {
+            const who = if (kept.language_title.len > 0) kept.language_title else "this file";
+            return ui.say(gpa, "no .fugon/launch.zon, and no default launch configuration for {s}", .{who});
+        }
+
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        defer rows.deinit(gpa);
+        try rows.ensureTotalCapacity(gpa, entries_len + extra);
+        for (kept.entries, 0..) |entry, i| {
+            const is_default = if (kept.default_entry) |d| d == i else false;
+            const is_last = if (kept.last_entry) |l| l == i else false;
+            const detail: []const u8 = if (is_default and is_last)
+                "default, last used"
+            else if (is_default)
+                "default"
+            else if (is_last)
+                "last used"
+            else
+                "";
+            rows.appendAssumeCapacity(.{
+                .label = try std.fmt.allocPrint(arena, "{s}  {s}  {s}", .{
+                    entry.name,
+                    if (entry.language.len > 0) entry.language else "any",
+                    entry.program,
+                }),
+                .detail = detail,
+                .value = i,
+            });
+        }
+        if (kept.can_default) {
+            rows.appendAssumeCapacity(.{
+                .label = try std.fmt.allocPrint(arena, "Run the built-in default for {s}", .{kept.language_title}),
+                .value = entries_len,
+            });
+            if (!kept.present) rows.appendAssumeCapacity(.{
+                .label = try std.fmt.allocPrint(arena, "Create .fugon/launch.zon for {s}", .{kept.language_title}),
+                .value = entries_len + 1,
+            });
+        }
+
+        ui.finder_kind = .launch;
+        try ui.finder.show(gpa, "Launch", rows.items); // copies the title and the rows
+        ui.finder.selected = @min(kept.last_entry orelse kept.default_entry orelse 0, ui.finder.shown.items.len -| 1);
+
+        // Handed over: from here the Ui owns the copy (and `hideFinder` frees it).
+        ui.launch_items = kept;
+        handed_over = true;
+    }
+
+    /// A deep copy of a launch list: every string the picker keeps is its own.
+    fn copyLaunchList(gpa: std.mem.Allocator, list: editor.LaunchList) !editor.LaunchList {
+        var out: editor.LaunchList = .{};
+        errdefer out.deinit(gpa);
+        out.present = list.present;
+        out.problem = try gpa.dupe(u8, list.problem);
+        out.entries = try gpa.alloc(editor.LaunchEntry, list.entries.len);
+        for (out.entries) |*e| e.* = .{ .index = 0, .name = &.{}, .language = &.{}, .program = &.{} };
+        for (list.entries, out.entries) |src, *dst| {
+            const name = try gpa.dupe(u8, src.name);
+            errdefer gpa.free(name);
+            const lang = try gpa.dupe(u8, src.language);
+            errdefer gpa.free(lang);
+            dst.* = .{
+                .index = src.index,
+                .name = name,
+                .language = lang,
+                .program = try gpa.dupe(u8, src.program),
+            };
+        }
+        out.default_entry = list.default_entry;
+        out.last_entry = list.last_entry;
+        out.language = try gpa.dupe(u8, list.language);
+        out.language_title = try gpa.dupe(u8, list.language_title);
+        out.no_file = list.no_file;
+        out.can_default = list.can_default;
+        return out;
     }
 
     fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
@@ -1611,6 +1713,7 @@ pub const Ui = struct {
         if (ui.finder_hits.len > 0) gpa.free(ui.finder_hits);
         ui.finder_hits = &.{};
         ui.freeLanguages(gpa);
+        ui.launch_items.deinit(gpa);
     }
 
     /// A key in the fuzzy list: type to narrow, Backspace to widen, Up, Down, PageUp and PageDown to move, Enter to choose (the palette runs the
@@ -1658,7 +1761,22 @@ pub const Ui = struct {
                         try ui.say(gpa, "syntax colours: {s}", .{style.format(&buf)});
                     },
                     .languages => try ui.showLanguageReport(gpa, item.value),
-                    .launch => @panic("TODO"), // Enter: see `showLaunchPickerFrom`
+                    .launch => {
+                        const value = item.value;
+                        const entries_len = ui.launch_items.entries.len;
+                        if (value < entries_len) {
+                            const index = ui.launch_items.entries[value].index;
+                            ui.hideFinder(gpa); // first: a command may open a prompt or a list of its own
+                            try rt.run(.{ .debug_start_with = index });
+                        } else if (value == entries_len) {
+                            ui.hideFinder(gpa);
+                            try rt.run(.debug_start_builtin);
+                        } else {
+                            ui.hideFinder(gpa);
+                            try rt.run(.debug_create_launch);
+                            try ui.showLaunchPicker(gpa, rt); // the file is there now: the picker of its new list
+                        }
+                    },
                     .language_report => {}, // a report is read, not chosen from: Esc goes back
                     .project_hits => {
                         const hit = ui.finder_hits[item.value];

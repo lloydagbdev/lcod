@@ -346,3 +346,21 @@ test "the adapter that starts: FUGON_DAP over a configuration's own, over the la
     try testing.expectEqualStrings("env-adapter", fx.rt.debuggerCommand(&.{}, .rust)[0]);
     try testing.expectEqual(@as(usize, 2), fx.rt.debuggerCommand(&.{}, null).len);
 }
+
+test "the launch list says the language's name to show and what launch_default says about no file" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    {
+        var l = try fx.rt.launchList(testing.allocator);
+        defer l.deinit(testing.allocator);
+        try testing.expectEqualStrings("", l.language_title); // the scratch buffer has no language
+        try testing.expectEqual(core.settings.LaunchDefault.ask, l.no_file);
+    }
+    try fx.open("a.zig");
+    fx.rt.settings.launch_default = .builtin;
+    var l = try fx.rt.launchList(testing.allocator);
+    defer l.deinit(testing.allocator);
+    try testing.expectEqualStrings("Zig", l.language_title);
+    try testing.expectEqual(core.settings.LaunchDefault.builtin, l.no_file);
+}

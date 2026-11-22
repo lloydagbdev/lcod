@@ -1934,6 +1934,58 @@ test "Shift+F5 stops debugging, and F5 with no launch file says so" {
     try s.waitForText("not debugging");
 }
 
+test "Alt+K d s lists the launch configurations, Enter starts the chosen one, and Esc closes the picker" {
+    var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
+    defer d.deinit();
+    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
+    try d.write(".fugon/launch.zon",
+        \\.{ .configurations = .{
+        \\    .{ .name = "one", .program = "${workspaceFolder}/one" },
+        \\    .{ .name = "second", .program = "${workspaceFolder}/two" },
+        \\} }
+    );
+    const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
+    defer std.testing.allocator.free(cwd);
+    const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
+    defer std.testing.allocator.free(fake);
+    const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
+    defer std.testing.allocator.free(fake_z);
+    _ = setenv("FUGON_DAP", fake_z, 1); // the editor starts the fake adapter as `lldb-dap`
+    defer _ = unsetenv("FUGON_DAP");
+
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.leader ++ "ds");
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.waitForText("Launch");
+    try s.waitForText("one  any  ${workspaceFolder}/one");
+    try s.waitForText("second  any  ${workspaceFolder}/two");
+
+    try s.send(key.escape); // closes the picker, starting nothing
+    try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
+
+    try s.send(key.leader ++ "ds");
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.send(key.down);
+    try s.send("\r"); // the second configuration
+    try s.waitForText("exited with code 0"); // the fake has no breakpoints: it ran to the end
+
+    // The one run last is the second: the picker says so on its row.
+    try s.send(key.leader ++ "ds");
+    try s.waitForText("last used");
+    var on_second = false;
+    for (0..24) |row| {
+        const text = try s.rowText(row);
+        defer s.gpa.free(text);
+        if (std.mem.indexOf(u8, text, "last used") == null) continue;
+        if (std.mem.indexOf(u8, text, "second") != null) on_second = true;
+        try std.testing.expect(std.mem.indexOf(u8, text, "one  any") == null);
+    }
+    try std.testing.expect(on_second);
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
+}
+
 test "F12 goes to the definition under the caret, and Ctrl+Alt+Left goes back to where it came from" {
     var d = try Dir.init(&.{ .{ "a.zig", "x\njump here\n" }, .{ "b.zig", "l0\nl1\n    target\n" } });
     defer d.deinit();

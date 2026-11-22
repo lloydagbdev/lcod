@@ -10,6 +10,8 @@
 //!   or the last one when it was the last). A buffer with unsaved changes is not closed: the message is `<name> has unsaved changes: not closed`.
 //! - Which path a row means: the buffer's file; the file picker's entry in its directory; quick open's and the recent files' paths (absolute: `Ui.finder_paths`; the recent
 //!   directories' too); a place's file (`Ui.finder_hits`, relative to the root unless absolute).
+//! - A configuration row of the launch picker (`Alt+K d s`) has `Start` (the same as Enter on it), `Copy program path` (the program as written, saying `copied program path`)
+//!   and `Open launch.zon` (opens `.fugon/launch.zon` under the root; the picker closes). The built-in and create rows have no menu.
 const std = @import("std");
 const editor = @import("editor");
 const keymap = @import("root.zig");
@@ -51,6 +53,8 @@ pub const Menu = struct {
     buffer: ?editor.BufferId = null,
     /// The language of the list of languages the actions are about (an index into the Ui's kept copy).
     language: ?usize = null,
+    /// The launch entry the actions are about (an index into the Ui's kept launch list).
+    launch: ?usize = null,
     /// What the header shows: the row's name.
     title: []u8 = &.{},
 
@@ -82,7 +86,15 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
         switch (ui.finder_kind) {
             // a choice of actions or a style: no row to act on
             .palette, .syntax_style, .code_actions, .language_report => return false,
-            .launch => return false, // TODO: Start, Copy program path, Open launch.zon on an entry row (see the test at the end)
+            .launch => {
+                if (item.value >= ui.launch_items.entries.len) return false; // the built-in and create rows have no menu
+                m.title = try gpa.dupe(u8, ui.launch_items.entries[item.value].name);
+                m.launch = item.value;
+                m.actions[0] = .start_config;
+                m.actions[1] = .copy_program;
+                m.actions[2] = .open_launch_file;
+                m.len = 3;
+            },
             .languages => {
                 if (item.value >= ui.language_items.len) return false;
                 const h = ui.language_items[item.value];
@@ -168,7 +180,20 @@ pub fn key(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Ui.Nav) !v
                     if (index >= ui.language_items.len) return;
                     try copyText(ui, gpa, ui.language_items[index].hint, "copied install hint");
                 },
-                .start_config, .copy_program, .open_launch_file => @panic("TODO"),
+                .start_config => if (m.launch) |index| {
+                    if (index >= ui.launch_items.entries.len) return;
+                    const file_index = ui.launch_items.entries[index].index;
+                    ui.hideFinder(gpa); // first: the command may open a prompt or a list of its own
+                    try rt.run(.{ .debug_start_with = file_index });
+                },
+                .copy_program => if (m.launch) |index| {
+                    if (index >= ui.launch_items.entries.len) return;
+                    try copyText(ui, gpa, ui.launch_items.entries[index].program, "copied program path");
+                },
+                .open_launch_file => {
+                    ui.hideFinder(gpa);
+                    _ = try rt.open(".fugon/launch.zon");
+                },
             }
         },
         else => {},

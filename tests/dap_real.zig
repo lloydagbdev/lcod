@@ -67,9 +67,9 @@ test "lldb-dap: a breakpoint, a stop at its line, a step, a second stop, and the
     const program = program_buf[0..try std.Io.Dir.cwd().realPathFile(testing.io, options.debuggee, &program_buf)];
     var source_buf: [std.fs.max_path_bytes]u8 = undefined;
     const source = source_buf[0..try std.Io.Dir.cwd().realPathFile(testing.io, options.debuggee_source, &source_buf)];
-    const launch = try std.fmt.allocPrint(gpa, "{{\"configurations\":[{{\"name\":\"debuggee\",\"program\":\"{s}\"}}]}}", .{program});
+    const launch = try std.fmt.allocPrint(gpa, ".{{ .configurations = .{{ .{{ .name = \"debuggee\", .program = \"{s}\" }} }} }}", .{program});
     defer gpa.free(launch);
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/launch.json", .data = launch });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/launch.zon", .data = launch });
 
     var rt = try editor.Runtime.init(gpa, testing.io, root, "scratch", "");
     defer rt.deinit();

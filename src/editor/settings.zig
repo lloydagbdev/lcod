@@ -53,10 +53,15 @@ pub const Settings = struct {
     /// other panes' borders are the plain colour).
     pane_dim: u8 = 30,
     pane_focus_border: bool = false,
+    /// What debugging does when `.fugon/launch.zon` is not there: `ask` (a host opens the launch picker, which offers to create one or to run the language's default), `create` (write the default file and
+    /// start it), `builtin` (run the language's default configuration from memory, writing nothing), `off` (say there is no launch file).
+    launch_default: LaunchDefault = .ask,
     /// Leader chords of the user's own (`keymap/user_keys.zig` builds the tree and judges each entry: a bad one is reported and skipped, the rest apply). The strings live in the
     /// parse arena. Not checked here beyond their shape: the core does not know the leader's tree.
     bindings: []const Bind = &.{},
 };
+
+pub const LaunchDefault = enum { ask, create, builtin, off };
 
 /// One leader chord: the letters pressed after the leader (`"xy"` is Alt+K, x, y) and what they run: a catalog id (`"text.upper"`), `"shell:<name>"` for a shell action,
 /// or `"none"` to take a chord of the built-in tree away.
@@ -544,6 +549,47 @@ test "a settings file that is huge or nests very deep is bad, not a crash" {
         .bad => |m| {
             defer gpa.free(m);
             try testing.expect(std.mem.indexOf(u8, m, "longer than") != null);
+        },
+    }
+}
+
+test "launch_default: four values, ask is the default, a wrong one is named" {
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const u8, LaunchDefault }{ .{ "ask", .ask }, .{ "create", .create }, .{ "builtin", .builtin }, .{ "off", .off } }) |c| {
+        const text = try std.fmt.allocPrint(gpa, ".{{ .launch_default = .{s} }}", .{c[0]});
+        defer gpa.free(text);
+        var out = try parse(gpa, text);
+        switch (out) {
+            .ok => |*ok| {
+                defer ok.deinit();
+                try std.testing.expectEqual(c[1], ok.settings.launch_default);
+            },
+            .bad => |m| {
+                gpa.free(m);
+                return error.TestUnexpectedResult;
+            },
+        }
+    }
+    var none = try parse(gpa, ".{}");
+    switch (none) {
+        .ok => |*ok| {
+            defer ok.deinit();
+            try std.testing.expectEqual(LaunchDefault.ask, ok.settings.launch_default);
+        },
+        .bad => |m| {
+            gpa.free(m);
+            return error.TestUnexpectedResult;
+        },
+    }
+    switch (try parse(gpa, ".{ .launch_default = .sometimes }")) {
+        .ok => |*ok| {
+            var o = ok.*;
+            o.deinit();
+            return error.TestUnexpectedResult;
+        },
+        .bad => |m| {
+            defer gpa.free(m);
+            try std.testing.expect(std.mem.indexOf(u8, m, "launch_default") != null or std.mem.indexOf(u8, m, "sometimes") != null);
         },
     }
 }

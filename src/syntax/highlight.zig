@@ -25,6 +25,8 @@ pub const Info = struct {
     /// The program names a `#!` line may name for this language (`python3`, `bash`): matched against the interpreter's base name with a trailing version
     /// (digits and dots) taken off, so `python3.11` and `lua5.4` are `python` and `lua` (`langForShebang`).
     interpreters: []const []const u8 = &.{},
+    /// The debug adapter for the language: its command, or null when the debugger is not wired for it (the adapter's launch request must match the session's: `lldb-dap`'s `program`, `args` and `cwd`).
+    debugger: ?[]const []const u8 = null,
 };
 
 /// One row per `Lang`, in the order of the enum, so `info` is an index.
@@ -709,4 +711,17 @@ test "a path that ends in a separator is a folder, not a file of a language; nam
     try std.testing.expectEqual(@as(?Lang, .toml), langForPath("Cargo.lock"));
     try std.testing.expect(langForPath("cargo.lock") == null); // a whole name is case-sensitive
     try std.testing.expectEqual(@as(?Lang, .json), langForPath("X.JSON")); // an extension is not
+}
+
+test "the languages with a debugger are the native ones, and the command is not empty" {
+    const native = [_]Lang{ .zig, .c, .cpp, .rust };
+    for (table) |row| {
+        var is_native = false;
+        for (native) |n| is_native = is_native or n == row.lang;
+        if (is_native) {
+            try std.testing.expectEqualStrings("lldb-dap", row.debugger.?[0]);
+        } else {
+            try std.testing.expect(row.debugger == null);
+        }
+    }
 }

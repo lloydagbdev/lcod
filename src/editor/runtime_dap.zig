@@ -17,6 +17,10 @@ pub const State = struct {
     stops: u64 = 0,
     exec: ?core.BufferId = null,
     synced: std.ArrayList(core.BufferId) = .empty,
+    /// `FUGON_DAP` was set by the host: it replaces every adapter (`Runtime.debuggerCommand`). TODO: set by `configureServers`.
+    command_from_env: bool = false,
+    /// The file index of the configuration run last in this session (`launch.zon`), null before one was. TODO: set by the start commands.
+    last_launch: ?usize = null,
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         if (self.client) |c| c.deinit();
@@ -44,7 +48,8 @@ pub fn debugStatus(rt: *const Runtime) @import("snapshot.zig").Debug {
 pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
     return switch (cmd) {
         .debug_breakpoint => true,
-        .debug_start => rt.dap.enabled and rt.dap.client == null,
+        .debug_start, .debug_start_with, .debug_start_builtin => rt.dap.enabled and rt.dap.client == null,
+        .debug_create_launch => true,
         .debug_continue, .debug_next, .debug_step_in, .debug_step_out => if (rt.dap.client) |c| c.session.state == .stopped else false,
         .debug_stop => rt.dap.client != null,
         else => false,
@@ -116,6 +121,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
             rt.dap.stops = 0;
             client.push();
         },
+        .debug_start_with, .debug_start_builtin, .debug_create_launch => @panic("TODO"),
         .debug_continue, .debug_next, .debug_step_in, .debug_step_out => {
             const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
             if (c.session.state != .stopped) return setDebugMessage(rt, "not stopped", .{});

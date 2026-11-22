@@ -142,7 +142,9 @@ pub const catalog = [_]Action{
 
     // debugging (the runtime does them: the program, the breakpoints and the adapter are its)
     .{ .id = "debug.breakpoint", .group = .debug, .label = "Toggle breakpoint", .description = "Set or remove a breakpoint on the caret's line.", .command = .debug_breakpoint },
-    .{ .id = "debug.start", .group = .debug, .label = "Start debugging", .description = "Run the program of .fugon/launch.json under the debugger.", .command = .debug_start },
+    .{ .id = "debug.start", .group = .debug, .label = "Start debugging", .description = "Run the program of .fugon/launch.zon under the debugger: the one used last, or the default one.", .command = .debug_start },
+    .{ .id = "debug.start_builtin", .group = .debug, .label = "Start debugging with the language's default", .description = "Run the built-in default configuration of this file's language under the debugger, without a launch file.", .command = .debug_start_builtin },
+    .{ .id = "debug.create_launch", .group = .debug, .label = "Create launch.zon", .description = "Write .fugon/launch.zon with the default configuration of this file's language (never over a file that is there).", .command = .debug_create_launch },
     .{ .id = "debug.continue", .group = .debug, .label = "Continue", .description = "Run on to the next breakpoint.", .command = .debug_continue },
     .{ .id = "debug.next", .group = .debug, .label = "Step over", .description = "Run to the next line of this function.", .command = .debug_next },
     .{ .id = "debug.step_in", .group = .debug, .label = "Step into", .description = "Run to the first line of the call on this line.", .command = .debug_step_in },
@@ -164,7 +166,7 @@ pub fn byId(id: []const u8) ?*const Action {
 }
 
 /// Commands that take their argument from the moment and so are not in the catalog.
-const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename", "code_action", "workspace_symbols" };
+const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename", "code_action", "workspace_symbols", "debug_start_with" };
 
 test "ids are unique, lower case and dotted, with a label and a description" {
     for (catalog, 0..) |a, i| {

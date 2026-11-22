@@ -21,7 +21,7 @@ fn fakeCommand(extra: []const u8) []const []const u8 {
 }
 
 const eight_lines = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n";
-const launch_json = "{\"configurations\":[{\"name\":\"run\",\"program\":\"${workspaceFolder}/prog\"}]}";
+const launch_zon = ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }";
 
 const Fx = struct {
     tmp: testing.TmpDir,
@@ -29,7 +29,7 @@ const Fx = struct {
     rt: Runtime,
     snap: core.Snapshot,
 
-    /// `launch`: whether `.fugon/launch.json` exists.
+    /// `launch`: whether `.fugon/launch.zon` exists.
     fn init(fx: *Fx, extra: []const u8, launch: bool) !void {
         fx.tmp = testing.tmpDir(.{ .iterate = true });
         errdefer fx.tmp.cleanup();
@@ -44,7 +44,7 @@ const Fx = struct {
         fx.snap = core.Snapshot.init(testing.allocator);
         if (launch) {
             try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
-            try fx.put(".fugon/launch.json", launch_json);
+            try fx.put(".fugon/launch.zon", launch_zon);
         }
     }
 
@@ -152,18 +152,18 @@ test "starting says why when it cannot: debugging off, no launch file, a bad one
 
     fx.rt.dap.enabled = true;
     try testing.expect(fx.rt.available(.debug_start));
-    try fx.rt.run(.debug_start); // no .fugon/launch.json
+    try fx.rt.run(.debug_start); // no .fugon/launch.zon (launch_default is ask: nothing is made, a host opens the picker)
     try testing.expectEqual(core.DebugState.off, try fx.state());
-    try fx.expectMessage("launch.json");
+    try fx.expectMessage("launch.zon");
     try testing.expect(fx.rt.dap.client == null);
 
     try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
-    try fx.put(".fugon/launch.json", "{ not json");
+    try fx.put(".fugon/launch.zon", ".{ not zon");
     try fx.rt.run(.debug_start);
     try testing.expectEqual(core.DebugState.off, try fx.state());
-    try fx.expectMessage("launch.json");
+    try fx.expectMessage("launch.zon:"); // the parser's line and column
 
-    try fx.put(".fugon/launch.json", launch_json);
+    try fx.put(".fugon/launch.zon", launch_zon);
     fx.rt.dap.command = &.{"/nonexistent/fugon-test-adapter"};
     try fx.rt.run(.debug_start);
     try testing.expectEqual(core.DebugState.off, try fx.state());

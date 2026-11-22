@@ -345,6 +345,29 @@ pub const Runtime = struct {
         return out;
     }
 
+    /// The configurations of `.fugon/launch.zon` for the launch picker (see `launch_info.zig`); free it with `LaunchList.deinit`. Reads the file; starts nothing.
+    pub fn launchList(rt: *Runtime, gpa: std.mem.Allocator) !core.LaunchList {
+        _ = rt;
+        _ = gpa;
+        @panic("TODO");
+    }
+
+    /// What `F5` would do now: `start_last`, `start_default` or `pick` (see `LaunchPlan`).
+    pub fn launchPlan(rt: *Runtime, gpa: std.mem.Allocator) !core.LaunchPlan {
+        _ = rt;
+        _ = gpa;
+        @panic("TODO");
+    }
+
+    /// The command that starts the debug adapter, by precedence: `FUGON_DAP` (when the host's environment set it), else `config_adapter` when it has words, else the `debugger` command of the
+    /// table row of `lang` (null for none), else the runtime's default (`dap.command`). Borrowed.
+    pub fn debuggerCommand(rt: *const Runtime, config_adapter: []const []const u8, lang: ?syntax.Lang) []const []const u8 {
+        _ = rt;
+        _ = config_adapter;
+        _ = lang;
+        @panic("TODO");
+    }
+
     /// The debugger's and git's state, and whether servers are on, for the health check.
     pub fn toolHealth(rt: *const Runtime) core.ToolHealth {
         const command = rt.dap.command;
@@ -675,7 +698,7 @@ pub const Runtime = struct {
             .definition => try rt.requestDefinition(),
             .definition_back => try rt.jumpBack(),
             .auto_complete => try rt.toggleAutoComplete(),
-            .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
+            .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
             else => try rt.ws.run(cmd),
         }
     }
@@ -707,7 +730,7 @@ pub const Runtime = struct {
             .code_action => |i| return rt.codeActionAvailable(i),
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete => return true,
-            .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
+            .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
             else => return rt.ws.available(cmd),
         }
     }

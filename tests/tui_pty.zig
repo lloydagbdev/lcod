@@ -1881,7 +1881,7 @@ test "debugging in the terminal: F9 puts a dot in the gutter, F5 runs to it and 
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\nthree\nfour\nfive\n" }});
     defer d.deinit();
     try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
-    try d.write(".fugon/launch.json", "{\"configurations\":[{\"name\":\"run\",\"program\":\"${workspaceFolder}/prog\"}]}");
+    try d.write(".fugon/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
     const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
     defer std.testing.allocator.free(cwd);
     const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
@@ -1929,7 +1929,7 @@ test "Shift+F5 stops debugging, and F5 with no launch file says so" {
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer s.deinit();
     try s.send(key.f5);
-    try s.waitForText("no .fugon/launch.json");
+    try s.waitForText("no .fugon/launch.zon");
     try s.send(key.shift_f5);
     try s.waitForText("not debugging");
 }

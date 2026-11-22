@@ -28,6 +28,10 @@ pub const CodeActionItem = @import("runtime.zig").CodeActionItem;
 pub const Runtime = @import("runtime.zig").Runtime;
 /// What the editor says about its languages and tools (the list of languages and its health check): see `health.zig`.
 pub const LanguageHealth = @import("health.zig").LanguageHealth;
+/// What the launch picker is built from: `Runtime.launchList`, `launchPlan` (see `launch_info.zig`).
+pub const LaunchEntry = @import("launch_info.zig").LaunchEntry;
+pub const LaunchList = @import("launch_info.zig").LaunchList;
+pub const LaunchPlan = @import("launch_info.zig").LaunchPlan;
 pub const ToolHealth = @import("health.zig").ToolHealth;
 pub const ServerState = @import("health.zig").ServerState;
 pub const ServerFeatures = @import("health.zig").Features;
@@ -463,7 +467,14 @@ pub const Command = union(enum) {
     /// index from the moment (the host's list): not in the catalog.
     code_action: usize,
     debug_breakpoint,
+    /// `F5`: starts the configuration used last in this session, else the one the launch file names as `.default`; with neither (or no file) it says what to do (`Runtime.launchPlan` tells a host which).
     debug_start,
+    /// Starts the configuration of that index of `.fugon/launch.zon` (`Runtime.launchList`'s `LaunchEntry.index`), and remembers it as the last. Takes its index from the moment (the host's picker): not in the catalog.
+    debug_start_with: usize,
+    /// Runs the current buffer's language's built-in default configuration from memory, writing nothing.
+    debug_start_builtin,
+    /// Writes `.fugon/launch.zon` with the current buffer's language's default configuration; never over a file that is there.
+    debug_create_launch,
     debug_continue,
     debug_next,
     debug_step_in,
@@ -864,7 +875,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -1013,7 +1024,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -2299,6 +2310,7 @@ test {
     _ = @import("runtime_fixes_test.zig");
     _ = @import("runtime_inject_test.zig");
     _ = @import("runtime_health_test.zig");
+    _ = @import("runtime_launch_test.zig");
     _ = @import("runtime_shebang_test.zig");
     _ = @import("runtime_root_test.zig");
     _ = @import("runtime_tidy_test.zig");

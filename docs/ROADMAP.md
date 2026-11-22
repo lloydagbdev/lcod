@@ -312,6 +312,15 @@ Today: Zig, C and JSON have a grammar; Zig and C have a language server. Decisio
 
 Each language comes with a highlight test, a detection test and a line in README and USER_GUIDE. A grammar that does not ship its generated `parser.c` is not added. Every server is optional: a missing one leaves the editor plain (rule 4).
 
+### Later: font size in the desktop editor (not started; 2026-11-22)
+
+Desktop only; the terminal editor has nothing to do here (the terminal owns its font). Two settings, because the text a person reads in a buffer and the editor's own chrome are not the same size to choose: **the buffer views' font size** and **the shell's font size** (the global bar, the pane bars, the lists, the prompts, the hover box, the which-key list). Each is a setting in the settings file with its own default.
+
+- **`Ctrl+Plus` and `Ctrl+Minus` resize the buffer views' font** (and `Ctrl+0` back to the setting's value, if the keys are free). They never change the shell's size, which is only set in the settings. The change is for the session unless the user writes it down; whether it is kept is an open question.
+- The view is a monospace cell grid (Open decision 1), so a new size means a new cell size: the host re-measures, tells the core the view's width and height in cells again (`Runtime.setViewWidth` and the rows) and repaints; the core and the keymap learn nothing about fonts (rules 2 and 3).
+- Keys to check first (AGENTS.md, "Keyboard facts"): gris has a partial key set (no slash, check `+` and `-`, and what `Ctrl+Plus` is on a Spanish layout, where `+` shares a key with `*` and `Ctrl+Shift` may be needed). Anything gris cannot deliver also gets a leader chord and a palette entry, and a command in the catalog only if the core is involved (it is not: these are host actions, like opening a list).
+- Touches: gris's font loading must accept a size change at run time (the font cache is per size); the tiles' pixel layout (bars and gaps follow the shell's size, panes follow the buffer's). Tests: the headless desktop tests with two sizes (the cell grid and the bar heights follow), and the settings parser.
+
 ### To watch: a desktop crash, and bars under lists
 
 - A **crash of the desktop editor** was seen once (2026-11-22, build `ed62040`) and not reproduced: Debug on X11 with every new prompt, list, pane operation, mouse path and window resize showed nothing. Untried: the native Wayland backend, a Release build, a language server or debugger running. USER_GUIDE section 15 says what to report. Until it is found, the first thing to ask on a report is the terminal output of `fugon-desktop` run from a shell.

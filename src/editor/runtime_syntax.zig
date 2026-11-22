@@ -25,6 +25,10 @@ pub const State = struct {
     enabled: bool = true,
     /// A parse was left unfinished: call `poll` again soon (see `Runtime.busy`).
     busy: bool = false,
+    /// How many times a `Syntax` was created (or tried: `init` can fail). A language whose parser or query cannot load must be tried once, not on every round. TODO: count, and remember a failure.
+    init_attempts: usize = 0,
+    /// A test seam: while set, creating a parser for this language fails as a broken query would (`error.BadQuery`).
+    fail_init: ?syntax.Lang = null,
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         for (self.entries.items) |*e| e.sx.deinit();

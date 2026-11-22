@@ -68,3 +68,12 @@ test "the servers of the common languages" {
 test "a language with an underscore in its name has the variable FUGON_LSP_C_SHARP" {
     try testing.expectEqualStrings("FUGON_LSP_C_SHARP", syntax.serverEnvName(.c_sharp));
 }
+
+test "the servers of the second group of languages" {
+    const state: runtime_lsp.State = .{};
+    try testing.expectEqualStrings("rust-analyzer", state.commands.get(.rust).?[0]);
+    try testing.expectEqualStrings("gopls", state.commands.get(.go).?[0]);
+    try testing.expectEqualStrings("clangd", state.commands.get(.cpp).?[0]); // C and C++ share the program (each language its own session)
+    try testing.expect(state.commands.get(.make) == null);
+    try testing.expectEqualStrings("makefile", runtime_lsp.languageId(.make));
+}

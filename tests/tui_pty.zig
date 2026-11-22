@@ -94,17 +94,30 @@ const Screen = struct {
     rows: usize,
     cols: usize,
     cells: []u21,
+    /// Whether the cell was written with reverse video or a background colour on (what a bar's fill is): what `filled` reports.
+    fills: []bool,
     r: usize = 0,
     c: usize = 0,
+    /// The pen: reverse video or a background colour is on now.
+    pen_fill: bool = false,
 
     fn init(gpa: std.mem.Allocator, rows: usize, cols: usize) !Screen {
         const cells = try gpa.alloc(u21, rows * cols);
+        errdefer gpa.free(cells);
         @memset(cells, ' ');
-        return .{ .rows = rows, .cols = cols, .cells = cells };
+        const fills = try gpa.alloc(bool, rows * cols);
+        @memset(fills, false);
+        return .{ .rows = rows, .cols = cols, .cells = cells, .fills = fills };
     }
 
     fn deinit(sc: *Screen, gpa: std.mem.Allocator) void {
         gpa.free(sc.cells);
+        gpa.free(sc.fills);
+    }
+
+    /// Whether the cell at (`x`, `row`) has reverse video or a background colour.
+    fn filled(sc: *const Screen, x: usize, at_row: usize) bool {
+        return sc.fills[at_row * sc.cols + x];
     }
 
     fn feed(sc: *Screen, bytes: []const u8) void {
@@ -122,10 +135,28 @@ const Screen = struct {
                 const n = std.unicode.utf8ByteSequenceLength(b) catch 1;
                 const end = @min(i + n, bytes.len);
                 const cp = std.unicode.utf8Decode(bytes[i..end]) catch '?';
-                if (sc.r < sc.rows and sc.c < sc.cols) sc.cells[sc.r * sc.cols + sc.c] = cp;
+                if (sc.r < sc.rows and sc.c < sc.cols) {
+                    sc.cells[sc.r * sc.cols + sc.c] = cp;
+                    sc.fills[sc.r * sc.cols + sc.c] = sc.pen_fill;
+                }
                 sc.c += 1;
                 i = end;
             }
+        }
+    }
+
+    /// Select Graphic Rendition: only what makes a fill (reverse video, a background colour) is followed.
+    fn sgr(sc: *Screen, params: []const u8) void {
+        if (params.len == 0) {
+            sc.pen_fill = false;
+            return;
+        }
+        var it = std.mem.tokenizeAny(u8, params, ";");
+        while (it.next()) |tok| {
+            if (std.mem.eql(u8, tok, "0")) sc.pen_fill = false;
+            if (std.mem.eql(u8, tok, "7")) sc.pen_fill = true;
+            if (std.mem.eql(u8, tok, "27") or std.mem.eql(u8, tok, "49")) sc.pen_fill = false;
+            if (std.mem.eql(u8, tok, "48") or std.mem.startsWith(u8, tok, "48:") or (tok.len == 2 and tok[0] == '4' and tok[1] >= '0' and tok[1] <= '7')) sc.pen_fill = true;
         }
     }
 
@@ -146,7 +177,11 @@ const Screen = struct {
                         sc.r = to_row -| 1;
                         sc.c = to_col -| 1;
                     },
-                    'J' => @memset(sc.cells, ' '),
+                    'J' => {
+                        @memset(sc.cells, ' ');
+                        @memset(sc.fills, false);
+                    },
+                    'm' => sc.sgr(params),
                     else => {},
                 }
                 return j + 1;
@@ -208,22 +243,22 @@ const Session = struct {
     /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
     /// The editor started with no file and nothing else: what a user gets from `fugon` alone (the other starts give the tests a sample file to work on).
     fn startBare(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
-        return startFull(gpa, rows, cols, null, &.{}, "Ln 1, Col 1", null, false, null, false);
+        return startFull(gpa, rows, cols, null, &.{}, "1:1", null, false, null, false);
     }
 
     fn startIn(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, false, null, true);
+        return startFull(gpa, rows, cols, dir, args, "1:1", null, false, null, true);
     }
 
     /// Like `startIn`, but with no file at all: an empty `untitled` buffer, as the editor now starts. For a test that needs
     /// its own `dir` (a save lands there) and a buffer with no file.
     fn startInUntitled(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, &.{}, "Ln 1, Col 1", null, false, null, false);
+        return startFull(gpa, rows, cols, dir, &.{}, "1:1", null, false, null, false);
     }
 
     /// Like `startIn`, with version control on (the tests that are not about it keep it off).
     fn startInVcs(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, "Ln 1, Col 1", null, true, null, true);
+        return startFull(gpa, rows, cols, dir, args, "1:1", null, true, null, true);
     }
 
     /// Like `startIn`, waiting for `ready` on the screen (a message takes the place of the position in the status bar).
@@ -496,7 +531,9 @@ fn numberedLines(gpa: std.mem.Allocator, count: usize) ![]u8 {
 
 // ---- the tests ----
 
-const status_row = 23; // the last row of a 24-row terminal
+/// The rows of a 24-row terminal: the panes' own bars (one under each pane: for the panes at the bottom this row) and the window's global bar, the last row.
+const status_row = 22;
+const global_row = 23;
 
 test "it draws the text and the status, and Ctrl+Q ends it cleanly" {
     var s = try Session.start(std.testing.allocator, 24, 80);
@@ -504,7 +541,7 @@ test "it draws the text and the status, and Ctrl+Q ends it cleanly" {
     try expectRow(&s, 0, "1 const std = @import(\"std\");");
     try expectRow(&s, 2, "3 pub fn main() void {");
     try expectRow(&s, 3, "héllo, tui");
-    try expectRow(&s, status_row, "Ln 1, Col 1    6 lines");
+    try expectRow(&s, status_row, "1:1  6 lines");
 
     try s.send(key.ctrl_q);
     try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
@@ -514,12 +551,12 @@ test "with no file the editor starts with an empty untitled buffer, not a sample
     var s = try Session.startBare(std.testing.allocator, 24, 80);
     defer s.deinit();
     try expectRow(&s, status_row, "untitled");
-    try expectRow(&s, status_row, "Ln 1, Col 1    1 lines");
+    try expectRow(&s, status_row, "1:1  1 lines");
     const row = try s.rowText(0);
     defer s.gpa.free(row);
     try std.testing.expect(std.mem.indexOf(u8, row, "const") == null);
     try s.send("hi");
-    try s.waitForText("Ln 1, Col 3");
+    try s.waitForText("1:3");
     try expectRow(&s, 0, "1 hi");
 }
 
@@ -527,10 +564,10 @@ test "typed text goes in, non-ASCII counts as one column, and backspace takes it
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.send("hé");
-    try s.waitForText("Ln 1, Col 3");
+    try s.waitForText("1:3");
     try expectRow(&s, 0, "héconst std");
     try s.send(key.backspace);
-    try s.waitForText("Ln 1, Col 2");
+    try s.waitForText("1:2");
     try expectRow(&s, 0, "hconst std");
 }
 
@@ -543,7 +580,7 @@ test "a line longer than the window scrolls sideways: the view follows the caret
         @memcpy(typed[block * 10 + 1 ..][0..9], "123456789");
     }
     try s.send(&typed);
-    try s.waitForText("Col 101");
+    try waitForRow(&s, status_row, "1:101"); // the pane's bar says where the caret is
     // the caret is at cell 100: the view starts at 100 + 4 (margin) + 1 - 35 = 70, block H; the rest of the line follows
     try waitForRow(&s, 0, "H123456789I123456789J123456789const");
     const row = try s.rowText(0);
@@ -551,12 +588,12 @@ test "a line longer than the window scrolls sideways: the view follows the caret
     try std.testing.expect(std.mem.indexOf(u8, row, "A123456789") == null);
 
     try s.send(key.home);
-    try s.waitForText("Col 1");
+    try waitForRow(&s, status_row, "1:1  6 lines");
     try waitForRow(&s, 0, "A123456789B123456789C123456789D12");
     try s.send(key.end);
-    try s.waitForText("Col 128"); // the typed 100 and the 27 of the first line, plus one
+    try waitForRow(&s, status_row, "1:128"); // the typed 100 and the 27 of the first line, plus one
     try s.send("Z");
-    try s.waitForText("Col 129");
+    try waitForRow(&s, status_row, "1:129");
     try waitForRow(&s, 0, "Z"); // the caret's own cell is in view
 }
 
@@ -564,11 +601,11 @@ test "arrows move, and Home and End go to the ends of the line" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.send(key.down ++ key.down ++ key.right ++ key.right);
-    try s.waitForText("Ln 3, Col 3");
+    try s.waitForText("3:3");
     try s.send(key.end);
-    try s.waitForText("Ln 3, Col 21"); // "pub fn main() void {" is 20 characters: the cursor goes after the last
+    try s.waitForText("3:21"); // "pub fn main() void {" is 20 characters: the cursor goes after the last
     try s.send(key.home);
-    try s.waitForText("Ln 3, Col 1");
+    try s.waitForText("3:1");
 }
 
 test "going past the first line ends at the very start, and past the last line at the very end" {
@@ -577,25 +614,25 @@ test "going past the first line ends at the very start, and past the last line a
 
     // on the first line, Up goes to its very first position
     try s.send(key.right ++ key.right ++ key.right);
-    try s.waitForText("Ln 1, Col 4");
+    try s.waitForText("1:4");
     try s.send(key.up);
-    try s.waitForText("Ln 1, Col 1");
+    try s.waitForText("1:1");
 
     // Down keeps going to the last line (the empty one after the final newline) and stays there
     for (0..12) |_| try s.write(key.down);
     _ = try s.pump(150);
-    try s.waitForText("Ln 6, Col 1");
+    try s.waitForText("6:1");
 
     // with text on the last line, Down on it goes to the very end of the text
     try s.send(key.backspace); // joins the last line to "}"
-    try s.waitForText("Ln 5, Col 2");
+    try s.waitForText("5:2");
     try s.send(key.home);
-    try s.waitForText("Ln 5, Col 1");
+    try s.waitForText("5:1");
     try s.send(key.down);
-    try s.waitForText("Ln 5, Col 2");
+    try s.waitForText("5:2");
     try s.send(key.page_up);
     try s.send(key.page_up);
-    try s.waitForText("Ln 1, Col 1");
+    try s.waitForText("1:1");
 }
 
 test "the wheel scrolls without moving the cursor, and typing brings the cursor back into view" {
@@ -604,14 +641,14 @@ test "the wheel scrolls without moving the cursor, and typing brings the cursor 
     try s.send(key.wheel_down(10, 5));
     try s.waitForText("   4     std.debug.print"); // line 4 is the first row
     try expectRow(&s, 0, "4     std.debug.print");
-    try expectRow(&s, status_row, "Ln 1, Col 1"); // the cursor did not move
+    try expectRow(&s, status_row, "1:1"); // the cursor did not move
 
     // the next frame does not snap the view back: a wheel turn is not undone by anything but a command
     try s.send(key.wheel_down(10, 5));
     try expectRow(&s, 0, "   6"); // line 6, the last, is now the first row: the wheel stops at the end of the text
 
     try s.send("x"); // a command moves the cursor: it is revealed again
-    try s.waitForText("Ln 1, Col 2");
+    try s.waitForText("1:2");
     try expectRow(&s, 0, "1 xconst std");
 }
 
@@ -663,7 +700,7 @@ test "FUGON_TUI_TRACE appends numeric fields, one line per loop iteration" {
         80,
         d.path,
         &.{"a.txt"},
-        "Ln 1, Col 1",
+        "1:1",
         null,
         .{ "FUGON_TUI_TRACE", trace_path },
     );
@@ -696,11 +733,11 @@ test "a page moves by a screenful: the screen is taller than the text, so Page D
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.send(key.page_down);
-    try s.waitForText("Ln 6, Col 1"); // the last line (empty) is within a page
+    try s.waitForText("6:1"); // the last line (empty) is within a page
     try s.send(key.page_down);
-    try s.waitForText("Ln 6, Col 1"); // and past it nothing moves further
+    try s.waitForText("6:1"); // and past it nothing moves further
     try s.send(key.page_up);
-    try s.waitForText("Ln 1, Col 1");
+    try s.waitForText("1:1");
 }
 
 test "a caret on each of three lines: typing goes to all, and undo takes it back in one step" {
@@ -709,7 +746,7 @@ test "a caret on each of three lines: typing goes to all, and undo takes it back
     try s.send(key.ctrl_alt_down ++ key.ctrl_alt_down);
     try s.waitForText("3 carets");
     try s.send("x");
-    try s.waitForText("Ln 3, Col 2");
+    try s.waitForText("3:2");
     try expectRow(&s, 0, "1 xconst std");
     try expectRow(&s, 1, "2 x");
     try expectRow(&s, 2, "3 xpub fn main");
@@ -724,7 +761,7 @@ test "a caret on each of three lines: typing goes to all, and undo takes it back
 
     try s.send(key.escape); // back to one caret
     try s.send("y");
-    try s.waitForText("Ln 3, Col 3");
+    try s.waitForText("3:3");
 }
 
 test "selection mode extends, and a text tool acts on the selection" {
@@ -762,7 +799,7 @@ test "a sequence goes into each caret, and a recording runs again" {
     try s.send(key.ctrl_z);
     try s.send(key.escape); // one caret again: the newest one, on line 3
     try s.send(key.up ++ key.up);
-    try s.waitForText("Ln 1, Col 1");
+    try s.waitForText("1:1");
 
     try s.send(key.leader ++ "rr");
     try s.waitForText("REC");
@@ -797,7 +834,7 @@ test "the leader lists what can follow, a letter narrows it, and Esc leaves with
 
     try s.send(key.leader ++ "e" ++ key.backspace ++ "v"); // into edit, back up one level, then v: selection mode, from the top menu
     try s.waitForText("SELECT");
-    try expectRow(&s, status_row, "Ln 1, Col 1");
+    try expectRow(&s, status_row, "1:1");
 }
 
 test "arrows and Enter walk the leader's menus, and run an action as its letter would" {
@@ -837,7 +874,7 @@ test "an action that does not apply is not run, and an unknown letter leaves the
     try s.send(key.leader ++ "z");
     try std.testing.expect(!try s.screenHas("LEADER"));
     try s.send("q"); // typed text again, not a chord
-    try s.waitForText("Ln 1, Col 2");
+    try s.waitForText("1:2");
 }
 
 test "Ctrl+K is the leader too, and a shell action quits the editor" {
@@ -864,11 +901,11 @@ test "sorting orders the selected lines, and trimming takes trailing spaces off"
 
     try s.send(key.escape); // the caret is where the selection ended: the end of the text
     try s.send(key.page_up ++ key.page_up); // a page up, and then to the very start
-    try s.waitForText("Ln 1, Col 1");
+    try s.waitForText("1:1");
     try s.send(key.end ++ "  ");
-    try s.waitForText("Col 30"); // 27 characters and two spaces
+    try waitForRow(&s, status_row, "1:30"); // 27 characters and two spaces
     try s.send(key.leader ++ "tt");
-    try s.waitForText("Col 28"); // the caret goes back to where the line now ends
+    try waitForRow(&s, status_row, "1:28"); // the caret goes back to where the line now ends
 }
 
 test "buffers: a new one, switching between them, each keeps its own text" {
@@ -884,7 +921,8 @@ test "buffers: a new one, switching between them, each keeps its own text" {
     try std.testing.expect(try s.screenHas("untitled*")); // modified
 
     try s.send(key.leader ++ "bp"); // back to the first
-    try s.waitForText("sample.zig  [1/2]");
+    try waitForRow(&s, status_row, "sample.zig"); // the pane's bar says the name
+    try waitForRow(&s, global_row, "[1/2]"); // the window's bar says the buffer's number
     try expectRow(&s, 0, "1 const std = @import");
 
     try s.send(key.leader ++ "bn");
@@ -910,7 +948,8 @@ test "the buffer picker lists the most recently used first, and Enter switches, 
     try s.waitForText("Up/Down, Enter, Esc");
     try s.send("y"); // while the picker is open, typing is not editing
     try s.send("\r"); // Enter: the previous buffer is selected already
-    try s.waitForText("sample.zig  [1/2]");
+    try waitForRow(&s, status_row, "sample.zig");
+    try waitForRow(&s, global_row, "[1/2]");
     try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
     try expectRow(&s, 0, "1 const std = @import");
     try s.send(key.leader ++ "bn");
@@ -936,7 +975,7 @@ test "a click places the cursor and the wheel scrolls" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.send(key.click(20, 4));
-    try s.waitForText("Ln 4, Col 15");
+    try s.waitForText("4:15");
 
     try s.send(key.wheel_down(10, 5));
     try s.waitForText("   4     std.debug.print"); // line 4 is now the first row
@@ -981,20 +1020,23 @@ test "a release while the find prompt is open clears the drag, so the next drag 
     try std.testing.expect(!try s.screenHas("copied"));
 }
 
-test "it follows a resize: the status bar moves to the new last row" {
+test "it follows a resize: the bars move to the new last rows" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.resize(10, 50);
     const deadline = Session.nowMs() + 5000;
     while (Session.nowMs() < deadline) {
         _ = try s.pump(100);
-        const row = try s.rowText(9);
+        const row = try s.rowText(8); // the pane's own bar, above the window's
         defer s.gpa.free(row);
-        if (std.mem.indexOf(u8, row, "Ln 1, Col 1") != null) break;
+        if (std.mem.indexOf(u8, row, "1:1") != null) break;
     } else return error.StatusNeverMoved;
     const old = try s.rowText(status_row);
     defer s.gpa.free(old);
     try std.testing.expectEqualStrings("", old);
+    const old_global = try s.rowText(global_row);
+    defer s.gpa.free(old_global);
+    try std.testing.expectEqualStrings("", old_global);
 }
 
 // ---- files: the core's runtime, shown by the terminal ----
@@ -1187,15 +1229,15 @@ test "tabs are drawn as spaces to the next stop, and a click lands by display ce
 
     // the text starts at column 6 (five of gutter, 1-based): cell 2 is column 8 and the left half of 本, cell 3 its right half
     try s.send(key.click(8, 2));
-    try s.waitForText("Ln 2, Col 2"); // before 本: one character in
+    try s.waitForText("2:2"); // before 本: one character in
     try s.send(key.click(9, 2));
-    try s.waitForText("Ln 2, Col 3"); // after 本
+    try s.waitForText("2:3"); // after 本
     // vertical moves keep the cell: down from after 本 (cell 4) to a line where cell 4 is the end of "last"
     try s.send(key.down);
-    try s.waitForText("Ln 3, Col 5");
+    try s.waitForText("3:5");
     // a click on the tab's right half goes after it: cell 3 of line 1 is column 9
     try s.send(key.click(9, 1));
-    try s.waitForText("Ln 1, Col 3");
+    try s.waitForText("1:3");
 }
 
 test "copy and paste go through the editor's register, and cut leaves the rest" {
@@ -1241,7 +1283,7 @@ test "the leader's edit menu copies and pastes too" {
     try s.send(key.leader ++ "ec");
     try s.waitForText("copied 94 characters");
     try s.send(key.leader ++ "ev"); // over the selection: the text replaces itself
-    try s.waitForText("Ln 6, Col 1"); // the caret is after the pasted text, which ends in a newline
+    try s.waitForText("6:1"); // the caret is after the pasted text, which ends in a newline
     try s.waitForText("6 lines");
     try expectRow(&s, 0, "1 const std");
 }
@@ -1303,11 +1345,11 @@ test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none send
     try std.testing.expect(try waitForOutput(&def, "\x1b[31m", 5000));
     try std.testing.expect(try waitForOutput(&def, "\x1b[32m", 5000));
 
-    var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "quiet:2" });
+    var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_SYNTAX", "quiet:2" });
     defer blue.deinit(); // variant 2: the keyword is blue
     try std.testing.expect(try waitForOutput(&blue, "\x1b[34m", 5000));
 
-    var none = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_SYNTAX", "none" });
+    var none = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_SYNTAX", "none" });
     defer none.deinit();
     _ = try none.pump(1500); // long enough for the parse the other two waited for
     for ([_][]const u8{ "\x1b[31m", "\x1b[35m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[36m" }) |hue| {
@@ -1327,12 +1369,12 @@ test "the settings file sets the syntax colours; a bad one is one message at sta
     const bad = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/bad.zon", .{d.path}, 0);
     defer std.testing.allocator.free(bad);
 
-    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", good });
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_CONFIG", good });
     defer s.deinit();
     try std.testing.expect(try waitForOutput(&s, "\x1b[34m", 5000));
     try std.testing.expect(std.mem.indexOf(u8, s.out.items, "settings.zon") == null); // a good file says nothing
 
-    var b = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", bad });
+    var b = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_CONFIG", bad });
     defer b.deinit();
     try b.waitForText("tab_witdh"); // the problem is named on the status line
     _ = try b.pump(1500); // long enough for the parse
@@ -1371,7 +1413,7 @@ test "the settings file's bindings add leader chords; a bad one is named on the 
     const mixed = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/mixed.zon", .{d.path}, 0);
     defer std.testing.allocator.free(mixed);
 
-    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", good });
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "1:1", null, .{ "FUGON_CONFIG", good });
     defer s.deinit();
     try s.send(key.ctrl_a);
     try s.send(key.leader);
@@ -1379,7 +1421,7 @@ test "the settings file's bindings add leader chords; a bad one is named on the 
     try s.send("xu");
     try s.waitForText("HELLO");
 
-    var m = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "Ln 1, Col 1", null, .{ "FUGON_CONFIG", mixed });
+    var m = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "1:1", null, .{ "FUGON_CONFIG", mixed });
     defer m.deinit();
     try m.waitForText("no.such.action"); // the problem is named
     try m.send(key.ctrl_a);
@@ -1442,7 +1484,7 @@ test "Ctrl+F searches as it is typed, Enter and F3 step through the matches, and
     try s.waitForText("find 3/3");
     try s.send(key.escape); // ends the search first
     try std.testing.expect(!try s.screenHas("find 3/3"));
-    try s.waitForText("Ln 4"); // the caret was left on the last match
+    try waitForRow(&s, status_row, "4:"); // the caret was left on the last match
 }
 
 test "Alt+R makes the find bar a regular expression: \\d+ matches the numbers and the title says so" {
@@ -1483,7 +1525,7 @@ test "replace and replace all take their text from a prompt" {
     try expectRow(&s, 0, "const lib = @import(\"Z\");");
     try expectRow(&s, 3, "Z.debug.print");
     try s.send(key.ctrl_z); // one undo step for all of it
-    try s.waitForText("Ln ");
+    try s.waitForText(" lines");
     try expectRow(&s, 0, "const lib = @import(\"std\");");
 }
 
@@ -1514,12 +1556,12 @@ test "Alt+K s s searches in files, lists the matching lines, and Enter opens the
     try s.send(key_enter);
     try s.waitForText("a.txt:2"); // one-based line, as the label shows it
     try s.waitForText("b.txt:2");
-    // the list is a fixed twelve rows tall (header at row 11, hits from row 12), not as tall as its hits
-    try expectRow(&s, 11, "a.txt:2");
-    try expectRow(&s, 12, "b.txt:2");
+    // the list is a fixed twelve rows tall (header at row 10, hits from row 11), not as tall as its hits
+    try expectRow(&s, 10, "a.txt:2");
+    try expectRow(&s, 11, "b.txt:2");
 
     try s.send(key_enter); // the first hit: a.txt, line 2
-    try s.waitForText("Ln 2, Col 1");
+    try s.waitForText("2:1");
     try expectRow(&s, 1, "2 find me");
 }
 
@@ -1543,9 +1585,9 @@ test "a list of places stays open after Enter, and the line it opened is not und
     try s.waitForText("long.txt:50");
     try s.waitForText("long.txt:70");
     try s.send(key_enter); // the first hit, line 50
-    try s.waitForText("Ln 50, Col 8");
+    try s.waitForText("50:8");
     try std.testing.expect(try s.screenHas("long.txt:70")); // the list is still there: no search to redo
-    // the list covers the bottom twelve rows of the text area (rows 11 to 22): the opened line is above it
+    // the list covers the bottom twelve rows of the panes' area (rows 9 to 21): the opened line is above it
     var seen_above = false;
     for (0..11) |row| {
         if (try s.rowHas(row, "row 50 needle")) seen_above = true;
@@ -1554,7 +1596,7 @@ test "a list of places stays open after Enter, and the line it opened is not und
 
     try s.send(key.down);
     try s.send(key_enter); // the second hit, line 70, from the same list
-    try s.waitForText("Ln 70, Col 8");
+    try s.waitForText("70:8");
     try std.testing.expect(try s.screenHas("long.txt:50"));
     seen_above = false;
     for (0..11) |row| {
@@ -1665,14 +1707,14 @@ test "a language server's diagnostic is underlined in the terminal and told in w
     const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
     defer std.testing.allocator.free(fake_z);
 
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake_z);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake_z);
     defer s.deinit();
     // the caret on ERROR: the second line, text from column 6 (five of gutter), ERROR at cell 10 to 15
     try s.send(key.click(18, 2));
     try s.waitForText("error: fake error: found ERROR");
     // off it, the words are gone
     try s.send(key.click(8, 1));
-    try s.waitForText("Ln 1, Col 3");
+    try s.waitForText("1:3");
     try std.testing.expect(!try s.screenHas("fake error"));
 }
 
@@ -1681,7 +1723,7 @@ test "Alt+K l x lists the server's code actions; Enter applies the chosen one, E
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
     // the server needs a moment to start, so ask until the list is there
     const deadline = Session.nowMs() + 8000;
@@ -1698,14 +1740,14 @@ test "Alt+K l x lists the server's code actions; Enter applies the chosen one, E
     try std.testing.expect(!try s.screenHas("Run the formatter")); // a command-only action is not offered
     try s.send(key.escape);
     try s.send(key.end);
-    try s.waitForText("Col 16"); // nothing was applied: the line is still 15 bytes and the blanks
+    try waitForRow(&s, status_row, "1:16"); // nothing was applied: the line is still 15 bytes and the blanks
     // again, and take the second: every line is trimmed
     try s.send(key.leader ++ "lx");
     try s.waitForText("Remove all trailing whitespace");
     try s.send(key.down);
     try s.send("\r");
     try s.send(key.end);
-    try s.waitForText("Col 13"); // "const a = 1;"
+    try waitForRow(&s, status_row, "1:13"); // "const a = 1;"
 }
 
 test "a .zig file without a language server configured is edited as usual (they are off in these sessions)" {
@@ -1732,7 +1774,7 @@ test "Ctrl+Space opens the completion list under the word; Down and Enter put on
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
     try s.send(key.end);
     // the server needs a moment to start, so ask until the list is there
@@ -1760,7 +1802,7 @@ test "Ctrl+Space opens the completion list under the word; Down and Enter put on
     try std.testing.expect(!try s.screenHas("saw:")); // the list closed
 
     // Esc closes the list without touching the text
-    var t = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var t = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer t.deinit();
     try t.send(key.end);
     const deadline2 = Session.nowMs() + 8000;
@@ -1770,7 +1812,7 @@ test "Ctrl+Space opens the completion list under the word; Down and Enter put on
         _ = try t.pump(300);
     }
     try t.send(key.escape);
-    try t.waitForText("Ln 1");
+    try t.waitForText(" lines");
     try std.testing.expect(!try t.screenHas("saw:"));
 }
 
@@ -1779,7 +1821,7 @@ test "typing narrows the list, and the chord Alt+K l c asks too" {
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
     try s.send(key.end);
     const deadline = Session.nowMs() + 8000;
@@ -1865,7 +1907,7 @@ test "F12 goes to the definition under the caret, and Ctrl+Alt+Left goes back to
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
     try s.send(key.down ++ key.right ++ key.right); // on `jump`
     const deadline = Session.nowMs() + 8000;
@@ -1877,12 +1919,12 @@ test "F12 goes to the definition under the caret, and Ctrl+Alt+Left goes back to
         try s.send(key.f12);
         _ = try s.pump(300);
     }
-    try s.waitForText("Ln 3, Col 5"); // line 2, column 4 of b.zig, 1-based
+    try s.waitForText("3:5"); // line 2, column 4 of b.zig, 1-based
     try s.waitForText("b.zig");
 
     try s.send(key.ctrl_alt_left);
     try s.waitForText("jump here");
-    try s.waitForText("Ln 2, Col 3"); // exactly where it was
+    try s.waitForText("2:3"); // exactly where it was
     try s.send(key.ctrl_alt_left); // nothing left to go back to
     try s.waitForText("nowhere to go back to");
 }
@@ -1892,7 +1934,7 @@ test "Alt+K l r lists the places the name is used, Enter opens one, and Esc clos
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
 
     // the server needs a moment to start: ask for a definition until it answers (nothing is defined, which it says)
@@ -1914,7 +1956,7 @@ test "Alt+K l r lists the places the name is used, Enter opens one, and Esc clos
     // Down and Enter open the second place, and the list stays until Esc
     try s.send(key.down);
     try s.send(key_enter);
-    try s.waitForText("Ln 2, Col 1");
+    try s.waitForText("2:1");
     try std.testing.expect(try s.screenHas("a.zig:1"));
     try s.send(key.escape);
     try std.testing.expect(!try s.screenHas("a.zig:1"));
@@ -1932,14 +1974,14 @@ test "Alt+K l h shows the hover text in a box beside the caret, Ctrl+Down scroll
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
 
     // one caret with `verbose` selected (cells 10 to 17): Esc must dismiss the box and leave the selection alone
     try s.send(key.home);
     for (0..10) |_| try s.send(key.right);
     for (0..7) |_| try s.send(key.shift_right);
-    try s.waitForText("Ln 1, Col 18");
+    try s.waitForText("1:18");
 
     // the server needs a moment to start: ask until the box is there
     const deadline = Session.nowMs() + 8000;
@@ -1972,7 +2014,7 @@ test "completion as you type: off at first, switched on with Alt+K l a, and then
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
     const deadline = Session.nowMs() + 8000;
     while (!try s.screenHas("no definition found")) { // asking where nothing is defined: said when the server is up
@@ -2003,15 +2045,15 @@ test "Ctrl+Left and Ctrl+Right go by words, Ctrl+Home and Ctrl+End to the ends, 
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
     defer s.deinit();
     try s.send(key.ctrl_right);
-    try s.waitForText("Ln 1, Col 4");
+    try s.waitForText("1:4");
     try s.send(key.ctrl_right);
-    try s.waitForText("Ln 1, Col 12");
+    try s.waitForText("1:12");
     try s.send(key.ctrl_left);
-    try s.waitForText("Ln 1, Col 5");
+    try s.waitForText("1:5");
     try s.send(key.ctrl_end);
-    try s.waitForText("Ln 3, Col 1");
+    try s.waitForText("3:1");
     try s.send(key.ctrl_home);
-    try s.waitForText("Ln 1, Col 1");
+    try s.waitForText("1:1");
     try s.send(key.ctrl_right); // after `foo`
     try s.send(key.alt_backspace); // a word back
     try s.waitForText(" bar_baz  (x)");
@@ -2028,7 +2070,7 @@ test "Alt+Shift+Down and Up move the line, Shift+Tab takes the indentation off, 
         var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
         defer s.deinit();
         try s.send(key.alt_shift_down);
-        try s.waitForText("Ln 2, Col 1");
+        try s.waitForText("2:1");
         try expectRow(&s, 0, "b");
         try expectRow(&s, 1, "a");
         try s.send(key.alt_shift_up);
@@ -2096,6 +2138,57 @@ test "Ctrl+P lists the project's files, typing narrows them, Enter opens one" {
     try std.testing.expect(!try s.screenHas("Open  "));
 }
 
+test "Alt+K f p lists what fits under the prompt as the path is typed, and Tab completes it" {
+    var d = try Dir.init(&.{ .{ "alpha.txt", "ALPHA\n" }, .{ "beta.txt", "BETA\n" }, .{ "sub/inner.txt", "INNER\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"beta.txt"});
+    defer s.deinit();
+    try s.send(key.leader ++ "fp");
+    try s.waitForText("Open path");
+    try s.waitForText("alpha.txt"); // the root's entries are listed before anything is typed
+    try std.testing.expect(try s.screenHas("sub/"));
+    try s.send("su");
+    try waitForRowsWith(&s, "alpha.txt", 0); // narrowed: only `sub/` fits
+    try std.testing.expect(try s.screenHas("sub/"));
+    try s.send(key_tab);
+    try s.waitForText("Open path: sub/"); // completed, with its slash
+    try s.send("in");
+    try s.send(key_tab);
+    try s.waitForText("sub/inner.txt");
+    try s.send(key_enter);
+    try s.waitForText("1 INNER");
+}
+
+test "a path that is not there lists nothing and says nothing while it is typed" {
+    var d = try Dir.init(&.{.{ "a.txt", "A\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.send(key.leader ++ "fp");
+    try s.waitForText("Open path");
+    try s.send("no/such/dir/x");
+    try s.waitForText("Open path: no/such/dir/x");
+    try std.testing.expect(!try s.screenHas("Tab completes")); // nothing fits: no list at all
+    try std.testing.expect(!try s.screenHas("nothing matches"));
+    try std.testing.expect(!try s.screenHas("cannot"));
+    try std.testing.expect(!try s.screenHas("not found"));
+    try s.send(key.escape);
+}
+
+test "Alt+P opens the command palette, like F1; Esc closes it" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send("\x1bp"); // Alt+P
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.send("quit");
+    try s.waitForText("Quit");
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
+    try s.send("\x1bp"); // and it opens again
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.send(key.escape);
+}
+
 test "F1 opens the command palette with what applies and each action's chord; Enter runs the chosen one" {
     var d = try Dir.init(&.{.{ "a.txt", "hello\nworld\n" }});
     defer d.deinit();
@@ -2112,7 +2205,7 @@ test "F1 opens the command palette with what applies and each action's chord; En
     try s.send("\r");
     try s.waitForText("Go to line"); // the prompt the action opens
     try s.send("2:3\r");
-    try s.waitForText("Ln 2, Col 3");
+    try s.waitForText("2:3");
 }
 
 test "Ctrl+G asks for a line and goes there, and refuses what is not one" {
@@ -2123,7 +2216,7 @@ test "Ctrl+G asks for a line and goes there, and refuses what is not one" {
     try s.send(key.ctrl_g);
     try s.waitForText("Go to line");
     try s.send("2:4\r");
-    try s.waitForText("Ln 2, Col 4");
+    try s.waitForText("2:4");
     try s.send(key.ctrl_g);
     try s.send("zz\r");
     try s.waitForText("not a line");
@@ -2143,7 +2236,8 @@ test "version control: the branch is in the status, a changed line a bar in the 
     try gitRepo(&d);
     var s = try Session.startInVcs(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
     defer s.deinit();
-    try s.waitForText("a.txt (main)");
+    try waitForRow(&s, status_row, "a.txt"); // the pane's bar says the file
+    try waitForRow(&s, global_row, "main"); // the window's bar says the branch
     try expectRow(&s, 0, "1 one");
 
     // the gutter is five columns wide for three lines (the numbers in the first four): the mark is in the last, column 4 (0-based)
@@ -2167,7 +2261,8 @@ test "version control: the branch is in the status, a changed line a bar in the 
         try std.testing.expectEqual(@as(u21, 0x2594), sc.cells[1 * sc.cols + mark_col]);
     }
     try expectRow(&s, 1, "three");
-    try s.waitForText("a.txt (main)");
+    try waitForRow(&s, status_row, "a.txt");
+    try waitForRow(&s, global_row, "main");
 }
 
 test "with version control off there is no branch in the status and no change bar in the gutter" {
@@ -2191,7 +2286,7 @@ test "Alt+K l n asks for the new name, starting with the old one, and renames ev
     defer d.deinit();
     const fake = try fakeServerPath(std.testing.allocator);
     defer std.testing.allocator.free(fake);
-    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "Ln 1, Col 1", fake);
+    var s = try Session.startExpecting(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", fake);
     defer s.deinit();
 
     // wait for the server (see the references test)
@@ -2307,14 +2402,14 @@ test "Alt+arrows move the focus to the neighbouring pane, and each pane keeps it
     try s.send(key.alt_w ++ key.right);
     try waitForRowCount(&s, 0, "alpha", 2);
     try s.send(key.down); // the new (right) pane goes to line 2
-    try s.waitForText("Ln 2, Col 1");
+    try s.waitForText("2:1");
     try s.send(key.alt_left);
-    try s.waitForText("Ln 1, Col 1"); // the left pane never moved
+    try s.waitForText("1:1"); // the left pane never moved
     try s.send(key.alt_right);
-    try s.waitForText("Ln 2, Col 1");
+    try s.waitForText("2:1");
     try s.send(key.alt_right); // the edge: nothing happens
     try s.send("q");
-    try s.waitForText("Ln 2, Col 2");
+    try s.waitForText("2:2");
 }
 
 test "a click in the other pane gives it the focus and puts its caret there" {
@@ -2325,11 +2420,11 @@ test "a click in the other pane gives it the focus and puts its caret there" {
     try s.send(key.alt_w ++ key.right);
     try waitForRowCount(&s, 0, "alpha", 2);
     try s.send(key.down);
-    try s.waitForText("Ln 2, Col 1");
+    try s.waitForText("2:1");
     try s.send(key.click(6, 3)); // the left pane, third text row: "gamma"
-    try s.waitForText("Ln 3, Col");
+    try waitForRow(&s, status_row, "3:"); // the left pane's bar says where its caret is
     try s.send(key.click(60, 1)); // the right pane, first row
-    try s.waitForText("Ln 1, Col");
+    try waitForRow(&s, status_row, "1:");
 }
 
 test "Alt+W then w closes the focused pane" {
@@ -2338,9 +2433,9 @@ test "Alt+W then w closes the focused pane" {
     var s = try paneSession(&d);
     defer s.deinit();
     try s.send(key.alt_w ++ key.down);
-    try waitForRowCount(&s, 11, "Ln ", 1); // the upper pane's bar, the seam between the panes one above the other
+    try waitForRowsWith(&s, " lines", 2); // the upper pane's bar, the seam between the panes one above the other, and the lower pane's
     try s.send(key.alt_w ++ "w");
-    try waitForRowCount(&s, 11, "Ln ", 0);
+    try waitForRowsWith(&s, " lines", 1);
     try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, 0, "alpha"));
     try s.send(key.alt_w ++ "w"); // the only pane: nothing to close
     try s.waitForText("only pane");
@@ -2373,7 +2468,7 @@ test "a pane can show another buffer: the first keeps its file" {
     try s.waitForText("hello");
     try s.send(key.alt_left);
     try s.send(key.end);
-    try s.waitForText("Ln 1, Col 6"); // alpha
+    try s.waitForText("1:6"); // alpha
 }
 
 test "the wheel scrolls the pane under the pointer, and the other pane keeps its place" {
@@ -2397,7 +2492,7 @@ test "Alt+Up and Alt+Down no longer add carets, and Ctrl+Alt+Up and Ctrl+Alt+Dow
     defer s.deinit();
     try s.send(key.alt_down ++ key.alt_up); // one pane: the focus has nowhere to go, and no caret appears
     try s.send("x");
-    try s.waitForText("Ln 1, Col 2");
+    try s.waitForText("1:2");
     try std.testing.expect(!try s.screenHas("carets"));
     try s.send(key.ctrl_alt_down);
     try s.waitForText("2 carets");
@@ -2424,16 +2519,16 @@ test "the leader's list and the palette span the whole window, not the focused p
     defer s.deinit();
     try s.send(key.alt_w ++ key.right);
     try waitForRowCount(&s, 0, "alpha", 2);
-    try std.testing.expect(try rowCount(&s, 22, "\u{2502}") == 1); // the seam reaches the last text row
+    try std.testing.expect(try rowCount(&s, 21, "\u{2502}") == 1); // the seam reaches the last text row
     try s.send(key.leader);
     try s.waitForText("files"); // the which-key list
     // it is drawn over the full width, so the seam is gone from the rows it covers
-    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 22, "\u{2502}"));
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 21, "\u{2502}"));
     try s.send(key.escape);
-    try waitForRowCount(&s, 22, "\u{2502}", 1);
+    try waitForRowCount(&s, 21, "\u{2502}", 1);
     try s.send(key.f1); // the palette
     try s.waitForText("Up/Down, Enter, Esc"); // the palette is open
-    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 22, "\u{2502}"));
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 21, "\u{2502}"));
     // a command run from the list acts on the focused pane's view: the chord closes the focused (right) pane
     try s.send(key.escape);
     try s.send(key.leader ++ "wc");
@@ -2562,7 +2657,7 @@ test "Alt+W s: the arrows move the seam, Esc ends the mode and the arrows move t
     _ = try s.pump(200);
     try std.testing.expect(!try s.screenHas("resize:"));
     try s.send(key.down);
-    try s.waitForText("Ln 2, Col 1"); // the arrows are the caret's again
+    try s.waitForText("2:1"); // the arrows are the caret's again
     try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 0, "q"));
 }
 
@@ -2611,6 +2706,52 @@ fn rowsWith(s: *Session, needle: []const u8) !usize {
     return n;
 }
 
+/// Waits until exactly `times` rows of the screen hold `needle`.
+fn waitForRowsWith(s: *Session, needle: []const u8, times: usize) !void {
+    const deadline = Session.nowMs() + 8000;
+    while (Session.nowMs() < deadline) {
+        if (try rowsWith(s, needle) == times) return;
+        if (!try s.pump(50)) break;
+    }
+    s.dump();
+    std.debug.print("{d} rows should hold {s}\n", .{ times, needle });
+    return error.RowsNeverReached;
+}
+
+test "the pane's bar says the file on the left and the place on the right; the window's bar says the rest, with no background" {
+    var d = try Dir.init(&.{ .{ "a.txt", "one\ntwo\nthree\n" }, .{ "b.txt", "x\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{ "a.txt", "b.txt" });
+    defer s.deinit();
+    try s.send(key.down);
+    try waitForRow(&s, status_row, "2:1  2 lines"); // b.txt's text and the empty line after its newline: the place is {line}:{col}  {total} lines
+    const bar = try s.rowText(status_row);
+    defer s.gpa.free(bar);
+    try std.testing.expect(std.mem.startsWith(u8, bar, " b.txt")); // the name, on the left
+    try std.testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bar, " "), "lines")); // the place, on the right
+    try std.testing.expect(std.mem.indexOf(u8, bar, "[2/2]") == null); // the buffer's number is the window's
+    try waitForRow(&s, global_row, "[2/2]");
+    try s.send(key.leader);
+    try waitForRow(&s, global_row, "LEADER");
+    try std.testing.expect(std.mem.indexOf(u8, bar, "LEADER") == null);
+    try s.send(key.escape);
+}
+
+test "the window's bar has no background of its own: it sits at the bottom as plain text" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader);
+    try waitForRow(&s, global_row, "LEADER");
+    // the last row carries no background colour at all (the pane's bar above it does)
+    var sc = try s.screen();
+    defer sc.deinit(s.gpa);
+    for (0..80) |x| try std.testing.expect(!sc.filled(x, global_row));
+    var pane_bar_filled = false;
+    for (0..80) |x| pane_bar_filled = pane_bar_filled or sc.filled(x, status_row);
+    try std.testing.expect(pane_bar_filled); // the pane's bar above it is a band (reverse video or a tint), so the test sees a difference
+    try s.send(key.escape);
+}
+
 test "each pane has its own status row: side by side they share the last row, each saying where its caret is" {
     var d = try Dir.init(&.{.{ "a.txt", pane_text }});
     defer d.deinit();
@@ -2619,9 +2760,9 @@ test "each pane has its own status row: side by side they share the last row, ea
     try s.send(key.alt_w ++ key.right);
     try waitForRowCount(&s, 0, "alpha", 2);
     try s.send(key.down);
-    try waitForRow(&s, status_row, "Ln 2, Col 1"); // the focused (right) pane
-    try expectRow(&s, status_row, "Ln 1, Col 1"); // the left pane's own
-    try std.testing.expectEqual(@as(usize, 2), try rowCount(&s, status_row, "Ln "));
+    try waitForRow(&s, status_row, "2:1"); // the focused (right) pane
+    try expectRow(&s, status_row, "1:1"); // the left pane's own
+    try std.testing.expectEqual(@as(usize, 2), try rowCount(&s, status_row, " lines"));
     // the bars do not cross the seam: it goes through the status row too
     try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, status_row, "\u{2502}"));
     // and the text rows reach the row above the status rows, not the status row
@@ -2629,7 +2770,7 @@ test "each pane has its own status row: side by side they share the last row, ea
     // the message and the mode's hint are the focused pane's: said once
     try s.send(key.alt_w);
     try s.waitForText("pane:");
-    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, status_row, "pane:"));
+    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, global_row, "pane:")); // in the window's bar
     try s.send(key.escape);
 }
 
@@ -2639,21 +2780,19 @@ test "stacked panes: the upper pane's status bar is the seam between them" {
     var s = try paneSession(&d);
     defer s.deinit();
     try s.send(key.alt_w ++ key.down);
-    // 23 rows of panes: the upper one has 11, its bar is the row below it, the lower pane starts under the bar
-    try waitForRowCount(&s, 11, "Ln ", 1);
-    try expectRow(&s, 12, "alpha"); // the lower pane's first row, directly under the bar
+    // 22 rows of panes: the upper pane's bar is the row below it, the lower pane starts under the bar, and its own bar is the row above the window's
+    try waitForRowsWith(&s, " lines", 2);
     try expectRow(&s, 0, "alpha");
-    try waitForRowCount(&s, status_row, "Ln ", 1); // the lower pane's own bar is the last row
-    try std.testing.expectEqual(@as(usize, 2), try rowsWith(&s, "Ln "));
+    try waitForRowCount(&s, status_row, " lines", 1); // the lower pane's own bar
+    try std.testing.expectEqual(@as(usize, 2), try rowsWith(&s, "alpha")); // both panes show their first line
     try std.testing.expect(!try s.screenHas("\u{2500}")); // no separate line: the bar is the seam
     // one pane again: the one bar at the bottom, as before
     try s.send(key.alt_w ++ "w");
-    try waitForRowCount(&s, 11, "Ln ", 0);
-    try waitForRowCount(&s, status_row, "Ln ", 1);
-    try std.testing.expectEqual(@as(usize, 1), try rowsWith(&s, "Ln "));
+    try waitForRowsWith(&s, " lines", 1);
+    try waitForRowCount(&s, status_row, " lines", 1);
 }
 
-test "a prompt takes the last row over the panes' bars, and they come back" {
+test "a prompt takes the window's last row; the panes' bars stay where they are" {
     var d = try Dir.init(&.{.{ "a.txt", pane_text }});
     defer d.deinit();
     var s = try paneSession(&d);
@@ -2662,8 +2801,9 @@ test "a prompt takes the last row over the panes' bars, and they come back" {
     try waitForRowCount(&s, 0, "alpha", 2);
     try s.send(key.ctrl_f);
     try s.waitForText("Find:");
-    try expectRow(&s, status_row, "Find:");
-    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, status_row, "Ln "));
+    try expectRow(&s, global_row, "Find:");
+    try std.testing.expectEqual(@as(usize, 2), try rowCount(&s, status_row, " lines"));
     try s.send(key.escape);
-    try waitForRowCount(&s, status_row, "Ln ", 2);
+    try waitForRowCount(&s, status_row, " lines", 2);
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, global_row, "Find:"));
 }

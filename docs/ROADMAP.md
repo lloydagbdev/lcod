@@ -292,11 +292,11 @@ Maybe later: call hierarchy, a TODO / FIXME list (search in files with a preset 
 
 ### Next: status bars, the palette key, paths with suggestions
 
-Decided 2026-11-22; none of it is built. Each item is a unit through the same workflow, after the lists above.
+Decided 2026-11-22; **built the same day**: the pane bars and the global bar (`keymap.status.pane` / `.global`, both interfaces), `Alt+P`, and path suggestions with `Tab` (`keymap/path_complete.zig`, the prompts and the file browser). Each item is a unit through the same workflow, after the lists above.
 
 - **Status bars that only say what they are responsible for.** Today each pane has its own status bar and it shows more than the pane owns (branch, diagnostic word, recording, mode, messages...). The pane's bar becomes small: on the left the file's name, the path relative to the root; on the right `<line>:<col>` and the total number of lines. Everything else moves to **one global status bar** for the window (branch, the language server and debugger state, recording and selection mode, the message line, the buffer count). Both interfaces; the words come from the shared `keymap.status` so they cannot drift.
 - **`Alt+P` opens the command palette** (a direct key beside `F1`). Both interfaces; the palette shows it as the action's keys, and the chord `Alt+K p` stays.
-- **Paths with suggestions and `Tab` completion wherever a path is typed:** the open-path prompt (`f p`), change root (`f d`), save as (`f a`), and the file browser (`f b`) filter. While typing, the directory's entries that match are listed under the prompt; `Tab` completes the common prefix (a directory gets its `/`), a second `Tab` cycles through the matches, `Esc` closes the suggestions and not the prompt. One shared completer in `src/keymap` over the core's directory listing (`Runtime.listDir`, so no new I/O in the hosts); `~` and relative paths follow the root.
+- **Paths with suggestions and `Tab` completion wherever a path is typed:** the open-path prompt (`f p`), change root (`f d`), save as (`f a`), and the file browser (`f b`) filter. While typing, the directory's entries that match are listed under the prompt; `Tab` completes the common prefix (a directory gets its `/`), a second `Tab` cycles through the matches, `Esc` closes the suggestions and not the prompt. One shared completer in `src/keymap` over the core's directory listing (`Runtime.listDir`, so no new I/O in the hosts); relative paths follow the root (no `~`: the editor reads no environment).
 
 Note on global status bar style: no background color neigher in tui nor gui. it must just sit in the bottom.
 

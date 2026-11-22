@@ -152,7 +152,7 @@ test "attach answers with the whole screen: the text after a gutter of line numb
     const first = try c.row(0);
     defer testing.allocator.free(first);
     try testing.expectEqualStrings("   1 fn f() void {}", first);
-    const bar = try c.row(9);
+    const bar = try c.row(8);
     defer testing.allocator.free(bar);
     try testing.expect(std.mem.indexOf(u8, bar, "a.zig") != null);
     try c.cursorAt(0, gutter);
@@ -227,7 +227,7 @@ test "what the client says about its terminal changes the chrome: reverse video 
     try c.start(&.{.{ .name = "a.zig", .data = "fn f() void {}\n" }});
     defer c.deinit();
     try c.attach(10, 40);
-    const bar = 9;
+    const bar = 8;
     var reverse_before = false;
     for (0..c.screen.runCount(bar)) |j| {
         const look = c.screen.classLook(c.screen.run(bar, j).class) orelse continue;
@@ -268,7 +268,7 @@ test "a view can resize the screen" {
     defer arena.deinit();
     const r = try c.ask(arena.allocator(), .{ .view = .{ .look = .{ .rows = 6, .cols = 30, .have = c.screen.seq } } });
     try c.apply(r);
-    const bar = try c.row(5);
+    const bar = try c.row(4);
     defer testing.allocator.free(bar);
     try testing.expect(std.mem.indexOf(u8, bar, "a.zig") != null);
     try testing.expect(c.screen.rowCount() <= 6);
@@ -745,7 +745,7 @@ test "NO_COLOR: the chrome stays plain reverse video even when the client says w
     defer c.deinit();
     c.svc.setNoColor(true);
     try c.attach(10, 40);
-    const bar = 9;
+    const bar = 8;
 
     var payload: mp.Writer = .{ .gpa = testing.allocator };
     defer payload.deinit();

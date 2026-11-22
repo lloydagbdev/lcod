@@ -1,6 +1,6 @@
 //! What the status bar says, as styled parts, for both hosts: the text and which tone each piece has. A host maps a tone to its own
 //! colours (a terminal style, a window colour) and draws the parts one after another, so the two editors say the same words in the same
-//! places and cannot drift apart. The concatenated text is exactly what the bar always said.
+//! places and cannot drift apart. The pane's bar and the window's bar are two functions here (`pane`, `global`).
 const std = @import("std");
 const editor = @import("editor");
 
@@ -68,55 +68,70 @@ pub fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
     };
 }
 
-/// The bar as parts. `message` is the editor's own message (empty when there is none), which replaces the place and the states;
-/// `leader` is a chord in progress. Everything allocated is from `frame` (the host's per-frame arena), so nothing is freed here.
-pub fn build(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool) ![]const Part {
-    var parts: std.ArrayList(Part) = .empty;
-    try parts.append(frame, .{ .text = " ", .tone = .plain });
-    try parts.append(frame, .{ .text = snap.name, .tone = .name });
-    if (snap.branch.len > 0) try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, " ({s})", .{snap.branch}), .tone = .dim });
-    if (snap.dirty) try parts.append(frame, .{ .text = "*", .tone = .notice });
-    if (snap.conflict) try parts.append(frame, .{ .text = " [CHANGED ON DISK]", .tone = .bad });
-    if (snap.crlf) try parts.append(frame, .{ .text = " CRLF", .tone = .dim });
-    if (snap.buffer_count > 1) {
-        try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, "  [{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }), .tone = .dim });
-    }
-    try parts.append(frame, .{ .text = "  ", .tone = .plain });
-    if (message.len > 0) {
-        try parts.append(frame, .{ .text = message, .tone = .message });
-        return parts.items;
-    }
+/// A bar with a left side and a right side: the host draws `left` from the left edge and `right` ending at the right edge (the parts carry their own margins: a space first on the
+/// left, a space last on the right), and cuts the left side when the two do not fit, never the right.
+pub const Bar = struct {
+    left: []const Part,
+    right: []const Part,
+};
+
+/// The bar of one pane, which says only what the pane owns: on the left the file's name (`snap.name`: the path relative to the root), the modified mark and the changed-on-disk flag;
+/// on the right the caret's place and the number of lines, `{line}:{col}  {total} lines` (1-based). Allocated from `frame`.
+pub fn pane(frame: std.mem.Allocator, snap: *const editor.Snapshot) !Bar {
+    var left: std.ArrayList(Part) = .empty;
+    try left.append(frame, .{ .text = " ", .tone = .plain });
+    try left.append(frame, .{ .text = snap.name, .tone = .name });
+    if (snap.dirty) try left.append(frame, .{ .text = "*", .tone = .notice });
+    if (snap.conflict) try left.append(frame, .{ .text = " [CHANGED ON DISK]", .tone = .bad });
+    var right: std.ArrayList(Part) = .empty;
     const pos = snap.position;
-    try parts.append(frame, .{
-        .text = try std.fmt.allocPrint(frame, "Ln {d}, Col {d}    {d} lines", .{ pos.line + 1, pos.col + 1, snap.total_lines }),
-        .tone = .dim,
-    });
-    if (snap.selection_count > 1) try badge(frame, &parts, .badge_carets, try std.fmt.allocPrint(frame, "{d} carets", .{snap.selection_count}));
-    if (snap.selecting) try badge(frame, &parts, .badge_select, "SELECT");
-    if (snap.recording) try badge(frame, &parts, .badge_rec, "REC");
-    if (snap.search.active) {
-        try parts.append(frame, .{ .text = "    ", .tone = .plain });
-        try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, "find {d}/{d}", .{ snap.search.index, snap.search.count }), .tone = .notice });
-    }
-    if (snap.diagnostic_kind) |kind| {
-        try parts.append(frame, .{ .text = "    ", .tone = .plain });
-        try parts.append(frame, .{
-            .text = try std.fmt.allocPrint(frame, "{s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }),
-            .tone = switch (kind) {
-                .diagnostic_error => .bad,
-                .diagnostic_warning => .warn,
-                else => .info,
-            },
-        });
-    }
-    if (snap.debug_message.len > 0) try parts.append(frame, .{ .text = try std.fmt.allocPrint(frame, "    {s}", .{firstLine(snap.debug_message)}), .tone = .plain });
-    if (leader) try badge(frame, &parts, .badge_leader, "LEADER");
-    return parts.items;
+    try right.append(frame, .{ .text = try std.fmt.allocPrint(frame, "{d}:{d}  {d} lines", .{ pos.line + 1, pos.col + 1, snap.total_lines }), .tone = .dim });
+    try right.append(frame, .{ .text = " ", .tone = .plain });
+    return .{ .left = left.items, .right = right.items };
 }
 
-/// Four spaces, then a label that says a state is on.
-fn badge(frame: std.mem.Allocator, parts: *std.ArrayList(Part), tone: Tone, label: []const u8) !void {
-    try parts.append(frame, .{ .text = "    ", .tone = .plain });
+/// The one bar of the window, for the focused pane's state and the editor as a whole: no name and no place (the pane's bar has them).
+/// Left: the editor's own `message` when there is one, else the branch (`dev`), the diagnostic under the caret (`error: ...`) and the debugger's line, each after four spaces.
+/// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `CRLF`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
+/// progress. Allocated from `frame`.
+pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool) !Bar {
+    var left: std.ArrayList(Part) = .empty;
+    try left.append(frame, .{ .text = " ", .tone = .plain });
+    if (message.len > 0) {
+        try left.append(frame, .{ .text = message, .tone = .message });
+    } else {
+        if (snap.branch.len > 0) try left.append(frame, .{ .text = snap.branch, .tone = .dim });
+        if (snap.diagnostic_kind) |kind| {
+            if (left.items.len > 1) try left.append(frame, .{ .text = "    ", .tone = .plain });
+            try left.append(frame, .{
+                .text = try std.fmt.allocPrint(frame, "{s}: {s}", .{ diagnosticWord(kind), firstLine(snap.diagnostic_message) }),
+                .tone = switch (kind) {
+                    .diagnostic_error => .bad,
+                    .diagnostic_warning => .warn,
+                    else => .info,
+                },
+            });
+        }
+        if (snap.debug_message.len > 0) {
+            if (left.items.len > 1) try left.append(frame, .{ .text = "    ", .tone = .plain });
+            try left.append(frame, .{ .text = firstLine(snap.debug_message), .tone = .plain });
+        }
+    }
+    var right: std.ArrayList(Part) = .empty;
+    if (snap.selection_count > 1) try state(frame, &right, .badge_carets, try std.fmt.allocPrint(frame, "{d} carets", .{snap.selection_count}));
+    if (snap.selecting) try state(frame, &right, .badge_select, "SELECT");
+    if (snap.recording) try state(frame, &right, .badge_rec, "REC");
+    if (snap.search.active) try state(frame, &right, .notice, try std.fmt.allocPrint(frame, "find {d}/{d}", .{ snap.search.index, snap.search.count }));
+    if (snap.crlf) try state(frame, &right, .dim, "CRLF");
+    if (snap.buffer_count > 1) try state(frame, &right, .dim, try std.fmt.allocPrint(frame, "[{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }));
+    if (leader) try state(frame, &right, .badge_leader, "LEADER");
+    try right.append(frame, .{ .text = " ", .tone = .plain });
+    return .{ .left = left.items, .right = right.items };
+}
+
+/// Two spaces (none first on the bar), then a state's label.
+fn state(frame: std.mem.Allocator, parts: *std.ArrayList(Part), tone: Tone, label: []const u8) !void {
+    if (parts.items.len > 0) try parts.append(frame, .{ .text = "  ", .tone = .plain });
     try parts.append(frame, .{ .text = label, .tone = tone });
 }
 
@@ -129,87 +144,6 @@ fn joined(a: std.mem.Allocator, parts: []const Part) ![]u8 {
 fn hasTone(parts: []const Part, tone: Tone, text: []const u8) bool {
     for (parts) |p| if (p.tone == tone and std.mem.eql(u8, p.text, text)) return true;
     return false;
-}
-
-test "the bar says what it always said, in parts with tones" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var snap = editor.Snapshot.init(std.testing.allocator);
-    defer snap.deinit();
-    snap.name = "main.zig";
-    snap.total_lines = 59;
-    snap.position = .{ .line = 11, .col = 5, .cell = 5, .byte_in_line = 5 };
-
-    const plain = try build(a, &snap, "", false);
-    try std.testing.expectEqualStrings(" main.zig  Ln 12, Col 6    59 lines", try joined(a, plain));
-    try std.testing.expect(hasTone(plain, .name, "main.zig"));
-    try std.testing.expect(hasTone(plain, .dim, "Ln 12, Col 6    59 lines"));
-
-    snap.dirty = true;
-    snap.conflict = true;
-    snap.selecting = true;
-    snap.recording = true;
-    snap.selection_count = 3;
-    snap.buffer_count = 2;
-    snap.buffer_index = 1;
-    snap.search = .{ .active = true, .count = 13, .index = 2 };
-    const full = try build(a, &snap, "", true);
-    try std.testing.expectEqualStrings(
-        " main.zig* [CHANGED ON DISK]  [2/2]  Ln 12, Col 6    59 lines    3 carets    SELECT    REC    find 2/13    LEADER",
-        try joined(a, full),
-    );
-    try std.testing.expect(hasTone(full, .notice, "*") and hasTone(full, .bad, " [CHANGED ON DISK]"));
-    try std.testing.expect(hasTone(full, .badge_select, "SELECT") and hasTone(full, .badge_rec, "REC"));
-    try std.testing.expect(hasTone(full, .badge_leader, "LEADER") and hasTone(full, .badge_carets, "3 carets"));
-    try std.testing.expect(hasTone(full, .notice, "find 2/13"));
-}
-
-test "a message replaces the place and the states; a diagnostic is toned by how serious it is" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var snap = editor.Snapshot.init(std.testing.allocator);
-    defer snap.deinit();
-    snap.name = "a.zig";
-    snap.branch = "dev";
-    snap.selecting = true;
-    const said = try build(a, &snap, "saved", false);
-    try std.testing.expectEqualStrings(" a.zig (dev)  saved", try joined(a, said));
-    try std.testing.expect(hasTone(said, .dim, " (dev)") and hasTone(said, .message, "saved"));
-
-    snap.selecting = false;
-    snap.diagnostic_kind = .diagnostic_error;
-    snap.diagnostic_message = "expected ';'\nsecond line";
-    snap.debug_message = "stopped at main\nmore";
-    const bad = try build(a, &snap, "", false);
-    try std.testing.expect(hasTone(bad, .bad, "error: expected ';'"));
-    try std.testing.expect(hasTone(bad, .plain, "    stopped at main"));
-    snap.diagnostic_kind = .diagnostic_warning;
-    try std.testing.expect(hasTone(try build(a, &snap, "", false), .warn, "warning: expected ';'"));
-    snap.diagnostic_kind = .diagnostic_hint;
-    try std.testing.expect(hasTone(try build(a, &snap, "", false), .info, "hint: expected ';'"));
-}
-
-test "a crlf file says CRLF after the marks and before the buffer count" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var snap = editor.Snapshot.init(std.testing.allocator);
-    defer snap.deinit();
-    snap.name = "a.txt";
-    snap.dirty = true;
-    snap.crlf = true;
-    snap.buffer_count = 3;
-    snap.buffer_index = 1;
-
-    const parts = try build(a, &snap, "", false);
-    try std.testing.expectEqualStrings(" a.txt* CRLF  [2/3]  Ln 1, Col 1    0 lines", try joined(a, parts));
-    try std.testing.expect(hasTone(parts, .dim, " CRLF"));
-
-    snap.crlf = false;
-    const lf = try build(a, &snap, "", false);
-    try std.testing.expectEqualStrings(" a.txt*  [2/3]  Ln 1, Col 1    0 lines", try joined(a, lf));
 }
 
 test "a gutter mark for a line with a diagnostic: the strongest one" {
@@ -225,4 +159,72 @@ test "a gutter mark for a line with a diagnostic: the strongest one" {
     try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_error), strongestDiagnostic(mixed));
     const weak: []const editor.Decoration = &.{ .{ .start = 0, .end = 1, .kind = .diagnostic_hint }, .{ .start = 2, .end = 3, .kind = .diagnostic_warning } };
     try std.testing.expectEqual(@as(?editor.DecorationKind, .diagnostic_warning), strongestDiagnostic(weak));
+}
+
+test "the pane's bar: the name and its marks on the left, the place and the lines on the right, and nothing else" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    snap.name = "src/main.zig";
+    snap.total_lines = 59;
+    snap.position = .{ .line = 11, .col = 5, .cell = 5, .byte_in_line = 5 };
+    snap.branch = "dev";
+    snap.selecting = true;
+    snap.recording = true;
+    snap.buffer_count = 3;
+    snap.crlf = true;
+    snap.diagnostic_kind = .diagnostic_error;
+    snap.diagnostic_message = "boom";
+
+    const bar = try pane(a, &snap);
+    try std.testing.expectEqualStrings(" src/main.zig", try joined(a, bar.left)); // no branch, no badges, no diagnostic
+    try std.testing.expectEqualStrings("12:6  59 lines ", try joined(a, bar.right));
+    try std.testing.expect(hasTone(bar.left, .name, "src/main.zig"));
+    try std.testing.expect(hasTone(bar.right, .dim, "12:6  59 lines"));
+
+    snap.dirty = true;
+    snap.conflict = true;
+    const marked = try pane(a, &snap);
+    try std.testing.expectEqualStrings(" src/main.zig* [CHANGED ON DISK]", try joined(a, marked.left));
+    try std.testing.expect(hasTone(marked.left, .notice, "*") and hasTone(marked.left, .bad, " [CHANGED ON DISK]"));
+}
+
+test "the global bar: the branch, the diagnostic and the debugger on the left; the states on the right; a message replaces the left" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    snap.name = "a.zig";
+
+    const empty = try global(a, &snap, "", false);
+    try std.testing.expectEqualStrings(" ", try joined(a, empty.left)); // nothing to say: no name, no place here
+    try std.testing.expectEqualStrings(" ", try joined(a, empty.right));
+
+    snap.branch = "dev";
+    snap.diagnostic_kind = .diagnostic_warning;
+    snap.diagnostic_message = "unused\nsecond";
+    snap.debug_message = "stopped at main\nmore";
+    const left = try global(a, &snap, "", false);
+    try std.testing.expectEqualStrings(" dev    warning: unused    stopped at main", try joined(a, left.left));
+    try std.testing.expect(hasTone(left.left, .dim, "dev") and hasTone(left.left, .warn, "warning: unused"));
+
+    snap.selection_count = 3;
+    snap.selecting = true;
+    snap.recording = true;
+    snap.search = .{ .active = true, .count = 13, .index = 2 };
+    snap.crlf = true;
+    snap.buffer_count = 2;
+    snap.buffer_index = 1;
+    const full = try global(a, &snap, "", true);
+    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2]  LEADER ", try joined(a, full.right));
+    try std.testing.expect(hasTone(full.right, .badge_carets, "3 carets") and hasTone(full.right, .badge_leader, "LEADER"));
+    try std.testing.expect(hasTone(full.right, .notice, "find 2/13"));
+
+    const said = try global(a, &snap, "saved", false);
+    try std.testing.expectEqualStrings(" saved", try joined(a, said.left)); // the message replaces the branch, the diagnostic and the debugger line
+    try std.testing.expect(hasTone(said.left, .message, "saved"));
+    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2] ", try joined(a, said.right)); // and the states stay
 }

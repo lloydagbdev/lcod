@@ -10,6 +10,7 @@ const keymap = @import("root.zig");
 const user_keys = @import("user_keys.zig");
 const recent = @import("recent.zig");
 const row_actions = @import("row_actions.zig");
+const path_complete = @import("path_complete.zig");
 
 pub const Ui = struct {
     chord: keymap.Chord = .{},
@@ -30,6 +31,14 @@ pub const Ui = struct {
     last_hits: ?editor.SearchHits = null,
     last_title: []u8 = &.{},
     prompt: keymap.Prompt = .{},
+    /// The path suggestions under a path prompt (`path_complete`): the listing made from the text before the first Tab (kept all
+    /// through a Tab cycle), the text it is the listing of (`live`, which follows each Tab), the text before the first Tab (`base`),
+    /// how many Tabs in a row followed it, and for which prompt kind. Empty when no path prompt has a listing.
+    path_listing: path_complete.Listing = .{},
+    path_listing_live: std.ArrayList(u8) = .empty,
+    path_listing_base: std.ArrayList(u8) = .empty,
+    path_listing_kind: ?keymap.Prompt.Kind = null,
+    path_tab_press: usize = 0,
     /// The hover box: how far it is scrolled (lines, clamped when it is laid out), whether the user dismissed this text, a hash of the
     /// text it was last laid out for (a new text shows again, from the top), whether it was shown at the last layout, and where (the
     /// host's cells and rows, for a click or the wheel over it).
@@ -141,6 +150,7 @@ pub const Ui = struct {
         ui.picker.hide(gpa);
         ui.files.hide(gpa);
         ui.prompt.hide(gpa);
+        ui.freePathListing(gpa);
         ui.row_menu.hide(gpa);
         ui.forgetLastPlaces(gpa);
         ui.message.deinit(gpa);
@@ -164,9 +174,11 @@ pub const Ui = struct {
         };
     }
 
-    /// The list to draw now, if one is shown, in the order the hosts show them: the file picker, the fuzzy list, the buffer picker,
-    /// then the which-key list of a chord in progress. Null when none (the prompt is not a list). Allocated from `frame`.
+    /// The list to draw now, if one is shown, in the order the hosts show them: the suggestions under a path prompt, the file
+    /// picker, the fuzzy list, the buffer picker, then the which-key list of a chord in progress. Null when none. Allocated from
+    /// `frame`.
     pub fn overlay(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime) !?keymap.overlay.Overlay {
+        if (ui.prompt.open) return try ui.promptOverlay(frame, rt);
         if (ui.row_menu.open) return try row_actions.overlay(frame, &ui.row_menu);
         if (ui.files.open) return try keymap.overlay.filePicker(frame, rt, &ui.files);
         if (ui.finder.open) return try keymap.overlay.finder(frame, &ui.finder);
@@ -175,11 +187,112 @@ pub const Ui = struct {
         return null;
     }
 
+    /// The suggestions under a path prompt (`path_complete`), as a list: a row per entry (` {name}`, a directory with its `/` and
+    /// emphasised), the header ` {dir_text}   Tab completes, Esc`, and the row the Tab cycle is on selected (none before the first
+    /// Tab). The listing is the one kept for the text before the first Tab all through a cycle, else a fresh one for what is typed.
+    /// Null when the prompt is not a path prompt (`change root` lists directories only). Allocated from `frame`.
+    fn promptOverlay(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime) !?keymap.overlay.Overlay {
+        const kind = ui.prompt.kind;
+        if (!isPathPrompt(kind)) return null;
+        const dirs_only = kind == .set_root;
+        const cached = ui.pathListingLive(kind);
+        var fresh: path_complete.Listing = .{};
+        const l: *const path_complete.Listing = if (cached)
+            &ui.path_listing
+        else blk: {
+            fresh = if (dirs_only)
+                try path_complete.listDirs(frame, rt, ui.prompt.text())
+            else
+                try path_complete.list(frame, rt, ui.prompt.text());
+            break :blk &fresh;
+        };
+        if (l.entries.len == 0) return null; // nothing fits (a new name, a directory that is not there): no list, no noise
+        const rows = try frame.alloc(keymap.overlay.Row, l.entries.len);
+        for (l.entries, rows) |entry, *row| {
+            row.* = .{
+                .text = try std.fmt.allocPrint(frame, " {s}", .{entry}),
+                .style = if (path_complete.isDirName(entry)) .emphasis else .normal,
+            };
+        }
+        return .{
+            .header = try std.fmt.allocPrint(frame, " {s}   Tab completes, Esc", .{l.dir_text}),
+            .rows = rows,
+            .selected = if (cached) ui.pathCycleRow() else null,
+            .empty = " nothing matches",
+        };
+    }
+
+    /// The prompt kinds that complete a path: the ones `path_complete` serves.
+    fn isPathPrompt(kind: keymap.Prompt.Kind) bool {
+        return kind == .open_path or kind == .save_as or kind == .set_root;
+    }
+
+    /// Whether the kept listing is for the prompt's current text (it follows each Tab), and of its kind.
+    fn pathListingLive(ui: *const Ui, kind: keymap.Prompt.Kind) bool {
+        const kept_kind = ui.path_listing_kind orelse return false;
+        return kept_kind == kind and std.mem.eql(u8, ui.path_listing_live.items, ui.prompt.text());
+    }
+
+    /// The row of the kept listing the Tab cycle is on: the first name (or the extension) after one Tab, the next ones after;
+    /// none before the first Tab (or with no entries).
+    fn pathCycleRow(ui: *const Ui) ?usize {
+        const n = ui.path_listing.entries.len;
+        if (ui.path_tab_press == 0 or n == 0) return null;
+        return (ui.path_tab_press - 1) % n;
+    }
+
+    /// Forgets the kept path listing and ends any Tab cycle.
+    fn freePathListing(ui: *Ui, gpa: std.mem.Allocator) void {
+        ui.path_listing.deinit(gpa);
+        ui.path_listing_live.deinit(gpa);
+        ui.path_listing_live = .empty;
+        ui.path_listing_base.deinit(gpa);
+        ui.path_listing_base = .empty;
+        ui.path_listing_kind = null;
+        ui.path_tab_press = 0;
+    }
+
+    /// Lists again for the prompt's text (the text before the first Tab: a Tab cycle starts over), keeping the listing with `gpa`.
+    /// Nothing for a prompt that is not a path prompt, or no prompt. The old listing goes first, whatever the outcome.
+    fn rebuildPathListing(ui: *Ui, gpa: std.mem.Allocator, rt: *const editor.Runtime) !void {
+        ui.freePathListing(gpa);
+        const kind = ui.prompt.kind;
+        if (!ui.prompt.open or !isPathPrompt(kind)) return;
+        const text = ui.prompt.text();
+        ui.path_listing = if (kind == .set_root)
+            try path_complete.listDirs(gpa, rt, text)
+        else
+            try path_complete.list(gpa, rt, text);
+        errdefer ui.freePathListing(gpa);
+        try ui.path_listing_live.appendSlice(gpa, text);
+        try ui.path_listing_base.appendSlice(gpa, text);
+        ui.path_listing_kind = kind;
+    }
+
+    /// Tab in a path prompt: the kept listing (or one made for the text now, when nothing has been listed yet) completes the text
+    /// as `path_complete.tab` says; the next Tab continues the same listing, round. Nothing for a prompt that is not a path prompt.
+    fn pathTab(ui: *Ui, gpa: std.mem.Allocator, rt: *const editor.Runtime) !void {
+        const kind = ui.prompt.kind;
+        if (!isPathPrompt(kind)) return;
+        if (!ui.pathListingLive(kind)) try ui.rebuildPathListing(gpa, rt);
+        const press = ui.path_tab_press;
+        const next = (try path_complete.tab(gpa, &ui.path_listing, ui.path_listing_base.items, press)) orelse return;
+        defer gpa.free(next);
+        ui.prompt.clear();
+        try ui.prompt.insert(gpa, next);
+        ui.path_listing_live.clearRetainingCapacity();
+        try ui.path_listing_live.appendSlice(gpa, next);
+        ui.path_tab_press = press + 1;
+    }
+
     /// How many rows the list that is open takes at the bottom of a text area `fit` rows tall (the overlay's height, see
     /// `keymap.overlay.Overlay.height`); 0 when no list is open. A host snapshots the focused pane with this many rows less, so the line the
     /// core keeps the caret on is above the list, not hidden under it. Allocated from `frame`.
     pub fn overlayRows(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime, fit: usize) !usize {
-        if (ui.prompt.open) return 0; // the prompt takes the last row; no list is drawn
+        if (ui.prompt.open) {
+            const ov = (try ui.promptOverlay(frame, rt)) orelse return 0;
+            return ov.height(fit);
+        }
         const ov = (try ui.overlay(frame, rt)) orelse return 0;
         return ov.height(fit);
     }
@@ -300,7 +413,9 @@ pub const Ui = struct {
             try row_actions.key(ui, gpa, rt, nav);
             return true;
         }
-        if (nav == .tab and !ui.prompt.open and (ui.finder.open or ui.files.open or ui.picker.open)) {
+        if (nav == .tab and !ui.prompt.open and
+            (ui.finder.open or ui.picker.open or (ui.files.open and ui.files.filter.items.len == 0)))
+        {
             if (try row_actions.open(ui, gpa, rt)) return true;
         }
         if (ui.prompt.open) {
@@ -414,7 +529,12 @@ pub const Ui = struct {
             .toggle_case => ui.match_case = !ui.match_case,
             .toggle_word => ui.whole_word = !ui.whole_word,
             .toggle_regex => ui.regex = !ui.regex,
-            .up, .down, .page_up, .page_down, .tab => {},
+            .up, .down, .page_up, .page_down => {},
+            .tab => try ui.pathTab(gpa, rt),
+        }
+        // The path suggestions follow the prompt's text; a Tab keeps the listing it is cycling (it is not listed again).
+        if (nav != .tab) {
+            if (pr.open) try ui.rebuildPathListing(gpa, rt) else ui.freePathListing(gpa);
         }
         // the find bar searches as it is typed, and again when an option changes
         if (finding and pr.open and nav != .escape and nav != .enter) try ui.runSearch(gpa, rt);
@@ -525,7 +645,8 @@ pub const Ui = struct {
             },
             .backspace => try fp.backspace(gpa, rt),
             .text => |t| try fp.type_(gpa, t),
-            .left, .right, .home, .end, .delete, .kill_line, .toggle_case, .toggle_word, .toggle_regex, .tab => {},
+            .tab => if (fp.filter.items.len > 0) try fp.tab(gpa, rt),
+            .left, .right, .home, .end, .delete, .kill_line, .toggle_case, .toggle_word, .toggle_regex => {},
         }
     }
 
@@ -668,9 +789,18 @@ pub const Ui = struct {
                 .workspace_symbols => try ui.prompt.show(gpa, .workspace_symbols, ""),
                 .changes => try ui.showPlaces(gpa, rt, .changes),
                 .breakpoints => try ui.showPlaces(gpa, rt, .breakpoints),
-                .file_open_path => try ui.prompt.show(gpa, .open_path, ""),
-                .file_save_as => try ui.prompt.show(gpa, .save_as, rt.currentPath() orelse ""),
-                .file_set_root => try ui.prompt.show(gpa, .set_root, rt.root),
+                .file_open_path => {
+                    try ui.prompt.show(gpa, .open_path, "");
+                    try ui.rebuildPathListing(gpa, rt);
+                },
+                .file_save_as => {
+                    try ui.prompt.show(gpa, .save_as, rt.currentPath() orelse "");
+                    try ui.rebuildPathListing(gpa, rt);
+                },
+                .file_set_root => {
+                    try ui.prompt.show(gpa, .set_root, rt.root);
+                    try ui.rebuildPathListing(gpa, rt);
+                },
                 .find => try ui.openFind(gpa, rt),
                 .replace => try ui.openReplace(gpa, rt, false),
                 .replace_all => try ui.openReplace(gpa, rt, true),

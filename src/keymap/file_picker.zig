@@ -7,6 +7,7 @@
 //! Backspace on an empty filter goes up a directory. Names that start with a dot are hidden until the filter does.
 const std = @import("std");
 const editor = @import("editor");
+const path_complete = @import("path_complete.zig");
 
 pub const FilePicker = struct {
     open: bool = false,
@@ -98,6 +99,47 @@ pub const FilePicker = struct {
         if (p.shown.items.len == 0) return;
         const next = std.math.clamp(@as(isize, @intCast(p.selected)) + delta, 0, @as(isize, @intCast(p.shown.items.len - 1)));
         p.selected = @intCast(next);
+    }
+
+    /// Tab: completes the filter from what is in the directory shown (`path_complete`). One entry fills the filter, a directory is
+    /// entered (its filter starts over). Several extend the filter to what they share; when there is nothing to add the selection
+    /// steps to the next row instead. A directory part of the filter is entered first, so completing inside a subdirectory works.
+    pub fn tab(p: *FilePicker, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        var l = try path_complete.listAt(gpa, rt, p.dir, p.filter.items);
+        defer l.deinit(gpa);
+        if (l.entries.len == 0) return;
+        const component_len = p.filter.items.len -| l.dir_text.len;
+        if (l.dir_text.len > 0) {
+            // the filter names a path inside the directory shown: go there, and complete the last component there
+            const base = try std.fs.path.resolveAlloc(gpa, &.{ p.dir, l.dir_text });
+            defer gpa.free(base);
+            if (!try p.load(gpa, rt, base)) return;
+            p.filter.clearRetainingCapacity();
+            try p.rebuild(gpa);
+        }
+        if (l.entries.len == 1) {
+            const entry = l.entries[0];
+            if (path_complete.isDirName(entry)) {
+                const name = entry[0 .. entry.len - 1];
+                const path = try std.fs.path.join(gpa, &.{ p.dir, name });
+                defer gpa.free(path);
+                if (try p.load(gpa, rt, path)) {
+                    p.filter.clearRetainingCapacity();
+                    try p.rebuild(gpa);
+                }
+            } else {
+                p.filter.clearRetainingCapacity();
+                try p.filter.appendSlice(gpa, entry);
+                try p.rebuild(gpa);
+            }
+            return;
+        }
+        const common = path_complete.commonPrefix(l.entries);
+        if (common.len > component_len) {
+            p.filter.clearRetainingCapacity();
+            try p.filter.appendSlice(gpa, common);
+            try p.rebuild(gpa);
+        } else p.move(1); // nothing to add: the next row
     }
 
     fn goUp(p: *FilePicker, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {

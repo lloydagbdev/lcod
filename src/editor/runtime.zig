@@ -1053,9 +1053,37 @@ pub const Runtime = struct {
     pub fn listDir(rt: *Runtime, path: []const u8) Error!?[]DirEntry {
         const abs = try rt.resolve(path);
         defer rt.gpa.free(abs);
+        return switch (try rt.readDir(abs)) {
+            .entries => |entries| entries,
+            .failed => |reason| blk: {
+                try rt.fail(.list, reason, null);
+                break :blk null;
+            },
+        };
+    }
+
+    /// Like `listDir`, but a directory that is not there or cannot be read is null with no event: this is what a path being
+    /// typed asks (a path that does not exist yet is not a failure), so it must not fill the editor with messages. Only memory
+    /// running out is an error. Free it with `freeListing`.
+    pub fn listDirQuiet(rt: *const Runtime, path: []const u8) Error!?[]DirEntry {
+        const abs = try rt.resolve(path);
+        defer rt.gpa.free(abs);
+        return switch (try rt.readDir(abs)) {
+            .entries => |entries| entries,
+            .failed => null,
+        };
+    }
+
+    /// What reading a directory gave: its entries, or why it could not be read (for the caller to say, or not).
+    const DirOutcome = union(enum) { entries: []DirEntry, failed: IoError };
+
+    /// Reads an absolute directory path: the entries, directories first, then by name. No event: what to say about a failure is
+    /// the caller's (`listDir` says it, `listDirQuiet` does not).
+    fn readDir(rt: *const Runtime, abs: []const u8) Error!DirOutcome {
         var dir = std.Io.Dir.cwd().openDir(rt.io, abs, .{ .iterate = true }) catch |err| {
-            try rt.fail(.list, mapOpenError(err), null);
-            return null;
+            const reason = mapOpenError(err);
+            if (reason == error.OutOfMemory) return error.OutOfMemory;
+            return .{ .failed = reason };
         };
         defer dir.close(rt.io);
 
@@ -1067,10 +1095,12 @@ pub const Runtime = struct {
         var it = dir.iterate();
         while (true) {
             const entry = (it.next(rt.io) catch |err| {
+                const reason = mapOpenError(err);
+                // an error return runs the errdefer above, which frees the entries read so far; a plain return does not
+                if (reason == error.OutOfMemory) return error.OutOfMemory;
                 for (out.items) |e| rt.gpa.free(e.name);
                 out.deinit(rt.gpa);
-                try rt.fail(.list, mapOpenError(err), null);
-                return null;
+                return .{ .failed = reason };
             }) orelse break;
             const name = try rt.gpa.dupe(u8, entry.name);
             errdefer rt.gpa.free(name);
@@ -1081,7 +1111,7 @@ pub const Runtime = struct {
             } });
         }
         std.mem.sort(DirEntry, out.items, {}, lessThan);
-        return try out.toOwnedSlice(rt.gpa);
+        return .{ .entries = try out.toOwnedSlice(rt.gpa) };
     }
 
     pub fn freeListing(gpa: std.mem.Allocator, entries: []DirEntry) void {

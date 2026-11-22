@@ -529,6 +529,43 @@ fn badgeStyle(badge: chrome.Badge) vaxis.Style {
     return .{ .fg = rgbOf(badge.fg), .bg = rgbOf(badge.bg), .bold = true };
 }
 
+/// A tone of the window's bar: foreground and attributes only. The window's bar has no background of its own in any look (tinted, plain and
+/// `mono`), so no tone may set one, nor turn on reverse video: the terminal's own background shows through. The colours are the pane bar's own
+/// (the tint's dim, the palette's notice/warn/bad/info); a badge is bold in its accent colour, without the solid label a pane bar's badge has.
+fn globalToneStyle(tone: keymap.status.Tone, look: chrome.Look) vaxis.Style {
+    // `mono` wins over the tints: no colour is sent at all.
+    const tints: ?chrome.Tints = if (look.mono) null else look.tints;
+    return switch (tone) {
+        .plain, .message => .{},
+        .name => .{ .bold = true },
+        .dim => if (tints) |t| .{ .fg = rgbOf(t.dim) } else .{ .dim = true },
+        .notice => .{ .fg = .{ .index = 3 }, .bold = true },
+        .bad => .{ .fg = .{ .index = 1 }, .bold = true },
+        .warn => .{ .fg = .{ .index = 3 } },
+        .info => .{ .fg = .{ .index = 4 } },
+        .badge_select, .badge_carets, .badge_rec, .badge_leader => globalBadgeStyle(tone, tints),
+    };
+}
+
+/// A badge on the window's bar: bold, in its accent colour, with no label background (the bar has none). Without the terminal's colours the
+/// palette's own colours stand in, so a badge is still told apart.
+fn globalBadgeStyle(tone: keymap.status.Tone, tints: ?chrome.Tints) vaxis.Style {
+    if (tints) |t| {
+        const badge = switch (tone) {
+            .badge_rec => t.badge_rec,
+            .badge_leader => t.badge_leader,
+            else => t.badge_select,
+        };
+        return .{ .fg = rgbOf(badge.bg), .bold = true };
+    }
+    const index: u8 = switch (tone) {
+        .badge_rec => 1,
+        .badge_leader => 3,
+        else => 4,
+    };
+    return .{ .fg = .{ .index = index }, .bold = true };
+}
+
 test "tinted chrome: numbers, the caret's line and the status bar are tints of the terminal's own background" {
     const other = lineNumberStyle(false, tinted);
     const here = lineNumberStyle(true, tinted);
@@ -602,6 +639,7 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .shell = .goto_line }, .keys = "Ctrl+G" },
     .{ .binding = .{ .shell = .quit }, .keys = "Ctrl+Q" },
     .{ .binding = .{ .shell = .palette }, .keys = "F1" },
+    .{ .binding = .{ .shell = .palette }, .keys = "Alt+P" },
 };
 
 /// The key event a shortcut's `keys` name, for the tests: only the keys of `shortcuts`.
@@ -635,6 +673,7 @@ fn shortcutKey(keys: []const u8) ?vaxis.Key {
         .{ .keys = "Ctrl+G", .key = .{ .codepoint = 'g', .mods = ctrl } },
         .{ .keys = "Ctrl+Q", .key = .{ .codepoint = 'q', .mods = ctrl } },
         .{ .keys = "F1", .key = .{ .codepoint = vaxis.Key.f1 } },
+        .{ .keys = "Alt+P", .key = .{ .codepoint = 'p', .mods = alt } },
         .{ .keys = "F3", .key = .{ .codepoint = vaxis.Key.f3 } },
         .{ .keys = "Shift+F3", .key = .{ .codepoint = vaxis.Key.f3, .mods = shift } },
         .{ .keys = "Alt+W", .key = .{ .codepoint = 'w', .mods = alt } },
@@ -683,6 +722,15 @@ test "the terminal shows the shortcuts everybody expects" {
     for (want) |w| {
         try std.testing.expectEqualStrings(w.keys, keymap.shortcuts.lookup(shortcuts, w.binding) orelse return error.MissingShortcut);
     }
+    // The palette has two direct keys: Alt+P beside F1. The first in the table (F1) is the one the palette and the leader's list show beside
+    // the action, and Alt+P is there too.
+    var palette_keys: usize = 0;
+    for (shortcuts) |s| {
+        if (!keymap.sameBinding(s.binding, .{ .shell = .palette })) continue;
+        palette_keys += 1;
+        if (std.mem.eql(u8, s.keys, "Alt+P")) try std.testing.expectEqualStrings("F1", keymap.shortcuts.lookup(shortcuts, s.binding).?);
+    }
+    try std.testing.expectEqual(@as(usize, 2), palette_keys);
 }
 
 test "the terminal hands its shortcuts to the Ui" {
@@ -767,12 +815,14 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         return;
     }
 
-    const text_h: u16 = win.height - 1; // the last row is where the bars of the panes at the bottom are
+    // The panes hold the window less their bars' row and the window's own bar: the row under a pane is its bar (the row under the panes at the
+    // bottom), and the last row of the window is the global bar.
+    const text_h: u16 = win.height - 2;
     ui.setPaneArea(.{ .x = 0, .y = 0, .w = win.width, .h = text_h }, 1);
     try ui.syncPanes(snaps.gpa, rt);
 
-    // The list, when one is open, is drawn over the bottom of the text area: the focused pane is snapshotted with the rows above it, so the
-    // core keeps the caret (and the line it opened) off the rows the list covers.
+    // The list, when one is open, is drawn over the bottom of the panes' area (not over their bars): the focused pane is snapshotted with the
+    // rows above it, so the core keeps the caret (and the line it opened) off the rows the list covers.
     const list_h: u16 = @intCast(try ui.overlayRows(frame, rt, text_h));
 
     // The views that are shown now: a snapshot whose view is gone (a closed pane, a view a document lost) goes with it.
@@ -845,20 +895,27 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     }
     if (!hovered) ui.hover_visible = false;
 
-    // one status bar per pane, on the row under its rectangle: the same words as the one bar, for that pane's view
-    try drawBars(win, placed, focused, snaps, ui, frame, look);
+    const shown_overlay = try ui.overlay(frame, rt);
+    // The lists belong to the window, not to a pane: the whole width, over the bottom rows of the panes' area.
+    if (shown_overlay) |ov| try drawOverlay(win, ov, text_h);
+
+    // One bar per pane, on the row under its rectangle: only what the pane owns (the name, the place). The bars come after the list, which
+    // stays inside the panes' area, so a bar is never hidden by it.
+    try drawBars(win, placed, focused, snaps, frame, look);
+
+    // The window's own bar, on the last row: the branch, the states, the message and the chord in progress.
+    if (!ui.prompt.open) try drawGlobalBar(win, try snaps.get(focused_pane.view), ui, frame, look);
 
     if (ui.prompt.open) {
-        // the prompt takes the last row over the panes' bars; the caret is the terminal's cursor
+        // the prompt takes the window's last row (the global bar's); a list (the path suggestions) is drawn above it
         const reverse: vaxis.Style = .{ .reverse = true };
-        const last_row = win.child(.{ .y_off = text_h, .height = 1 });
+        const last_row = win.child(.{ .y_off = win.height - 1, .height = 1 });
         last_row.fill(.{ .style = reverse });
         var title_buf: [96]u8 = undefined;
         const head = try std.fmt.allocPrint(frame, " {s}{s}", .{ ui.promptTitle(snap.search, &title_buf), ui.promptGap() });
         _ = last_row.print(&.{ .{ .text = head, .style = reverse }, .{ .text = ui.prompt.text(), .style = reverse } }, .{ .wrap = .none });
-        win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), text_h);
-    } else if (try ui.overlay(frame, rt)) |ov| {
-        try drawOverlay(win, ov, text_h); // the lists belong to the window, not to a pane: the whole width, over the panes
+        win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), win.height - 1);
+    } else if (shown_overlay != null) {
         win.hideCursor();
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
@@ -982,11 +1039,12 @@ fn touchesPane(r: keymap.panes.Rect, x: u32, y: u32) bool {
 }
 
 /// The seams between the panes: every cell of the window no pane and no bar covers (the gap `setPaneArea` left) is a vertical line, in the status colour, brighter
-/// where it touches the focused pane. The line goes through the bars' row too: a bar stops at the seam and does not cross it. One pane covers the whole area:
-/// no cell is a seam.
+/// where it touches the focused pane. The line goes through the bars' row too: a bar stops at the seam and does not cross it. The window's own bar (the last
+/// row) is not a seam row: it is drawn after, with no background of its own. One pane covers the whole area: no cell is a seam.
 fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, focused: keymap.panes.Rect, look: chrome.Look) void {
     var y: u32 = 0;
-    while (y < win.height) : (y += 1) {
+    const rows: u32 = win.height -| 1; // the last row is the window's bar
+    while (y < rows) : (y += 1) {
         var x: u32 = 0;
         while (x < win.width) : (x += 1) {
             if (paneCovers(placed, x, y) or barCovers(placed, x, y)) continue;
@@ -1005,16 +1063,148 @@ fn barToneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look, 
     return style;
 }
 
-/// One status bar per pane, on the row under its rectangle, as wide as the pane: for a pane at the bottom that is the window's last row,
-/// for one with another pane under it the gap row between them (so a stacked split's seam is the upper pane's bar). Each bar says what the
-/// one bar said, for that pane's view; the message and the chord badge are the focused pane's alone. A bar of a pane without the focus is
-/// dimmed (the whole row and its parts carry the dim attribute), and the focused pane is the one whose bar is not.
+/// Which bar a part belongs to: the pane's (a tinted band, dimmed without the focus) or the window's (no background of its own).
+const BarKind = enum { pane, global };
+
+fn barTone(kind: BarKind, tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look, focused: bool) vaxis.Style {
+    return switch (kind) {
+        .pane => barToneStyle(tone, base, look, focused),
+        .global => globalToneStyle(tone, look),
+    };
+}
+
+/// Where the two sides of a bar of `width` cells go: the right side ends at the right edge (its first cells dropped, `right_skip`, when it is
+/// wider than the bar), the left side then takes what is left from the left edge (cut when the two would overlap).
+const BarLayout = struct {
+    left: u16,
+    right_x: u16,
+    right: u16,
+    right_skip: u16,
+};
+
+fn barLayout(left: u16, right: u16, width: u16) BarLayout {
+    const shown_right = @min(right, width);
+    return .{
+        .left = @min(left, width - shown_right),
+        .right_x = width - shown_right,
+        .right = shown_right,
+        .right_skip = right - shown_right,
+    };
+}
+
+/// The width of some parts in cells, as `win` measures them (saturating: a bar wider than the window is only ever cut).
+fn partsWidth(win: vaxis.Window, parts: []const keymap.status.Part) u16 {
+    var width: u16 = 0;
+    for (parts) |part| width +|= win.gwidth(part.text);
+    return width;
+}
+
+/// The longest prefix of `text` that fits in `cells` cells, as `win` measures them: a wide character that would cross the edge is left out.
+fn clipPrefix(win: vaxis.Window, text: []const u8, cells: u16) []const u8 {
+    var used: u16 = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const end = nextBoundary(text, i);
+        const width = win.gwidth(text[i..end]);
+        if (used +| width > cells) break;
+        used +|= width;
+        i = end;
+    }
+    return text[0..i];
+}
+
+/// The longest suffix of `text` that fits in `cells` cells, as `win` measures them: a wide character that would cross the edge is left out.
+fn clipSuffix(win: vaxis.Window, text: []const u8, cells: u16) []const u8 {
+    var used: u16 = 0;
+    var i: usize = text.len;
+    while (i > 0) {
+        const start = previousBoundary(text, i);
+        const width = win.gwidth(text[start..i]);
+        if (used +| width > cells) break;
+        used +|= width;
+        i = start;
+    }
+    return text[i..];
+}
+
+/// The start of the character that ends at `at`: the start of a UTF-8 sequence that ends there, or the byte before when the bytes are not valid
+/// UTF-8 (a byte that is not a character is one cell of its own, as in `width.zig`).
+fn previousBoundary(text: []const u8, at: usize) usize {
+    if (at == 0) return 0;
+    var start = at - 1;
+    while (start > 0 and (text[start] & 0xC0) == 0x80) start -= 1;
+    const len = std.unicode.utf8ByteSequenceLength(text[start]) catch return at - 1;
+    return if (start + len == at) start else at - 1;
+}
+
+/// `parts` as segments for a bar, dropping `skip` cells from the front and taking at most `take` cells: a part cut by either edge is clipped at a
+/// character, so no half of a wide character is drawn. Each keeps its tone's style (`keymap.status`'s words and tones, the host's look).
+fn barSegments(
+    win: vaxis.Window,
+    frame: std.mem.Allocator,
+    parts: []const keymap.status.Part,
+    skip: u16,
+    take: u16,
+    base: vaxis.Style,
+    look: chrome.Look,
+    kind: BarKind,
+    focused: bool,
+) ![]vaxis.Segment {
+    var segments: std.ArrayList(vaxis.Segment) = .empty;
+    var dropped = skip;
+    var left = take;
+    for (parts) |part| {
+        if (left == 0) break;
+        var text = part.text;
+        if (dropped > 0) {
+            const width = win.gwidth(text);
+            if (width <= dropped) {
+                dropped -= width;
+                continue;
+            }
+            text = clipSuffix(win, text, width - dropped);
+            dropped = 0;
+        }
+        const shown = clipPrefix(win, text, left);
+        if (shown.len == 0) break; // no room for even one character
+        left -= win.gwidth(shown);
+        try segments.append(frame, .{ .text = shown, .style = barTone(kind, part.tone, base, look, focused) });
+        if (shown.len < text.len) break; // the next character did not fit
+    }
+    return segments.items;
+}
+
+/// One bar in `win` (one row): the left parts from its left edge and the right parts ending at its right edge, in their tones, never overlapping.
+/// The pane's bar and the window's bar are the same layout; only the tones differ (`BarKind`).
+fn drawBar(
+    win: vaxis.Window,
+    bar: keymap.status.Bar,
+    base: vaxis.Style,
+    look: chrome.Look,
+    kind: BarKind,
+    focused: bool,
+    frame: std.mem.Allocator,
+) !void {
+    const layout = barLayout(partsWidth(win, bar.left), partsWidth(win, bar.right), win.width);
+    if (layout.left > 0) {
+        const left_win = win.child(.{ .width = layout.left, .height = 1 });
+        _ = left_win.print(try barSegments(win, frame, bar.left, 0, layout.left, base, look, kind, focused), .{ .wrap = .none });
+    }
+    if (layout.right > 0) {
+        const right_win = win.child(.{ .x_off = @intCast(layout.right_x), .width = layout.right, .height = 1 });
+        _ = right_win.print(try barSegments(win, frame, bar.right, layout.right_skip, layout.right, base, look, kind, focused), .{ .wrap = .none });
+    }
+}
+
+/// One bar per pane, on the row under its rectangle, as wide as the pane: for a pane at the bottom that is the row under the panes' area,
+/// for one with another pane under it the gap row between them (so a stacked split's seam is the upper pane's bar). A pane's bar says only
+/// what the pane owns, its name and its place (`keymap.status.pane`); the message and the chord in progress are the window's bar's. A bar of a
+/// pane without the focus is dimmed (the whole row and its parts carry the dim attribute), and the focused pane is the one whose bar is not.
 fn drawBars(
     win: vaxis.Window,
     placed: []const keymap.panes.Placed,
     focused: editor.ViewId,
     snaps: *Snaps,
-    ui: *keymap.Ui,
     frame: std.mem.Allocator,
     look: chrome.Look,
 ) !void {
@@ -1033,14 +1223,125 @@ fn drawBars(
         var fill = base;
         if (!here) fill.dim = true;
         bar.fill(.{ .style = fill });
-        // The words and their tones are the shared module's (`keymap.status`, the window draws the same); a tone is a style here.
-        const snap = try snaps.get(pane.view);
-        var parts: std.ArrayList(vaxis.Segment) = .empty;
-        const message: []const u8 = if (here) ui.message.items else "";
-        for (try keymap.status.build(frame, snap, message, here and ui.chord.active())) |part| {
-            try parts.append(frame, .{ .text = part.text, .style = barToneStyle(part.tone, base, look, here) });
+        try drawBar(bar, try keymap.status.pane(frame, try snaps.get(pane.view)), base, look, .pane, here, frame);
+    }
+}
+
+/// The window's bar, on the last row: no background and no reverse video, whichever look the host is in (the terminal's own background shows
+/// through). The words are the focused pane's state and the editor's own (`keymap.status.global`): the branch, the diagnostic and the debugger's
+/// line on the left, or the message in their place; the states and the chord in progress on the right.
+fn drawGlobalBar(win: vaxis.Window, snap: *const editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
+    const row = win.child(.{ .y_off = @intCast(win.height -| 1), .height = 1 });
+    const bar = try keymap.status.global(frame, snap, ui.message.items, ui.chord.active());
+    try drawBar(row, bar, .{}, look, .global, true, frame);
+}
+
+/// A one-row screen for the bar tests, with `width` cells.
+fn barScreen(width: u16) !vaxis.Screen {
+    return vaxis.Screen.init(std.testing.allocator, .{ .rows = 1, .cols = width, .x_pixel = 0, .y_pixel = 0 });
+}
+
+/// A window over a whole one-row bar screen.
+fn barWindow(screen: *vaxis.Screen, width: u16) vaxis.Window {
+    return .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = width, .height = 1, .screen = screen };
+}
+
+/// What a one-row bar screen holds, as UTF-8: a blank cell is a space. Caller frees.
+fn barText(screen: *const vaxis.Screen, gpa: std.mem.Allocator, width: u16) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    for (0..width) |x| {
+        const cell = screen.readCell(@intCast(x), 0).?;
+        try out.appendSlice(gpa, if (cell.char.grapheme.len == 0) " " else cell.char.grapheme);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+test "a bar's sides: the left from its edge, the right ending at its right edge, the left cut when they meet, and the right when it has no room" {
+    // the placement, without a terminal: the right keeps its room first, then the left takes what is left
+    try std.testing.expectEqual(BarLayout{ .left = 10, .right_x = 35, .right = 5, .right_skip = 0 }, barLayout(10, 5, 40));
+    try std.testing.expectEqual(BarLayout{ .left = 30, .right_x = 30, .right = 10, .right_skip = 0 }, barLayout(40, 10, 40)); // the left cut
+    try std.testing.expectEqual(BarLayout{ .left = 0, .right_x = 0, .right = 40, .right_skip = 20 }, barLayout(10, 60, 40)); // even the right cut
+    try std.testing.expectEqual(BarLayout{ .left = 0, .right_x = 0, .right = 0, .right_skip = 5 }, barLayout(5, 5, 0));
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var wide = try barScreen(12);
+    defer wide.deinit(std.testing.allocator);
+    const wide_win = barWindow(&wide, 12);
+    const left = [_]keymap.status.Part{.{ .text = "abcdefghij", .tone = .name }};
+    const right = [_]keymap.status.Part{.{ .text = "XYZ", .tone = .dim }};
+    try drawBar(wide_win, .{ .left = &left, .right = &right }, .{}, plain_look, .pane, true, a);
+    const cut_left = try barText(&wide, a, 12);
+    try std.testing.expectEqualStrings("abcdefghiXYZ", cut_left); // the left keeps the nine cells the right leaves it; no overlap
+
+    // a right side wider than the bar: its first cells go, its end stays at the right edge, and the left gets nothing
+    var narrow = try barScreen(12);
+    defer narrow.deinit(std.testing.allocator);
+    const narrow_win = barWindow(&narrow, 12);
+    const long_right = [_]keymap.status.Part{.{ .text = "0123456789ABC", .tone = .dim }};
+    try drawBar(narrow_win, .{ .left = &left, .right = &long_right }, .{}, plain_look, .pane, true, a);
+    try std.testing.expectEqualStrings("123456789ABC", try barText(&narrow, a, 12));
+
+    // a wide character that does not fit is left out, not split
+    var w = try barScreen(4);
+    defer w.deinit(std.testing.allocator);
+    const w_win = barWindow(&w, 4);
+    const jp = [_]keymap.status.Part{.{ .text = "日本", .tone = .name }};
+    const x = [_]keymap.status.Part{.{ .text = "x", .tone = .dim }};
+    try drawBar(w_win, .{ .left = &jp, .right = &x }, .{}, plain_look, .pane, true, a);
+    try std.testing.expectEqualStrings("日  x", try barText(&w, a, 4)); // 日 takes two cells (the second is its placeholder), 本 would need two more
+}
+
+test "the window's bar has no background and no reverse video in any look; its tones are foreground and attributes" {
+    for ([_]chrome.Look{ tinted, plain_look, mono_look }) |look| {
+        for ([_]keymap.status.Tone{ .plain, .name, .dim, .notice, .bad, .warn, .info, .badge_select, .badge_carets, .badge_rec, .badge_leader, .message }) |tone| {
+            const style = globalToneStyle(tone, look);
+            try std.testing.expectEqual(vaxis.Cell.Color.default, style.bg);
+            try std.testing.expect(!style.reverse);
         }
-        _ = bar.print(parts.items, .{ .wrap = .none });
+    }
+    // the tinted bar's tones are the pane bar's colours, without its band
+    try std.testing.expectEqual(rgbOf(test_tints.dim), globalToneStyle(.dim, tinted).fg);
+    try std.testing.expect(globalToneStyle(.dim, tinted).dim == false);
+    for ([_]keymap.status.Tone{ .notice, .bad, .warn, .info, .plain, .message, .name }) |tone| {
+        const bar = toneStyle(tone, statusBase(tinted), tinted);
+        const global = globalToneStyle(tone, tinted);
+        try std.testing.expectEqual(bar.fg, global.fg);
+        try std.testing.expectEqual(bar.bold, global.bold);
+    }
+    // a badge keeps its accent as the text's colour, bold, instead of a solid label
+    try std.testing.expectEqual(rgbOf(test_tints.badge_select.bg), globalToneStyle(.badge_select, tinted).fg);
+    try std.testing.expectEqual(rgbOf(test_tints.badge_rec.bg), globalToneStyle(.badge_rec, tinted).fg);
+    try std.testing.expectEqual(rgbOf(test_tints.badge_leader.bg), globalToneStyle(.badge_leader, tinted).fg);
+    try std.testing.expect(globalToneStyle(.badge_leader, tinted).bold);
+    // without colours the dim is the attribute, and the badges the palette's colours
+    try std.testing.expect(globalToneStyle(.dim, plain_look).dim);
+    try std.testing.expect(globalToneStyle(.dim, mono_look).dim);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 1 }, globalToneStyle(.badge_rec, mono_look).fg);
+    try std.testing.expectEqual(vaxis.Cell.Color{ .index = 4 }, globalToneStyle(.badge_select, mono_look).fg);
+}
+
+test "a drawn window bar's cells carry no fill, whatever the look" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parts = [_]keymap.status.Part{
+        .{ .text = "dev", .tone = .dim },
+        .{ .text = "  LEADER", .tone = .badge_leader },
+        .{ .text = "  saved", .tone = .message },
+    };
+    for ([_]chrome.Look{ tinted, plain_look, mono_look }) |look| {
+        var screen = try barScreen(24);
+        defer screen.deinit(std.testing.allocator);
+        try drawBar(barWindow(&screen, 24), .{ .left = &parts, .right = &.{} }, .{}, look, .global, true, a);
+        for (0..24) |x| {
+            const cell = screen.readCell(@intCast(x), 0).?;
+            try std.testing.expectEqual(vaxis.Cell.Color.default, cell.style.bg);
+            try std.testing.expect(!cell.style.reverse);
+        }
     }
 }
 
@@ -1302,7 +1603,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try ui.runBinding(gpa, rt, .{ .shell = .quick_open });
     } else if (key.matches('g', .{ .ctrl = true })) {
         try ui.runBinding(gpa, rt, .{ .shell = .goto_line });
-    } else if (key.matches(vaxis.Key.f1, .{}) or key.matches('p', .{ .ctrl = true, .shift = true })) {
+    } else if (key.matches(vaxis.Key.f1, .{}) or key.matches('p', .{ .ctrl = true, .shift = true }) or key.matches('p', .{ .alt = true })) {
         try ui.runBinding(gpa, rt, .{ .shell = .palette });
     } else if (key.matches(vaxis.Key.f12, .{})) {
         try ui.language(gpa, rt, .definition);
@@ -1474,7 +1775,7 @@ pub const State = struct {
         for (st.ui.placedPanes(&buf)) |p| {
             if (p.view == focused and p.rect.w > 0 and p.rect.h > 0) return p.rect;
         }
-        return .{ .x = 0, .y = 0, .w = win.width, .h = win.height -| 1 };
+        return .{ .x = 0, .y = 0, .w = win.width, .h = win.height -| 2 };
     }
 
     /// Whether a wheel report is over the hover box: the box's cells are the focused pane's (cells and rows of its text area).

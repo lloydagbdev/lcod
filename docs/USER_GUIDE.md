@@ -77,27 +77,15 @@ In the terminal, the ordinary clipboard is a register inside the editor: `Ctrl+V
 
 In the window, the clipboard is the system clipboard; `Alt+K e s` does the same as `Alt+K e`.
 
-### The status bar
+### The status bars
 
-The status bar is the last row, a quiet band in both editors: the file name bright, the branch and the position dim, and a state that is on (`SELECT`, `REC`, `LEADER`, the number of carets) as a small coloured label. The modified `*` and the search count are yellow, a conflict red, and a diagnostic is coloured by how serious it is. Messages replace the position part until the next key; a prompt takes the whole row.
+There are two kinds, and each says only what it is responsible for.
+
+- **A pane's bar** (the row under each pane, a quiet band) says what the pane holds: on the left the file's name, the path relative to the root, with `*` when it has unsaved changes and `[CHANGED ON DISK]` when the file changed on disk while it had unsaved changes; on the right the caret's place and the size, `12:6  59 lines` (line and column, both 1-based; the column counts characters, not display cells).
+- **The window's bar** (the last row) has no background: it sits at the bottom as plain text, in both editors. On the left it says the branch, the language server's diagnostic under the caret (`error: ...`, `warning: ...`, `info: ...` or `hint: ...`) and the debugger's last message (`stopped at ...`); a message of the editor's own (`saved`, `not found`, ...) replaces those until the next key. On the right it says the states that are on, as small coloured words: `3 carets`, `SELECT`, `REC`, `find 2/7` (a search is active; this is the current match), `CRLF`, the buffer's number `[2/3]`, and `LEADER` while a chord is in progress. A prompt takes this row.
 
 The terminal editor takes its chrome colours — the caret's line, the status bar, the selection, search matches, the line numbers and those small labels — from the terminal's own background and foreground when the terminal says them (most do), so the look follows the terminal's theme, and keeps following it if the theme changes while the editor runs. When the terminal does not answer, or with `NO_COLOR`, the chrome is plain, like vi: reverse video, the palette's own colours and no tint. The window's colours are its own and do not follow the terminal.
 
-| Part | What it says |
-|---|---|
-| Name | The buffer's name, relative to the root |
-| `*` | The buffer has unsaved changes |
-| `[CHANGED ON DISK]` | The file changed on disk while the buffer had unsaved changes |
-| `CRLF` | The file's lines end in `\r\n`; a save writes them back |
-| `[2/3]` | This is buffer 2 of 3 |
-| `Ln 12, Col 5` | Line and character column, both 1-based; the column counts characters, not display cells |
-| `6 lines` | Number of lines in the buffer |
-| `3 carets` | There is more than one caret |
-| `SELECT` | Selection mode is on |
-| `REC` | A recording is being made |
-| `find 2/7` | A search is active; this is the current match |
-| `error: ...`, `warning: ...`, `info: ...` or `hint: ...` | The most serious language-server diagnostic under the caret |
-| `stopped at ...` | The debugger's last message |
 | `LEADER` | A leader chord is in progress |
 
 ## 4. The leader and the command palette
@@ -110,7 +98,7 @@ The command palette lists every editor action that applies right now and, beside
 
 | Key | What it does |
 |---|---|
-| `F1` | Open the command palette |
+| `F1` or `Alt+P` | Open the command palette |
 | `Alt+K p` | Open the command palette |
 | `Ctrl+Shift+P` | Open the command palette in the window; in a terminal only when the terminal reports Shift with Ctrl |
 | Type | Narrow the list; it matches letters in order, best match first |
@@ -239,9 +227,8 @@ the neighbour that way, and `Esc` cancels. The mode says this on the status bar 
 `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane (nothing at the edge of the window); a click gives the focus to the pane
 under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes in the terminal and 8 in the window. With one pane these keys do nothing.
 
-Each pane has its own status bar, on the row under it and as wide as it: with one pane that is the last row, and panes side by side have their bars on
-that same row. When panes are stacked, the upper pane's bar is the line between them, so there is no separate border there. Only the focused pane's bar
-carries the messages and the `LEADER` badge, and the other panes' bars are dimmer. The vertical lines between panes side by side have the status
+Each pane has its own status bar, on the row under it and as wide as it: with one pane that is the row above the window's bar, and panes side by side have their bars on
+that same row. When panes are stacked, the upper pane's bar is the line between them, so there is no separate border there. A pane's bar says only its file and its place (see "The status bars"); the messages and the `LEADER` badge are in the window's bar, and the other panes' bars are dimmer. The vertical lines between panes side by side have the status
 bars' colour, so the bars and the seams read as one frame.
 
 In the window the panes are tiles: a gap between them and round the window, rounded corners and a border, with the pane's own status bar at its
@@ -381,7 +368,7 @@ Most keys are the same. These are the differences.
 | Toggle comment | `Ctrl+/`, or `Alt+K t m` | `Alt+K t m`; the window has no slash key |
 | Delete word backward | `Ctrl+Backspace` only when the terminal reports it, else `Alt+Backspace` | `Ctrl+Backspace` or `Alt+Backspace` |
 | Delete word forward | `Ctrl+Delete` or `Alt+Delete` | `Ctrl+Delete` |
-| Command palette | `F1` or `Alt+K p`; `Ctrl+Shift+P` only when the terminal reports Shift with Ctrl | `F1`, `Alt+K p` or `Ctrl+Shift+P` |
+| Command palette | `F1`, `Alt+P` or `Alt+K p`; `Ctrl+Shift+P` only when the terminal reports Shift with Ctrl | `F1`, `Alt+K p` or `Ctrl+Shift+P` |
 | Clipboard | An editor register; `Ctrl+C` also writes OSC 52 where allowed; `Alt+K e s` for the system clipboard | The system clipboard; `Alt+K e s` is the same as `Alt+K e` |
 | Paste from another program | The terminal's paste shortcut, arriving as one bracketed paste | `Ctrl+V` |
 | Wheel | Three lines per turn, with a burst of turns added up | Three lines per wheel step |
@@ -637,6 +624,8 @@ Everything that lists something works the same way: it opens at the bottom of th
 | `Alt+K f t` | Recent directories | The root directories used recently; Enter makes one the root; kept between sessions. |
 
 The recent lists are kept in `recent.txt` next to `settings.zon` (50 files, 20 directories); a file or directory that is gone from the disk is left out. A list with nothing to show says so in the status bar (`no diagnostics`, `no recent files`, ...) instead of opening.
+
+**Paths with suggestions.** Wherever a path is typed (open path `Alt+K f p`, save as `Alt+K f a`, change root `Alt+K f d`) the entries that fit are listed under the prompt as you type: the directory part of what you typed is read (relative to the root, or absolute; there is no `~`), and the names that start with the last part, ignoring case, are shown, directories first and with their `/`, hidden names only when you start with a dot. Change root lists directories only. `Tab` completes: one match is filled in whole (a directory gets its `/`, so the next `Tab` goes into it), several are extended to what they share, and when there is nothing to add each further `Tab` takes the next name, round; typing anything else starts over. A path that is not there lists nothing and says nothing. In the file browser (`Alt+K f b`) `Tab` completes the filter the same way: a file fills the filter, a directory is entered, several extend to what they share and then the selection steps to the next row (with an empty filter `Tab` opens the row's actions, below).
 
 **Actions on a row.** `Tab` on a row of the buffer list (`Alt+K b b`), the file browser (`Alt+K f b`), quick open (`Alt+K f f`), the recent lists and the lists of places opens a small menu for that row: `Close buffer` (the buffer list; a buffer with unsaved changes is refused), `Copy path` (the absolute path, to the clipboard) and `Copy relative path` (relative to the root). Up and Down move, Enter does it and goes back to the list, Esc goes back without doing anything. The list keeps its filter and its row. The palette, code actions and the syntax picker have no row actions.
 

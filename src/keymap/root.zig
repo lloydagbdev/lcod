@@ -965,6 +965,7 @@ test {
     _ = @import("ui.zig");
     _ = @import("recent.zig");
     _ = @import("row_actions.zig");
+    _ = @import("path_complete.zig");
     _ = @import("fuzzy.zig");
     _ = @import("goto.zig");
     _ = @import("finder.zig");

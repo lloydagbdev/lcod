@@ -506,6 +506,9 @@ const Transaction = struct {
     primary_after: usize,
     /// The view that made the change: undo puts its carets back (see `docs/design-views.md`, decision 2).
     view: ViewId = first_view,
+    /// Names this step for good (undo and redo move the same step; a new edit gets a new number): `isDirty` compares the step on top of the
+    /// history with the one that was on top when the text was saved.
+    serial: u64 = 0,
 };
 
 /// Where the primary caret is, in the terms every interface needs for a status line.
@@ -585,6 +588,9 @@ pub fn BufferOf(comptime Store: type) type {
         /// Counts changes to the text only, so a host can tell a modified buffer from one that merely scrolled.
         text_version: u64 = 1,
         saved_text_version: u64 = 1,
+        /// Serial of the step on top of the undo stack when the text was loaded or saved (0: an empty history).
+        saved_serial: u64 = 0,
+        next_serial: u64 = 1,
         undo_stack: std.ArrayList(Transaction) = .empty,
         redo_stack: std.ArrayList(Transaction) = .empty,
         recording: bool = false,
@@ -707,6 +713,7 @@ pub fn BufferOf(comptime Store: type) type {
             ed.change_base = ed.changeSeq() + 1;
             ed.changes.clearRetainingCapacity();
             ed.saved_text_version = ed.text_version;
+            ed.saved_serial = 0;
             for (ed.undo_stack.items) |t| freeTransaction(gpa, t);
             ed.undo_stack.clearRetainingCapacity();
             for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
@@ -799,15 +806,21 @@ pub fn BufferOf(comptime Store: type) type {
             return m;
         }
 
-        /// Whether the text has changed since it was loaded or last marked saved. Undoing back to the saved text still counts
-        /// as modified: the placeholder cannot tell (a content hash or a history mark could).
+        /// Whether the text differs from what was loaded or last marked saved. Undoing (or redoing) back to the saved step is not
+        /// modified: the history position is compared, not a counter, so a new edit after undoing is modified again.
         pub fn isDirty(ed: *const Self) bool {
-            return ed.text_version != ed.saved_text_version;
+            return ed.topSerial() != ed.saved_serial;
+        }
+
+        fn topSerial(ed: *const Self) u64 {
+            const n = ed.undo_stack.items.len;
+            return if (n == 0) 0 else ed.undo_stack.items[n - 1].serial;
         }
 
         /// The host has written the text out.
         pub fn markSaved(ed: *Self) void {
             ed.saved_text_version = ed.text_version;
+            ed.saved_serial = ed.topSerial();
             ed.version_counter +%= 1;
         }
 
@@ -1633,7 +1646,9 @@ pub fn BufferOf(comptime Store: type) type {
                 .primary_before = primary_before,
                 .primary_after = ed.primary,
                 .view = ed.active_view,
+                .serial = ed.next_serial,
             });
+            ed.next_serial +%= 1;
             for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
             ed.redo_stack.clearRetainingCapacity();
         }
@@ -1958,6 +1973,31 @@ test "loading replaces the text and puts one caret at the start, with no history
     try expectBufferText(&ed, "héllo");
     try ed.run(.undo); // nothing to undo: the history went with the old text
     try expectBufferText(&ed, "héllo");
+}
+
+test "undoing back to the saved text is not modified; a new edit after undoing is" {
+    var ed = try make("abc");
+    defer ed.deinit();
+    try std.testing.expect(!ed.isDirty());
+    try ed.run(.{ .insert = "x" });
+    try std.testing.expect(ed.isDirty());
+    try ed.run(.undo);
+    try std.testing.expect(!ed.isDirty());
+    try ed.run(.redo);
+    try std.testing.expect(ed.isDirty());
+    ed.markSaved();
+    try std.testing.expect(!ed.isDirty());
+    try ed.run(.{ .insert = "y" });
+    try std.testing.expect(ed.isDirty());
+    try ed.run(.undo);
+    try std.testing.expect(!ed.isDirty()); // back to the saved step
+    try ed.run(.undo);
+    try std.testing.expect(ed.isDirty()); // before the saved step
+    try ed.run(.{ .insert = "z" }); // a different step now where the saved one was
+    try std.testing.expect(ed.isDirty());
+    try ed.run(.undo);
+    try ed.run(.redo);
+    try std.testing.expect(ed.isDirty());
 }
 
 test "the position is in lines, codepoints and bytes" {

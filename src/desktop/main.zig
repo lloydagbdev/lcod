@@ -142,7 +142,28 @@ fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
 
 // ---- layout and painting ----
 
-/// Where things go, from the window size and the font. Logical pixels.
+/// The height of a bar for a line of text `line_h` high: a pane's bar and the window's global bar are the same height.
+fn barHeight(line_h: f32) f32 {
+    return line_h + 8;
+}
+
+/// The window's global bar: one bar high, at the bottom of `body`, the whole width. A body too short for it gets the rows it has, at its top.
+fn globalBar(body: gris.Rect, line_h: f32) gris.Rect {
+    const h = barHeight(line_h);
+    return .{
+        .x = body.x,
+        .y = body.y + @max(0, body.h - h),
+        .w = body.w,
+        .h = @min(@max(0, body.h), h),
+    };
+}
+
+/// The room the panes tile in: the window's body without the global bar at its bottom.
+fn panesBody(body: gris.Rect, line_h: f32) gris.Rect {
+    return .{ .x = body.x, .y = body.y, .w = body.w, .h = @max(0, body.h - barHeight(line_h)) };
+}
+
+/// Where things go in one pane, from its size and the font. Logical pixels: the pane's bar is at the bottom of `h`, the text above it.
 const Layout = struct {
     gutter_w: f32,
     status: gris.Rect,
@@ -154,7 +175,7 @@ const Layout = struct {
         const line_h = m.line_height;
         const digits: f32 = @floatFromInt(@max(3, std.fmt.count("{d}", .{lines})));
         const gutter_w = m.cell_width * (digits + 2);
-        const status_h = line_h + 8;
+        const status_h = barHeight(line_h);
         return .{
             .gutter_w = gutter_w,
             .status = .{ .y = win_h - status_h, .w = win_w, .h = status_h },
@@ -165,6 +186,84 @@ const Layout = struct {
 
     fn lineRect(l: Layout, row: usize) gris.Rect {
         return .{ .x = l.text.x, .y = @as(f32, @floatFromInt(row)) * l.line_h, .w = l.text.w, .h = l.line_h };
+    }
+};
+
+/// The row a bar's words are drawn in: the bar less a margin on each side, so the text does not touch the pane's or the window's edge.
+fn barRow(bar: gris.Rect) gris.Rect {
+    return .{ .x = bar.x + 12, .y = bar.y, .w = @max(0, bar.w - 24), .h = bar.h };
+}
+
+/// One part of a bar where it is drawn, and how wide it is there. `text` is a prefix of the part's own text when the left side had to be cut.
+const Placed = struct { text: []const u8, tone: keymap.status.Tone, x: f32, w: f32 };
+
+const BarPlacement = struct { left: []const Placed, right: []const Placed };
+
+/// The longest prefix of `text` that fits in `room` pixels, cut at a codepoint boundary.
+fn fitText(text: []const u8, room: f32, measure: anytype) []const u8 {
+    var i: usize = 0;
+    var end: usize = 0;
+    while (i < text.len) {
+        const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        const next = @min(text.len, i + n);
+        if (measure.of(text[0..next]) > room) break;
+        end = next;
+        i = next;
+    }
+    return text[0..end];
+}
+
+/// Places a bar's parts: the left from `x`, the right ending at `x + w`. The right parts are placed first and are never cut (they keep their
+/// whole text; a bar narrower than they are lets them run past its left edge, and the canvas's clip cuts them). The left parts get what is left
+/// before the right side starts: a part that does not fit is cut to a prefix that does, and the parts after it are not drawn. `measure.of` gives
+/// a text's width in pixels. Allocated from `a`; nothing for a bar with no width.
+fn placeBar(a: std.mem.Allocator, bar: keymap.status.Bar, x: f32, w: f32, measure: anytype) !BarPlacement {
+    if (w <= 0) return .{ .left = &.{}, .right = &.{} };
+    var left: std.ArrayList(Placed) = .empty;
+    errdefer left.deinit(a);
+    var right: std.ArrayList(Placed) = .empty;
+    errdefer right.deinit(a);
+
+    const end = x + w;
+    var edge = end;
+    var i = bar.right.len;
+    while (i > 0) {
+        i -= 1;
+        const part = bar.right[i];
+        const width = measure.of(part.text);
+        if (width <= 0) continue;
+        edge -= width;
+        try right.append(a, .{ .text = part.text, .tone = part.tone, .x = edge, .w = width });
+    }
+    std.mem.reverse(Placed, right.items);
+
+    const limit = @min(edge, end);
+    var cursor = x;
+    for (bar.left) |part| {
+        if (cursor >= limit) break;
+        const width = measure.of(part.text);
+        if (width <= 0) continue;
+        if (width <= limit - cursor) {
+            try left.append(a, .{ .text = part.text, .tone = part.tone, .x = cursor, .w = width });
+            cursor += width;
+            continue;
+        }
+        const cut = fitText(part.text, limit - cursor, measure);
+        if (cut.len > 0) {
+            const cut_w = measure.of(cut);
+            if (cut_w > 0) try left.append(a, .{ .text = cut, .tone = part.tone, .x = cursor, .w = cut_w });
+        }
+        break;
+    }
+    return .{ .left = left.items, .right = right.items };
+}
+
+/// A font as `placeBar` measures with: the width of the text in pixels.
+const FontMeasure = struct {
+    font: *gris.Font,
+
+    fn of(self: FontMeasure, text: []const u8) f32 {
+        return self.font.measure(text);
     }
 };
 
@@ -264,6 +363,7 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .shell = .goto_line }, .keys = "Ctrl+G" },
     .{ .binding = .{ .shell = .quit }, .keys = "Ctrl+Q" },
     .{ .binding = .{ .shell = .palette }, .keys = "F1" },
+    .{ .binding = .{ .shell = .palette }, .keys = "Alt+P" },
 };
 
 /// The key event a shortcut's `keys` name, for the tests: only the keys of `shortcuts`.
@@ -297,6 +397,7 @@ fn shortcutKey(keys: []const u8) ?struct { key: gris.Key, mods: gris.Mods } {
         .{ .keys = "Ctrl+G", .key = .g, .mods = ctrl },
         .{ .keys = "Ctrl+Q", .key = .q, .mods = ctrl },
         .{ .keys = "F1", .key = .f1, .mods = none },
+        .{ .keys = "Alt+P", .key = .p, .mods = alt },
         .{ .keys = "F3", .key = .f3, .mods = none },
         .{ .keys = "Shift+F3", .key = .f3, .mods = shift },
     };
@@ -313,6 +414,18 @@ fn pressShortcut(ctx: *anyopaque, gpa: std.mem.Allocator, rt: *editor.Runtime, u
 test "every shortcut the window shows is a key that does what its binding does" {
     var ctx: u8 = 0;
     try keymap.shortcuts.expectTruthful(std.testing.allocator, shortcuts, &ctx, pressShortcut);
+}
+
+test "Alt+P opens the command palette, like F1" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    try app.key(.p, 'p', .{ .alt = true });
+    try std.testing.expect(app.ui.finder.open);
+    _ = try app.ui.modalKey(std.testing.allocator, &app.rt, .escape);
+    try std.testing.expect(!app.ui.finder.open);
+    try app.key(.f1, 0, .{});
+    try std.testing.expect(app.ui.finder.open);
 }
 
 test "the window shows the shortcuts everybody expects" {
@@ -344,6 +457,16 @@ test "the window shows the shortcuts everybody expects" {
     for (want) |w| {
         try std.testing.expectEqualStrings(w.keys, keymap.shortcuts.lookup(shortcuts, w.binding) orelse return error.MissingShortcut);
     }
+    // the palette's second direct key is there, right after F1, so the palette still shows F1 first
+    var f1_at: ?usize = null;
+    var alt_p_at: ?usize = null;
+    for (shortcuts, 0..) |s, i| {
+        if (std.mem.eql(u8, s.keys, "F1")) f1_at = i;
+        if (std.mem.eql(u8, s.keys, "Alt+P")) alt_p_at = i;
+    }
+    try std.testing.expect(f1_at != null and alt_p_at != null);
+    try std.testing.expectEqual(f1_at.? + 1, alt_p_at.?);
+    try std.testing.expectEqualStrings("F1", keymap.shortcuts.lookup(shortcuts, .{ .shell = .palette }).?);
 }
 
 test "the window hands its shortcuts to the Ui" {
@@ -472,6 +595,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try ui.runBinding(gpa, rt, .{ .shell = if (mods.shift) .palette else .quick_open });
     } else if (mods.ctrl and key == .g) {
         try ui.runBinding(gpa, rt, .{ .shell = .goto_line });
+    } else if (mods.alt and !mods.ctrl and !mods.shift and key == .p) {
+        try ui.runBinding(gpa, rt, .{ .shell = .palette });
     } else if (key == .f1) {
         try ui.runBinding(gpa, rt, .{ .shell = .palette });
     } else if (key == .f12) {
@@ -769,14 +894,21 @@ fn refreshViewRows(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.Vie
 }
 
 fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
-    const probe = Layout.compute(w, h, font, 1);
+    const body: gris.Rect = .{ .w = w, .h = h };
+    const pane = panesBody(body, metrics(font).line_height);
+    const probe = Layout.compute(pane.w, pane.h, font, 1);
     const fit: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
-    const reserved = try ui.overlayRows(frame, rt, fit);
-    const lay = try refreshRows(rt, snap, font, w, h, reserved);
-    try drawContent(canvas, font, rt, snap, ui, frame, lay, w, h, true);
-    if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w, snap.tab_width);
-    // drawn last: it covers a line cut off at the bottom
-    drawBar(canvas, font, ui, snap, lay, w, true, true);
+    const ov = try ui.overlay(frame, rt);
+    const reserved = if (ov) |o| o.height(fit) else 0;
+    const lay = try refreshRows(rt, snap, font, pane.w, pane.h, reserved);
+    canvas.rect(body, .{ .fill = colors.window }); // the window's own colour, which shows behind the global bar
+    canvas.pushClip(pane);
+    try drawContent(canvas, font, rt, snap, ui, frame, lay, pane.w, pane.h, true);
+    if (ov) |o| drawOverlay(canvas, font, o, lay, pane.w, snap.tab_width);
+    // the pane's bar, then the window's: the prompt takes the window's row, over the list (which stays above)
+    drawBar(canvas, font, snap, lay, true);
+    canvas.popClip();
+    if (ui.prompt.open) drawPromptRow(canvas, font, ui, snap, body, metrics(font).line_height) else drawGlobalBar(canvas, font, ui, snap, body, metrics(font).line_height);
 }
 
 /// A pane's text area: the background, the gutter, the rows with their selections, marks and carets, and, in the pane that has the focus, the completion list and the
@@ -837,34 +969,40 @@ fn drawContent(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap
     if (!hovered) ui.hover_visible = false;
 }
 
-/// A pane's status bar, along the bottom of its area. The pane that has the focus has the message and the chord badge and a brighter bar; with `prompt`, an open prompt
-/// takes the row instead (in a window with one pane; in a split the prompt is the window's: `drawPrompt`).
-fn drawBar(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *editor.Snapshot, lay: Layout, w: f32, focused: bool, prompt: bool) void {
+/// A pane's status bar, along the bottom of its area: the bar's fill (dimmer without the focus), then only what the pane owns, from
+/// `keymap.status.pane`: the name and its marks from the left edge, the place ending at the right edge. When they do not both fit, the left
+/// side is cut and the right stays whole. Nothing of the window's (the message, the chord, the branch, the states) is here.
+fn drawBar(canvas: *gris.Canvas, font: *gris.Font, snap: *editor.Snapshot, lay: Layout, focused: bool) void {
     canvas.rect(lay.status, .{ .fill = if (focused) colors.status else colors.gutter });
-    const row: gris.Rect = .{ .x = 12, .y = lay.status.y, .w = w - 24, .h = lay.status.h };
-    if (prompt and ui.prompt.open) return drawPrompt(canvas, font, ui, snap, row);
-    // the words and their tones are the shared module's (`keymap.status`, the terminal draws the same); a tone is a colour here
-    var x = row.x;
+    const row = barRow(lay.status);
     // built in the frame's own scratch, as the rest of the drawing is, so nothing is allocated per frame (a bar too long for it is not drawn)
     var scratch: [4096]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
-    const parts = keymap.status.build(fixed.allocator(), snap, if (focused) ui.message.items else "", focused and ui.chord.active()) catch &[_]keymap.status.Part{};
-    for (parts) |part| {
-        const width = font.measure(part.text);
-        switch (part.tone) {
-            .badge_select, .badge_carets, .badge_rec, .badge_leader => {
-                const fill = switch (part.tone) {
-                    .badge_rec => colors.badge_rec,
-                    .badge_leader => colors.badge_leader,
-                    else => colors.badge_select,
-                };
-                canvas.rect(.{ .x = x - 4, .y = row.y + 3, .w = width + 8, .h = row.h - 6 }, .{ .fill = fill });
-                drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = width, .h = row.h }, false, colors.badge_text);
-            },
-            else => drawText(canvas, font, part.text, .{ .x = x, .y = row.y, .w = row.x + row.w - x, .h = row.h }, false, if (focused) toneColor(part.tone) else colors.dim),
-        }
-        x += width;
-    }
+    const a = fixed.allocator();
+    const bar = keymap.status.pane(a, snap) catch return;
+    const placed = placeBar(a, bar, row.x, row.w, FontMeasure{ .font = font }) catch return;
+    for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, if (focused) toneColor(part.tone) else colors.dim);
+    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, colors.dim);
+}
+
+/// The window's one bar, at the very bottom of `body`: no fill behind it (the window's colour shows), the words of `keymap.status.global`
+/// for the focused pane's snapshot, the left from the left edge and the right ending at the right edge. A tone is only a text colour, badges
+/// included: no solid label.
+fn drawGlobalBar(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *const editor.Snapshot, body: gris.Rect, line_h: f32) void {
+    const rect = globalBar(body, line_h);
+    const row = barRow(rect);
+    var scratch: [4096]u8 align(8) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&scratch);
+    const a = fixed.allocator();
+    const bar = keymap.status.global(a, snap, ui.message.items, ui.chord.active()) catch return;
+    const placed = placeBar(a, bar, row.x, row.w, FontMeasure{ .font = font }) catch return;
+    for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(part.tone));
+    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(part.tone));
+}
+
+/// The prompt, in the window's bar's row (it takes the global bar's place).
+fn drawPromptRow(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *const editor.Snapshot, body: gris.Rect, line_h: f32) void {
+    drawPrompt(canvas, font, ui, snap, barRow(globalBar(body, line_h)));
 }
 
 /// The prompt, in `row`: its title, what is typed, and the caret.
@@ -876,10 +1014,10 @@ fn drawPrompt(canvas: *gris.Canvas, font: *gris.Font, ui: *keymap.Ui, snap: *con
     const text_rect: gris.Rect = .{ .x = row.x + font.measure(head), .y = row.y, .w = row.w, .h = row.h };
     drawText(canvas, font, ui.prompt.text(), text_rect, false, colors.text);
     const cx = text_rect.x + font.measure(ui.prompt.text()[0..ui.prompt.caret]);
-    canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = row.h - 8 }, .{ .fill = colors.caret });
+    canvas.rect(.{ .x = cx, .y = row.y + 4, .w = 2, .h = @max(0, row.h - 8) }, .{ .fill = colors.caret });
 }
 
-/// A tone of the status bar as a colour (the badges are drawn on a fill, by the caller).
+/// A tone of a bar as a text colour (nothing is filled behind the global bar's words; a pane's own bar is the caller's fill).
 fn toneColor(tone: keymap.status.Tone) gris.Color {
     return switch (tone) {
         .plain => colors.text,
@@ -889,7 +1027,10 @@ fn toneColor(tone: keymap.status.Tone) gris.Color {
         .bad => colors.diag_error,
         .info => colors.diag_info,
         .message => colors.warn,
-        .badge_select, .badge_carets, .badge_rec, .badge_leader => colors.badge_text,
+        .badge_select => colors.badge_select,
+        .badge_carets => colors.caret_extra,
+        .badge_rec => colors.badge_rec,
+        .badge_leader => colors.badge_leader,
     };
 }
 
@@ -1006,7 +1147,7 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
         canvas.translate(r.x, r.y);
         canvas.pushClip(.{ .w = r.w, .h = r.h });
         try drawContent(canvas, font, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
-        drawBar(canvas, font, app.ui, snap, lay, r.w, here, false);
+        drawBar(canvas, font, snap, lay, here);
         canvas.popClip();
         canvas.restore();
         // the corners the square content left outside the rounded pane, then the border
@@ -1039,21 +1180,22 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
         if (!r.contains(g.pointer.x, g.pointer.y) or g.pointer.y >= r.y + grabBand(grab_h)) continue;
         drawPill(canvas, grabPill(r, grab_h));
     }
-    // the window's own: the list of a chord or the palette, and the prompt, over the panes: inside the window's margin and above the bars of the panes at the bottom
-    if (app.snaps.find(focused)) |snap| {
+    // the window's own: the list of a chord or the palette (or the suggestions under a path prompt), inside the window's margin; then the
+    // window's bar at the very bottom, where the prompt takes the row and the list stays above it
+    const line_h = metrics(font).line_height;
+    const pane_body = panesBody(g.body, line_h);
+    const snap = app.snaps.find(focused) orelse app.snap;
+    {
         const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
-        const room_w = @max(0, g.body.w - 2 * gap);
-        const room_h = @max(0, g.body.h - gap);
+        const room_w = @max(0, pane_body.w - 2 * gap);
+        const room_h = @max(0, pane_body.h - gap);
         const wlay = Layout.compute(room_w, room_h, font, 1);
         canvas.save();
         canvas.translate(gap, 0);
         if (try app.ui.overlay(frame, app.rt)) |ov| drawOverlay(canvas, font, ov, wlay, room_w, snap.tab_width);
-        if (app.ui.prompt.open) {
-            canvas.rect(wlay.status, .{ .fill = colors.status });
-            drawPrompt(canvas, font, app.ui, snap, .{ .x = 12, .y = wlay.status.y, .w = room_w - 24, .h = wlay.status.h });
-        }
         canvas.restore();
     }
+    if (app.ui.prompt.open) drawPromptRow(canvas, font, app.ui, snap, g.body, line_h) else drawGlobalBar(canvas, font, app.ui, snap, g.body, line_h);
 }
 
 // ---- the loop ----
@@ -1105,12 +1247,14 @@ const Desktop = struct {
     /// snapshot is brought up to date for its own rectangle.
     fn syncPanes(app: *Desktop, cx: *gris.Context) !void {
         const body = cx.body();
+        const font = cx.fonts().mono;
+        const pane_body = panesBody(body, metrics(font).line_height);
         if (app.tiles == null) {
-            app.tiles = panes.Tiles.init(app.rt.focusedView(), body, app.tuning());
+            app.tiles = panes.Tiles.init(app.rt.focusedView(), pane_body, app.tuning());
             app.ui.pane_backend = app.tiles.?.backend();
         }
         const t = &app.tiles.?;
-        t.setBody(body);
+        t.setBody(pane_body);
         t.state.tuning = app.tuning();
         try app.ui.syncPanes(app.gpa, app.rt);
         t.follow(app.rt.focusedView());
@@ -1118,17 +1262,16 @@ const Desktop = struct {
             app.snaps.clear();
             return;
         }
-        const font = cx.fonts().mono;
         const layout = t.layout();
-        // The list belongs to the window and covers its bottom: the focused pane keeps the caret's line above it.
+        // The list belongs to the window and covers the bottom of the panes' area: the focused pane keeps the caret's line above it.
         const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
-        const room_w = @max(0, body.w - 2 * gap);
-        const room_h = @max(0, body.h - gap);
+        const room_w = @max(0, pane_body.w - 2 * gap);
+        const room_h = @max(0, pane_body.h - gap);
         const wlay = Layout.compute(room_w, room_h, font, 1);
         const fit: usize = @intFromFloat(@max(1, @floor(wlay.text.h / wlay.line_h)));
         var overlay_arena: std.heap.ArenaAllocator = .init(app.gpa);
         defer overlay_arena.deinit();
-        const list_rows = try app.ui.overlayRows(overlay_arena.allocator(), app.rt, fit);
+        const list_rows: usize = if (try app.ui.overlay(overlay_arena.allocator(), app.rt)) |ov| ov.height(fit) else 0;
         const list_top = wlay.text.h - @as(f32, @floatFromInt(list_rows)) * wlay.line_h;
         const focused = app.rt.focusedView();
         for (layout.leafList()) |leaf| {
@@ -1144,20 +1287,24 @@ const Desktop = struct {
         app.snaps.retain(app.gpa, t);
     }
 
-    /// The pane at a point and its rectangle; with one pane that is the whole window.
+    /// The pane at a point and its rectangle; with one pane that is the whole panes' area (no pane is under the window's global bar).
     const Spot = struct { view: editor.ViewId, rect: gris.Rect };
 
     fn paneAt(app: *const Desktop, cx: *const gris.Context, x: f32, y: f32) ?Spot {
-        if (!app.multi()) return .{ .view = app.rt.focusedView(), .rect = cx.body() };
+        if (!app.multi()) {
+            const pane = panesBody(cx.body(), metrics(cx.fonts().mono).line_height);
+            if (!pane.contains(x, y)) return null;
+            return .{ .view = app.rt.focusedView(), .rect = pane };
+        }
         const t = &app.tiles.?;
         const layout = t.layout();
         const leaf = layout.paneAt(x, y) orelse return null;
         return .{ .view = t.viewOf(leaf.pane) orelse return null, .rect = leaf.rect };
     }
 
-    /// The pane of a view: its rectangle (the window's when there is one pane).
+    /// The pane of a view: its rectangle (the panes' area when there is one pane).
     fn rectOf(app: *const Desktop, cx: *const gris.Context, view: editor.ViewId) gris.Rect {
-        if (!app.multi()) return cx.body();
+        if (!app.multi()) return panesBody(cx.body(), metrics(cx.fonts().mono).line_height);
         const t = &app.tiles.?;
         const pane = t.paneOf(view) orelse return cx.body();
         const layout = t.layout();
@@ -1193,8 +1340,6 @@ const Desktop = struct {
         const ui = app.ui;
         const font = cx.fonts().mono;
         const body = cx.body();
-        const w = body.w;
-        const h = body.h;
         switch (ev) {
             .close => {}, // the window goes; the run ends with it
             .key => |k| if (k.action != .release) {
@@ -1210,7 +1355,8 @@ const Desktop = struct {
                 var scrolled_box = false;
                 if (ui.hover_visible and !app.multi()) {
                     const p = cx.pointer;
-                    const lay = Layout.compute(w, h, font, app.snap.total_lines);
+                    const pane = panesBody(body, metrics(font).line_height);
+                    const lay = Layout.compute(pane.w, pane.h, font, app.snap.total_lines);
                     const cw = metrics(font).cell_width;
                     const x0 = lay.text.x + @as(f32, @floatFromInt(ui.hover_spot.x)) * cw;
                     const y0 = @as(f32, @floatFromInt(ui.hover_spot.y)) * lay.line_h;
@@ -1880,12 +2026,13 @@ test "the which-key list is drawn over the text while the leader is open (headle
     defer h.deinit();
     const font = h.font();
     const frame = h.frame();
-    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
-    // a point in the third popup row where no glyph reaches (the text is at the row's ends, and the new rasterizer's anti-aliasing bleeds a pixel or two
-    // beyond a glyph), and it is not the selected row
-    const x = frame.bounds.w * 0.62;
-    // the list is a header row and one row per entry, bottom-aligned above the status bar
-    const y = lay.text.h - @as(f32, @floatFromInt(keymap.root.len + 1)) * lay.line_h + 2.5 * lay.line_h;
+    const pane = panesBody(.{ .w = frame.bounds.w, .h = frame.bounds.h }, metrics(font).line_height);
+    const lay = Layout.compute(pane.w, pane.h, font, 1);
+    // a point in the last popup row, at its right end, where no glyph reaches (the rows' text and details do not go that far), and it is
+    // not the selected row (the first entry is selected)
+    const x = frame.bounds.w - 4;
+    // the list is a header row and one row per entry, bottom-aligned above the pane's bar
+    const y = lay.text.h - 0.5 * lay.line_h;
 
     var pixels: [320 * 420 * 4]u8 = undefined;
     var snap = editor.Snapshot.init(gpa);
@@ -2087,8 +2234,8 @@ test "the file picker and the prompt are drawn (headless)" {
     defer h.deinit();
     const font = h.font();
     const frame = h.frame();
-    const lay = Layout.compute(frame.bounds.w, frame.bounds.h, font, 1);
-
+    const pane = panesBody(.{ .w = frame.bounds.w, .h = frame.bounds.h }, metrics(font).line_height);
+    const lay = Layout.compute(pane.w, pane.h, font, 1);
     var pixels: [320 * 220 * 4]u8 = undefined;
     const x = frame.bounds.w - 4; // the far right of a popup row: no glyph reaches it
     for ([_]bool{ false, true }) |open| {
@@ -2366,11 +2513,11 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", h.snap.debug_message);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const bar = try keymap.status.build(arena.allocator(), &h.snap, "", false);
-    try std.testing.expectEqualStrings("    stopped at breakpoint in main (a.zig:3)", bar[bar.len - 1].text);
+    const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false);
+    try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", bar.left[bar.left.len - 1].text); // the window's bar, not a pane's
 }
 
-test "the change marks are bars in the gutter, and the branch follows the name in the status (headless)" {
+test "the change marks are bars in the gutter, and the branch is the window's bar, not the pane's name (headless)" {
     const gpa = std.testing.allocator;
 
     var app: App = undefined;
@@ -2412,8 +2559,10 @@ test "the change marks are bars in the gutter, and the branch follows the name i
     _ = try h.snap.setBranch("main");
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const bar = try keymap.status.build(arena.allocator(), &h.snap, "", false);
-    try std.testing.expectEqualStrings(" (main)", bar[2].text); // right after the name
+    const pane = try keymap.status.pane(arena.allocator(), &h.snap);
+    try std.testing.expectEqualStrings("t", pane.left[1].text); // the pane's bar: the name, no branch
+    const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false);
+    try std.testing.expectEqualStrings("main", bar.left[1].text); // the window's bar
 }
 
 test "the fuzzy list is a bar and rows at the bottom of the text area, the selected row highlighted (headless)" {
@@ -2491,6 +2640,87 @@ test "a list in a window too short for any row draws nothing and does not panic 
     try expectPixel(&pixels, 1, 1, colors.bg);
 }
 
+test "a bar's height is reserved at the window's bottom, and a tiny window keeps its rows (no panic)" {
+    const line_h: f32 = 13;
+    try std.testing.expectEqual(@as(f32, 21), barHeight(line_h));
+
+    const body: gris.Rect = .{ .x = 10, .y = 20, .w = 100, .h = 200 };
+    const panes_rect = panesBody(body, line_h);
+    try std.testing.expectEqual(@as(f32, 10), panes_rect.x);
+    try std.testing.expectEqual(@as(f32, 20), panes_rect.y);
+    try std.testing.expectEqual(@as(f32, 100), panes_rect.w);
+    try std.testing.expectEqual(@as(f32, 179), panes_rect.h); // one bar less than the window
+    const bar = globalBar(body, line_h);
+    try std.testing.expectEqual(@as(f32, 10), bar.x);
+    try std.testing.expectEqual(@as(f32, 199), bar.y); // the very bottom
+    try std.testing.expectEqual(@as(f32, 100), bar.w);
+    try std.testing.expectEqual(@as(f32, 21), bar.h);
+    try std.testing.expectEqual(panes_rect.y + panes_rect.h, bar.y); // they meet, nothing between them
+
+    // a window shorter than the bar: the panes get no room and the bar takes the rows there are
+    const tiny: gris.Rect = .{ .w = 40, .h = 5 };
+    try std.testing.expectEqual(@as(f32, 0), panesBody(tiny, line_h).h);
+    const taken = globalBar(tiny, line_h);
+    try std.testing.expectEqual(@as(f32, 0), taken.y);
+    try std.testing.expectEqual(@as(f32, 5), taken.h);
+    try std.testing.expectEqual(@as(f32, 0), panesBody(.{ .w = 40, .h = 0 }, line_h).h);
+    try std.testing.expectEqual(@as(f32, 0), globalBar(.{ .w = 40, .h = -3 }, line_h).h);
+}
+
+test "the bar's parts are placed from the left and against the right edge, and the left is cut, never the right" {
+    const Cells = struct {
+        fn of(_: @This(), text: []const u8) f32 {
+            return @floatFromInt(editor.cellOf(text, text.len, 4));
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const left = [_]keymap.status.Part{
+        .{ .text = "ab", .tone = .name },
+        .{ .text = "cdef", .tone = .bad },
+    };
+    const right = [_]keymap.status.Part{
+        .{ .text = "12", .tone = .dim },
+        .{ .text = " ", .tone = .plain },
+    };
+    const bar: keymap.status.Bar = .{ .left = &left, .right = &right };
+
+    // wide: both sides fit, left from x, right ending at x + w
+    const wide = try placeBar(a, bar, 100, 20, Cells{});
+    try std.testing.expectEqual(@as(usize, 2), wide.left.len);
+    try std.testing.expectEqual(@as(f32, 100), wide.left[0].x);
+    try std.testing.expectEqual(@as(f32, 102), wide.left[1].x);
+    try std.testing.expectEqual(@as(f32, 117), wide.right[0].x); // "12" after the space
+    try std.testing.expectEqual(@as(f32, 120), wide.right[1].x + wide.right[1].w); // the bar's right edge
+
+    // narrow: the right stays whole and the left gets only what is before it; the second left part is cut to "c"
+    const narrow = try placeBar(a, bar, 0, 6, Cells{});
+    try std.testing.expectEqual(@as(usize, 2), narrow.left.len);
+    try std.testing.expectEqualStrings("ab", narrow.left[0].text);
+    try std.testing.expectEqualStrings("c", narrow.left[1].text);
+    try std.testing.expectEqual(@as(f32, 3), narrow.right[0].x);
+    try std.testing.expectEqual(@as(f32, 6), narrow.right[1].x + narrow.right[1].w);
+
+    // an even narrower bar: no room for the left at all, and the right is still whole, running left of the edge (the clip cuts it)
+    const tight = try placeBar(a, bar, 0, 2, Cells{});
+    try std.testing.expectEqual(@as(usize, 0), tight.left.len);
+    try std.testing.expectEqual(@as(usize, 2), tight.right.len);
+    try std.testing.expectEqual(@as(f32, -1), tight.right[0].x);
+    try std.testing.expectEqual(@as(f32, 2), tight.right[1].x + tight.right[1].w);
+
+    // no width: nothing at all
+    const none = try placeBar(a, bar, 5, 0, Cells{});
+    try std.testing.expectEqual(@as(usize, 0), none.left.len);
+    try std.testing.expectEqual(@as(usize, 0), none.right.len);
+
+    // a cut never splits a UTF-8 codepoint
+    const word = [_]keymap.status.Part{.{ .text = "éé", .tone = .name }};
+    const narrow_word = try placeBar(a, .{ .left = &word, .right = &.{} }, 0, 1, Cells{});
+    try std.testing.expectEqualStrings("é", narrow_word.left[0].text);
+}
+
 test {
     _ = panes;
 }
@@ -2512,6 +2742,44 @@ fn expectDimmed(want: gris.Color, percent: u8, got: [3]u8) !void {
         const expected: i32 = @divTrunc(@as(i32, c[i]) * (100 - percent) + @as(i32, w[i]) * percent, 100);
         try std.testing.expect(@abs(expected - @as(i32, got[i])) <= 1);
     }
+}
+
+test "the pane's bar is a band at the pane's bottom; the window's bar below it is plain, prompt or not (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 240);
+    defer h.deinit();
+    const font = h.font();
+    const line_h = metrics(font).line_height;
+    const pane = panesBody(.{ .w = 400, .h = 240 }, line_h);
+    const lay = Layout.compute(pane.w, pane.h, font, 2);
+    var pixels: [400 * 240 * 4]u8 = undefined;
+
+    h.step();
+    try h.pixels(&pixels);
+    // the pane's bar keeps its fill, from its left edge to its right (the margin left of the words too)
+    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
+    // the window's bar is below it, with no fill of its own: the window's colour shows
+    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
+    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 399, 240 - 3));
+
+    // a chord's badge is coloured text on the window's colour, not a solid label, and nothing behind it is filled
+    app.ui.chord.begin();
+    h.step();
+    try h.pixels(&pixels);
+    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
+    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
+
+    // the prompt takes the window's bar row; the pane's bar stays where it is
+    try app.ui.openFind(std.testing.allocator, &app.rt);
+    h.step();
+    try std.testing.expect(app.ui.prompt.open);
+    try h.pixels(&pixels);
+    try std.testing.expectEqual(rgb(colors.window), pixelAt(&pixels, 400, 2, 240 - 3));
+    try std.testing.expectEqual(rgb(colors.status), pixelAt(&pixels, 400, 2, lay.status.y + 3));
+    _ = try app.ui.modalKey(std.testing.allocator, &app.rt, .escape);
 }
 
 test "two panes: the window shows between them, each has its own bar, and the one without the focus is dimmed (headless)" {

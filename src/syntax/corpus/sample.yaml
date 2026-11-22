@@ -1,0 +1,102 @@
+# A deployment description written for the syntax corpus.
+version: "3.9"
+name: corpus
+
+defaults: &defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: 3
+
+services:
+  web:
+    <<: *defaults
+    image: registry.example.com/app:2.4.1
+    command: ["serve", "--port", "8080", "--verbose"]
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9090:9090"
+    environment:
+      APP_ENV: production
+      APP_DEBUG: false
+      APP_URL: https://example.com
+      APP_KEY: 'plain single quoted \n stays literal'
+      APP_SECRET: "double quoted \t with escapes \"and quotes\""
+    depends_on:
+      - db
+      - cache
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+
+  db:
+    <<: *defaults
+    image: postgres:16-alpine
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    environment:
+      POSTGRES_DB: corpus
+      POSTGRES_USER: corpus
+      POSTGRES_PASSWORD: secret
+
+  cache:
+    image: redis:7
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 256mb
+    sysctls:
+      net.core.somaxconn: 1024
+
+volumes:
+  db-data:
+    driver: local
+
+# A folded block keeps long text readable.
+notice: >
+  This server is for the corpus only.
+  Do not point production traffic at it.
+
+literal: |
+  line one
+  line two
+    indented by two
+  line four
+
+nested:
+  numbers:
+    integer: 42
+    negative: -7
+    hex: 0xff
+    octal: 0o17
+    float: 3.1415
+    exponent: 6.02e23
+  booleans: [true, false, yes, no, on, off]
+  nothing: null
+  tilde: ~
+  date: 2024-03-01
+  timestamp: 2024-03-01T10:15:00Z
+  flow_map: {a: 1, b: two, c: [3, 4]}
+  flow_list: [one, "two", 'three', 4, null]
+  empty_map: {}
+  empty_list: []
+
+paths:
+  root: /srv/app
+  windows: 'C:\Users\dev\project'
+  template: "logs/${DATE}/app.log"
+
+---
+# A second document in the same file.
+kind: ConfigMap
+metadata:
+  name: corpus
+  labels:
+    app: corpus
+    tier: backend
+...

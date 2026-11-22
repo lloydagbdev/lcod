@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<!-- A document written for the syntax corpus. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Corpus &amp; syntax</title>
+    <link rel="stylesheet" href="/assets/site.css" />
+    <style>
+      :root {
+        --ink: #222222;
+        --paper: #fdfdfd;
+      }
+      body {
+        margin: 0 auto;
+        max-width: 48rem;
+        color: var(--ink);
+        background: var(--paper);
+        font: 16px/1.5 system-ui, sans-serif;
+      }
+      .note::before {
+        content: "note: ";
+        font-weight: 700;
+      }
+      @media (max-width: 40rem) {
+        body {
+          padding: 0 1rem;
+        }
+      }
+    </style>
+  </head>
+  <body class="page" data-theme="light">
+    <header id="top" role="banner">
+      <h1>Corpus <em>sample</em></h1>
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="#text">Text</a></li>
+          <li><a href="#table">Table</a></li>
+          <li><a href="#form">Form</a></li>
+        </ul>
+      </nav>
+    </header>
+
+    <main>
+      <section id="text">
+        <h2>Text &amp; escapes</h2>
+        <p>
+          Entities: &lt;tag&gt;, &quot;quotes&quot;, &copy; and a non-breaking&nbsp;space.
+          <br />
+          A <strong>strong</strong> word, an <em>emphasised</em> one and <code>inline code</code>.
+        </p>
+        <blockquote cite="https://example.com/quote">
+          A quotation with a <a href="https://example.com" target="_blank" rel="noopener">link</a>.
+        </blockquote>
+        <pre><code class="language-zig">const x = 1;
+if (x &gt; 0) return x;</code></pre>
+      </section>
+
+      <!-- A table with a caption and a footer. -->
+      <table id="table">
+        <caption>Keys</caption>
+        <thead>
+          <tr><th scope="col">Key</th><th scope="col">Action</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>open</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>save</td></tr>
+          <tr><td><kbd>Alt</kbd>+<kbd>Q</kbd></td><td>quit</td></tr>
+        </tbody>
+      </table>
+
+      <section id="form">
+        <h2>A form</h2>
+        <form action="/submit" method="post" enctype="multipart/form-data">
+          <fieldset>
+            <legend>Details</legend>
+            <label for="name">Name</label>
+            <input id="name" name="name" type="text" required placeholder="Ada" />
+            <label for="level">Level</label>
+            <select id="level" name="level">
+              <option value="low">Low</option>
+              <option value="high" selected>High</option>
+            </select>
+            <label>
+              <input type="checkbox" name="urgent" value="yes" />
+              Urgent
+            </label>
+            <textarea name="notes" rows="3" cols="40">Notes &amp; comments</textarea>
+            <button type="submit" disabled>Send</button>
+          </fieldset>
+        </form>
+      </section>
+
+      <figure>
+        <img src="/assets/plot.png" alt="A plot of numbers" width="320" height="200" />
+        <figcaption>Figure 1. A caption.</figcaption>
+      </figure>
+    </main>
+
+    <footer>
+      <p><small>&copy; 2024 The Corpus Authors</small></p>
+    </footer>
+
+    <script type="module">
+      const items = document.querySelectorAll("li");
+      const count = items.length;
+      console.log(`items: ${count}`);
+      document.querySelectorAll("a[href^='#']").forEach((link) => {
+        link.addEventListener("click", (event) => {
+          if (count > 0) {
+            event.preventDefault();
+            console.log("anchor clicked:", link.getAttribute("href"));
+          }
+        });
+      });
+    </script>
+  </body>
+</html>

@@ -57,13 +57,13 @@ Every open file is a buffer, and you can have several.
 
 | Key | What it does |
 |---|---|
-| `Alt+K b l` | Show the buffer picker |
+| `Alt+K b b` | Show the buffer picker |
 | `Alt+K b n` | Next buffer, in the order the buffers were opened |
 | `Alt+K b p` | Previous buffer, in that order |
 | `Alt+K b c` | New, empty buffer named `untitled` |
 | `Alt+K b d` | Close the current buffer; the last one is replaced by an empty buffer |
 
-The buffer picker lists the most recently used buffer first and selects the previous one, so `Alt+K b l` then `Enter` goes back to it. Up and Down move, Enter switches, Esc closes the picker without switching. Opening a file that is already open switches to its buffer. The status bar shows `[2/3]` when there is more than one buffer.
+The buffer picker lists the most recently used buffer first and selects the previous one, so `Alt+K b b` then `Enter` goes back to it. Up and Down move, Enter switches, Esc closes the picker without switching. Opening a file that is already open switches to its buffer. The status bar shows `[2/3]` when there is more than one buffer.
 
 ### Undo and redo
 
@@ -128,8 +128,8 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 
 | Chord | Action | What it does | Kind |
 |---|---|---|---|
-| `Alt+K f f` | Open file... | Open the file picker. | shell |
-| `Alt+K f k` | Quick open... | List the project's files. | shell |
+| `Alt+K f f` | Find file... | List the project's files. | shell |
+| `Alt+K f b` | Browse files... | Open the file picker (a file browser). | shell |
 | `Alt+K f p` | Open path... | Ask for a path to open. | shell |
 | `Alt+K f s` | Save | Write the current buffer to its file; refuses if the file changed on disk. | editor |
 | `Alt+K f a` | Save as... | Ask for a file name and save the buffer there. | shell |
@@ -139,7 +139,9 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K f c` | Open settings file | Open `settings.zon`, creating it with every setting as a commented example if it is not there. | editor |
 | `Alt+K f l` | Save all | Write every buffer that has a file and unsaved changes. | editor |
 | `Alt+K f d` | Change root directory... | Ask for a new root directory. | shell |
-| `Alt+K b l` | List buffers | Show the open buffers in a picker. | shell |
+| `Alt+K f e` | Recent files... | List the files opened recently, most recent first, to open one (kept between sessions). | shell |
+| `Alt+K f t` | Recent directories... | List the root directories used recently, most recent first, to make one the root (kept between sessions). | shell |
+| `Alt+K b b` | Buffers... | Show the open buffers in a picker. | shell |
 | `Alt+K b n` | Next buffer | Switch to the next buffer, in the order they were opened. | editor |
 | `Alt+K b p` | Previous buffer | Switch to the previous buffer, in the order they were opened. | editor |
 | `Alt+K b c` | New buffer | Open a new, empty buffer. | editor |
@@ -186,6 +188,8 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K l v` | Format selection | Format the lines the selection touches as the language server does; one undo step. | editor |
 | `Alt+K l x` | Code actions | List what the language server can do here, and apply the chosen one. | editor |
 | `Alt+K l r` | Find references | List every place the name under the caret is used, and open one. | editor |
+| `Alt+K l o` | Document symbols | List the functions, types and fields of this file, to open one. | editor |
+| `Alt+K l e` | Diagnostics... | List the language server's errors, warnings and hints of every open file, errors first, to open one. | shell |
 | `Alt+K l n` | Rename symbol | Ask for the new name of the name under the caret in a prompt (`Esc` cancels); files other than the current one are left unsaved. | editor |
 | `Alt+K l b` | Go back | Return to where the last jump to a definition came from. | editor |
 | `Alt+K l a` | Toggle completion as you type | Ask for completions while typing (off at first, not remembered). | editor |
@@ -201,8 +205,10 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K d i` | Step into | Run to the first line of the call on this line. | editor |
 | `Alt+K d o` | Step out | Run until this function returns. | editor |
 | `Alt+K d x` | Stop debugging | End the program and the debugging. | editor |
+| `Alt+K d l` | Breakpoints... | List the breakpoints of the open files, to open one. | shell |
 | `Alt+K h n` | Next change | Go to the next changed stretch of lines against the last commit. | editor |
 | `Alt+K h p` | Previous change | Go to the previous changed stretch of lines against the last commit. | editor |
+| `Alt+K h h` | Changes... | List the changed hunks of the open files against the last commit, to open one. | shell |
 | `Alt+K r r` | Start recording | Record the commands that follow. | editor |
 | `Alt+K r s` | Stop recording | Stop recording. | editor |
 | `Alt+K r p` | Play recording | Run the recorded commands again. | editor |
@@ -244,7 +250,7 @@ mouse (the pointer turns into a resize arrow over it, and into a move cursor ove
 taken as the drop target is previewed: let go over the middle of another pane to trade places with it, or near its edge to put the pane beside it; let go anywhere else and it stays. The moved pane has the focus. With one pane the window looks as it always did: no gap, no border. The gap, the corner radius, the border's width and the height of the bar that shows at a pane's top (to grab the pane) are
 settings (`pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, in pixels, and `pane_dim`, `pane_focus_border`: section 12).
 
-The which-key list uses a few shorter labels than the palette; for example `Alt+K f f` appears there as `find file (picker)`.
+The which-key list uses a few shorter labels than the palette; for example `Alt+K f b` appears there as `browse files...`.
 
 ### Changed chords since 0.0.1a
 
@@ -260,6 +266,7 @@ Several chords moved to make the tree easier to remember: the text tools now liv
 | `Alt+K g f`, `g n`, `g p`, `g r`, `g a`, `g c`, `g s` | `Alt+K s f`, `s n`, `s p`, `s r`, `s a`, `s c`, `s s` | The search menu moved from `g` to `s` |
 | `Alt+K g l` | `Alt+K g` | Go to line is one chord now |
 | `Alt+K u`, `Alt+K y`, `Alt+K a`, `Alt+K x` | `Alt+K e u`, `Alt+K e r`, `Alt+K e a`, `Alt+K e k` | Undo, redo, select all and collapse, under `edit` |
+| `Alt+K f f`, `Alt+K f k`, `Alt+K b l` | `Alt+K f b`, `Alt+K f f`, `Alt+K b b` | The file browser is `f b`, quick open (the file finder) is `f f`, the buffer picker is `b b` (changed after 0.0.2a) |
 
 Note that `Alt+K s a` used to sort lines ascending and now means replace all; sorting is `Alt+K t s a`.
 
@@ -491,7 +498,7 @@ Hover is `Alt+K l h`. The server's answer appears in a box beside the caret, up 
 
 Go to definition is `F12` or `Alt+K l d`. The first definition the server returns is opened, the caret goes to it, and the place you came from is remembered. `Ctrl+Alt+Left` or `Alt+K l b` goes back; with nothing remembered it says `nowhere to go back to`. No definition gives `no definition found`.
 
-Find references is `Alt+K l r`. The places the server returns for the name under the caret are listed like search in files, under the title `References` (`References (first N)` when there are more places than are listed): a row is the file (relative to the root when it is under it) and the line number, with the line's text. Up and Down move, Enter opens the place the selected row names with the caret on the name, and Esc closes the list. A name with no places says `no references found`. The list is what the server answered for the text it was told about: if the text changes before the answer comes, the answer is dropped. An answer that arrives while a prompt or another list has the keys is dropped too, with `references: close the prompt first`, so what you are typing is kept.
+Find references is `Alt+K l r`. The places the server returns for the name under the caret are listed like search in files, under the title `References` (`References (first N)` when there are more places than are listed): a row is the file (relative to the root when it is under it) and the line number, with the line's text. Up and Down move, Enter opens the place the selected row names with the caret on the name (the list stays open, as in search in files), and Esc closes the list. A name with no places says `no references found`. The list is what the server answered for the text it was told about: if the text changes before the answer comes, the answer is dropped. An answer that arrives while a prompt or another list has the keys is dropped too, with `references: close the prompt first`, so what you are typing is kept.
 
 Format document is `Alt+K l f`. The server's edits for the whole file are applied as one undo step, so `undo` puts the text back in one move; the carets stay with the text they were on. A server without formatting answers with an error, and the status bar says `formatting failed: ...` with its message, leaving the text as it was. If the text is already formatted nothing changes and the status bar says `already formatted`. If you type between asking and the answer, the answer is not applied (`text changed while formatting: not formatted`): its positions would cut the wrong bytes.
 
@@ -583,7 +590,7 @@ Not in this version: staging or committing (use your terminal for that), blame, 
 
 ### Search in files
 
-`Alt+K s s` asks for a text to search the project's files for. Enter lists the matching lines, each as `path:line` with the line's text beside it. Choose one with Up and Down, and Enter opens that file with the caret on the match. Esc closes the list.
+`Alt+K s s` asks for a text to search the project's files for. Enter lists the matching lines, each as `path:line` with the line's text beside it. Choose one with Up and Down, and Enter opens that file with the caret on the match. **The list stays open**: Up, Down and Enter go on to the next hit with no search to redo, typing narrows the rows (by the path or by the text of the line), and the opened line is kept above the list, never under it. Esc closes the list.
 
 The find bar's options apply here too: `Alt+C` for match case, `Alt+W` for whole words and `Alt+R` for a regular expression; the title shows them in the same order. A pattern runs on one line at a time, so `^` and `$` are the line and a match cannot cross a line break. An invalid pattern says `invalid pattern: ...` and opens no list.
 
@@ -591,11 +598,11 @@ The walk covers the files under the root, skipping hidden directories and `zig-o
 
 ### Quick open
 
-`Ctrl+P` or `Alt+K f k` lists every file under the root. Type to narrow it: the letters must appear in order, and a match that starts a word, keeps letters together or is in a shorter path ranks higher. `Up`, `Down`, `PageUp` and `PageDown` move, Enter opens the file, and Esc closes the list. Hidden directories and the same build and dependency directories are skipped; links are not followed; at most 20,000 files are listed. With no files it says `no files under the root`.
+`Ctrl+P` or `Alt+K f f` lists every file under the root. Type to narrow it: the letters must appear in order, and a match that starts a word, keeps letters together or is in a shorter path ranks higher. `Up`, `Down`, `PageUp` and `PageDown` move, Enter opens the file, and Esc closes the list. Hidden directories and the same build and dependency directories are skipped; links are not followed; at most 20,000 files are listed. With no files it says `no files under the root`.
 
 ### The file picker
 
-`Ctrl+O` or `Alt+K f f` opens the picker on the current file's directory, or on the root when the buffer has no file. With no filter it shows `..` first, then directories (marked with `/`), then files. The filter is a case-insensitive subsequence: typing `rtz` matches `runtime.zig`. Hidden entries appear when the filter starts with `.`.
+`Ctrl+O` or `Alt+K f b` opens the picker on the current file's directory, or on the root when the buffer has no file. With no filter it shows `..` first, then directories (marked with `/`), then files. The filter is a case-insensitive subsequence: typing `rtz` matches `runtime.zig`. Hidden entries appear when the filter starts with `.`.
 
 | Key | What it does |
 |---|---|
@@ -609,6 +616,29 @@ The walk covers the files under the root, skipping hidden directories and `zig-o
 ### The root
 
 `Alt+K f d` asks for a new root directory. The root starts as the directory you launched the editor in. Relative paths in prompts and pickers are resolved against it; a buffer inside it is named by its path relative to it, and a buffer outside it by its absolute path. Changing the root recomputes the open buffers' names; their files do not move.
+
+## 11b. Lists
+
+Everything that lists something works the same way: it opens at the bottom of the screen, you type to narrow it, Up and Down move, Enter chooses, Esc closes. Two kinds:
+
+- **Lists of places stay open.** Search in files, references, diagnostics, symbols, changes and breakpoints list places in files. Enter opens the place and the list stays, with its rows, its filter and the selected row, so you can look at one hit after another; the opened line is kept above the list. Esc closes it. `Alt+K s l` shows the last list of places again, as it was, with no search to redo. Typing narrows the rows by the path and by the text of the line.
+- **Lists that are a choice close on Enter:** the command palette, quick open, the buffer list, the file browser, recent files and directories, code actions and the syntax picker.
+
+| Chord | List | What a row is |
+|---|---|---|
+| `Alt+K l e` | Diagnostics | An error, warning or hint of any open file (`error: message`), errors first, then by file and line. Type a file name to see one file. |
+| `Alt+K l o` | Document symbols | A function, type or field of this file (`fn main`), in the order of the text. |
+| `Alt+K l w` | Symbols in the project | Asks for a text, then lists the matching symbols of the whole project, each in its own file. |
+| `Alt+K l i` | Implementations | The places that implement the name under the caret. |
+| `Alt+K l t` | Type definition | Goes to where the type of the name under the caret is defined (like `Alt+K l d` for the definition). |
+| `Alt+K h h` | Changes | The changed hunks of the open files against the last commit, `added`, `modified` or `removed`, with the first line. |
+| `Alt+K d l` | Breakpoints | The breakpoints of the open files, with their lines. |
+| `Alt+K f e` | Recent files | The files opened recently, most recent first; kept between sessions. |
+| `Alt+K f t` | Recent directories | The root directories used recently; Enter makes one the root; kept between sessions. |
+
+The recent lists are kept in `recent.txt` next to `settings.zon` (50 files, 20 directories); a file or directory that is gone from the disk is left out. A list with nothing to show says so in the status bar (`no diagnostics`, `no recent files`, ...) instead of opening.
+
+**Actions on a row.** `Tab` on a row of the buffer list (`Alt+K b b`), the file browser (`Alt+K f b`), quick open (`Alt+K f f`), the recent lists and the lists of places opens a small menu for that row: `Close buffer` (the buffer list; a buffer with unsaved changes is refused), `Copy path` (the absolute path, to the clipboard) and `Copy relative path` (relative to the root). Up and Down move, Enter does it and goes back to the list, Esc goes back without doing anything. The list keeps its filter and its row. The palette, code actions and the syntax picker have no row actions.
 
 ## 12. Configuration
 

@@ -30,6 +30,9 @@ pub const Runtime = @import("runtime.zig").Runtime;
 pub const Event = @import("runtime.zig").Event;
 pub const DirEntry = @import("runtime.zig").DirEntry;
 pub const SearchHit = @import("runtime_search.zig").Hit;
+/// The most recent files and directories kept (`runtime_recent.zig`).
+pub const runtime_recent_files_max = @import("runtime_recent.zig").files_max;
+pub const runtime_recent_dirs_max = @import("runtime_recent.zig").dirs_max;
 pub const SearchHits = @import("runtime_search.zig").Hits;
 pub const ReplaceReport = @import("runtime_search.zig").ReplaceReport;
 /// The catalog of named actions a host can bind or list: ids, labels, descriptions.
@@ -274,6 +277,10 @@ pub const BufferCommand = union(enum) {
     previous,
     /// The buffer with this id. Not in the catalog: the id comes from the moment, a picker's choice.
     switch_to: BufferId,
+    /// Closes the buffer with this id, whichever buffer is current (the current one stays current unless it is the one closed: then as `close`). The last buffer is replaced by an
+    /// empty one, as in `close`. An id that is not there does nothing. Unsaved changes are not asked about here: a host asks first (the buffer list refuses a buffer that has them).
+    /// Not in the catalog: the id comes from the moment, a picker's choice.
+    close_id: BufferId,
 };
 
 /// Working with files, on a `Runtime` (the layer that does the I/O). A `Workspace` or a `Buffer` on its own has no files
@@ -424,6 +431,18 @@ pub const Command = union(enum) {
     /// Asks the language server for every place the name under the caret is used (`textDocument/references`); the answer is a list of places the
     /// runtime hands out once (`Runtime.takeReferences`), for a host to show and open. The runtime's, like `definition`.
     references,
+    /// Asks the language server for the symbols of the current document (`textDocument/documentSymbol`: functions, types, fields, in the order of the text); the answer is a list of
+    /// places the runtime hands out once (`Runtime.takeSymbols`), for a host to show and open. The runtime's, like `references`.
+    symbols,
+    /// Goes to where the type of the name under the caret is defined (`textDocument/typeDefinition`), like `definition` (opens the file, remembers where it came from). The runtime's.
+    type_definition,
+    /// Asks the language server for the places that implement the name under the caret (`textDocument/implementation`); the answer is a list of places the runtime hands out
+    /// once (`Runtime.takeImplementations`), like `references`. The runtime's.
+    implementations,
+    /// Asks the language server for the symbols of the whole project whose names match this text (`workspace/symbol`); the answer is a list of places the runtime hands out once
+    /// (`Runtime.takeWorkspaceSymbols`): one hit per symbol, `text` the kind word and the name, `path` the file the symbol is in. Takes its text from the moment (the prompt):
+    /// not in the catalog. The runtime's, like `rename`.
+    workspace_symbols: []const u8,
     /// Renames the name under the caret to this text, as the language server says (`textDocument/rename`): its edits, in this file and in others, are
     /// applied when the answer comes (each file in one undo step; files that were not open are opened, and left unsaved), if the text has not changed
     /// since it was asked. Takes its text from the moment (the prompt): not in the catalog. The runtime's, like `definition`.
@@ -824,7 +843,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -973,7 +992,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -996,6 +1015,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .replace_current => |with| owned = .{ .replace_current = try ed.macro_arena.allocator().dupe(u8, with) },
                 .replace_all => |with| owned = .{ .replace_all = try ed.macro_arena.allocator().dupe(u8, with) },
                 .rename => |name| owned = .{ .rename = try ed.macro_arena.allocator().dupe(u8, name) },
+                .workspace_symbols => |query| owned = .{ .workspace_symbols = try ed.macro_arena.allocator().dupe(u8, query) },
                 else => {},
             }
             try ed.macro.append(ed.store.gpa, owned);
@@ -2206,6 +2226,13 @@ test {
     _ = @import("runtime_format_test.zig");
     _ = @import("runtime_actions_test.zig");
     _ = @import("runtime_references_test.zig");
+    _ = @import("runtime_diagnostics_test.zig");
+    _ = @import("runtime_symbols_test.zig");
+    _ = @import("runtime_places_test.zig");
+    _ = @import("runtime_close_test.zig");
+    _ = @import("runtime_recent_test.zig");
+    _ = @import("runtime_changes_test.zig");
+    _ = @import("runtime_breakpoints_test.zig");
     _ = @import("runtime_rename_test.zig");
     _ = @import("runtime_replace_test.zig");
     _ = @import("words.zig");

@@ -395,6 +395,13 @@ const Session = struct {
         return sc.row(s.gpa, n);
     }
 
+    /// Whether row `n` (0-based) of the screen contains `needle`.
+    fn rowHas(s: *Session, n: usize, needle: []const u8) !bool {
+        const text = try s.rowText(n);
+        defer s.gpa.free(text);
+        return std.mem.indexOf(u8, text, needle) != null;
+    }
+
     fn screenHas(s: *Session, needle: []const u8) !bool {
         var sc = try s.screen();
         defer sc.deinit(s.gpa);
@@ -814,7 +821,7 @@ test "Right goes into a menu and Left comes back to the one above" {
     try s.waitForText("find file");
     try s.send(key.left); // back at the top: a letter there is the top menu's
     try s.send("b");
-    try s.waitForText("list buffers");
+    try s.waitForText("buffers...");
     try s.send(key.escape);
     try std.testing.expect(!try s.screenHas("LEADER"));
     try expectRow(&s, 0, "1 const std = @import");
@@ -890,7 +897,7 @@ test "the buffer picker lists the most recently used first, and Enter switches, 
     defer s.deinit();
     try s.send(key.leader ++ "bc");
     try s.send("x");
-    try s.send(key.leader ++ "bl");
+    try s.send(key.leader ++ "bb");
     try s.waitForText("Up/Down, Enter, Esc");
     try std.testing.expect(try s.screenHas("untitled *  1 lines  (current)")); // on top: the one in use
     try std.testing.expect(try s.screenHas("sample.zig  6 lines"));
@@ -899,7 +906,7 @@ test "the buffer picker lists the most recently used first, and Enter switches, 
     try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
     try std.testing.expect(try s.screenHas("untitled*"));
 
-    try s.send(key.leader ++ "bl");
+    try s.send(key.leader ++ "bb");
     try s.waitForText("Up/Down, Enter, Esc");
     try s.send("y"); // while the picker is open, typing is not editing
     try s.send("\r"); // Enter: the previous buffer is selected already
@@ -995,6 +1002,7 @@ test "it follows a resize: the status bar moves to the new last row" {
 const key_ctrl_s = "\x13";
 const key_ctrl_o = "\x0f";
 const key_enter = "\r";
+const key_tab = "\t";
 
 /// A scratch directory holding the given files, and its absolute path (a sentinel string, for the child's chdir).
 const Dir = struct {
@@ -1063,7 +1071,7 @@ test "files on the command line are opened, and Ctrl+S saves them" {
     try std.testing.expect(!try s.screenHas("a.txt*"));
 }
 
-test "Alt+K f f: the file picker filters, goes into directories, opens a file, and Esc leaves" {
+test "Alt+K f b: the file picker filters, goes into directories, opens a file, and Esc leaves" {
     var d = try Dir.init(&.{ .{ "alpha.txt", "ALPHA" }, .{ "beta.txt", "BETA" } });
     defer d.deinit();
     try d.tmp.dir.createDir(std.testing.io, "sub", .default_dir);
@@ -1072,7 +1080,7 @@ test "Alt+K f f: the file picker filters, goes into directories, opens a file, a
     defer s.deinit();
     try s.waitForText("alpha.txt");
 
-    try s.send(key.leader ++ "ff");
+    try s.send(key.leader ++ "fb");
     try s.waitForText("Open  ./");
     try std.testing.expect(try s.screenHas("beta.txt"));
     try std.testing.expect(try s.screenHas("sub/"));
@@ -1080,7 +1088,7 @@ test "Alt+K f f: the file picker filters, goes into directories, opens a file, a
     try std.testing.expect(!try s.screenHas("Open  ./"));
 
     // filter, then Enter opens the match
-    try s.send(key.leader ++ "ff");
+    try s.send(key.leader ++ "fb");
     try s.send("bet");
     try s.waitForText("Open  ./  bet");
     try std.testing.expect(!try s.screenHas("sub/")); // filtered out
@@ -1515,6 +1523,104 @@ test "Alt+K s s searches in files, lists the matching lines, and Enter opens the
     try expectRow(&s, 1, "2 find me");
 }
 
+test "a list of places stays open after Enter, and the line it opened is not under the list" {
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(std.testing.allocator);
+    for (1..81) |n| {
+        if (n == 50 or n == 70) {
+            try body.print(std.testing.allocator, "row {d} needle\n", .{n});
+        } else try body.print(std.testing.allocator, "row {d}\n", .{n});
+    }
+    var d = try Dir.init(&.{.{ "long.txt", body.items }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{});
+    defer s.deinit();
+
+    try s.send(key.leader ++ "ss");
+    try s.waitForText("Search in files:");
+    try s.send("needle");
+    try s.send(key_enter);
+    try s.waitForText("long.txt:50");
+    try s.waitForText("long.txt:70");
+    try s.send(key_enter); // the first hit, line 50
+    try s.waitForText("Ln 50, Col 8");
+    try std.testing.expect(try s.screenHas("long.txt:70")); // the list is still there: no search to redo
+    // the list covers the bottom twelve rows of the text area (rows 11 to 22): the opened line is above it
+    var seen_above = false;
+    for (0..11) |row| {
+        if (try s.rowHas(row, "row 50 needle")) seen_above = true;
+    }
+    try std.testing.expect(seen_above);
+
+    try s.send(key.down);
+    try s.send(key_enter); // the second hit, line 70, from the same list
+    try s.waitForText("Ln 70, Col 8");
+    try std.testing.expect(try s.screenHas("long.txt:50"));
+    seen_above = false;
+    for (0..11) |row| {
+        if (try s.rowHas(row, "row 70 needle")) seen_above = true;
+    }
+    try std.testing.expect(seen_above);
+
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("long.txt:50")); // Esc closes it
+}
+
+test "Tab on a row of the buffer list opens its actions; Esc goes back to the list; Enter on Copy path says so; the list stays" {
+    var d = try Dir.init(&.{ .{ "a.txt", "alpha\n" }, .{ "b.txt", "beta\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{ "a.txt", "b.txt" });
+    defer s.deinit();
+    try s.send(key.leader ++ "bb");
+    try s.waitForText("Up/Down, Enter, Esc");
+    try s.send(key_tab);
+    try s.waitForText("Close buffer");
+    try std.testing.expect(try s.screenHas("Copy path"));
+    try std.testing.expect(try s.screenHas("Copy relative path"));
+    try s.send(key.escape); // back to the list, which is still there
+    try s.waitForText("lines");
+    try std.testing.expect(!try s.screenHas("Copy relative path"));
+    try s.send(key_tab);
+    try s.waitForText("Copy path");
+    try s.send(key.down);
+    try s.send(key_enter); // Copy path
+    try s.waitForText("copied path");
+    try std.testing.expect(try s.screenHas("lines")); // the buffer list is still open
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
+}
+
+test "Alt+K f e lists the recent files, Enter opens one and closes the list" {
+    var d = try Dir.init(&.{ .{ "a.txt", "alpha\n" }, .{ "b.txt", "beta\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{ "a.txt", "b.txt" });
+    defer s.deinit();
+    try s.send(key.leader ++ "fe");
+    try s.waitForText("Recent files");
+    try std.testing.expect(try s.screenHas("b.txt"));
+    try std.testing.expect(try s.screenHas("a.txt"));
+    try s.send(key.down);
+    try s.send(key_enter);
+    try s.waitForText("1 alpha");
+    try std.testing.expect(!try s.screenHas("Recent files"));
+}
+
+test "Alt+K s l shows the last list of places again after Esc closed it" {
+    var d = try Dir.init(&.{.{ "a.txt", "one\nfind me\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{});
+    defer s.deinit();
+    try s.send(key.leader ++ "ss");
+    try s.waitForText("Search in files:");
+    try s.send("find me");
+    try s.send(key_enter);
+    try s.waitForText("a.txt:2");
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("a.txt:2"));
+    try s.send(key.leader ++ "sl");
+    try s.waitForText("a.txt:2"); // no search to redo
+}
+
 /// Whether the terminal was told to use foreground colour `idx` (0 to 7) in some form: `ESC[3Nm`, or the 256-colour forms.
 fn setsForeground(out: []const u8, comptime idx: u8) bool {
     const n = std.fmt.comptimePrint("{d}", .{idx});
@@ -1805,10 +1911,12 @@ test "Alt+K l r lists the places the name is used, Enter opens one, and Esc clos
     try s.waitForText("a.zig:1"); // `foo` on the first line (1-based) and on the second
     try s.waitForText("a.zig:2");
 
-    // Down and Enter open the second place, and the list is gone
+    // Down and Enter open the second place, and the list stays until Esc
     try s.send(key.down);
     try s.send(key_enter);
     try s.waitForText("Ln 2, Col 1");
+    try std.testing.expect(try s.screenHas("a.zig:1"));
+    try s.send(key.escape);
     try std.testing.expect(!try s.screenHas("a.zig:1"));
 
     // and Esc closes a list without opening anything

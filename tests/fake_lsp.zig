@@ -1,7 +1,9 @@
 //! A language server for the tests, small and predictable. It answers `initialize` (offering UTF-8 positions), and each time a
 //! document is opened or changed it publishes diagnostics: an error where the text first says `ERROR`, a warning where it first
-//! says `WARN`, and none when it says neither. Any other request is answered with null; `exit` ends it. With `--utf16` it
-//! does not offer UTF-8, so a client has to convert columns.
+//! says `WARN`, and none when it says neither. It answers the navigation requests (hover, definition, type definition, references,
+//! implementation, document symbols, workspace symbols), completion, formatting, code actions and rename as the runtime tests ask;
+//! any other request is answered with null; `exit` ends it. With `--utf16` it does not offer UTF-8, so a client has to convert
+//! columns.
 const std = @import("std");
 const lsp = @import("lsp");
 
@@ -71,14 +73,26 @@ pub fn main(init: std.process.Init) !void {
                 const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
                 const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
                 try completionReply(gpa, out, id.?, texts.get(uri) orelse "", line, col, utf16);
-            } else if (std.mem.eql(u8, method, "textDocument/hover") or std.mem.eql(u8, method, "textDocument/definition")) {
+            } else if (std.mem.eql(u8, method, "textDocument/hover") or std.mem.eql(u8, method, "textDocument/definition") or std.mem.eql(u8, method, "textDocument/typeDefinition")) {
                 const params = lsp.proto.get(msg, "params") orelse continue;
                 const doc = lsp.proto.get(params, "textDocument") orelse continue;
                 const uri = lsp.proto.getString(doc, "uri") orelse continue;
                 const pos = lsp.proto.get(params, "position") orelse continue;
                 const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
                 const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
-                try navigationReply(gpa, out, id.?, std.mem.eql(u8, method, "textDocument/hover"), uri, texts.get(uri) orelse "", line, col);
+                try navigationReply(gpa, out, id.?, std.mem.eql(u8, method, "textDocument/hover"), std.mem.eql(u8, method, "textDocument/typeDefinition"), uri, texts.get(uri) orelse "", line, col);
+            } else if (std.mem.eql(u8, method, "textDocument/implementation")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                const pos = lsp.proto.get(params, "position") orelse continue;
+                const line: usize = @intCast(lsp.proto.getInt(pos, "line") orelse 0);
+                const col: usize = @intCast(lsp.proto.getInt(pos, "character") orelse 0);
+                try implementationReply(gpa, out, id.?, uri, texts.get(uri) orelse "", line, col, utf16);
+            } else if (std.mem.eql(u8, method, "workspace/symbol")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const query = lsp.proto.getString(params, "query") orelse "";
+                try workspaceSymbolsReply(gpa, out, id.?, &texts, query, utf16);
             } else if (std.mem.eql(u8, method, "textDocument/references")) {
                 const params = lsp.proto.get(msg, "params") orelse continue;
                 const doc = lsp.proto.get(params, "textDocument") orelse continue;
@@ -121,6 +135,11 @@ pub fn main(init: std.process.Init) !void {
                 const start = lsp.proto.get(range, "start") orelse continue;
                 const line: usize = @intCast(lsp.proto.getInt(start, "line") orelse 0);
                 try codeActionReply(gpa, out, id.?, uri, texts.get(uri) orelse "", line, utf16);
+            } else if (std.mem.eql(u8, method, "textDocument/documentSymbol")) {
+                const params = lsp.proto.get(msg, "params") orelse continue;
+                const doc = lsp.proto.get(params, "textDocument") orelse continue;
+                const uri = lsp.proto.getString(doc, "uri") orelse continue;
+                try symbolsReply(gpa, out, id.?, texts.get(uri) orelse "", utf16);
             } else if (id) |i| {
                 const reply = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = i, .result = null }, .{});
                 defer gpa.free(reply);
@@ -223,8 +242,8 @@ fn completionReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
 
 /// Answers hover and definition requests at (`line`, `col`), columns in bytes. Hover on a word says `fn <word>` in a Markdown code fence and
 /// `hover <line>:<col>` under it, and says nothing (null) where there is no word. Definition of the word `jump` is a place in `b.zig` next to
-/// the document, at line 2, column 4; of any other word, null.
-fn navigationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, hover: bool, uri: []const u8, text: []const u8, line: usize, col: usize) !void {
+/// the document, at line 2, column 4; its type definition is line 3, column 1. Any other word is null.
+fn navigationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, hover: bool, type_definition: bool, uri: []const u8, text: []const u8, line: usize, col: usize) !void {
     var l: []const u8 = "";
     var lines = std.mem.splitScalar(u8, text, '\n');
     var n: usize = 0;
@@ -267,9 +286,11 @@ fn navigationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
     const slash = std.mem.lastIndexOfScalar(u8, uri, '/') orelse 0;
     const target = try std.fmt.allocPrint(gpa, "{s}/b.zig", .{uri[0..slash]});
     defer gpa.free(target);
+    const at_line: usize = if (type_definition) 3 else 2;
+    const at_col: usize = if (type_definition) 1 else 4;
     const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = .{
         .uri = target,
-        .range = .{ .start = .{ .line = 2, .character = 4 }, .end = .{ .line = 2, .character = 10 } },
+        .range = .{ .start = .{ .line = at_line, .character = at_col }, .end = .{ .line = at_line, .character = at_col + 5 } },
     } }, .{});
     defer gpa.free(body);
     try send(gpa, out, body);
@@ -420,6 +441,198 @@ fn referencesReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Va
     }
     try list.append(gpa, ']');
     const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(id, .{}), list.items });
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+/// Answers an implementation request: every whole-word occurrence, in the document asked about, of `<word>_impl`, where `<word>` is the word
+/// at (`line`, `col`), in the order they are in the text. A position that is not on a word is answered with null. Columns are in UTF-16
+/// units unless the server offered UTF-8.
+fn implementationReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, uri: []const u8, text: []const u8, line: usize, col: usize, utf16: bool) !void {
+    var l: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |one| : (n += 1) {
+        if (n == line) {
+            l = one;
+            break;
+        }
+    }
+    var at: usize = 0;
+    if (utf16) {
+        while (at < l.len and lsp.proto.utf16Col(l, at) < col) at += 1;
+    } else at = @min(col, l.len);
+    var start = at;
+    while (start > 0 and isWord(l[start - 1])) start -= 1;
+    var end = at;
+    while (end < l.len and isWord(l[end])) end += 1;
+    const word = l[start..end];
+    if (word.len == 0) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = null }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+    const target = try std.fmt.allocPrint(gpa, "{s}_impl", .{word});
+    defer gpa.free(target);
+
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(gpa);
+    try list.append(gpa, '[');
+    var first = true;
+    var all = std.mem.splitScalar(u8, text, '\n');
+    var ln: usize = 0;
+    while (all.next()) |row| : (ln += 1) {
+        var i: usize = 0;
+        while (std.mem.indexOfPos(u8, row, i, target)) |hit| {
+            i = hit + target.len;
+            if (hit > 0 and isWord(row[hit - 1])) continue;
+            if (hit + target.len < row.len and isWord(row[hit + target.len])) continue;
+            const a = if (utf16) lsp.proto.utf16Col(row, hit) else hit;
+            const b = if (utf16) lsp.proto.utf16Col(row, hit + target.len) else hit + target.len;
+            if (!first) try list.append(gpa, ',');
+            first = false;
+            const item = try std.fmt.allocPrint(gpa, "{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}}}}", .{ uri, ln, a, ln, b });
+            defer gpa.free(item);
+            try list.appendSlice(gpa, item);
+        }
+    }
+    try list.append(gpa, ']');
+    const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(id, .{}), list.items });
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+/// Answers a workspace/symbol request: every line, in every document the server was told about, that starts with `fn NAME`, as a flat
+/// `SymbolInformation` (kind 12, `location` with the document's uri and the range of the name), when NAME contains the query (ignoring
+/// case). Documents in the order of their uris, lines in the order of the text; an empty query answers null. Columns are in the encoding
+/// the server offered.
+fn workspaceSymbolsReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, texts: *const std.StringHashMapUnmanaged([]u8), query: []const u8, utf16: bool) !void {
+    if (query.len == 0) {
+        const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = null }, .{});
+        defer gpa.free(body);
+        return send(gpa, out, body);
+    }
+
+    var uris: std.ArrayList([]const u8) = .empty;
+    defer uris.deinit(gpa);
+    var keys = texts.keyIterator();
+    while (keys.next()) |k| try uris.append(gpa, k.*);
+    std.sort.insertion([]const u8, uris.items, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lessThan);
+
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(gpa);
+    try list.append(gpa, '[');
+    var first = true;
+    for (uris.items) |uri| {
+        const text = texts.get(uri) orelse continue;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        var n: usize = 0;
+        while (lines.next()) |raw| : (n += 1) {
+            var l = raw;
+            if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1]; // the line ending is not part of the line
+            if (!std.mem.startsWith(u8, l, "fn ")) continue;
+            var end: usize = 3;
+            while (end < l.len and isWord(l[end])) end += 1;
+            if (end == 3) continue; // no name after the keyword
+            const name = l[3..end];
+            if (!containsIgnoreCase(name, query)) continue;
+            const start = if (utf16) lsp.proto.utf16Col(l, 3) else @as(usize, 3);
+            const finish = if (utf16) lsp.proto.utf16Col(l, end) else end;
+            if (!first) try list.append(gpa, ',');
+            first = false;
+            const item = try std.json.Stringify.valueAlloc(gpa, .{
+                .name = name,
+                .kind = @as(u8, 12),
+                .location = .{
+                    .uri = uri,
+                    .range = .{
+                        .start = .{ .line = n, .character = start },
+                        .end = .{ .line = n, .character = finish },
+                    },
+                },
+            }, .{});
+            defer gpa.free(item);
+            try list.appendSlice(gpa, item);
+        }
+    }
+    try list.append(gpa, ']');
+    const body = try std.fmt.allocPrint(gpa, "{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":{s}}}", .{ std.json.fmt(id, .{}), list.items });
+    defer gpa.free(body);
+    try send(gpa, out, body);
+}
+
+/// Answers a document symbol request with hierarchical `DocumentSymbol`s: a line that starts, after blanks, with `fn NAME` is a Function
+/// (kind 12) and one starting with `const NAME` a Constant (kind 14); `NAME` is the identifier after the keyword, `range` the whole line
+/// and `selectionRange` the name. A symbol on a line that starts with blanks is a child of the closest earlier symbol on a line without
+/// them. Columns are in the encoding the server offered.
+fn symbolsReply(gpa: std.mem.Allocator, out: *std.Io.Writer, id: lsp.proto.Value, text: []const u8, utf16: bool) !void {
+    const Position = struct { line: usize, character: usize };
+    const Range = struct { start: Position, end: Position };
+    const DocumentSymbol = struct {
+        name: []const u8,
+        kind: u8,
+        range: Range,
+        selectionRange: Range,
+        children: []const @This() = &.{},
+    };
+
+    var tops: std.ArrayList(DocumentSymbol) = .empty;
+    defer tops.deinit(gpa);
+    var kids: std.ArrayList(std.ArrayList(DocumentSymbol)) = .empty;
+    defer {
+        for (kids.items) |*k| k.deinit(gpa);
+        kids.deinit(gpa);
+    }
+
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (lines.next()) |raw| : (n += 1) {
+        var l = raw;
+        if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1]; // the line ending is not part of the line
+        var blanks: usize = 0;
+        while (blanks < l.len and (l[blanks] == ' ' or l[blanks] == '\t')) blanks += 1;
+        const rest = l[blanks..];
+        const kind: u8 = if (std.mem.startsWith(u8, rest, "fn ")) 12 else if (std.mem.startsWith(u8, rest, "const ")) 14 else continue;
+        const keyword_len: usize = if (kind == 12) 3 else 6;
+        const after = blanks + keyword_len;
+        var end = after;
+        while (end < l.len and isWord(l[end])) end += 1;
+        if (end == after) continue; // no name after the keyword
+        const name = l[after..end];
+
+        const line_end = if (utf16) lsp.proto.utf16Col(l, l.len) else l.len;
+        const sel_start = if (utf16) lsp.proto.utf16Col(l, after) else after;
+        const sel_end = if (utf16) lsp.proto.utf16Col(l, end) else end;
+        const sym = DocumentSymbol{
+            .name = name,
+            .kind = kind,
+            .range = .{ .start = .{ .line = n, .character = 0 }, .end = .{ .line = n, .character = line_end } },
+            .selectionRange = .{ .start = .{ .line = n, .character = sel_start }, .end = .{ .line = n, .character = sel_end } },
+        };
+        if (blanks > 0 and tops.items.len > 0) {
+            try kids.items[kids.items.len - 1].append(gpa, sym);
+        } else {
+            try tops.append(gpa, sym);
+            try kids.append(gpa, .empty);
+        }
+    }
+    for (tops.items, 0..) |*t, i| t.children = kids.items[i].items;
+
+    const body = try std.json.Stringify.valueAlloc(gpa, .{ .jsonrpc = "2.0", .id = id, .result = tops.items }, .{});
     defer gpa.free(body);
     try send(gpa, out, body);
 }

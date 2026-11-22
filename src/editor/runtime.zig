@@ -40,6 +40,10 @@ const runtime_autoclose = @import("runtime_autoclose.zig");
 const runtime_tidy = @import("runtime_tidy.zig");
 const settings_mod = @import("settings.zig");
 const runtime_lsp = @import("runtime_lsp.zig");
+const runtime_diagnostics = @import("runtime_diagnostics.zig");
+const runtime_recent = @import("runtime_recent.zig");
+const runtime_changes = @import("runtime_changes.zig");
+const runtime_breakpoints = @import("runtime_breakpoints.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
@@ -133,6 +137,9 @@ pub const Runtime = struct {
     /// Where the settings file is, as `loadSettings` last found it (owned here; null when the environment names no place, or when no load has run).
     /// `openSettings` opens and creates it there.
     settings_path: ?[]u8 = null,
+    /// The recent files and root directories, and the state file they are written to (`runtime_recent.zig`). The lists live in
+    /// memory only until `loadSettings` names the place.
+    recent: runtime_recent.State = .{},
     /// A word for the host to show once (`takeNote`): "no definition found", "completion as you type on". Owned.
     note: []u8 = &.{},
     note_new: bool = false,
@@ -151,7 +158,12 @@ pub const Runtime = struct {
         var ws = try Workspace.init(gpa, name, contents);
         errdefer ws.deinit();
         const abs = try absolute(gpa, io, root);
-        return .{ .gpa = gpa, .io = io, .ws = ws, .root = abs };
+        errdefer gpa.free(abs);
+        // The root the runtime starts with is a recent directory from the start (it is always the first one).
+        var recent: runtime_recent.State = .{};
+        errdefer recent.deinit(gpa);
+        try runtime_recent.rememberDir(&recent, gpa, abs);
+        return .{ .gpa = gpa, .io = io, .ws = ws, .root = abs, .recent = recent };
     }
 
     pub fn deinit(rt: *Runtime) void {
@@ -163,6 +175,7 @@ pub const Runtime = struct {
         rt.vcs.deinit(rt.gpa);
         rt.syn.deinit(rt.gpa);
         rt.expand.deinit(rt.gpa);
+        rt.recent.deinit(rt.gpa);
         rt.ws.deinit();
         rt.gpa.free(rt.root);
         rt.pending.deinit(rt.gpa);
@@ -178,6 +191,9 @@ pub const Runtime = struct {
         const found = try settings_mod.pathFrom(rt.gpa, env);
         if (rt.settings_path) |old| rt.gpa.free(old);
         rt.settings_path = found;
+        // The recent lists are kept next to the settings file, wherever that is (or nowhere): read them before anything
+        // that may use them. A state file that is not there is no error.
+        try runtime_recent.load(rt);
         const path = found orelse {
             rt.defaultSettings();
             rt.syncBuffers();
@@ -549,6 +565,10 @@ pub const Runtime = struct {
             .format => try rt.requestFormat(),
             .format_selection => try rt.requestFormatSelection(),
             .references => try rt.requestReferences(),
+            .symbols => try rt.requestSymbols(),
+            .type_definition => try rt.requestTypeDefinition(),
+            .implementations => try rt.requestImplementations(),
+            .workspace_symbols => |query| try rt.requestWorkspaceSymbols(query),
             .code_actions => try rt.requestCodeActions(),
             .code_action => |i| try rt.applyCodeAction(i),
             .rename => |name| try rt.requestRename(name),
@@ -582,7 +602,7 @@ pub const Runtime = struct {
             .shrink_selection => return runtime_expand.canShrink(rt),
             .complete => return rt.completionReady(),
             .format_selection => return rt.formatSelectionReady(),
-            .hover, .definition, .format, .references, .rename => return rt.completionReady(), // the same: a server that has the document and is ready
+            .hover, .definition, .format, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename => return rt.completionReady(), // the same: a server that has the document and is ready
             .code_actions => return rt.completionReady(), // the same: the answer may have no action, which is a note
             .code_action => |i| return rt.codeActionAvailable(i),
             .definition_back => return rt.lsp.jumps.items.len > 0,
@@ -596,6 +616,11 @@ pub const Runtime = struct {
     /// exist gives an empty buffer that creates the file when saved. Null if it failed (an `Event.failed` says why).
     pub fn open(rt: *Runtime, path: []const u8) Error!?core.BufferId {
         const id = try rt.openFile(path);
+        // A file that was opened (also one that was already open, which now moves to the front) is a recent file; a
+        // failure has none to record.
+        if (id) |opened| {
+            if (rt.ws.pathOf(opened)) |file| try runtime_recent.recordFile(rt, file);
+        }
         rt.syncBuffers();
         try rt.serviceSyntax();
         try runtime_pairs.updateMarks(rt);
@@ -810,6 +835,9 @@ pub const Runtime = struct {
         for (infos) |info| {
             if (info.path) |p| try rt.ws.setName(info.id, rt.nameFor(p));
         }
+        // The new root is a recent directory at once (and the first one): recorded before the old one is freed, so a
+        // failure here still has `old` to put back.
+        try runtime_recent.recordDir(rt, rt.root);
         rt.gpa.free(old);
     }
 
@@ -1156,7 +1184,28 @@ pub const Runtime = struct {
     /// Whether `.format_selection` would do something: a ready server and a selection that selects something.
     const formatSelectionReady = runtime_lsp.formatSelectionReady;
     const formatThenSave = runtime_lsp.formatThenSave;
+    /// Recent files and recent root directories (absolute paths, most recent first, only what exists now), kept between sessions: see `runtime_recent.zig`.
+    pub const recentFiles = runtime_recent.recentFiles;
+    pub const recentDirs = runtime_recent.recentDirs;
+    pub const freeRecent = runtime_recent.freeRecent;
+    /// The changed hunks of the open files, and the breakpoints, as lists of places: see `runtime_changes.zig` and `runtime_breakpoints.zig`.
+    pub const changeHits = runtime_changes.changeHits;
+    pub const breakpointHits = runtime_breakpoints.breakpointHits;
+    /// The diagnostics of every open file as a list of places (errors first): see `runtime_diagnostics.diagnosticHits`.
+    pub const diagnosticHits = runtime_diagnostics.diagnosticHits;
     const requestReferences = runtime_lsp.requestReferences;
+    const requestSymbols = runtime_lsp.requestSymbols;
+    const requestTypeDefinition = runtime_lsp.requestTypeDefinition;
+    const requestImplementations = runtime_lsp.requestImplementations;
+    const requestWorkspaceSymbols = runtime_lsp.requestWorkspaceSymbols;
+    /// The places the last `.implementations` found, once (like `takeReferences`; an answer with none is the note "no implementations found"), and the symbols the last
+    /// `.workspace_symbols` found, once (an answer with none is the note "no symbols found"); free the hits with `freeHits`.
+    pub const takeImplementations = runtime_lsp.takeImplementations;
+    pub const takeWorkspaceSymbols = runtime_lsp.takeWorkspaceSymbols;
+    /// The symbols of the document the last `.symbols` asked about, once: null when there is no new answer. One hit per symbol in the order of the text
+    /// (`line` and `col` 0-based of where the name is; `text` is the kind and the name, e.g. `fn main`); free them with `freeHits`. An answer with no symbols is not a list:
+    /// it is the note "no symbols found".
+    pub const takeSymbols = runtime_lsp.takeSymbols;
     const requestRename = runtime_lsp.requestRename;
     /// The name under the caret (letters, digits, `_` and non-ASCII bytes around it, also when the caret is right after it), owned by the caller; null when the caret
     /// is not on or next to one, or there is a selection or more than one caret. What a host offers as the old name in a rename prompt.

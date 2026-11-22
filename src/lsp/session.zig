@@ -120,6 +120,53 @@ pub const Definition = struct {
     }
 };
 
+/// One symbol of a document, as the answer to a `textDocument/documentSymbol` request names it: the name, the protocol's
+/// `SymbolKind` number (0 when the server gave none), and where the name starts (0-based, in the session's encoding).
+pub const Symbol = struct {
+    name: []u8,
+    kind: u8,
+    line: usize,
+    col: usize,
+};
+
+/// The answer to one document-symbol request: every symbol flattened in the order of the text, depth first (a child right after its
+/// parent). Empty when the server has none (a `null` result, an error, an empty list).
+pub const Symbols = struct {
+    id: i64,
+    symbols: []Symbol,
+
+    pub fn deinit(s: *Symbols, gpa: std.mem.Allocator) void {
+        for (s.symbols) |sym| gpa.free(sym.name);
+        gpa.free(s.symbols);
+    }
+};
+
+/// One symbol of the whole workspace, as the answer to a `workspace/symbol` request names it: the name, the protocol's
+/// `SymbolKind` number (0 when the server gave none), the document it is in as a URI, and where the name starts (0-based in the
+/// session's encoding; 0:0 when the server gave no range).
+pub const WorkspaceSymbol = struct {
+    name: []u8,
+    kind: u8,
+    uri: []u8,
+    line: usize,
+    col: usize,
+};
+
+/// The answer to one workspace-symbol request, in the order the server sent them. Empty when the server has none (a `null` result,
+/// an error, an empty list).
+pub const WorkspaceSymbols = struct {
+    id: i64,
+    symbols: []WorkspaceSymbol,
+
+    pub fn deinit(s: *WorkspaceSymbols, gpa: std.mem.Allocator) void {
+        for (s.symbols) |sym| {
+            gpa.free(sym.name);
+            gpa.free(sym.uri);
+        }
+        gpa.free(s.symbols);
+    }
+};
+
 /// One edit of a document: replace the range with `new_text`. Positions are 0-based lines and columns in the session's encoding.
 pub const TextEdit = struct {
     start_line: usize,
@@ -210,6 +257,12 @@ pub const Session = struct {
     hovers: std.ArrayList(Hover) = .empty,
     pending_definitions: std.ArrayList(i64) = .empty,
     definitions: std.ArrayList(Definition) = .empty,
+    /// Document symbol requests that have not been answered yet, and the answers not taken yet (`takeSymbols`).
+    pending_symbols: std.ArrayList(i64) = .empty,
+    symbol_replies: std.ArrayList(Symbols) = .empty,
+    /// Workspace symbol requests that have not been answered yet, and the answers not taken yet (`takeWorkspaceSymbols`).
+    pending_workspace_symbols: std.ArrayList(i64) = .empty,
+    workspace_symbol_replies: std.ArrayList(WorkspaceSymbols) = .empty,
     /// Requests that answer with edits (formatting, rename): the id and the document it was asked for (an answer does not name it); the answers not taken yet.
     pending_edits: std.ArrayList(PendingEdit) = .empty,
     edit_replies: std.ArrayList(EditReply) = .empty,
@@ -239,6 +292,12 @@ pub const Session = struct {
         s.pending_definitions.deinit(s.gpa);
         for (s.definitions.items) |*d| d.deinit(s.gpa);
         s.definitions.deinit(s.gpa);
+        s.pending_symbols.deinit(s.gpa);
+        for (s.symbol_replies.items) |*r| r.deinit(s.gpa);
+        s.symbol_replies.deinit(s.gpa);
+        s.pending_workspace_symbols.deinit(s.gpa);
+        for (s.workspace_symbol_replies.items) |*r| r.deinit(s.gpa);
+        s.workspace_symbol_replies.deinit(s.gpa);
         for (s.pending_edits.items) |p| s.gpa.free(p.uri);
         s.pending_edits.deinit(s.gpa);
         for (s.edit_replies.items) |*r| r.deinit(s.gpa);
@@ -541,11 +600,30 @@ pub const Session = struct {
 
     /// Queues a `textDocument/definition` request (same arguments) and returns its id.
     pub fn requestDefinition(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
+        return s.requestPlace("textDocument/definition", uri, line, col);
+    }
+
+    /// Queues a `textDocument/typeDefinition` request (same arguments) and returns its id. The answer has the shape of a
+    /// definition's: take it with `takeDefinition(id)`, cancel it with `cancelDefinition(id)`.
+    pub fn requestTypeDefinition(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
+        return s.requestPlace("textDocument/typeDefinition", uri, line, col);
+    }
+
+    /// Queues a `textDocument/implementation` request (same arguments) and returns its id. Its answer may be a `Location`, a list
+    /// of them or `LocationLink`s, read exactly as a definition's: take it with `takeDefinition(id)`, cancel it with
+    /// `cancelDefinition(id)`.
+    pub fn requestImplementation(s: *Session, uri: []const u8, line: usize, col: usize) !i64 {
+        return s.requestPlace("textDocument/implementation", uri, line, col);
+    }
+
+    /// Queues a request for places under a position (`definition`, `typeDefinition` and `implementation` differ only in the
+    /// method) and returns its id.
+    fn requestPlace(s: *Session, method: []const u8, uri: []const u8, line: usize, col: usize) !i64 {
         const id = s.next_id;
         s.next_id += 1;
         try s.pending_definitions.append(s.gpa, id);
         errdefer _ = s.pending_definitions.pop();
-        try s.queue(try proto.message(s.gpa, id, "textDocument/definition", .{
+        try s.queue(try proto.message(s.gpa, id, method, .{
             .textDocument = .{ .uri = uri },
             .position = .{ .line = line, .character = col },
         }));
@@ -570,6 +648,80 @@ pub const Session = struct {
         if (s.takeDefinition(id)) |taken| {
             var d = taken;
             d.deinit(s.gpa);
+        }
+    }
+
+    // ---- document symbols ----
+
+    /// Queues a `textDocument/documentSymbol` request for `uri` and returns its id. The answer is a flat list in text order, from
+    /// either shape a server sends: hierarchical `DocumentSymbol`s (their `children` follow their parent, depth first) or flat
+    /// `SymbolInformation`s. Take it with `takeSymbols(id)`, cancel it with `cancelSymbols(id)`.
+    pub fn requestSymbols(s: *Session, uri: []const u8) !i64 {
+        const id = s.next_id;
+        s.next_id += 1;
+        try s.pending_symbols.append(s.gpa, id);
+        errdefer _ = s.pending_symbols.pop();
+        try s.queue(try proto.message(s.gpa, id, "textDocument/documentSymbol", .{
+            .textDocument = .{ .uri = uri },
+        }));
+        return id;
+    }
+
+    /// The answer to symbol request `id`, removed from the session; the caller deinits it. Null while it has not come.
+    pub fn takeSymbols(s: *Session, id: i64) ?Symbols {
+        for (s.symbol_replies.items, 0..) |r, i| {
+            if (r.id == id) return s.symbol_replies.orderedRemove(i);
+        }
+        return null;
+    }
+
+    /// Forgets symbol request `id` (it was superseded or given up on): removes it from the pending list, so an answer that comes
+    /// later is ignored, and frees an answer already stored for it.
+    pub fn cancelSymbols(s: *Session, id: i64) void {
+        if (std.mem.indexOfScalar(i64, s.pending_symbols.items, id)) |i| {
+            _ = s.pending_symbols.orderedRemove(i);
+            return;
+        }
+        if (s.takeSymbols(id)) |taken| {
+            var r = taken;
+            r.deinit(s.gpa);
+        }
+    }
+
+    // ---- workspace symbols ----
+
+    /// Queues a `workspace/symbol` request for `query` and returns its id. The answer is a flat list of symbols, each with its own
+    /// document; both shapes servers send are read (`SymbolInformation` and `WorkspaceSymbol`). Take it with
+    /// `takeWorkspaceSymbols(id)`, cancel it with `cancelWorkspaceSymbols(id)`.
+    pub fn requestWorkspaceSymbols(s: *Session, query: []const u8) !i64 {
+        const id = s.next_id;
+        s.next_id += 1;
+        try s.pending_workspace_symbols.append(s.gpa, id);
+        errdefer _ = s.pending_workspace_symbols.pop();
+        try s.queue(try proto.message(s.gpa, id, "workspace/symbol", .{
+            .query = query,
+        }));
+        return id;
+    }
+
+    /// The answer to workspace symbol request `id`, removed from the session; the caller deinits it. Null while it has not come.
+    pub fn takeWorkspaceSymbols(s: *Session, id: i64) ?WorkspaceSymbols {
+        for (s.workspace_symbol_replies.items, 0..) |r, i| {
+            if (r.id == id) return s.workspace_symbol_replies.orderedRemove(i);
+        }
+        return null;
+    }
+
+    /// Forgets workspace symbol request `id` (it was superseded or given up on): removes it from the pending list, so an answer that
+    /// comes later is ignored, and frees an answer already stored for it.
+    pub fn cancelWorkspaceSymbols(s: *Session, id: i64) void {
+        if (std.mem.indexOfScalar(i64, s.pending_workspace_symbols.items, id)) |i| {
+            _ = s.pending_workspace_symbols.orderedRemove(i);
+            return;
+        }
+        if (s.takeWorkspaceSymbols(id)) |taken| {
+            var r = taken;
+            r.deinit(s.gpa);
         }
     }
 
@@ -613,6 +765,20 @@ pub const Session = struct {
                 errdefer d.deinit(s.gpa);
                 _ = s.pending_definitions.orderedRemove(i);
                 try s.definitions.append(s.gpa, d);
+                return;
+            }
+            if (std.mem.indexOfScalar(i64, s.pending_symbols.items, reply_id.integer)) |i| {
+                var r = try s.parseSymbols(reply_id.integer, msg);
+                errdefer r.deinit(s.gpa);
+                _ = s.pending_symbols.orderedRemove(i);
+                try s.symbol_replies.append(s.gpa, r);
+                return;
+            }
+            if (std.mem.indexOfScalar(i64, s.pending_workspace_symbols.items, reply_id.integer)) |i| {
+                var r = try s.parseWorkspaceSymbols(reply_id.integer, msg);
+                errdefer r.deinit(s.gpa);
+                _ = s.pending_workspace_symbols.orderedRemove(i);
+                try s.workspace_symbol_replies.append(s.gpa, r);
                 return;
             }
             if (std.mem.indexOfScalar(i64, s.pending_code_actions.items, reply_id.integer)) |i| {
@@ -837,6 +1003,116 @@ pub const Session = struct {
             .uri = owned_uri,
             .line = @intCast(@max(0, proto.getInt(start, "line") orelse 0)),
             .col = @intCast(@max(0, proto.getInt(start, "character") orelse 0)),
+        });
+    }
+
+    /// The reply `msg` as a `Symbols` whose id is `id`, everything owned. A `null` result, a missing one, an `error`, or a result of
+    /// any shape but an array is an answer with no symbols. Both answer shapes are read: a hierarchical `DocumentSymbol` (`name`,
+    /// `kind`, `selectionRange`, `children`) and a flat `SymbolInformation` (`name`, `kind`, `location.range`). Depth first, in the
+    /// order of the arrays. An entry without a name is skipped, one without a range is at 0:0, one without a kind has kind 0.
+    fn parseSymbols(s: *Session, id: i64, msg: proto.Value) !Symbols {
+        var out: std.ArrayList(Symbol) = .empty;
+        errdefer {
+            for (out.items) |sym| s.gpa.free(sym.name);
+            out.deinit(s.gpa);
+        }
+        if (proto.get(msg, "error") == null) {
+            if (proto.get(msg, "result")) |result| {
+                if (result == .array) try s.appendSymbols(&out, result.array.items);
+            }
+        }
+        return .{ .id = id, .symbols = try out.toOwnedSlice(s.gpa) };
+    }
+
+    /// Adds the document symbols `items` to `out`, in order, each before its `children` (depth first). A `DocumentSymbol` takes the
+    /// start of its `selectionRange` (the name), else of its `range`; a `SymbolInformation` the start of its `location.range`.
+    /// Entries that are not objects, or that name no symbol, are skipped; nothing here can fail but memory.
+    fn appendSymbols(s: *Session, out: *std.ArrayList(Symbol), items: []const proto.Value) !void {
+        for (items) |item| {
+            if (item != .object) continue;
+            const name = proto.getString(item, "name") orelse continue;
+
+            var range: ?proto.Value = proto.get(item, "selectionRange");
+            if (range == null) {
+                if (proto.get(item, "location")) |loc| range = proto.get(loc, "range");
+            }
+            if (range == null) range = proto.get(item, "range");
+            var line: usize = 0;
+            var col: usize = 0;
+            if (range) |r| {
+                if (proto.get(r, "start")) |start| {
+                    line = @intCast(@max(0, proto.getInt(start, "line") orelse 0));
+                    col = @intCast(@max(0, proto.getInt(start, "character") orelse 0));
+                }
+            }
+
+            const owned_name = try s.gpa.dupe(u8, name);
+            out.append(s.gpa, .{
+                .name = owned_name,
+                .kind = @intCast(std.math.clamp(proto.getInt(item, "kind") orelse 0, 0, 255)),
+                .line = line,
+                .col = col,
+            }) catch |err| {
+                s.gpa.free(owned_name);
+                return err;
+            };
+            if (proto.get(item, "children")) |kids| {
+                if (kids == .array) try s.appendSymbols(out, kids.array.items);
+            }
+        }
+    }
+
+    /// The reply `msg` as a `WorkspaceSymbols` whose id is `id`, everything owned. A `null` result, a missing one, an `error`, or a
+    /// result of any shape but an array is an answer with no symbols. Both answer shapes are read: `SymbolInformation` (`name`,
+    /// `kind`, `location.uri` and `location.range`) and `WorkspaceSymbol` (the same, with a `location` that may name only a URI). An
+    /// entry without a name or a location is skipped, one without a range is at 0:0, one without a kind has kind 0.
+    fn parseWorkspaceSymbols(s: *Session, id: i64, msg: proto.Value) !WorkspaceSymbols {
+        var out: std.ArrayList(WorkspaceSymbol) = .empty;
+        errdefer {
+            for (out.items) |sym| {
+                s.gpa.free(sym.name);
+                s.gpa.free(sym.uri);
+            }
+            out.deinit(s.gpa);
+        }
+        if (proto.get(msg, "error") == null) {
+            if (proto.get(msg, "result")) |result| {
+                if (result == .array) {
+                    for (result.array.items) |item| try s.appendWorkspaceSymbol(&out, item);
+                }
+            }
+        }
+        return .{ .id = id, .symbols = try out.toOwnedSlice(s.gpa) };
+    }
+
+    /// Adds the workspace symbol `item` to `out`: a `SymbolInformation` or `WorkspaceSymbol` (`name`, `kind`, `location`), where the
+    /// location has a `uri` and may have a `range`. Entries that are not objects, or that name no symbol or no document, are
+    /// skipped; nothing here can fail but memory.
+    fn appendWorkspaceSymbol(s: *Session, out: *std.ArrayList(WorkspaceSymbol), item: proto.Value) !void {
+        if (item != .object) return;
+        const name = proto.getString(item, "name") orelse return;
+        const location = proto.get(item, "location") orelse return;
+        const uri = proto.getString(location, "uri") orelse return;
+
+        var line: usize = 0;
+        var col: usize = 0;
+        if (proto.get(location, "range")) |range| {
+            if (proto.get(range, "start")) |start| {
+                line = @intCast(@max(0, proto.getInt(start, "line") orelse 0));
+                col = @intCast(@max(0, proto.getInt(start, "character") orelse 0));
+            }
+        }
+
+        const owned_name = try s.gpa.dupe(u8, name);
+        errdefer s.gpa.free(owned_name);
+        const owned_uri = try s.gpa.dupe(u8, uri);
+        errdefer s.gpa.free(owned_uri);
+        try out.append(s.gpa, .{
+            .name = owned_name,
+            .kind = @intCast(std.math.clamp(proto.getInt(item, "kind") orelse 0, 0, 255)),
+            .uri = owned_uri,
+            .line = line,
+            .col = col,
         });
     }
 
@@ -1192,4 +1468,212 @@ test "shutdown asks the server to leave, but only one that is up" {
     try s.shutdown();
     try expectOut(&s, "\"method\":\"shutdown\"");
     try expectOut(&s, "\"method\":\"exit\"");
+}
+
+fn replySymbols(s: *Session, id: i64, result_json: []const u8) !void {
+    const body = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ id, result_json });
+    defer testing.allocator.free(body);
+    try s.receive(body);
+}
+
+test "a symbols request names the document, and the hierarchical answer is flattened depth first" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+    try s.begin("file:///proj");
+    try s.receive("{\"id\":1,\"result\":{\"capabilities\":{}}}");
+    while (s.takeOutgoing()) |b| testing.allocator.free(b);
+
+    const id = try s.requestSymbols("file:///proj/a.zig");
+    try expectOut(&s, "\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"file:///proj/a.zig\"}}");
+    try testing.expect(s.takeSymbols(id) == null); // not answered yet
+
+    try replySymbols(&s, id,
+        \\[{"name":"main","kind":12,"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":15}},
+        \\"selectionRange":{"start":{"line":1,"character":3},"end":{"line":1,"character":7}},
+        \\"children":[{"name":"inner","kind":12,
+        \\"selectionRange":{"start":{"line":2,"character":7},"end":{"line":2,"character":12}}}]},
+        \\{"name":"last","kind":12,
+        \\"selectionRange":{"start":{"line":3,"character":3},"end":{"line":3,"character":7}}}]
+    );
+    var r = s.takeSymbols(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 3), r.symbols.len);
+    const want = [_]struct { name: []const u8, kind: u8, line: usize, col: usize }{
+        .{ .name = "main", .kind = 12, .line = 1, .col = 3 },
+        .{ .name = "inner", .kind = 12, .line = 2, .col = 7 }, // the child right after its parent
+        .{ .name = "last", .kind = 12, .line = 3, .col = 3 },
+    };
+    for (want, r.symbols) |w, sym| {
+        try testing.expectEqualStrings(w.name, sym.name);
+        try testing.expectEqual(w.kind, sym.kind);
+        try testing.expectEqual(w.line, sym.line);
+        try testing.expectEqual(w.col, sym.col);
+    }
+    try testing.expect(s.takeSymbols(id) == null); // taken once
+}
+
+test "the flat SymbolInformation answer is read from location.range" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+    const id = try s.requestSymbols("file:///proj/a.zig");
+    try replySymbols(&s, id,
+        \\[{"name":"std","kind":14,"location":{"uri":"file:///proj/a.zig","range":{"start":{"line":0,"character":6},"end":{"line":0,"character":9}}}},
+        \\{"name":"main","kind":12,"location":{"uri":"file:///proj/a.zig","range":{"start":{"line":1,"character":3},"end":{"line":1,"character":7}}}}]
+    );
+    var r = s.takeSymbols(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), r.symbols.len);
+    try testing.expectEqualStrings("std", r.symbols[0].name);
+    try testing.expectEqual(@as(u8, 14), r.symbols[0].kind);
+    try testing.expectEqual(@as(usize, 0), r.symbols[0].line);
+    try testing.expectEqual(@as(usize, 6), r.symbols[0].col);
+    try testing.expectEqualStrings("main", r.symbols[1].name);
+    try testing.expectEqual(@as(usize, 1), r.symbols[1].line);
+    try testing.expectEqual(@as(usize, 3), r.symbols[1].col);
+}
+
+test "a symbols answer that is null, empty, an error or garbage is no symbols, and no panic" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+
+    const cases = [_][]const u8{
+        "null", // nothing there
+        "[]", // an empty list
+        "{}", // not an array
+        "[1,\"two\",null,true]", // not objects
+        "[{\"kind\":12}]", // no name: skipped
+        "[{\"name\":\"x\"}]", // no kind, no range: kind 0, at 0:0
+    };
+    for (cases) |case| {
+        const id = try s.requestSymbols("file:///a.zig");
+        try replySymbols(&s, id, case);
+        var r = s.takeSymbols(id) orelse return error.NoAnswer;
+        defer r.deinit(testing.allocator);
+        if (std.mem.eql(u8, case, "[{\"name\":\"x\"}]")) {
+            try testing.expectEqual(@as(usize, 1), r.symbols.len);
+            try testing.expectEqualStrings("x", r.symbols[0].name);
+            try testing.expectEqual(@as(u8, 0), r.symbols[0].kind);
+            try testing.expectEqual(@as(usize, 0), r.symbols[0].line);
+            try testing.expectEqual(@as(usize, 0), r.symbols[0].col);
+        } else {
+            try testing.expectEqual(@as(usize, 0), r.symbols.len);
+        }
+    }
+
+    // an error, and an answer for a request nobody made, are not answers
+    const err_id = try s.requestSymbols("file:///a.zig");
+    try s.receive("{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-1,\"message\":\"x\"}}");
+    const err = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-1,\"message\":\"no\"}}}}", .{err_id});
+    defer testing.allocator.free(err);
+    try s.receive(err);
+    var e = s.takeSymbols(err_id) orelse return error.NoAnswer;
+    try testing.expectEqual(@as(usize, 0), e.symbols.len);
+    e.deinit(testing.allocator);
+}
+
+test "a superseded symbols request is cancelled: its answer is ignored, and one already stored is freed" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+    const first = try s.requestSymbols("file:///a.zig");
+    const second = try s.requestSymbols("file:///a.zig");
+    s.cancelSymbols(first);
+    try testing.expectEqual(@as(usize, 1), s.pending_symbols.items.len);
+    try replySymbols(&s, first, "[{\"name\":\"old\",\"kind\":12}]"); // too late: ignored
+    try testing.expectEqual(@as(usize, 0), s.symbol_replies.items.len);
+    try replySymbols(&s, second, "[{\"name\":\"new\",\"kind\":12}]");
+    try testing.expectEqual(@as(usize, 0), s.pending_symbols.items.len);
+    try testing.expectEqual(@as(usize, 1), s.symbol_replies.items.len);
+    s.cancelSymbols(second); // a stored answer is freed
+    try testing.expectEqual(@as(usize, 0), s.symbol_replies.items.len);
+}
+
+fn replyResult(s: *Session, id: i64, result_json: []const u8) !void {
+    const body = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}", .{ id, result_json });
+    defer testing.allocator.free(body);
+    try s.receive(body);
+}
+
+test "type definition and implementation requests name their methods, and both answer shapes are places" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+
+    const td = try s.requestTypeDefinition("file:///proj/a.zig", 1, 2);
+    try expectOut(&s, "\"method\":\"textDocument/typeDefinition\",\"params\":{\"textDocument\":{\"uri\":\"file:///proj/a.zig\"},\"position\":{\"line\":1,\"character\":2}}");
+    try testing.expect(s.takeDefinition(td) == null);
+    try replyResult(&s, td, "{\"uri\":\"file:///proj/b.zig\",\"range\":{\"start\":{\"line\":3,\"character\":1},\"end\":{\"line\":3,\"character\":5}}}");
+    var d = s.takeDefinition(td) orelse return error.NoAnswer;
+    defer d.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), d.places.len);
+    try testing.expectEqualStrings("file:///proj/b.zig", d.places[0].uri);
+    try testing.expectEqual(@as(usize, 3), d.places[0].line);
+    try testing.expectEqual(@as(usize, 1), d.places[0].col);
+
+    const impl = try s.requestImplementation("file:///proj/a.zig", 0, 1);
+    try expectOut(&s, "\"method\":\"textDocument/implementation\"");
+    try replyResult(&s, impl, "[{\"uri\":\"file:///proj/a.zig\",\"range\":{\"start\":{\"line\":0,\"character\":4},\"end\":{\"line\":0,\"character\":12}}},{\"targetUri\":\"file:///proj/c.zig\",\"targetRange\":{\"start\":{\"line\":2,\"character\":0},\"end\":{\"line\":2,\"character\":8}},\"targetSelectionRange\":{\"start\":{\"line\":2,\"character\":2},\"end\":{\"line\":2,\"character\":10}}}]");
+    var im = s.takeDefinition(impl) orelse return error.NoAnswer;
+    defer im.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), im.places.len);
+    try testing.expectEqualStrings("file:///proj/a.zig", im.places[0].uri);
+    try testing.expectEqual(@as(usize, 0), im.places[0].line);
+    try testing.expectEqual(@as(usize, 4), im.places[0].col);
+    try testing.expectEqualStrings("file:///proj/c.zig", im.places[1].uri);
+    try testing.expectEqual(@as(usize, 2), im.places[1].line);
+    try testing.expectEqual(@as(usize, 2), im.places[1].col); // the selection range, as a definition's link
+}
+
+test "a workspace symbol request sends the query, and both answer shapes keep each symbol's own document" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+
+    const id = try s.requestWorkspaceSymbols("ALPHA");
+    try expectOut(&s, "\"method\":\"workspace/symbol\",\"params\":{\"query\":\"ALPHA\"}");
+    try testing.expect(s.takeWorkspaceSymbols(id) == null); // not answered yet
+    try replyResult(&s, id,
+        \\[{"name":"alpha","kind":12,"location":{"uri":"file:///proj/a.zig","range":{"start":{"line":0,"character":3},"end":{"line":0,"character":8}}}},
+        \\ {"name":"only_uri","kind":13,"location":{"uri":"file:///proj/b.zig"}}]
+    );
+    var r = s.takeWorkspaceSymbols(id) orelse return error.NoAnswer;
+    defer r.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), r.symbols.len);
+    try testing.expectEqualStrings("alpha", r.symbols[0].name);
+    try testing.expectEqual(@as(u8, 12), r.symbols[0].kind);
+    try testing.expectEqualStrings("file:///proj/a.zig", r.symbols[0].uri);
+    try testing.expectEqual(@as(usize, 0), r.symbols[0].line);
+    try testing.expectEqual(@as(usize, 3), r.symbols[0].col);
+    try testing.expectEqualStrings("only_uri", r.symbols[1].name);
+    try testing.expectEqualStrings("file:///proj/b.zig", r.symbols[1].uri);
+    try testing.expectEqual(@as(usize, 0), r.symbols[1].line); // no range: 0:0
+    try testing.expectEqual(@as(usize, 0), r.symbols[1].col);
+    try testing.expect(s.takeWorkspaceSymbols(id) == null); // taken once
+
+    // null, an empty list, an error and garbage are answers with no symbols, and no panic
+    const cases = [_][]const u8{ "null", "[]", "{}", "[1,\"two\",null,true]", "[{\"kind\":12}]", "[{\"name\":\"x\"}]" };
+    for (cases) |case| {
+        const cid = try s.requestWorkspaceSymbols("x");
+        try replyResult(&s, cid, case);
+        var a = s.takeWorkspaceSymbols(cid) orelse return error.NoAnswer;
+        defer a.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 0), a.symbols.len);
+    }
+    const eid = try s.requestWorkspaceSymbols("x");
+    const err = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-1,\"message\":\"no\"}}}}", .{eid});
+    defer testing.allocator.free(err);
+    try s.receive(err);
+    var e = s.takeWorkspaceSymbols(eid) orelse return error.NoAnswer;
+    try testing.expectEqual(@as(usize, 0), e.symbols.len);
+    e.deinit(testing.allocator);
+
+    // a superseded request is cancelled: a late answer is ignored, and a stored one is freed
+    const first = try s.requestWorkspaceSymbols("a");
+    const second = try s.requestWorkspaceSymbols("b");
+    s.cancelWorkspaceSymbols(first);
+    try testing.expectEqual(@as(usize, 1), s.pending_workspace_symbols.items.len);
+    try replyResult(&s, first, "[]"); // too late: ignored
+    try testing.expectEqual(@as(usize, 0), s.workspace_symbol_replies.items.len);
+    try replyResult(&s, second, "[{\"name\":\"s\",\"kind\":12,\"location\":{\"uri\":\"file:///a\"}}]");
+    try testing.expectEqual(@as(usize, 0), s.pending_workspace_symbols.items.len);
+    try testing.expectEqual(@as(usize, 1), s.workspace_symbol_replies.items.len);
+    s.cancelWorkspaceSymbols(second); // a stored answer is freed
+    try testing.expectEqual(@as(usize, 0), s.workspace_symbol_replies.items.len);
 }

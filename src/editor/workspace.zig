@@ -414,6 +414,7 @@ pub const Workspace = struct {
                 .next => try ws.step(1),
                 .previous => try ws.step(-1),
                 .switch_to => |id| if (ws.indexOf(id)) |i| try ws.retargetTo(i),
+                .close_id => |id| try ws.closeById(id),
             },
             .view => |v| switch (v) {
                 .split => try ws.splitView(),
@@ -433,6 +434,7 @@ pub const Workspace = struct {
                 .new, .close => true,
                 .next, .previous => ws.entries.items.len > 1,
                 .switch_to => |id| if (ws.indexOf(id)) |i| i != ws.cur else false,
+                .close_id => |id| ws.indexOf(id) != null,
             },
             .view => |v| return switch (v) {
                 .split => true,
@@ -567,19 +569,34 @@ pub const Workspace = struct {
         try ws.retargetTo(@intCast(next));
     }
 
+    /// `buffer.close_id`: the document with this id goes, current or not (see `BufferCommand.close_id`). The views that showed it are retargeted as `closeCurrent` does; the
+    /// document the focus is in stays the focused one unless it is the one closed.
+    fn closeById(ws: *Workspace, id: core.BufferId) !void {
+        const closed_idx = ws.indexOf(id) orelse return;
+        try ws.closeDocument(closed_idx);
+    }
+
     /// `buffer.close`: the focused view's document goes. Its other views (the panes that show it) are retargeted to the
     /// most recently used remaining document; the last document is replaced by an empty one, its views staying.
     fn closeCurrent(ws: *Workspace) !void {
+        try ws.closeDocument(ws.cur);
+    }
+
+    /// Closes the document at `closed_idx` (see `closeCurrent` and `closeById`): when it is not the current one, its views go to the current document,
+    /// whose focus does not move; when it is, to the most recently used of the rest.
+    fn closeDocument(ws: *Workspace, closed_idx: usize) !void {
         if (ws.entries.items.len == 1) return ws.replaceCurrent();
 
-        const closed_idx = ws.cur;
         const closed_doc = ws.entries.items[closed_idx].id;
-        var best: ?usize = null;
-        for (ws.entries.items, 0..) |e, i| {
-            if (i == closed_idx) continue;
-            if (best == null or e.last_used > ws.entries.items[best.?].last_used) best = i;
+        var target_index = ws.cur;
+        if (closed_idx == ws.cur) {
+            var best: ?usize = null;
+            for (ws.entries.items, 0..) |e, i| {
+                if (i == closed_idx) continue;
+                if (best == null or e.last_used > ws.entries.items[best.?].last_used) best = i;
+            }
+            target_index = best.?;
         }
-        const target_index = best.?;
 
         // every view the closed document had is retargeted, the hidden ones staying hidden
         while (true) {

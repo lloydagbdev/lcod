@@ -108,3 +108,31 @@ test "zls: references of a name, and rename of it" {
     try r.rt.run(.{ .rename = "baz" });
     try r.waitDoc("const baz = 1;\nconst bar = baz + baz;\n");
 }
+
+test "zls: the symbols of a file, in the order of the text, with the kind and the name" {
+    const gpa = std.testing.allocator;
+    var r: Real = undefined;
+    try r.start("a.zig", "const std = @import(\"std\");\nfn alpha() void {}\nconst Beta = struct {\n    x: u8,\n};\n", 0);
+    defer r.stop();
+    try r.rt.run(.symbols);
+    var tries: usize = 0;
+    const hits = while (tries < 1500) : (tries += 1) {
+        try r.rt.poll();
+        if (r.rt.takeSymbols()) |h| break h;
+        std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    } else return error.NoSymbolsFromZls;
+    defer editor.Runtime.freeHits(gpa, hits);
+    try std.testing.expect(hits.items.len >= 3);
+    var last_line: usize = 0;
+    var saw_alpha = false;
+    for (hits.items) |h| {
+        try std.testing.expect(h.line >= last_line); // the order of the text
+        last_line = h.line;
+        if (std.mem.endsWith(u8, h.text, " alpha")) {
+            saw_alpha = true;
+            try std.testing.expectEqual(@as(usize, 1), h.line);
+            try std.testing.expectEqual(@as(usize, 3), h.col); // where the name is
+        }
+    }
+    try std.testing.expect(saw_alpha);
+}

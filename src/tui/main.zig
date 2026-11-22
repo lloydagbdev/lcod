@@ -771,6 +771,10 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     ui.setPaneArea(.{ .x = 0, .y = 0, .w = win.width, .h = text_h }, 1);
     try ui.syncPanes(snaps.gpa, rt);
 
+    // The list, when one is open, is drawn over the bottom of the text area: the focused pane is snapshotted with the rows above it, so the
+    // core keeps the caret (and the line it opened) off the rows the list covers.
+    const list_h: u16 = @intCast(try ui.overlayRows(frame, rt, text_h));
+
     // The views that are shown now: a snapshot whose view is gone (a closed pane, a view a document lost) goes with it.
     const views = try rt.views(snaps.gpa);
     defer snaps.gpa.free(views);
@@ -790,7 +794,13 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         if (pane.view == focused) focused_pane = pane;
         if (pane.rect.w == 0 or pane.rect.h == 0) continue;
         const snap = try snaps.get(pane.view);
-        try refreshView(rt, snap, pane.view, @intCast(pane.rect.w), @intCast(pane.rect.h));
+        var rows: u16 = @intCast(pane.rect.h);
+        if (pane.view == focused and list_h > 0) {
+            const list_top: u32 = @as(u32, text_h) -| list_h;
+            const covered = (pane.rect.y + pane.rect.h) -| list_top;
+            rows = @intCast(@max(1, pane.rect.h -| covered));
+        }
+        try refreshView(rt, snap, pane.view, @intCast(pane.rect.w), rows);
         const pane_win = win.child(.{
             .x_off = @intCast(pane.rect.x),
             .y_off = @intCast(pane.rect.y),

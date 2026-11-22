@@ -1,14 +1,15 @@
 //! The state of a fuzzy list the user narrows by typing: the command palette and the quick-open list are both one. It is the host's: the core
 //! knows nothing of it. It is given the items, keeps the typed query, which items match (labels first — tightly matched ones best first, then
-//! those whose keys contain the query — and loosely matched labels only when nothing better is left) and which row is selected, and says which
-//! item was chosen; the host draws it and does what the choice means. Shared so the two hosts behave the same.
+//! those whose keys contain the query — and loosely matched labels only when nothing better is left; only when `match_details` is set and no label
+//! matches at all, the details: how a list of places filters by the text of its lines) and which row is selected, and says which item was chosen; the host
+//! draws it and does what the choice means. Shared so the two hosts behave the same.
 const std = @import("std");
 const fuzzy = @import("fuzzy.zig");
 
 pub const Item = struct {
     /// What is matched against and shown first.
     label: []const u8,
-    /// Shown dimmed after the label (a description); not matched by the label's fuzzy match.
+    /// Shown dimmed after the label (a description); matched only with `match_details`, when no label matches at all (a list of places filters by the text of its lines).
     detail: []const u8 = "",
     /// The keys that run it, for a column of its own (`Ctrl+S, Alt+K f s`); empty for none. Matched as a plain, case-insensitive
     /// substring when the label does not match tightly (so typing `ctrl+s` finds Save), and only for a query of two or more bytes.
@@ -30,6 +31,9 @@ pub const Finder = struct {
     shown: std.ArrayList(usize) = .empty,
     /// A row of `shown`.
     selected: usize = 0,
+    /// Whether the details are searched too when no label matches (a list of places narrows by the text of its lines). Off at first and after `hide`:
+    /// the palette and quick open match labels and keys only. The host sets it after `show`.
+    match_details: bool = false,
 
     /// Opens on `list` (copied; `Item`s are cloned including their strings), with an empty query, everything shown in the order given and the first
     /// row selected. Replaces what was there. The title is copied, so the caller may drop the text it came from.
@@ -66,6 +70,7 @@ pub const Finder = struct {
         gpa.free(f.title);
         f.title = "";
         f.selected = 0;
+        f.match_details = false;
         f.open = false;
     }
 
@@ -120,7 +125,8 @@ pub const Finder = struct {
 
     /// Works out which items match the query and selects the first row. In order: the items whose label matches tightly, best first
     /// (`fuzzy.rank`'s order); then the items not already shown whose `keys` contain the query, ignoring case, when the query is two bytes
-    /// or more, in the order of the items; and only when neither gave anything, the loose label matches (`fuzzy.rank`'s order again).
+    /// or more, in the order of the items; and only when neither gave anything, the loose label matches (`fuzzy.rank`'s order again). With
+    /// `match_details`, when no label matches at all, the details are looked through last (a list of places narrows by the text of its lines).
     fn refilter(f: *Finder, gpa: std.mem.Allocator) !void {
         const query = f.query.items;
         const labels = try gpa.alloc([]const u8, f.items.items.len);
@@ -150,6 +156,16 @@ pub const Finder = struct {
         // Nothing tight and no keys: the loose label matches are all that is left.
         if (f.shown.items.len == 0) {
             for (ranked) |index| f.shown.appendAssumeCapacity(index);
+        }
+
+        // No label matched at all: the details are what a list of places narrows by (the text of the line at the hit).
+        if (f.match_details and f.shown.items.len == 0) {
+            const details = try gpa.alloc([]const u8, f.items.items.len);
+            defer gpa.free(details);
+            for (f.items.items, 0..) |item, i| details[i] = item.detail;
+            const ranked_details = try fuzzy.rank(gpa, query, details);
+            defer gpa.free(ranked_details);
+            for (ranked_details) |index| f.shown.appendAssumeCapacity(index);
         }
 
         f.selected = 0;
@@ -348,4 +364,19 @@ test "keys are not searched for a one byte query, and arbitrary bytes do not pan
     try testing.expectEqual(@as(usize, 0), f.count()); // a label miss, and keys are only for two bytes or more
     try f.clearQuery(testing.allocator);
     try testing.expectEqual(@as(usize, 1), f.count());
+}
+
+test "details are searched only when the list asks for it, and only when no label matches" {
+    const gpa = std.testing.allocator;
+    var f: Finder = .{};
+    defer f.hide(gpa);
+    try f.show(gpa, "T", &.{ .{ .label = "a.txt:1", .detail = "needle here", .value = 0 }, .{ .label = "b.txt:2", .detail = "other", .value = 1 } });
+    try f.typeText(gpa, "needle");
+    try std.testing.expectEqual(@as(usize, 0), f.count()); // a palette's descriptions are not searched
+    f.match_details = true;
+    try f.typeText(gpa, "");
+    try std.testing.expectEqual(@as(usize, 1), f.count());
+    try std.testing.expectEqualStrings("a.txt:1", f.at(0).?.label);
+    f.hide(gpa);
+    try std.testing.expect(!f.match_details); // a list that was closed does not leave it on for the next
 }

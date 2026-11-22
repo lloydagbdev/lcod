@@ -262,6 +262,44 @@ snapshot per pane's view, the seams between them, which the mouse can drag, the 
 and its own keys drive them (`Alt+W` then an arrow, `w`, `Shift+arrow` or `Esc`; `Alt+W s` resizes with the arrows; `Alt+arrows` for the focus;
 a click and the wheel follow the pane under the pointer). The window editor is on the reworked gris (`gris.run`), and its panes are the `tiles` module (`src/tiles`, the window editor's own tiling model) behind the same `keymap.panes.Backend` (`src/desktop/panes.zig`): the same keys, a gap, rounded corners and a border (settings), a status bar per pane, dimming of the panes without the focus, and the bar at a pane's top to drag it onto another.
 
+### Next: more lists, and lists that stay open
+
+Decided 2026-11-21. The lists a user browses (search in files, references) closed on Enter, so looking at one hit meant searching again. From here
+a list of places **stays open until Esc**: Enter opens the place and the list keeps its rows, its filter and its selected row, and the view scrolls so
+the caret's line is not under the list. The lists that are a choice (palette, quick open, code actions, the syntax picker, recent files and
+directories) still close on Enter. A list opts in with one flag per `FinderKind`. Each item below is one unit (failing tests first, the chord in the
+`golden` table, a palette entry, the user guide, both interfaces) and goes through the OpenCode workflow, in this order:
+
+| # | Unit | Chord | Notes |
+|---|---|---|---|
+| 0 | **done** Lists of places stay open until Esc | - | the flag per `FinderKind`; the caret's line stays visible above the list |
+| 1 | **done** Diagnostics list | `l e` | open files, errors first (typing a file name narrows it to one file); next / previous diagnostic commands are not part of it |
+| 2 | **done** Recent files | `f e` | Enter closes; saved between sessions in a small state file next to `settings.zon` (50 files; gone files skipped) |
+| 3 | **done** Recent directories | `f t` | sibling of `f d` (change root); Enter changes the root; the same state file (20 directories) |
+| 4 | **done** Changes list (git hunks of the open buffers) | `h h` | changed files in quick open follows later (`design-vcs.md`) |
+| 5 | **done** Breakpoints list | `d l` | Enter jumps to it |
+| 6 | **done** Reopen the last list of places | `s l` | search in files or references, as it was |
+| 7 | **done** Document symbols (outline) | `l o` | `textDocument/documentSymbol`; fake server and real zls tests |
+| 8 | **done** Workspace symbols | `l w` | `workspace/symbol`: a prompt for the text, then the list (not asked as you type: a request per keystroke is for later; tested against the fake server only, not zls) |
+| 9 | **done** Implementations, type definitions | `l i`, `l t` | the references list again |
+
+After those, **actions inside the lists** (decided 2026-11-21; first step built: `Tab` on a row opens its menu with close buffer, copy path and copy relative path; more actions such as close all others and save are still to come): the buffer list gets close (and close all others, save), and the file lists (find
+file `f f`, browse files `f b`) and the buffer list (`b b`) get **copy path** and **copy relative path** (to the root) on the selected row. The
+way to reach them (a key chord inside the list, or an action menu on the selected row) is a design question for that step; whatever it is, both
+interfaces get it, and the recent files and directories lists use it too.
+
+Maybe later: call hierarchy, a TODO / FIXME list (search in files with a preset pattern), a jump history list.
+
+### Next: status bars, the palette key, paths with suggestions
+
+Decided 2026-11-22; none of it is built. Each item is a unit through the same workflow, after the lists above.
+
+- **Status bars that only say what they are responsible for.** Today each pane has its own status bar and it shows more than the pane owns (branch, diagnostic word, recording, mode, messages...). The pane's bar becomes small: on the left the file's name, the path relative to the root; on the right `<line>:<col>` and the total number of lines. Everything else moves to **one global status bar** for the window (branch, the language server and debugger state, recording and selection mode, the message line, the buffer count). Both interfaces; the words come from the shared `keymap.status` so they cannot drift.
+- **`Alt+P` opens the command palette** (a direct key beside `F1`). Both interfaces; the palette shows it as the action's keys, and the chord `Alt+K p` stays.
+- **Paths with suggestions and `Tab` completion wherever a path is typed:** the open-path prompt (`f p`), change root (`f d`), save as (`f a`), and the file browser (`f b`) filter. While typing, the directory's entries that match are listed under the prompt; `Tab` completes the common prefix (a directory gets its `/`), a second `Tab` cycles through the matches, `Esc` closes the suggestions and not the prompt. One shared completer in `src/keymap` over the core's directory listing (`Runtime.listDir`, so no new I/O in the hosts); `~` and relative paths follow the root.
+
+Note on global status bar style: no background color neigher in tui nor gui. it must just sit in the bottom.
+
 ### Before 0.1.0: the real text storage
 
 The buffer's storage is a placeholder today: `Text` is a flat array and `GapText` a gap buffer, both behind the same contract (`text.zig`, held by

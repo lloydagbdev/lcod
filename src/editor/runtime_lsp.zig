@@ -22,7 +22,13 @@ const PendingNav = struct {
     seq: u64,
     caret: usize,
     asked: i96,
+    /// The request is a type definition (it shares the definition slot and is handled the same, but says so when there is none).
+    type_definition: bool = false,
 };
+
+/// The navigation requests that share a session's place lists (`definition`, `typeDefinition`, `references`, `implementation`) and the
+/// ones with their own answer (`hover`, `symbols`, `workspace symbols`), for remembering which list a cancellation belongs to.
+const NavKind = enum { hover, definition, references, implementations, symbols, workspace_symbols };
 
 /// Where a jump to a definition came from.
 const Jump = struct { buffer: core.BufferId, offset: usize };
@@ -110,6 +116,15 @@ pub const State = struct {
     /// The references request in flight, and the answer that has come and has not been taken (`takeReferences`).
     references: ?PendingNav = null,
     references_ready: ?core.SearchHits = null,
+    /// The implementations request in flight, and the answer that has come and has not been taken (`takeImplementations`).
+    implementations: ?PendingNav = null,
+    implementations_ready: ?core.SearchHits = null,
+    /// The document symbols request in flight, and the answer that has come and has not been taken (`takeSymbols`).
+    symbols: ?PendingNav = null,
+    symbols_ready: ?core.SearchHits = null,
+    /// The workspace symbols request in flight, and the answer that has come and has not been taken (`takeWorkspaceSymbols`).
+    workspace_symbols: ?PendingNav = null,
+    workspace_symbols_ready: ?core.SearchHits = null,
     /// The rename request in flight, if any.
     rename: ?PendingNav = null,
     /// The code action request in flight, if any (a newer one replaces it), and the list its last answer kept (`takeCodeActions`,
@@ -128,6 +143,9 @@ pub const State = struct {
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         gpa.free(self.hover_text);
         if (self.references_ready) |h| runtime_search.freeHits(gpa, h);
+        if (self.implementations_ready) |h| runtime_search.freeHits(gpa, h);
+        if (self.symbols_ready) |h| runtime_search.freeHits(gpa, h);
+        if (self.workspace_symbols_ready) |h| runtime_search.freeHits(gpa, h);
         if (self.code_actions_ready) |*list| {
             list.reply.deinit(gpa);
             gpa.free(list.items);
@@ -188,13 +206,15 @@ fn cancelCompletionRequest(rt: *Runtime, pending: PendingCompletion) void {
     client.session.cancelCompletion(pending.id);
 }
 
-/// Forgets a hover, definition or references request that was superseded or given up on, in the session of the server it went to.
-fn cancelNavRequest(rt: *Runtime, pending: PendingNav, comptime kind: enum { hover, definition, references }) void {
+/// Forgets a hover, definition, references, implementation, symbols or workspace symbols request that was superseded or given up on,
+/// in the session of the server it went to.
+fn cancelNavRequest(rt: *Runtime, pending: PendingNav, kind: NavKind) void {
     const client = serverClient(rt, pending.lang) orelse return;
     switch (kind) {
         .hover => client.session.cancelHover(pending.id),
-        .definition => client.session.cancelDefinition(pending.id),
-        .references => client.session.cancelDefinition(pending.id),
+        .definition, .references, .implementations => client.session.cancelDefinition(pending.id),
+        .symbols => client.session.cancelSymbols(pending.id),
+        .workspace_symbols => client.session.cancelWorkspaceSymbols(pending.id),
     }
 }
 
@@ -359,6 +379,9 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         try takeNavigationReplies(rt, d, ed, client);
         try takeFormatReply(rt, d, ed, client);
         try takeReferencesReply(rt, d, ed, client);
+        try takeImplementationsReply(rt, d, ed, client);
+        try takeSymbolsReply(rt, d, ed, client);
+        try takeWorkspaceSymbolsReply(rt, d, ed, client);
         try takeRenameReply(rt, d, ed, client);
         try takeCodeActionsReply(rt, d, ed, client);
         if (client.session.takePublished(d.uri)) |taken| {
@@ -626,10 +649,11 @@ pub fn requestDefinition(rt: *Runtime) Runtime.Error!void {
 /// Called for each document in the server loop, after `takeCompletionReply`. When the answer to the hover request in flight is in
 /// (`client.session.takeHover`) and the request is for this document: unless the text or the caret changed since it was asked, or it is
 /// more than 5 seconds old, the text (`Hover.text`) becomes `lsp.hover_text` (with the document, caret and `changeSeq` it was asked at) and
-/// `redraw` is set; an empty text sets the note "nothing to say here". The same for the definition request: the first `Place` is opened
-/// (`uriToPath`, then `openFile`; the column is converted from the session's encoding with `lspOffset`), the caret goes there (the view
-/// follows), and where it came from (current buffer, caret offset) is pushed on `lsp.jumps` first; no places sets the note "no definition found";
-/// a file that cannot be opened sets "cannot open <path>". Without either request in flight it does nothing.
+/// `redraw` is set; an empty text sets the note "nothing to say here". The same for the definition request (and a type definition, which
+/// shares its slot and handling): the first `Place` is opened (`uriToPath`, then `openFile`; the column is converted from the session's
+/// encoding with `lspOffset`), the caret goes there (the view follows), and where it came from (current buffer, caret offset) is pushed on
+/// `lsp.jumps` first; no places sets the note "no definition found" ("no type definition found" for a type definition); a file that cannot
+/// be opened sets "cannot open <path>". Without either request in flight it does nothing.
 fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
     if (rt.lsp.hover == null and rt.lsp.definition == null) return;
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
@@ -676,7 +700,10 @@ fn takeNavigationReplies(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *ls
 
     const caret = ed.sels.items[ed.primary].head;
     if (ed.changeSeq() != pending.seq or caret != pending.caret) return; // dropped, and nothing said
-    if (def.places.len == 0) return rt.setNote("no definition found", .{});
+    if (def.places.len == 0) {
+        if (pending.type_definition) return rt.setNote("no type definition found", .{});
+        return rt.setNote("no definition found", .{});
+    }
     const place = def.places[0];
     const path = (try lsp.proto.uriToPath(rt.gpa, place.uri)) orelse
         return rt.setNote("cannot open {s}", .{place.uri});
@@ -1025,25 +1052,46 @@ fn referenceHit(rt: *Runtime, encoding: lsp.Encoding, place: lsp.Place) Runtime.
 }
 
 /// Called for each document in the server loop, after `takeFormatReply`. When the answer to the references request in flight is in
-/// (`client.session.takeDefinition`) and the request is for this document: one more than 5 seconds old is dropped; an answer for a text that has
-/// changed since it was asked is dropped silently; no places sets the note "no references found"; otherwise each place becomes a search hit
-/// (`referenceHit`), at most `hits_max` of them (`truncated` says the rest are not listed), stored in `lsp.references_ready`, which `takeReferences`
-/// hands out once. A list that came and was not read is freed here when a newer one replaces it, and at `deinit`.
+/// (`client.session.takeDefinition`) and the request is for this document, the places are turned into hits (`takePlacesReply`).
 fn takeReferencesReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
-    const pending = rt.lsp.references orelse return;
+    return takePlacesReply(rt, d, ed, client, &rt.lsp.references, &rt.lsp.references_ready, .references, "no references found");
+}
+
+/// The same for the implementations request (`textDocument/implementation`), whose places are the same shape (`no implementations found`).
+fn takeImplementationsReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    return takePlacesReply(rt, d, ed, client, &rt.lsp.implementations, &rt.lsp.implementations_ready, .implementations, "no implementations found");
+}
+
+/// Called for each document in the server loop, after `takeFormatReply`. When the answer to the place request in `pending_slot`
+/// (`client.session.takeDefinition`: a definition, type definition, references or implementation) is in and the request is for this
+/// document: one more than 5 seconds old is dropped; an answer for a text that has changed since it was asked is dropped silently;
+/// no places sets the note `note`; otherwise each place becomes a search hit (`referenceHit`), at most `hits_max` of them
+/// (`truncated` says the rest are not listed), stored in `ready_slot`, which the matching `take...` hands out once. A list that came
+/// and was not read is freed here when a newer one replaces it, and at `deinit`.
+fn takePlacesReply(
+    rt: *Runtime,
+    d: *LspDoc,
+    ed: *core.Buffer,
+    client: *lsp.Client,
+    pending_slot: *?PendingNav,
+    ready_slot: *?core.SearchHits,
+    comptime cancel_kind: NavKind,
+    comptime note: []const u8,
+) Runtime.Error!void {
+    const pending = pending_slot.* orelse return;
     if (pending.doc != d.id) return; // left for that document's turn
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
-    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `references` can ask again
-        cancelNavRequest(rt, pending, .references);
-        rt.lsp.references = null;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so the command can ask again
+        cancelNavRequest(rt, pending, cancel_kind);
+        pending_slot.* = null;
         return;
     }
     var answer = client.session.takeDefinition(pending.id) orelse return;
     defer answer.deinit(rt.gpa);
-    rt.lsp.references = null;
+    pending_slot.* = null;
 
     if (ed.changeSeq() != pending.seq) return; // dropped, and nothing said
-    if (answer.places.len == 0) return rt.setNote("no references found", .{});
+    if (answer.places.len == 0) return rt.setNote(note, .{});
 
     var hits: std.ArrayList(runtime_search.Hit) = .empty;
     errdefer {
@@ -1070,9 +1118,314 @@ fn takeReferencesReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.
     }
 
     const items = try hits.toOwnedSlice(rt.gpa);
-    if (rt.lsp.references_ready) |old| runtime_search.freeHits(rt.gpa, old);
-    rt.lsp.references_ready = .{ .items = items, .truncated = truncated };
+    if (ready_slot.*) |old| runtime_search.freeHits(rt.gpa, old);
+    ready_slot.* = .{ .items = items, .truncated = truncated };
     rt.redraw = true;
+}
+
+/// The word a symbol kind is listed with: the protocol's `SymbolKind` number as a short name, else `symbol`.
+fn symbolKindWord(kind: u8) []const u8 {
+    return switch (kind) {
+        5 => "class",
+        6 => "method",
+        8 => "field",
+        10 => "enum",
+        11 => "interface",
+        12 => "fn",
+        13 => "var",
+        14 => "const",
+        22 => "member",
+        23 => "struct",
+        else => "symbol",
+    };
+}
+
+/// Called for each document in the server loop, after `takeReferencesReply`. When the answer to the symbols request in flight is in
+/// (`client.session.takeSymbols`) and the request is for this document: one more than 5 seconds old is dropped; an answer for a text
+/// that has changed since it was asked is dropped silently; no symbols sets the note "no symbols found"; otherwise each symbol
+/// becomes a search hit in the order the answer has them (the text's order, depth first), at most `hits_max` of them (`truncated`
+/// says the rest are not listed), stored in `lsp.symbols_ready`, which `takeSymbols` hands out once. The hit's path is the
+/// document's as references show a place's, its line and codepoint column are where the name starts, and its text is the kind word and
+/// the name (`fn main`). A list that came and was not read is freed here when a newer one replaces it, and at `deinit`.
+fn takeSymbolsReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    const pending = rt.lsp.symbols orelse return;
+    if (pending.doc != d.id) return; // left for that document's turn
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `symbols` can ask again
+        cancelNavRequest(rt, pending, .symbols);
+        rt.lsp.symbols = null;
+        return;
+    }
+    var answer = client.session.takeSymbols(pending.id) orelse return;
+    defer answer.deinit(rt.gpa);
+    rt.lsp.symbols = null;
+
+    if (ed.changeSeq() != pending.seq) return; // dropped, and nothing said
+    if (answer.symbols.len == 0) return rt.setNote("no symbols found", .{});
+
+    // the path is the document's, as references show a place's
+    const path = (try lsp.proto.uriToPath(rt.gpa, d.uri)) orelse return;
+    defer rt.gpa.free(path);
+    const abs = try rt.resolve(path);
+    defer rt.gpa.free(abs);
+    const shown = try displayPath(rt, abs);
+    defer rt.gpa.free(shown);
+
+    var hits: std.ArrayList(runtime_search.Hit) = .empty;
+    errdefer {
+        for (hits.items) |h| {
+            rt.gpa.free(h.path);
+            rt.gpa.free(h.text);
+        }
+        hits.deinit(rt.gpa);
+    }
+    var truncated = false;
+    const body = ed.text();
+    const last_line = body.lineCount() - 1;
+    for (answer.symbols) |sym| {
+        if (hits.items.len >= runtime_search.hits_max) {
+            truncated = true;
+            break;
+        }
+        const line = @min(sym.line, last_line);
+        const start = body.lineStart(line);
+        var l = body.line(line);
+        if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1]; // the line ending is not part of the line
+        const off = lspOffset(body, client.session.encoding, line, sym.col);
+        const within = if (off > start) @min(off - start, l.len) else 0;
+        const col = std.unicode.utf8CountCodepoints(l[0..within]) catch within;
+
+        const text = try std.fmt.allocPrint(rt.gpa, "{s} {s}", .{ symbolKindWord(sym.kind), sym.name });
+        errdefer rt.gpa.free(text);
+        const hit_path = try rt.gpa.dupe(u8, shown);
+        errdefer rt.gpa.free(hit_path);
+        try hits.append(rt.gpa, .{ .path = hit_path, .line = line, .col = col, .text = text });
+    }
+
+    const items = try hits.toOwnedSlice(rt.gpa);
+    if (rt.lsp.symbols_ready) |old| runtime_search.freeHits(rt.gpa, old);
+    rt.lsp.symbols_ready = .{ .items = items, .truncated = truncated };
+    rt.redraw = true;
+}
+
+/// `.symbols`: asks the document's server for the symbols of the current document (`Session.requestSymbols`), like `requestReferences`; the answer becomes
+/// `lsp.symbols_ready` (see `takeSymbolsReply`). A newer request replaces one in flight; a list nobody read is freed. Nothing without a ready server.
+pub fn requestSymbols(rt: *Runtime) Runtime.Error!void {
+    if (!completionReady(rt)) return;
+    const id = rt.ws.currentId();
+    const doc = docOf(rt, id) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+    const ed = rt.ws.bufferOf(id) orelse return;
+
+    // the server must have the text the symbols are in: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
+
+    const asked = try client.session.requestSymbols(doc.uri);
+    if (rt.lsp.symbols) |old| cancelNavRequest(rt, old, .symbols); // a newer request replaces it
+    if (rt.lsp.symbols_ready) |old| { // a list nobody read goes: this request's answer replaces it
+        runtime_search.freeHits(rt.gpa, old);
+        rt.lsp.symbols_ready = null;
+    }
+    rt.lsp.symbols = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = asked,
+        .seq = seq,
+        .caret = 0,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// `.type_definition`: like `requestDefinition`, with `textDocument/typeDefinition`: goes to where the type of the name under the caret is defined (remembering where it came
+/// from, as a definition does). The answer is handled with a definition's (`takeNavigationReplies`); none is the note "no type definition found".
+pub fn requestTypeDefinition(rt: *Runtime) Runtime.Error!void {
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
+
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const at = positionOf(text, client.session.encoding, caret);
+    const id = try client.session.requestTypeDefinition(doc.uri, at.line, at.col);
+    if (rt.lsp.definition) |old| cancelNavRequest(rt, old, .definition); // a newer request replaces it
+    rt.lsp.definition = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = id,
+        .seq = seq,
+        .caret = caret,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+        .type_definition = true,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// `.implementations`: like `requestReferences`, with `textDocument/implementation`; the answer becomes a list of places (`takeImplementations`); none is the note
+/// `no implementations found`.
+pub fn requestImplementations(rt: *Runtime) Runtime.Error!void {
+    if (!completionReady(rt)) return;
+    const ed = rt.ws.current();
+    if (ed.sels.items.len != 1) return;
+    const doc = docOf(rt, rt.ws.currentId()) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+
+    // the server must have the text the caret is in: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
+
+    const text = ed.text();
+    const caret = ed.sels.items[ed.primary].head;
+    const at = positionOf(text, client.session.encoding, caret);
+    const id = try client.session.requestImplementation(doc.uri, at.line, at.col);
+    if (rt.lsp.implementations) |old| cancelNavRequest(rt, old, .implementations); // a newer request replaces it
+    if (rt.lsp.implementations_ready) |old| { // a list nobody read goes: this request's answer replaces it
+        runtime_search.freeHits(rt.gpa, old);
+        rt.lsp.implementations_ready = null;
+    }
+    rt.lsp.implementations = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = id,
+        .seq = seq,
+        .caret = caret,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// See `Runtime.takeImplementations`.
+pub fn takeImplementations(rt: *Runtime) ?core.SearchHits {
+    const hits = rt.lsp.implementations_ready orelse return null;
+    rt.lsp.implementations_ready = null;
+    return hits;
+}
+
+/// Called for each document in the server loop, after `takeSymbolsReply`. When the answer to the workspace symbols request in flight is
+/// in (`client.session.takeWorkspaceSymbols`) and the request is for this document: one more than 5 seconds old is dropped; no symbols
+/// sets the note "no symbols found"; otherwise each symbol becomes a search hit in the server's order, at most `hits_max` of them
+/// (`truncated` says the rest are not listed), stored in `lsp.workspace_symbols_ready`, which `takeWorkspaceSymbols` hands out once.
+/// The hit's path is the symbol's own document, relative to the root as references show a place's; its line and codepoint column are
+/// where the name starts (the column is converted from the session's encoding when the file is a document the server knows, and
+/// taken as it is otherwise); its text is the kind word and the name (`fn main`). A list that came and was not read is freed when a
+/// newer one replaces it, and at `deinit`.
+fn takeWorkspaceSymbolsReply(rt: *Runtime, d: *LspDoc, ed: *core.Buffer, client: *lsp.Client) Runtime.Error!void {
+    _ = ed; // the answer is about the whole workspace, not this document's text
+    const pending = rt.lsp.workspace_symbols orelse return;
+    if (pending.doc != d.id) return; // left for that document's turn
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    if (now - pending.asked > 5 * std.time.ns_per_s) { // never answered: give up, so `workspace_symbols` can ask again
+        cancelNavRequest(rt, pending, .workspace_symbols);
+        rt.lsp.workspace_symbols = null;
+        return;
+    }
+    var answer = client.session.takeWorkspaceSymbols(pending.id) orelse return;
+    defer answer.deinit(rt.gpa);
+    rt.lsp.workspace_symbols = null;
+
+    if (answer.symbols.len == 0) return rt.setNote("no symbols found", .{});
+
+    var hits: std.ArrayList(runtime_search.Hit) = .empty;
+    errdefer {
+        for (hits.items) |h| {
+            rt.gpa.free(h.path);
+            rt.gpa.free(h.text);
+        }
+        hits.deinit(rt.gpa);
+    }
+    var truncated = false;
+    for (answer.symbols) |sym| {
+        if (hits.items.len >= runtime_search.hits_max) {
+            truncated = true;
+            break;
+        }
+        const path = (try lsp.proto.uriToPath(rt.gpa, sym.uri)) orelse continue;
+        defer rt.gpa.free(path);
+        const abs = try rt.resolve(path);
+        defer rt.gpa.free(abs);
+        const shown = try displayPath(rt, abs);
+        errdefer rt.gpa.free(shown);
+
+        var line = sym.line;
+        var col = sym.col;
+        // The column counts the session's encoding only in a file whose text the server has; another file's position is taken as it is.
+        if (rt.ws.findByPath(abs)) |id| {
+            if (docOf(rt, id) != null) {
+                if (rt.ws.bufferOf(id)) |target| {
+                    const body = target.text();
+                    const last_line = body.lineCount() - 1;
+                    line = @min(line, last_line);
+                    const start = body.lineStart(line);
+                    var l = body.line(line);
+                    if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1]; // the line ending is not part of the line
+                    const off = lspOffset(body, client.session.encoding, line, sym.col);
+                    const within = if (off > start) @min(off - start, l.len) else 0;
+                    col = std.unicode.utf8CountCodepoints(l[0..within]) catch within;
+                }
+            }
+        }
+
+        const text = try std.fmt.allocPrint(rt.gpa, "{s} {s}", .{ symbolKindWord(sym.kind), sym.name });
+        errdefer rt.gpa.free(text);
+        try hits.append(rt.gpa, .{ .path = shown, .line = line, .col = col, .text = text });
+    }
+
+    const items = try hits.toOwnedSlice(rt.gpa);
+    if (rt.lsp.workspace_symbols_ready) |old| runtime_search.freeHits(rt.gpa, old);
+    rt.lsp.workspace_symbols_ready = .{ .items = items, .truncated = truncated };
+    rt.redraw = true;
+}
+
+/// `.workspace_symbols`: asks the server of the current document's language for `workspace/symbol` with this query (an empty query asks for nothing and does nothing); the
+/// answer (`SymbolInformation[]` or `WorkspaceSymbol[]`, each with a `location` that may have no range: then line 0, column 0) becomes a list of places, one hit per symbol, in the
+/// server's order, `path` taken from each symbol's own file (not the current one), `text` = kind word + space + name.
+pub fn requestWorkspaceSymbols(rt: *Runtime, query: []const u8) Runtime.Error!void {
+    if (query.len == 0) return;
+    if (!completionReady(rt)) return;
+    const id = rt.ws.currentId();
+    const doc = docOf(rt, id) orelse return;
+    const client = serverClient(rt, doc.lang) orelse return;
+    const ed = rt.ws.bufferOf(id) orelse return;
+
+    // the server must have the current document's text: the debounce does not stand in the way here
+    const seq = ed.changeSeq();
+    if (seq != doc.sent_seq and !try sendText(rt, doc, ed, client)) return;
+
+    const asked = try client.session.requestWorkspaceSymbols(query);
+    if (rt.lsp.workspace_symbols) |old| cancelNavRequest(rt, old, .workspace_symbols); // a newer request replaces it
+    if (rt.lsp.workspace_symbols_ready) |old| { // a list nobody read goes: this request's answer replaces it
+        runtime_search.freeHits(rt.gpa, old);
+        rt.lsp.workspace_symbols_ready = null;
+    }
+    rt.lsp.workspace_symbols = .{
+        .doc = doc.id,
+        .lang = doc.lang,
+        .id = asked,
+        .seq = seq,
+        .caret = 0,
+        .asked = std.Io.Timestamp.now(rt.io, .awake).nanoseconds,
+    };
+    client.update(); // the request goes out now, not at the next poll
+}
+
+/// See `Runtime.takeWorkspaceSymbols`.
+pub fn takeWorkspaceSymbols(rt: *Runtime) ?core.SearchHits {
+    const hits = rt.lsp.workspace_symbols_ready orelse return null;
+    rt.lsp.workspace_symbols_ready = null;
+    return hits;
+}
+
+/// See `Runtime.takeSymbols`.
+pub fn takeSymbols(rt: *Runtime) ?core.SearchHits {
+    const hits = rt.lsp.symbols_ready orelse return null;
+    rt.lsp.symbols_ready = null;
+    return hits;
 }
 
 /// See `Runtime.takeReferences`.

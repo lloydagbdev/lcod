@@ -86,6 +86,18 @@ pub const Shell = enum {
     /// Replace in files: a prompt for the text to find (with the find bar's options: case, whole word, regex), then one for what to replace it with; the files with
     /// matches are edited in buffers, unsaved (`Runtime.replaceInProject`).
     project_replace,
+    /// A list of the diagnostics of every open file (errors first): a list of places, it stays open until Esc.
+    diagnostics,
+    /// A prompt for a text, then the list of the project's symbols that match it (the language server's `workspace/symbol`).
+    workspace_symbols,
+    /// Shows again the last list of places that was shown (search in files, references, diagnostics, symbols, changes, breakpoints), as it was.
+    last_places,
+    /// The changed hunks of the open files (git), and the breakpoints: lists of places, they stay open until Esc.
+    changes,
+    breakpoints,
+    /// Recently opened files, and recently used root directories (kept between sessions): a choice, Enter closes the list.
+    recent_files,
+    recent_dirs,
     /// A prompt for the new name of the name under the caret (it starts with the old one); Enter asks the language server to rename it.
     rename,
     /// Syntax colours of the terminal editor: the next density (quiet, rich, none) and the next variant (the hues). The window editor has none.
@@ -129,8 +141,8 @@ pub const Entry = struct {
 /// What follows the leader.
 pub const root: []const Entry = &.{
     .{ .key = 'f', .label = "files", .node = .{ .menu = &.{
-        .{ .key = 'f', .label = "find file (picker)", .node = .{ .run = .{ .shell = .file_open } } },
-        .{ .key = 'k', .label = "quick open...", .node = .{ .run = .{ .shell = .quick_open } } },
+        .{ .key = 'f', .label = "find file...", .node = .{ .run = .{ .shell = .quick_open } } },
+        .{ .key = 'b', .label = "browse files...", .node = .{ .run = .{ .shell = .file_open } } },
         .{ .key = 'p', .label = "open path...", .node = .{ .run = .{ .shell = .file_open_path } } },
         .{ .key = 's', .node = .{ .run = .{ .editor = "file.save" } } },
         .{ .key = 'a', .label = "save as...", .node = .{ .run = .{ .shell = .file_save_as } } },
@@ -140,9 +152,11 @@ pub const root: []const Entry = &.{
         .{ .key = 'c', .node = .{ .run = .{ .editor = "file.open_settings" } } },
         .{ .key = 'l', .node = .{ .run = .{ .editor = "file.save_all" } } },
         .{ .key = 'd', .label = "change root directory...", .node = .{ .run = .{ .shell = .file_set_root } } },
+        .{ .key = 'e', .label = "recent files...", .node = .{ .run = .{ .shell = .recent_files } } },
+        .{ .key = 't', .label = "recent directories...", .node = .{ .run = .{ .shell = .recent_dirs } } },
     } } },
     .{ .key = 'b', .label = "buffers", .node = .{ .menu = &.{
-        .{ .key = 'l', .label = "list buffers", .node = .{ .run = .{ .shell = .buffer_list } } },
+        .{ .key = 'b', .label = "buffers...", .node = .{ .run = .{ .shell = .buffer_list } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "buffer.next" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "buffer.previous" } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "buffer.new" } } },
@@ -197,6 +211,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'c', .node = .{ .run = .{ .editor = "search.clear" } } },
         .{ .key = 's', .label = "search in files...", .node = .{ .run = .{ .shell = .project_search } } },
         .{ .key = 'e', .label = "replace in files...", .node = .{ .run = .{ .shell = .project_replace } } },
+        .{ .key = 'l', .label = "last list of places...", .node = .{ .run = .{ .shell = .last_places } } },
     } } },
     .{ .key = 'g', .label = "go to line...", .node = .{ .run = .{ .shell = .goto_line } } },
     .{ .key = 'l', .label = "language", .node = .{ .menu = &.{
@@ -211,6 +226,11 @@ pub const root: []const Entry = &.{
         .{ .key = 'n', .label = "rename symbol...", .node = .{ .run = .{ .shell = .rename } } },
         .{ .key = 'a', .node = .{ .run = .{ .editor = "lsp.auto_complete" } } },
         .{ .key = 's', .label = "syntax colours...", .node = .{ .run = .{ .shell = .syntax_pick } } },
+        .{ .key = 'e', .label = "diagnostics...", .node = .{ .run = .{ .shell = .diagnostics } } },
+        .{ .key = 'o', .node = .{ .run = .{ .editor = "lsp.symbols" } } },
+        .{ .key = 'w', .label = "symbols in the project...", .node = .{ .run = .{ .shell = .workspace_symbols } } },
+        .{ .key = 'i', .node = .{ .run = .{ .editor = "lsp.implementations" } } },
+        .{ .key = 't', .node = .{ .run = .{ .editor = "lsp.type_definition" } } },
     } } },
     .{ .key = 'c', .label = "code", .node = .{ .menu = &.{
         .{ .key = 'b', .node = .{ .run = .{ .editor = "move.pair" } } },
@@ -226,10 +246,12 @@ pub const root: []const Entry = &.{
         .{ .key = 'i', .node = .{ .run = .{ .editor = "debug.step_in" } } },
         .{ .key = 'o', .node = .{ .run = .{ .editor = "debug.step_out" } } },
         .{ .key = 'x', .node = .{ .run = .{ .editor = "debug.stop" } } },
+        .{ .key = 'l', .label = "breakpoints...", .node = .{ .run = .{ .shell = .breakpoints } } },
     } } },
     .{ .key = 'h', .label = "changes (git)", .node = .{ .menu = &.{
         .{ .key = 'n', .node = .{ .run = .{ .editor = "vcs.next_change" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "vcs.previous_change" } } },
+        .{ .key = 'h', .label = "changes...", .node = .{ .run = .{ .shell = .changes } } },
     } } },
     .{ .key = 'r', .label = "recording", .node = .{ .menu = &.{
         .{ .key = 'r', .node = .{ .run = .{ .editor = "macro.record" } } },
@@ -267,8 +289,8 @@ pub const root: []const Entry = &.{
 pub fn shellLabel(s: Shell) []const u8 {
     return switch (s) {
         .quit => "Quit",
-        .buffer_list => "List buffers",
-        .file_open => "Open file...",
+        .buffer_list => "Buffers...",
+        .file_open => "Browse files...",
         .file_open_path => "Open path...",
         .file_save_as => "Save as...",
         .file_set_root => "Change root directory...",
@@ -282,10 +304,17 @@ pub fn shellLabel(s: Shell) []const u8 {
         .replace => "Replace...",
         .replace_all => "Replace all...",
         .palette => "Command palette",
-        .quick_open => "Quick open...",
+        .quick_open => "Find file...",
         .goto_line => "Go to line...",
         .project_search => "Search in files...",
         .rename => "Rename symbol...",
+        .diagnostics => "Diagnostics...",
+        .last_places => "Last list of places...",
+        .workspace_symbols => "Symbols in the project...",
+        .changes => "Changes...",
+        .breakpoints => "Breakpoints...",
+        .recent_files => "Recent files...",
+        .recent_dirs => "Recent directories...",
         .project_replace => "Replace in files...",
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
@@ -330,6 +359,13 @@ pub fn shellDescription(s: Shell) []const u8 {
         .goto_line => "Ask for a line and column.",
         .project_search => "Ask for text to find in the project's files.",
         .project_replace => "Ask for a text and its replacement, and replace it in every file of the project (in buffers, unsaved).",
+        .workspace_symbols => "Ask for a text and list the symbols of the whole project that match it, to open one.",
+        .last_places => "Show again the last list of places (search in files, references, diagnostics, ...), without searching again.",
+        .changes => "List the changed hunks of the open files against the last commit, to open one.",
+        .breakpoints => "List the breakpoints of the open files, to open one.",
+        .diagnostics => "List the language server's errors, warnings and hints of every open file, errors first, to open one.",
+        .recent_files => "List the files opened recently, most recent first, to open one.",
+        .recent_dirs => "List the root directories used recently, most recent first, to make one the root.",
         .rename => "Ask for a new name for the name under the caret and rename it everywhere, as the language server does.",
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
@@ -624,7 +660,7 @@ test "the file chords are where the leader's files menu says" {
     var c: Chord = .{};
     c.begin();
     try std.testing.expectEqual(Chord.Result.pending, c.press('f'));
-    try std.testing.expectEqual(Shell.file_open, c.press('f').run.shell);
+    try std.testing.expectEqual(Shell.file_open, c.press('b').run.shell);
     c.begin();
     _ = c.press('f');
     try std.testing.expectEqualStrings("file.save", c.press('s').run.editor);
@@ -650,7 +686,7 @@ test "the chord of a binding is written out, and an action with none has none" {
     try std.testing.expectEqualStrings("Alt+K e u", chordHint(&buf, .{ .editor = "history.undo" }).?);
     try std.testing.expectEqualStrings("Alt+K l c", chordHint(&buf, .{ .editor = "completion.request" }).?);
     try std.testing.expectEqualStrings("Alt+K p", chordHint(&buf, .{ .shell = .palette }).?);
-    try std.testing.expectEqualStrings("Alt+K f k", chordHint(&buf, .{ .shell = .quick_open }).?);
+    try std.testing.expectEqualStrings("Alt+K f f", chordHint(&buf, .{ .shell = .quick_open }).?);
     try std.testing.expectEqualStrings("Alt+K g", chordHint(&buf, .{ .shell = .goto_line }).?);
     try std.testing.expect(chordHint(&buf, .{ .editor = "no.such.action" }) == null);
     var tiny: [3]u8 = undefined;
@@ -720,8 +756,8 @@ test "going back lands on the row that was entered, however it was entered" {
 /// Every chord, by what it runs: an editor action's id, or `shell:` and the shell action's name. This is the user's muscle memory: a change
 /// to this table is a change of keys, so it is made on purpose, with the user guide beside it.
 const golden = [_]struct { chord: []const u8, runs: []const u8 }{
-    .{ .chord = "ff", .runs = "shell:file_open" },
-    .{ .chord = "fk", .runs = "shell:quick_open" },
+    .{ .chord = "ff", .runs = "shell:quick_open" },
+    .{ .chord = "fb", .runs = "shell:file_open" },
     .{ .chord = "fp", .runs = "shell:file_open_path" },
     .{ .chord = "fs", .runs = "file.save" },
     .{ .chord = "fa", .runs = "shell:file_save_as" },
@@ -731,7 +767,9 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "fc", .runs = "file.open_settings" },
     .{ .chord = "fl", .runs = "file.save_all" },
     .{ .chord = "fd", .runs = "shell:file_set_root" },
-    .{ .chord = "bl", .runs = "shell:buffer_list" },
+    .{ .chord = "fe", .runs = "shell:recent_files" },
+    .{ .chord = "ft", .runs = "shell:recent_dirs" },
+    .{ .chord = "bb", .runs = "shell:buffer_list" },
     .{ .chord = "bn", .runs = "buffer.next" },
     .{ .chord = "bp", .runs = "buffer.previous" },
     .{ .chord = "bc", .runs = "buffer.new" },
@@ -784,8 +822,16 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "lr", .runs = "lsp.references" },
     .{ .chord = "ln", .runs = "shell:rename" },
     .{ .chord = "se", .runs = "shell:project_replace" },
+    .{ .chord = "sl", .runs = "shell:last_places" },
     .{ .chord = "lb", .runs = "lsp.back" },
     .{ .chord = "la", .runs = "lsp.auto_complete" },
+    .{ .chord = "le", .runs = "shell:diagnostics" },
+    .{ .chord = "hh", .runs = "shell:changes" },
+    .{ .chord = "dl", .runs = "shell:breakpoints" },
+    .{ .chord = "lo", .runs = "lsp.symbols" },
+    .{ .chord = "lw", .runs = "shell:workspace_symbols" },
+    .{ .chord = "li", .runs = "lsp.implementations" },
+    .{ .chord = "lt", .runs = "lsp.type_definition" },
     .{ .chord = "db", .runs = "debug.breakpoint" },
     .{ .chord = "ds", .runs = "debug.start" },
     .{ .chord = "dc", .runs = "debug.continue" },
@@ -917,6 +963,8 @@ test {
     _ = @import("prompt.zig");
     _ = @import("clipboard.zig");
     _ = @import("ui.zig");
+    _ = @import("recent.zig");
+    _ = @import("row_actions.zig");
     _ = @import("fuzzy.zig");
     _ = @import("goto.zig");
     _ = @import("finder.zig");

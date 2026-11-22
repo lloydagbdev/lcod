@@ -8,6 +8,8 @@ const std = @import("std");
 const editor = @import("editor");
 const keymap = @import("root.zig");
 const user_keys = @import("user_keys.zig");
+const recent = @import("recent.zig");
+const row_actions = @import("row_actions.zig");
 
 pub const Ui = struct {
     chord: keymap.Chord = .{},
@@ -22,6 +24,11 @@ pub const Ui = struct {
     finder_bindings: std.ArrayList(keymap.Binding) = .empty,
     finder_paths: [][]u8 = &.{},
     finder_hits: []editor.SearchHit = &.{},
+    /// The actions menu of the selected row of a list (`row_actions.zig`): while it is open it has the keys and is drawn instead of the list, which keeps its state.
+    row_menu: row_actions.Menu = .{},
+    /// The last list of places that was shown, kept (a copy, owned) so `Alt+K s l` can show it again: its hits and the title it had (without the `(first N)`).
+    last_hits: ?editor.SearchHits = null,
+    last_title: []u8 = &.{},
     prompt: keymap.Prompt = .{},
     /// The hover box: how far it is scrolled (lines, clamped when it is laid out), whether the user dismissed this text, a hash of the
     /// text it was last laid out for (a new text shows again, from the top), whether it was shown at the last layout, and where (the
@@ -97,7 +104,14 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs };
+
+    /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
+    /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
+    /// that is a choice (the palette, quick open, code actions, the syntax picker) closes on Enter.
+    pub fn keepsOpen(kind: FinderKind) bool {
+        return kind == .project_hits;
+    }
 
     /// Puts the user's chords into the leader tree (`user_keys.build`): from now on a chord walks the merged tree. Returns the first problem as one message
     /// ("settings.zon: bindings: ..." owned by `gpa`), or null when every entry applied; entries without a problem apply either way. Called again it starts from the
@@ -127,6 +141,8 @@ pub const Ui = struct {
         ui.picker.hide(gpa);
         ui.files.hide(gpa);
         ui.prompt.hide(gpa);
+        ui.row_menu.hide(gpa);
+        ui.forgetLastPlaces(gpa);
         ui.message.deinit(gpa);
         ui.last_query.deinit(gpa);
         ui.replace_query.deinit(gpa);
@@ -151,11 +167,21 @@ pub const Ui = struct {
     /// The list to draw now, if one is shown, in the order the hosts show them: the file picker, the fuzzy list, the buffer picker,
     /// then the which-key list of a chord in progress. Null when none (the prompt is not a list). Allocated from `frame`.
     pub fn overlay(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime) !?keymap.overlay.Overlay {
+        if (ui.row_menu.open) return try row_actions.overlay(frame, &ui.row_menu);
         if (ui.files.open) return try keymap.overlay.filePicker(frame, rt, &ui.files);
         if (ui.finder.open) return try keymap.overlay.finder(frame, &ui.finder);
         if (ui.picker.open) return try keymap.overlay.picker(frame, &ui.picker);
         if (ui.chord.active()) return try keymap.overlay.whichKey(frame, rt, &ui.chord, ui.shortcuts);
         return null;
+    }
+
+    /// How many rows the list that is open takes at the bottom of a text area `fit` rows tall (the overlay's height, see
+    /// `keymap.overlay.Overlay.height`); 0 when no list is open. A host snapshots the focused pane with this many rows less, so the line the
+    /// core keeps the caret on is above the list, not hidden under it. Allocated from `frame`.
+    pub fn overlayRows(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime, fit: usize) !usize {
+        if (ui.prompt.open) return 0; // the prompt takes the last row; no list is drawn
+        const ov = (try ui.overlay(frame, rt)) orelse return 0;
+        return ov.height(fit);
     }
 
     /// The widest the hover box is, in cells, and the most lines it shows at once.
@@ -270,6 +296,13 @@ pub const Ui = struct {
 
     /// A key while a picker or the prompt is open. False if none is (the key is not for them).
     pub fn modalKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !bool {
+        if (ui.row_menu.open) {
+            try row_actions.key(ui, gpa, rt, nav);
+            return true;
+        }
+        if (nav == .tab and !ui.prompt.open and (ui.finder.open or ui.files.open or ui.picker.open)) {
+            if (try row_actions.open(ui, gpa, rt)) return true;
+        }
         if (ui.prompt.open) {
             try ui.promptKey(gpa, rt, nav);
         } else if (ui.finder.open) {
@@ -345,6 +378,12 @@ pub const Ui = struct {
                     defer gpa.free(text);
                     pr.hide(gpa);
                     if (text.len > 0) try rt.run(.{ .rename = text }); // the runtime says what happened
+                },
+                .workspace_symbols => {
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    if (text.len > 0) try rt.run(.{ .workspace_symbols = text }); // the runtime says what happened
                 },
                 .project_search => {
                     const text = try gpa.dupe(u8, pr.text());
@@ -622,6 +661,13 @@ pub const Ui = struct {
                 .quit => try ui.requestQuit(gpa, rt),
                 .buffer_list => ui.picker.show(gpa, try rt.buffers(gpa)),
                 .file_open => try ui.openFilePicker(gpa, rt),
+                .recent_files => try recent.show(ui, gpa, rt, .files),
+                .recent_dirs => try recent.show(ui, gpa, rt, .dirs),
+                .diagnostics => try ui.showDiagnostics(gpa, rt),
+                .last_places => try ui.reopenPlaces(gpa),
+                .workspace_symbols => try ui.prompt.show(gpa, .workspace_symbols, ""),
+                .changes => try ui.showPlaces(gpa, rt, .changes),
+                .breakpoints => try ui.showPlaces(gpa, rt, .breakpoints),
                 .file_open_path => try ui.prompt.show(gpa, .open_path, ""),
                 .file_save_as => try ui.prompt.show(gpa, .save_as, rt.currentPath() orelse ""),
                 .file_set_root => try ui.prompt.show(gpa, .set_root, rt.root),
@@ -1095,10 +1141,12 @@ pub const Ui = struct {
             try items.append(gpa, .{ .label = label, .detail = hit.text, .value = i });
         }
 
+        try ui.rememberPlaces(gpa, hits, title);
         ui.hideFinder(gpa); // the list that was open, and what it stood for
         ui.finder_kind = .project_hits;
         const shown_title = if (hits.truncated) try std.fmt.allocPrint(arena, "{s} (first {d})", .{ title, editor.SearchHits.hits_max }) else title;
         try ui.finder.show(gpa, shown_title, items.items); // copies the title and the rows: the arena may go
+        ui.finder.match_details = true; // a list of places narrows by the text of its lines too
         ui.finder_hits = hits.items;
     }
 
@@ -1127,6 +1175,108 @@ pub const Ui = struct {
         ui.hideFinder(gpa); // the list that was open, and what it stood for
         ui.finder_kind = .code_actions;
         try ui.finder.show(gpa, "Code actions", rows.items); // copies the title and the rows
+    }
+
+    /// The diagnostics of every open file as a list of places (`Runtime.diagnosticHits`, errors first), shown like search in files under the title `Diagnostics`: it stays open
+    /// until Esc. None: no list, and the message `no diagnostics`. Dropped like the references while a prompt or a picker has the keys (`diagnostics: close the prompt first`).
+    fn showDiagnostics(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.modal()) return ui.say(gpa, "diagnostics: close the prompt first", .{});
+        const hits = try rt.diagnosticHits(gpa);
+        if (hits.items.len == 0) {
+            editor.Runtime.freeHits(gpa, hits);
+            return ui.say(gpa, "no diagnostics", .{});
+        }
+        try ui.showHits(gpa, hits, "Diagnostics");
+    }
+
+    fn forgetLastPlaces(ui: *Ui, gpa: std.mem.Allocator) void {
+        if (ui.last_hits) |h| editor.Runtime.freeHits(gpa, h);
+        ui.last_hits = null;
+        gpa.free(ui.last_title);
+        ui.last_title = &.{};
+    }
+
+    /// Keeps a copy of the list of places now shown, and its title, for `reopenPlaces`; the one kept before goes. Out of memory keeps nothing (the list is shown anyway).
+    fn rememberPlaces(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits, title: []const u8) !void {
+        ui.forgetLastPlaces(gpa);
+        const items = try gpa.alloc(editor.SearchHit, hits.items.len);
+        var made: usize = 0;
+        errdefer {
+            for (items[0..made]) |h| {
+                gpa.free(h.path);
+                gpa.free(h.text);
+            }
+            gpa.free(items);
+        }
+        for (hits.items, items) |h, *c| {
+            const path = try gpa.dupe(u8, h.path);
+            errdefer gpa.free(path);
+            c.* = .{ .path = path, .line = h.line, .col = h.col, .text = try gpa.dupe(u8, h.text) };
+            made += 1;
+        }
+        const kept_title = try gpa.dupe(u8, title);
+        ui.last_hits = .{ .items = items, .truncated = hits.truncated };
+        ui.last_title = kept_title;
+    }
+
+    /// Shows the last list of places again, as it was shown (title, rows, truncation), with the first row selected and no filter. None yet: the message `no list to show again`.
+    /// Dropped while a prompt or a picker has the keys.
+    fn reopenPlaces(ui: *Ui, gpa: std.mem.Allocator) !void {
+        const kept = ui.last_hits orelse return ui.say(gpa, "no list to show again", .{});
+        if (ui.modal()) return ui.say(gpa, "last list: close the prompt first", .{});
+        // a copy goes to `showHits`, which owns what it is given and remembers it again
+        const items = try gpa.alloc(editor.SearchHit, kept.items.len);
+        var made: usize = 0;
+        errdefer {
+            for (items[0..made]) |h| {
+                gpa.free(h.path);
+                gpa.free(h.text);
+            }
+            gpa.free(items);
+        }
+        for (kept.items, items) |h, *c| {
+            const path = try gpa.dupe(u8, h.path);
+            errdefer gpa.free(path);
+            c.* = .{ .path = path, .line = h.line, .col = h.col, .text = try gpa.dupe(u8, h.text) };
+            made += 1;
+        }
+        const title = try gpa.dupe(u8, ui.last_title);
+        defer gpa.free(title);
+        try ui.showHits(gpa, .{ .items = items, .truncated = kept.truncated }, title);
+    }
+
+    /// Which list of places `showPlaces` makes.
+    const Places = enum { changes, breakpoints };
+
+    /// The changed hunks (`Runtime.changeHits`, title `Changes`) or the breakpoints (`Runtime.breakpointHits`, title `Breakpoints`) of the open files as a list of places, like
+    /// the diagnostics: it stays open until Esc. None: no list, and the message `no changes` or `no breakpoints`. Dropped while a prompt or a picker has the keys.
+    fn showPlaces(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, which: Places) !void {
+        const title: []const u8 = if (which == .changes) "Changes" else "Breakpoints";
+        if (ui.modal()) return ui.say(gpa, "{s}: close the prompt first", .{title});
+        const hits = if (which == .changes) try rt.changeHits(gpa) else try rt.breakpointHits(gpa);
+        if (hits.items.len == 0) {
+            editor.Runtime.freeHits(gpa, hits);
+            return ui.say(gpa, "no {s}", .{if (which == .changes) "changes" else "breakpoints"});
+        }
+        try ui.showHits(gpa, hits, title);
+    }
+
+    /// A list of places the runtime handed over, under `title`: shown like the references, or dropped with a word while a prompt or a picker has the keys.
+    fn showHitsOrDrop(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits, title: []const u8) !void {
+        if (ui.modal()) {
+            editor.Runtime.freeHits(gpa, hits);
+            return ui.say(gpa, "{s}: close the prompt first", .{title});
+        }
+        try ui.showHits(gpa, hits, title);
+    }
+
+    /// The symbols list the runtime handed over, shown like the references under the title `Symbols`.
+    fn showSymbols(ui: *Ui, gpa: std.mem.Allocator, hits: editor.SearchHits) !void {
+        if (ui.modal()) {
+            editor.Runtime.freeHits(gpa, hits);
+            return ui.say(gpa, "symbols: close the prompt first", .{});
+        }
+        try ui.showHits(gpa, hits, "Symbols");
     }
 
     /// The references list the runtime handed over. A list must not throw away what the user is typing: while a prompt or a picker has
@@ -1186,6 +1336,8 @@ pub const Ui = struct {
                         ui.hideFinder(gpa); // first: the runtime frees the list when it applies the action
                         try rt.run(.{ .code_action = index });
                     },
+                    .recent_files => try recent.choose(ui, gpa, rt, .files, item.value),
+                    .recent_dirs => try recent.choose(ui, gpa, rt, .dirs, item.value),
                     .syntax_style => {
                         const style = keymap.syntax_choices[item.value];
                         ui.syntax_style = style;
@@ -1199,7 +1351,7 @@ pub const Ui = struct {
                         defer gpa.free(path);
                         const line = hit.line;
                         const col = hit.col;
-                        ui.hideFinder(gpa);
+                        if (!keepsOpen(.project_hits)) ui.hideFinder(gpa); // a place the user looks through stays open
                         _ = try rt.open(path);
                         try rt.run(.{ .move = .{ .to_line_col = .{ .line = line, .col = col } } });
                     },
@@ -1289,6 +1441,9 @@ pub const Ui = struct {
     pub fn reportEvents(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         defer rt.clearEvents();
         if (rt.takeNote()) |note| try ui.say(gpa, "{s}", .{note}); // a word the runtime has for the user: no definition found, ...
+        if (rt.takeSymbols()) |hits| try ui.showSymbols(gpa, hits);
+        if (rt.takeWorkspaceSymbols()) |hits| try ui.showHitsOrDrop(gpa, hits, "Workspace symbols");
+        if (rt.takeImplementations()) |hits| try ui.showHitsOrDrop(gpa, hits, "Implementations");
         if (rt.takeReferences()) |hits| try ui.showReferences(gpa, hits); // the places of a name: no places is the note above
         if (rt.takeCodeActions()) |items| try ui.showCodeActions(gpa, items); // what the server can do here: no actions is the note above
         if (rt.events().len == 0) return;
@@ -1747,7 +1902,7 @@ test "the palette shows an action's direct key before its chord" {
         }
         if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) {
             seen_shell = true;
-            try std.testing.expectEqualStrings("Ctrl+O, Alt+K f f", item.keys);
+            try std.testing.expectEqualStrings("Ctrl+O, Alt+K f b", item.keys);
             try std.testing.expectEqualStrings(keymap.shellDescription(.file_open), item.detail); // a shell action has a description too
         }
     }
@@ -1760,7 +1915,7 @@ test "the palette shows an action's direct key before its chord" {
     for (0..ui.finder.count()) |i| {
         const item = ui.finder.at(i).?;
         if (std.mem.eql(u8, item.label, "Select all")) try std.testing.expectEqualStrings("Alt+K e a", item.keys);
-        if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) try std.testing.expectEqualStrings("Alt+K f f", item.keys);
+        if (std.mem.eql(u8, item.label, keymap.shellLabel(.file_open))) try std.testing.expectEqualStrings("Alt+K f b", item.keys);
     }
 }
 
@@ -2028,11 +2183,12 @@ test "search in files lists the matching lines, and the chosen one opens its fil
     _ = try ui.modalKey(gpa, &rt, .{ .text = "sub" });
     try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
     _ = try ui.modalKey(gpa, &rt, .enter);
-    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(ui.finder.open); // a list of places stays open until Esc
     try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "sub" ++ std.fs.path.sep_str ++ "b.txt"));
     _ = try rt.snapshot(&snap, 4, 0);
     try std.testing.expectEqual(@as(usize, 2), snap.position.line);
     try std.testing.expectEqual(@as(usize, 6), snap.position.col); // at "find me too": after "  and "
+    _ = try ui.modalKey(gpa, &rt, .escape);
 
     // no match: a message, no list; an empty query does nothing
     try ui.runBinding(gpa, &rt, .{ .shell = .project_search });
@@ -2281,11 +2437,107 @@ test "the places of a name are shown in the list like search in files, and Enter
     try std.testing.expectEqualStrings("line 2", ui.finder.at(2).?.detail);
     _ = try ui.modalKey(gpa, &rt, .down);
     _ = try ui.modalKey(gpa, &rt, .enter);
-    try std.testing.expect(!ui.finder.open);
+    try std.testing.expect(ui.finder.open); // a list of places stays open until Esc
     try std.testing.expect(std.mem.endsWith(u8, rt.currentPath().?, "a.txt"));
     _ = try rt.snapshot(&snap, 4, 0);
     try std.testing.expectEqual(@as(usize, 1), snap.position.line);
     try std.testing.expectEqual(@as(usize, 2), snap.position.col);
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try std.testing.expect(!ui.finder.open);
+}
+
+test "the last list of places can be shown again, as it was, after it was closed or replaced" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, "/", "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .last_places }); // nothing shown yet
+    try std.testing.expect(!ui.finder.open);
+    try std.testing.expectEqualStrings("no list to show again", ui.message.items);
+
+    try ui.showHits(gpa, try fakeHits(gpa, "a.txt", 3, false), "References");
+    _ = try ui.modalKey(gpa, &rt, .down);
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "line" });
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try std.testing.expect(!ui.finder.open);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .last_places });
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqualStrings("References", ui.finder.title);
+    try std.testing.expectEqual(@as(usize, 3), ui.finder.count()); // all the rows: the filter is not kept
+    try std.testing.expectEqual(@as(usize, 0), ui.finder.selected);
+    try std.testing.expectEqualStrings("line 2", ui.finder.at(2).?.detail);
+
+    // a newer list replaces what is kept; showing the old one again keeps working (the testing allocator checks every copy is freed)
+    try ui.showHits(gpa, try fakeHits(gpa, "b.txt", 1, true), "Search");
+    _ = try ui.modalKey(gpa, &rt, .escape);
+    try ui.runBinding(gpa, &rt, .{ .shell = .last_places });
+    var want: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "Search (first {d})", .{editor.SearchHits.hits_max}), ui.finder.title); // a cut list says so again
+    try std.testing.expectEqualStrings("b.txt:1", ui.finder.at(0).?.label);
+}
+
+test "which lists keep the keys after Enter: the lists of places, not the choices" {
+    try std.testing.expect(Ui.keepsOpen(.project_hits));
+    try std.testing.expect(!Ui.keepsOpen(.palette));
+    try std.testing.expect(!Ui.keepsOpen(.quick_open));
+    try std.testing.expect(!Ui.keepsOpen(.syntax_style));
+    try std.testing.expect(!Ui.keepsOpen(.code_actions));
+}
+
+test "a list of places stays open through Enter: another place opens, the selection and the filter stay, and Esc frees the hits" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "zero\n  one\n  two\n" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+
+    try ui.showHits(gpa, try fakeHits(gpa, "a.txt", 3, false), "References");
+    _ = try ui.modalKey(gpa, &rt, .down); // row 1
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 1), snap.position.line);
+    try std.testing.expect(ui.finder.open);
+    try std.testing.expectEqual(@as(usize, 3), ui.finder.count()); // the rows are all there
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.selected); // and the same one is selected
+
+    _ = try ui.modalKey(gpa, &rt, .down); // row 2, check it, then Enter again: no search to redo
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 2), snap.position.line);
+    try std.testing.expect(ui.finder.open);
+
+    // typing narrows the list as before, and Enter on the narrowed row still opens its place
+    _ = try ui.modalKey(gpa, &rt, .{ .text = "line 0" });
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.count());
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    _ = try rt.snapshot(&snap, 4, 0);
+    try std.testing.expectEqual(@as(usize, 0), snap.position.line);
+    try std.testing.expect(ui.finder.open);
+
+    _ = try ui.modalKey(gpa, &rt, .escape); // Esc closes it (the testing allocator checks the hits are freed)
+    try std.testing.expect(!ui.finder.open);
+}
+
+test "the lists that are a choice still close on Enter" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, "/", "t", "");
+    defer rt.deinit();
+    var ui: Ui = .{ .syntax_supported = true };
+    defer ui.deinit(gpa);
+    try ui.openSyntaxPicker(gpa);
+    try std.testing.expect(ui.finder.open);
+    _ = try ui.modalKey(gpa, &rt, .enter);
+    try std.testing.expect(!ui.finder.open);
 }
 
 test "a list that is cut says so in its title, a list with nothing in it shows nothing, and a new list replaces the old" {

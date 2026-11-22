@@ -31,6 +31,8 @@ pub const Prompt = struct {
         project_replace,
         /// Replace in files, step two: what to replace it with (it may be empty). Enter does it.
         project_replace_with,
+        /// The text to look for among the project's symbols (`Command.workspace_symbols`).
+        workspace_symbols,
         /// The new name of the name under the caret; Enter renames it (`Command.rename`).
         rename,
     };
@@ -48,6 +50,7 @@ pub const Prompt = struct {
             .project_replace => "Replace in files",
             .project_replace_with => "Replace with",
             .rename => "Rename to",
+            .workspace_symbols => "Symbols in the project",
         };
     }
 

@@ -730,8 +730,15 @@ fn drawText(canvas: *gris.Canvas, font: *gris.Font, s: []const u8, r: gris.Rect,
 /// and the text area's width in cells is what lets the view follow the caret sideways, so the snapshot is built again
 /// once the layout is known (cheap when nothing else moved).
 fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: *gris.Font, w: f32, h: f32) !Layout {
+    return refreshRows(rt, snap, font, w, h, 0);
+}
+
+/// `refresh` for a window with a list at its bottom: `reserved` rows of the text area are covered, so the snapshot is told to fit the
+/// text above them and the core keeps the caret's line clear of the list.
+fn refreshRows(rt: *editor.Runtime, snap: *editor.Snapshot, font: *gris.Font, w: f32, h: f32, reserved: usize) !Layout {
     const probe = Layout.compute(w, h, font, 1);
-    const visible: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    const fit: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    const visible: usize = @max(1, fit -| reserved);
     _ = try rt.snapshot(snap, visible, 1);
     const lay = Layout.compute(w, h, font, snap.total_lines);
     const cw = metrics(font).cell_width;
@@ -744,8 +751,14 @@ fn refresh(rt: *editor.Runtime, snap: *editor.Snapshot, font: *gris.Font, w: f32
 /// One window with one pane: everything the window draws is that pane's (the original look: no gap, no border).
 /// `refresh` for any view that has a pane (its own scroll and carets), in the room of `w` by `h`.
 fn refreshView(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, font: *gris.Font, w: f32, h: f32) !Layout {
+    return refreshViewRows(rt, snap, view, font, w, h, 0);
+}
+
+/// `refreshView` for a pane with a list over its bottom `reserved` rows: the snapshot fits the rows above the list.
+fn refreshViewRows(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId, font: *gris.Font, w: f32, h: f32, reserved: usize) !Layout {
     const probe = Layout.compute(w, h, font, 1);
-    const visible: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    const fit: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    const visible: usize = @max(1, fit -| reserved);
     _ = try rt.snapshotOf(view, snap, visible, 1);
     const lay = Layout.compute(w, h, font, snap.total_lines);
     const cw = metrics(font).cell_width;
@@ -756,7 +769,10 @@ fn refreshView(rt: *editor.Runtime, snap: *editor.Snapshot, view: editor.ViewId,
 }
 
 fn desktopDraw(canvas: *gris.Canvas, font: *gris.Font, rt: *editor.Runtime, snap: *editor.Snapshot, ui: *keymap.Ui, frame: std.mem.Allocator, w: f32, h: f32) !void {
-    const lay = try refresh(rt, snap, font, w, h);
+    const probe = Layout.compute(w, h, font, 1);
+    const fit: usize = @intFromFloat(@max(1, @floor(probe.text.h / probe.line_h)));
+    const reserved = try ui.overlayRows(frame, rt, fit);
+    const lay = try refreshRows(rt, snap, font, w, h, reserved);
     try drawContent(canvas, font, rt, snap, ui, frame, lay, w, h, true);
     if (try ui.overlay(frame, rt)) |ov| drawOverlay(canvas, font, ov, lay, w, snap.tab_width);
     // drawn last: it covers a line cut off at the bottom
@@ -1104,10 +1120,26 @@ const Desktop = struct {
         }
         const font = cx.fonts().mono;
         const layout = t.layout();
+        // The list belongs to the window and covers its bottom: the focused pane keeps the caret's line above it.
+        const gap: f32 = @floatFromInt(app.rt.settings.pane_gap);
+        const room_w = @max(0, body.w - 2 * gap);
+        const room_h = @max(0, body.h - gap);
+        const wlay = Layout.compute(room_w, room_h, font, 1);
+        const fit: usize = @intFromFloat(@max(1, @floor(wlay.text.h / wlay.line_h)));
+        var overlay_arena: std.heap.ArenaAllocator = .init(app.gpa);
+        defer overlay_arena.deinit();
+        const list_rows = try app.ui.overlayRows(overlay_arena.allocator(), app.rt, fit);
+        const list_top = wlay.text.h - @as(f32, @floatFromInt(list_rows)) * wlay.line_h;
+        const focused = app.rt.focusedView();
         for (layout.leafList()) |leaf| {
             const view = t.viewOf(leaf.pane) orelse continue;
             const snap = try app.snaps.get(app.gpa, view);
-            _ = try refreshView(app.rt, snap, view, font, leaf.rect.w, leaf.rect.h);
+            var reserved: usize = 0;
+            if (view == focused and list_rows > 0) {
+                const covered = (leaf.rect.y + leaf.rect.h) - list_top;
+                if (covered > 0) reserved = @intFromFloat(@ceil(covered / wlay.line_h));
+            }
+            _ = try refreshViewRows(app.rt, snap, view, font, leaf.rect.w, leaf.rect.h, reserved);
         }
         app.snaps.retain(app.gpa, t);
     }
@@ -1901,7 +1933,7 @@ test "the buffer picker is the host's: it lists, moves, and runs the core's swit
     var snap = editor.Snapshot.init(std.testing.allocator);
     defer snap.deinit();
 
-    try app.chord("bl");
+    try app.chord("bb");
     try std.testing.expect(app.ui.picker.open);
     try std.testing.expectEqualStrings("desktop-test-three", app.ui.picker.items[0].name); // most recently used first
     try std.testing.expectEqual(@as(usize, 1), app.ui.picker.selected); // and the previous one selected
@@ -1916,7 +1948,7 @@ test "the buffer picker is the host's: it lists, moves, and runs the core's swit
     try std.testing.expectEqualStrings("desktop-test-three", snap.name);
 
     // open again and take the previous one with Enter
-    try app.chord("bl");
+    try app.chord("bb");
     try app.key(.enter, 0, .{});
     try std.testing.expect(!app.ui.picker.open);
     try app.meta(&snap);

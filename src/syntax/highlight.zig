@@ -239,16 +239,70 @@ pub fn info(lang: Lang) *const Info {
 /// `-S` and its like) or an assignment (`NAME=value`): `#!/usr/bin/env -S python3 -u` is python. A trailing version of the name (digits and dots: `python3.11`, `lua5.4`) is taken off
 /// before it is looked up in the table's `interpreters`. An interpreter that no language lists, `#!` alone and `env` alone are null.
 pub fn langForShebang(line: []const u8) ?Lang {
-    _ = line;
-    @panic("TODO");
+    // only the first line counts, and a line ending is not part of it
+    const end = std.mem.indexOfAny(u8, line, "\r\n") orelse line.len;
+    const text = line[0..end];
+    if (!std.mem.startsWith(u8, text, "#!")) return null;
+    var rest = text[2..];
+    const word = nextWord(&rest) orelse return null;
+    var name = withoutVersion(std.fs.path.basename(word));
+    if (std.mem.eql(u8, name, "env")) {
+        // env skips its options (-S and its like) and assignments (NAME=value) to find the program
+        const found = while (nextWord(&rest)) |candidate| {
+            if (candidate[0] == '-' or isAssignment(candidate)) continue;
+            break candidate;
+        } else return null;
+        name = withoutVersion(std.fs.path.basename(found));
+    }
+    if (name.len == 0) return null;
+    for (table) |row| {
+        for (row.interpreters) |interpreter| {
+            if (std.mem.eql(u8, interpreter, name)) return row.lang;
+        }
+    }
+    return null;
+}
+
+/// The next word of `rest` (a run of bytes that are not blanks), and `rest` moves past it. A blank is a space or a tab: a `#!` line is over
+/// at the first newline, which the caller has already cut.
+fn nextWord(rest: *[]const u8) ?[]const u8 {
+    var i: usize = 0;
+    while (i < rest.*.len and isBlank(rest.*[i])) i += 1;
+    if (i == rest.*.len) {
+        rest.* = rest.*[i..];
+        return null;
+    }
+    var j = i;
+    while (j < rest.*.len and !isBlank(rest.*[j])) j += 1;
+    const word = rest.*[i..j];
+    rest.* = rest.*[j..];
+    return word;
+}
+
+fn isBlank(b: u8) bool {
+    return b == ' ' or b == '\t';
+}
+
+/// Whether a word is an assignment (`NAME=value`): an `=` with a non-empty name before it.
+fn isAssignment(word: []const u8) bool {
+    const eq = std.mem.indexOfScalar(u8, word, '=') orelse return false;
+    return eq > 0;
+}
+
+/// `name` without a trailing version: the digits and dots at its end (`python3.11` is `python`, `lua5.4` is `lua`).
+fn withoutVersion(name: []const u8) []const u8 {
+    var end = name.len;
+    while (end > 0 and (std.ascii.isDigit(name[end - 1]) or name[end - 1] == '.')) end -= 1;
+    return name[0..end];
 }
 
 /// The language of a file: `langForPath(path)` when it has one; else, when the file's name has no extension at all (`deploy`, `configure`, `.envrc`: a name with an extension that
 /// says nothing, like `notes.txt`, is plain text), `langForShebang(first_line)`. `first_line` is the file's first line, or its start (the function stops at the first newline).
 pub fn langFor(path: []const u8, first_line: []const u8) ?Lang {
-    _ = path;
-    _ = first_line;
-    @panic("TODO");
+    if (langForPath(path)) |lang| return lang;
+    const base = std.fs.path.basename(path);
+    if (base.len == 0 or std.fs.path.extension(base).len != 0) return null;
+    return langForShebang(first_line);
 }
 
 /// The environment variable that replaces the server of a language: `FUGON_LSP_` and the language's name in capitals (`FUGON_LSP_ZIG`,

@@ -414,7 +414,7 @@ Recording records the commands that follow, including typing, movement and the t
 
 ### Syntax colours
 
-The language is chosen by the file name, not by its contents. In both editors the file is coloured by tree-sitter, and the colours follow your typing while the parser catches up.
+The language is chosen by the file name; a file whose name has no extension at all can also be chosen by a `#!` line at its start (see below). In both editors the file is coloured by tree-sitter, and the colours follow your typing while the parser catches up.
 
 | File name | Language |
 |---|---|
@@ -446,7 +446,9 @@ The language is chosen by the file name, not by its contents. In both editors th
 | `.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile` | Ruby |
 | Anything else | Plain text |
 
-A whole file name in the table wins over an extension. Shell files are chosen by their name too, the startup files among them (`.bashrc`, `.profile`, ...), and so are `Makefile`, `makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`, `Gemfile` and `Rakefile`; a `#!` line does not choose a language yet, so a script with another name is plain.
+A whole file name in the table wins over an extension. Shell files are chosen by their name too, the startup files among them (`.bashrc`, `.profile`, ...), and so are `Makefile`, `makefile`, `GNUmakefile`, `Dockerfile`, `Containerfile`, `Gemfile` and `Rakefile`.
+
+A file whose name has no extension at all (`deploy`, `configure`, `.envrc`) takes its language from a `#!` line instead: `#!/usr/bin/env python3` is Python, `#!/bin/sh` is Shell, `#!/usr/bin/env -S python3 -u` is Python (the first word after `env` that is not an option or a `NAME=value` assignment), and a trailing version is ignored (`python3.11`, `lua5.4`). The interpreters known are `python`, `pypy`, `node`, `nodejs`, `deno`, `bun`, `sh`, `bash`, `zsh`, `dash`, `ksh`, `ash`, `lua`, `luajit`, `php` and `ruby`; any other, or no `#!` line, leaves the file plain. A file name with an extension that says nothing, such as `notes.txt`, stays plain even with a `#!` line. The colours and the language server follow the shebang, and typing or deleting it changes both at once.
 
 A `.h` file is C: C++ headers are `.hpp`, `.hh` and `.hxx`. XML covers the XML-shaped files as well as `.xml`: `.csproj`, `.fsproj`, `.vbproj`, `.props`, `.targets`, `.svg`, `.xaml`, `.xsl`, `.xslt`, `.plist`, `.resx` and `.nuspec`. Makefile is coloured only: it has no server by default.
 

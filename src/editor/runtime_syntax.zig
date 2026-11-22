@@ -41,6 +41,43 @@ fn chunkOf(ctx: *const anyopaque, at: usize) []const u8 {
     return parts.next() orelse &.{};
 }
 
+/// How much of a buffer's start is looked at for a `#!` line. A shebang is short (`#!/usr/bin/env python3` is 24 bytes, and no real
+/// interpreter name comes near this), and the limit keeps a file whose first line is 200 kB, or has no newline at all, from being scanned
+/// on every service round.
+const shebang_bytes = 256;
+
+/// The first line of a buffer, as far as `syntax.langFor` needs it: at most `shebang_bytes` from its start, without the line ending. The text
+/// is read in chunks; a line that crosses one is copied into `buf` (a stack buffer the caller owns), so nothing is allocated. The returned
+/// slice is borrowed from the text or from `buf`, and is valid until the text is changed or `buf` goes out of scope.
+fn firstLine(ed: *const core.Buffer, buf: *[shebang_bytes]u8) []const u8 {
+    const text = ed.text();
+    const end = @min(text.len(), shebang_bytes);
+    if (end == 0) return &.{};
+    var parts = text.chunks(0, end);
+    const first = parts.next() orelse return &.{};
+    const line_end = std.mem.indexOfAny(u8, first, "\r\n");
+    // the first chunk holds the line's end, or all that is looked at: it is the first line as it is
+    if (first.len == end or line_end != null) return first[0 .. line_end orelse first.len];
+    // the line (or the limit) goes on in the next chunk: copy the part that is looked at
+    var n: usize = 0;
+    var it = text.chunks(0, end);
+    while (it.next()) |part| {
+        for (part) |b| {
+            if (b == '\r' or b == '\n') return buf[0..n];
+            buf[n] = b;
+            n += 1;
+            if (n == buf.len) return buf[0..n];
+        }
+    }
+    return buf[0..n];
+}
+
+/// The language of a buffer, by its path and, when the name has no extension, its `#!` line (`syntax.langFor`).
+pub fn langOf(path: []const u8, ed: *const core.Buffer) ?syntax.Lang {
+    var buf: [shebang_bytes]u8 = undefined;
+    return syntax.langFor(path, firstLine(ed, &buf));
+}
+
 /// A colour group of the grammar's queries, as one of the few classes a theme knows.
 fn classOf(group: syntax.Group) core.SyntaxClass {
     return switch (group) {
@@ -70,9 +107,9 @@ pub fn serviceSyntax(rt: *Runtime) Runtime.Error!void {
     while (k > 0) {
         k -= 1;
         const e = &rt.syn.entries.items[k];
-        const keep = if (rt.ws.bufferOf(e.id) != null) blk: {
+        const keep = if (rt.ws.bufferOf(e.id)) |ed| blk: {
             const path = rt.ws.pathOf(e.id) orelse break :blk false;
-            break :blk syntax.langForPath(path) == e.lang;
+            break :blk langOf(path, ed) == e.lang;
         } else false;
         if (keep) continue;
         if (rt.ws.bufferOf(e.id)) |ed| ed.setDecorations(.syntax, &.{}) catch {};
@@ -83,8 +120,8 @@ pub fn serviceSyntax(rt: *Runtime) Runtime.Error!void {
     while (i < rt.ws.count()) : (i += 1) {
         const id = rt.ws.idAt(i);
         const path = rt.ws.pathAtIndex(i) orelse continue;
-        const lang = syntax.langForPath(path) orelse continue;
         const ed = rt.ws.bufferOf(id) orelse continue;
+        const lang = langOf(path, ed) orelse continue;
         try syntaxFor(rt, id, lang, ed);
     }
 }

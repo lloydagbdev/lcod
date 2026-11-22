@@ -595,13 +595,15 @@ const corpus = [_]Case{
         .text = @embedFile("corpus/sample.scss"),
         .wants = &.{
             .{ .group = .comment, .min = 1 },
-            .{ .group = .string, .min = 5 },
-            .{ .group = .keyword, .min = 8 },
-            .{ .group = .function, .min = 7 },
-            .{ .group = .property, .min = 5 },
+            .{ .group = .string, .min = 9 },
+            .{ .group = .keyword, .min = 12 },
+            .{ .group = .function, .min = 11 },
+            .{ .group = .property, .min = 28 },
+            .{ .group = .number, .min = 13 },
+            .{ .group = .type, .min = 6 },
             .{ .group = .operator, .min = 1 },
         },
-        .coverage_floor = 0.19,
+        .coverage_floor = 0.62,
     },
 };
 

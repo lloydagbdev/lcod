@@ -173,7 +173,8 @@ const grammars = [_]Grammar{
     .{ .lang = "nix", .dep = "ts_nix", .scanner = true },
     .{ .lang = "powershell", .dep = "ts_powershell", .scanner = true },
     .{ .lang = "glsl", .dep = "ts_glsl" },
-    .{ .lang = "scss", .dep = "ts_scss", .scanner = true },
+    // the SCSS query only adds to CSS's (nvim-treesitter writes `; inherits: css`; this loader has no such line): CSS's first, then its own
+    .{ .lang = "scss", .dep = "ts_scss", .scanner = true, .queries = &.{ .{ .dep = "ts_css" }, .{ .dep = "ts_scss" } } },
 };
 
 /// The query files of a grammar: its own list, or the one file every other grammar has.

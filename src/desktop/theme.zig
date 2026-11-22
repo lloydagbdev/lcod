@@ -89,6 +89,16 @@ pub const Theme = struct {
     foreground: ?Rgb = null,
     /// The colour of the caret, the focused border, the selection's hue and the drop preview.
     accent: Rgb,
+    /// The colours of the syntax classes and of comments, when the theme has its own (Ayu, Nord, GitHub and the Visual Studio themes each do); null for each: the hue table (`syntax_hue_base`, one lightness and chroma
+    /// for all six) that every theme without them shares. A colour named here is the one **before the guard**: if it already reads on every surface it is drawn on (`pairs`) it is used exactly; if not, only its lightness
+    /// moves, as little as it takes (its hue stays), exactly as for the derived colours. `comment` is the palette's `dim` (comments, line numbers, details). TODO: `derive` ignores these.
+    syntax_keyword: ?Rgb = null,
+    syntax_string: ?Rgb = null,
+    syntax_number: ?Rgb = null,
+    syntax_function: ?Rgb = null,
+    syntax_type: ?Rgb = null,
+    syntax_operator: ?Rgb = null,
+    comment: ?Rgb = null,
     /// What shows between panes and round them.
     window_step: f32 = -0.054,
     gutter_step: f32 = -0.018,
@@ -792,5 +802,62 @@ test "the six syntax hues are told apart on both built-in themes" {
         const p = derive(t);
         const names = [_][]const u8{ "syntax_keyword", "syntax_string", "syntax_number", "syntax_function", "syntax_type", "syntax_operator" };
         for (names, 0..) |a, i| for (names[i + 1 ..]) |b| try testing.expect(labDistance(colourNamed(p, a), colourNamed(p, b)) > 0.04);
+    }
+}
+
+test "a theme's own syntax colours are used when they read, with the guard moving only their lightness when they do not" {
+    var t = dark_theme;
+    t.syntax_keyword = .{ .r = 0xff, .g = 0x8f, .b = 0x40 };
+    t.syntax_string = .{ .r = 0xaa, .g = 0xd9, .b = 0x4c };
+    t.syntax_number = .{ .r = 0xd2, .g = 0xa6, .b = 0xff };
+    t.syntax_function = .{ .r = 0xff, .g = 0xb4, .b = 0x54 };
+    t.syntax_type = .{ .r = 0x59, .g = 0xc2, .b = 0xff };
+    t.syntax_operator = .{ .r = 0xf2, .g = 0x96, .b = 0x68 };
+    t.comment = .{ .r = 0x8a, .g = 0x93, .b = 0x9e };
+    const p = derive(t);
+    try testing.expectEqual(Color.rgb(0xff, 0x8f, 0x40), p.syntax_keyword);
+    try testing.expectEqual(Color.rgb(0xaa, 0xd9, 0x4c), p.syntax_string);
+    try testing.expectEqual(Color.rgb(0xd2, 0xa6, 0xff), p.syntax_number);
+    try testing.expectEqual(Color.rgb(0xff, 0xb4, 0x54), p.syntax_function);
+    try testing.expectEqual(Color.rgb(0x59, 0xc2, 0xff), p.syntax_type);
+    try testing.expectEqual(Color.rgb(0xf2, 0x96, 0x68), p.syntax_operator);
+    try testing.expectEqual(Color.rgb(0x8a, 0x93, 0x9e), p.dim); // the comment colour is the dim one
+    try expectPairs(t, p, "own syntax colours");
+    // the themes that name none still have the hue table: the colours are not any of these
+    try testing.expect(!std.meta.eql(derive(dark_theme).syntax_keyword, p.syntax_keyword));
+}
+
+test "an unreadable syntax colour keeps its hue and moves only its lightness, on a dark base and on a light one" {
+    var t = dark_theme;
+    t.syntax_string = .{ .r = 40, .g = 70, .b = 40 }; // a dark green on a dark base
+    const p = derive(t);
+    const want = colourNamed(p, "syntax_string");
+    const before = color.toOklch(t.syntax_string.?);
+    const after = color.toOklch(want);
+    try testing.expect(after.l > before.l);
+    try testing.expect(hueDist(after.h, before.h) < 10);
+    try testing.expect(color.contrast(want, colourNamed(p, "bg")) >= t.min_text - 0.05);
+    try expectPairs(t, p, "dark green on dark");
+
+    var lt = light_theme;
+    lt.syntax_number = .{ .r = 255, .g = 235, .b = 160 }; // a pale yellow on a light base
+    const lp = derive(lt);
+    const got = colourNamed(lp, "syntax_number");
+    try testing.expect(color.toOklch(got).l < color.toOklch(lt.syntax_number.?).l);
+    try testing.expect(hueDist(color.toOklch(got).h, color.toOklch(lt.syntax_number.?).h) < 12);
+    try expectPairs(lt, lp, "pale yellow on light");
+}
+
+test "own syntax colours never break the guard: random colours over random bases" {
+    var prng = std.Random.DefaultPrng.init(77);
+    const rand = prng.random();
+    var i: usize = 0;
+    while (i < 300) : (i += 1) {
+        var t = dark_theme;
+        t.background = .{ .r = rand.int(u8), .g = rand.int(u8), .b = rand.int(u8) };
+        t.syntax_keyword = .{ .r = rand.int(u8), .g = rand.int(u8), .b = rand.int(u8) };
+        t.syntax_type = .{ .r = rand.int(u8), .g = rand.int(u8), .b = rand.int(u8) };
+        t.comment = .{ .r = rand.int(u8), .g = rand.int(u8), .b = rand.int(u8) };
+        try expectPairs(t, derive(t), "random syntax colours");
     }
 }

@@ -88,6 +88,13 @@ const Shape = struct {
     match_chroma: ?f32 = null,
     match_current_chroma: ?f32 = null,
     execution_line_chroma: ?f32 = null,
+    syntax_keyword: ?[]const u8 = null,
+    syntax_string: ?[]const u8 = null,
+    syntax_number: ?[]const u8 = null,
+    syntax_function: ?[]const u8 = null,
+    syntax_type: ?[]const u8 = null,
+    syntax_operator: ?[]const u8 = null,
+    comment: ?[]const u8 = null,
     pair_step: ?f32 = null,
     pair_chroma: ?f32 = null,
     vcs_modified_step: ?f32 = null,
@@ -310,6 +317,16 @@ test "every derived number can be named by a file: the chroma shares are 0 to 1,
     try expectBad(".{ .match_chroma = 1.5 }", "match_chroma");
     try expectBad(".{ .pair_chroma = -0.1 }", "pair_chroma");
     try expectBad(".{ .badge_step = 0.9 }", "badge_step");
+}
+
+test "a file names the colours of the syntax and of comments" {
+    const t = try expectTheme(".{ .syntax_keyword = \"#ff8f40\", .syntax_string = \"#AAD94C\", .syntax_number = \"#d2a\", .syntax_function = \"#ffb454\", .syntax_type = \"#59c2ff\", .syntax_operator = \"#f29668\", .comment = \"#626a73\" }");
+    try testing.expectEqual(theme.Rgb{ .r = 0xff, .g = 0x8f, .b = 0x40 }, t.syntax_keyword.?);
+    try testing.expectEqual(theme.Rgb{ .r = 0xdd, .g = 0x22, .b = 0xaa }, t.syntax_number.?);
+    try testing.expectEqual(theme.Rgb{ .r = 0x62, .g = 0x6a, .b = 0x73 }, t.comment.?);
+    try testing.expect(theme.dark_theme.syntax_keyword == null); // the base has none: a file that names none keeps the hue table
+    try expectBad(".{ .syntax_type = \"teal\" }", "syntax_type");
+    try expectBad(".{ .comment = \"#12\" }", "comment");
 }
 
 test "a file may start from the light theme, and name a foreground" {

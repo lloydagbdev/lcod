@@ -66,12 +66,38 @@ pub fn info(lang: Lang) *const Info {
     return &table[@backingInt(lang)];
 }
 
+/// The longest name `langForName` looks at: the longest real name in the table is far shorter, and a fence's info string is
+/// text the writer chose, so the lookup has a bound (a name past it is simply no language).
+pub const max_name_bytes: usize = 64;
+
+/// Names a fence or an injection uses that are in none of a language's columns: the programs people write on a fence
+/// (`node`) and the spellings of a language outside its own files (`c++`, `c#`, `shell`).
+const aliases = [_]struct { name: []const u8, lang: Lang }{
+    .{ .name = "node", .lang = .javascript },
+    .{ .name = "nodejs", .lang = .javascript },
+    .{ .name = "shell", .lang = .bash },
+    .{ .name = "c++", .lang = .cpp },
+    .{ .name = "c#", .lang = .c_sharp },
+};
+
 /// The language a name stands for, as a code fence or an injection names it (`python`, `py`, `js`, `c++`, `C#`, `sh`, `yml`): ignoring case, the language's `title`, its tag name, its language `id`,
 /// one of its extensions without the dot, or one of its interpreters; a trailing version (digits and dots) is taken off the name first (`python3` is `python`). Null for a name no language has,
 /// for the empty name, and for a name of more than 64 bytes. Any bytes are fine.
 pub fn langForName(name: []const u8) ?Lang {
-    _ = name;
-    @panic("TODO");
+    if (name.len == 0 or name.len > max_name_bytes) return null;
+    // "python3", "python3.11", "python3.11." -> "python"; a name of nothing but a version is no language
+    var end = name.len;
+    while (end > 0 and (std.ascii.isDigit(name[end - 1]) or name[end - 1] == '.')) end -= 1;
+    if (end == 0) return null;
+    const base = name[0..end];
+    for (table) |row| {
+        if (std.ascii.eqlIgnoreCase(base, @tagName(row.lang))) return row.lang;
+        if (std.ascii.eqlIgnoreCase(base, row.id)) return row.lang;
+        for (row.extensions) |e| if (std.ascii.eqlIgnoreCase(base, e[1..])) return row.lang;
+        for (row.names) |n| if (std.ascii.eqlIgnoreCase(base, n)) return row.lang;
+        for (aliases) |a| if (a.lang == row.lang and std.ascii.eqlIgnoreCase(base, a.name)) return row.lang;
+    }
+    return null;
 }
 
 /// The environment variable that replaces the server of a language: `FUGON_LSP_` and the language's name in capitals (`FUGON_LSP_ZIG`,

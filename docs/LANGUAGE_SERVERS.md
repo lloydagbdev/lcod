@@ -39,8 +39,14 @@ Fedora's `npm` comes with the `nodejs` package (`nodejs-npm` is pulled in as a r
 | Java | `jdtls` | `mkdir -p ~/.local/share/jdtls ~/.local/bin && curl -fLo /tmp/jdtls.tar.gz https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz && tar -xzf /tmp/jdtls.tar.gz -C ~/.local/share/jdtls && ln -sf ~/.local/share/jdtls/bin/jdtls ~/.local/bin/jdtls` |
 | Kotlin | `kotlin-language-server` | `mkdir -p ~/.local/share/kls ~/.local/bin && curl -fLo /tmp/kls.zip https://github.com/fwcd/kotlin-language-server/releases/download/1.3.13/server.zip && unzip -q -o /tmp/kls.zip -d ~/.local/share/kls && ln -sf ~/.local/share/kls/bin/kotlin-language-server ~/.local/bin/kotlin-language-server` |
 | C# | `csharp-ls` | `dotnet tool install -g csharp-ls` |
+| Swift | `sourcekit-lsp` | comes with the Swift toolchain: download one from https://www.swift.org/install/linux/ and put its `usr/bin` on the `PATH` (not verified here) |
+| Haskell | `haskell-language-server-wrapper` | `ghcup install hls` (install ghcup first: https://www.haskell.org/ghcup/) (not verified here) |
+| OCaml | `ocamllsp` | `opam install ocaml-lsp-server` (needs opam: `sudo dnf install opam`) (not verified here) |
+| Nix | `nil` | `nix profile install nixpkgs#nil`, or a release binary from https://github.com/oxalica/nil/releases (not verified here) |
+| Protocol Buffers | `protols` | `cargo install protols` (the crate on crates.io; not verified here) |
+| GLSL | none by default | - |
 
-All of these are in the editor's table. C++ files use the same `clangd` as C (each language starts its own copy).
+All of these are in the editor's table. C++ files use the same `clangd` as C (each language starts its own copy). OCaml and OCaml interface files (`.ml` and `.mli`) use the same `ocamllsp`, again one copy per language.
 
 - `zls` must match the Zig version closely; Zig 0.17.1 goes with zls 0.17.0. A mismatched pair often refuses to start or reports odd parses.
 - `clangd` is in Fedora's `clang-tools-extra` package; the `clang` package is not needed for it, but the project needs a `compile_commands.json` to be
@@ -61,8 +67,10 @@ All of these are in the editor's table. C++ files use the same `clangd` as C (ea
 | Lua | `lua-language-server` | `mkdir -p ~/.local/share ~/.local/bin && curl -fLo /tmp/luals.tar.gz https://github.com/LuaLS/lua-language-server/releases/download/3.19.2/lua-language-server-3.19.2-linux-x64.tar.gz && tar -xzf /tmp/luals.tar.gz -C ~/.local/share && ln -sf ~/.local/share/lua-language-server/bin/lua-language-server ~/.local/bin/lua-language-server` |
 | PHP | `intelephense` | `npm i -g intelephense` |
 | Ruby | `solargraph` | `gem install solargraph` (after `sudo dnf install ruby`) |
+| Elixir | `elixir-ls` | download `elixir-ls.zip` from https://github.com/elixir-lsp/elixir-ls/releases, unzip it under `~/.local/share/elixir-ls`, and link its `language_server.sh` as `~/.local/bin/elixir-ls` (not verified here) |
+| PowerShell | none by default | - |
 
-Python, Lua, PHP and Ruby are in the table.
+Python, Lua, PHP, Ruby, Elixir and PowerShell are in the table.
 
 - `pyright` is a JavaScript program, so it needs node even when installed from PyPI. The `pyright` and `pyright-langserver` programs are both in the
   npm package. Do not mix interpreters: a `pip --user` install made with one Python does not run under another (see "On this machine").
@@ -76,6 +84,7 @@ Python, Lua, PHP and Ruby are in the table.
 | JavaScript, TypeScript, TSX | `typescript-language-server` | `npm i -g typescript-language-server typescript` |
 | HTML | `vscode-html-language-server` | `npm i -g vscode-langservers-extracted` |
 | CSS | `vscode-css-language-server` | `npm i -g vscode-langservers-extracted` |
+| SCSS | `some-sass-language-server` | `npm i -g some-sass-language-server` |
 
 All of these are in the table.
 
@@ -143,7 +152,7 @@ FUGON_LSP_JSON="vscode-json-language-server --stdio" fugon file.json
 ```
 
 `FUGON_NO_LSP` (any value) keeps every server off. `fugon --help` lists the variables. The names are `ZIG`, `C`, `JSON`, `MARKDOWN`, `PYTHON`, `C_SHARP`, `SQL`, `JAVASCRIPT`, `TYPESCRIPT`, `TSX`, `HTML`, `CSS`, `YAML`, `TOML`, `BASH`,
-`RUST`, `GO`, `CPP`, `JAVA`, `KOTLIN`, `DOCKERFILE`, `MAKE`, `XML`, `LUA`, `PHP` and `RUBY`. The rules are in `docs/USER_GUIDE.md`, section 8.
+`RUST`, `GO`, `CPP`, `JAVA`, `KOTLIN`, `DOCKERFILE`, `MAKE`, `XML`, `LUA`, `PHP`, `RUBY`, `SWIFT`, `HASKELL`, `OCAML`, `OCAML_INTERFACE`, `ELIXIR`, `PROTO`, `NIX`, `POWERSHELL`, `GLSL` and `SCSS`. The rules are in `docs/USER_GUIDE.md`, section 8.
 
 ## Checking that it worked
 
@@ -168,8 +177,9 @@ Found:
 
 Missing: `clangd` (C), `marksman` (Markdown), `typescript-language-server` (JavaScript, TypeScript, TSX), `vscode-html-language-server`,
 `vscode-css-language-server`, `yaml-language-server`, `taplo`, `bash-language-server`, `gopls`, `jdtls`, `kotlin-language-server`,
-`docker-langserver`, `lemminx`, `lua-language-server`, `intelephense` and `solargraph`.
+`docker-langserver`, `lemminx`, `lua-language-server`, `intelephense`, `solargraph`, `sourcekit-lsp`, `haskell-language-server-wrapper`,
+`ocamllsp`, `elixir-ls`, `protols`, `nil` and `some-sass-language-server`.
 
-Installers found: `dnf` 5.4.7, `npm` 11.19.0 (node 24.20.0, nvm), `pip` 26.1.2, `cargo` and `rustup` (1.29.0), `dotnet` 10.0.113, `java` 25.0.4.1,
-`curl`, `tar`, `unzip`. Missing: `pipx` (`sudo dnf install pipx`), `gem` and `ruby` (`sudo dnf install ruby`), `go` (`sudo dnf install golang`),
-`luarocks`, `composer`.
+Installers found: `dnf` 5.4.7, `npm` 11.19.0 (node 24.20.0, nvm), `pip` 26.1.2, `cargo` and `rustup` (1.29.0), `opam` 2.6.1, `dotnet` 10.0.113,
+`java` 25.0.4.1, `curl`, `tar`, `unzip`. Missing: `pipx` (`sudo dnf install pipx`), `gem` and `ruby` (`sudo dnf install ruby`), `go`
+(`sudo dnf install golang`), `ghcup` and `nix`, `luarocks`, `composer`.

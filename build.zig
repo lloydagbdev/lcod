@@ -120,6 +120,18 @@ const grammars = [_]Grammar{
     // the package holds php/ and php_only/: the first, whose query is at the package root
     .{ .lang = "php", .dep = "ts_php", .src = "php/src", .scanner = true },
     .{ .lang = "ruby", .dep = "ts_ruby", .scanner = true },
+    .{ .lang = "swift", .dep = "ts_swift", .scanner = true },
+    // Haskell's scanner is in `src/` next to its parser, and its query is the package's own
+    .{ .lang = "haskell", .dep = "ts_haskell", .scanner = true },
+    // the package holds three grammars: OCaml at `grammars/ocaml/`, its interface at `grammars/interface/`
+    .{ .lang = "ocaml", .dep = "ts_ocaml", .src = "grammars/ocaml/src", .scanner = true },
+    .{ .lang = "ocaml_interface", .dep = "ts_ocaml", .src = "grammars/interface/src", .scanner = true },
+    .{ .lang = "elixir", .dep = "ts_elixir", .scanner = true },
+    .{ .lang = "proto", .dep = "ts_proto" },
+    .{ .lang = "nix", .dep = "ts_nix", .scanner = true },
+    .{ .lang = "powershell", .dep = "ts_powershell", .scanner = true },
+    .{ .lang = "glsl", .dep = "ts_glsl" },
+    .{ .lang = "scss", .dep = "ts_scss", .scanner = true },
 };
 
 /// The query files of a grammar: its own list, or the one file every other grammar has.

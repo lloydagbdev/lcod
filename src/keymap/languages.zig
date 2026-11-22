@@ -98,6 +98,13 @@ pub fn report(frame: std.mem.Allocator, h: Health, t: editor.ToolHealth) ![]Line
         }
     }
 
+    if (h.path.len > 0) {
+        try add(frame, &lines, .info, "runs from {s}", .{h.path});
+        if (h.also_on_path > 0) {
+            try add(frame, &lines, .warn, "{d} more on PATH behind it (which -a {s})", .{ h.also_on_path, h.command[0] });
+        }
+    }
+
     switch (h.state) {
         .disabled => try add(frame, &lines, .warn, "servers are off (FUGON_NO_LSP)", .{}),
         .none => {},
@@ -105,6 +112,10 @@ pub fn report(frame: std.mem.Allocator, h: Health, t: editor.ToolHealth) ![]Line
         .running => try add(frame, &lines, .ok, "server running", .{}),
         .failed => try add(frame, &lines, .bad, "server failed to start", .{}),
         .ended => try add(frame, &lines, .warn, "server stopped", .{}),
+    }
+
+    if ((h.state == .failed or h.state == .ended) and h.said.len > 0) {
+        try add(frame, &lines, .bad, "server said: {s}", .{h.said});
     }
 
     if (h.state == .running) {

@@ -50,6 +50,12 @@ pub const Transport = struct {
     out_off: usize = 0,
     /// The server closed its end or a pipe broke: nothing more will come.
     eof: bool = false,
+    /// The first bytes of the program's standard error (`stderr_keep` of them at most), and how many they are.
+    /// POSIX only: Windows opens no pipe for it yet, and these stay empty.
+    err: [stderr_keep]u8 = undefined,
+    err_len: usize = 0,
+    /// The standard error pipe reached its end (or cannot be read): nothing more will come.
+    err_eof: bool = false,
 
     /// How many bytes of the program's standard error are kept (the first ones: the first line is what says why a program died). The rest is read and dropped so the program never
     /// blocks on a full pipe.
@@ -60,7 +66,7 @@ pub const Transport = struct {
     /// What is written to a Windows pipe that reports no room while the server has nothing waiting for us.
     const small_write = 512;
 
-    /// Spawns `argv` in `cwd` with pipes on stdin and stdout (stderr is dropped).
+    /// Spawns `argv` in `cwd` with pipes on stdin, stdout and (POSIX) stderr; Windows leaves stderr ignored.
     /// `environ` is the environment snapshot taken at process start (see
     /// `main.zig`): the windowing libraries edit the live one.
     pub fn start(
@@ -78,7 +84,7 @@ pub const Transport = struct {
             .environ_map = environ,
             .stdin = .pipe,
             .stdout = .pipe,
-            .stderr = .ignore,
+            .stderr = if (builtin.os.tag == .windows) .ignore else .pipe,
             // Windows: no console window flashing up (and taking the focus) behind a GUI program
             .create_no_window = true,
         });
@@ -100,10 +106,8 @@ pub const Transport = struct {
     }
 
     /// What the program has written on its standard error so far: at most `stderr_keep` bytes, the first ones, any bytes. Valid until the next `pump`. Empty on Windows (not read there yet).
-    /// TODO: the pipe is not opened yet (`stderr = .ignore`).
     pub fn stderrText(self: *const Transport) []const u8 {
-        _ = self;
-        return "";
+        return self.err[0..self.err_len];
     }
 
     /// The next complete message from the server (valid until the next `pump`
@@ -129,20 +133,33 @@ pub const Transport = struct {
         var rounds: usize = 0;
         while (rounds < 64) : (rounds += 1) {
             const want_write = self.sending();
-            var fds = [2]std.posix.pollfd{
+            const err_f = if (self.err_eof) null else self.child.stderr;
+            var fds = [3]std.posix.pollfd{
                 .{ .fd = out_f.handle, .events = POLL.IN, .revents = 0 },
                 .{ .fd = in_f.handle, .events = if (want_write) POLL.OUT else 0, .revents = 0 },
+                .{ .fd = if (err_f) |f| f.handle else -1, .events = POLL.IN, .revents = 0 },
             };
-            const n = std.posix.poll(&fds, 0) catch return self.fail();
+            const n = std.posix.poll(fds[0..if (err_f != null) 3 else 2], 0) catch return self.fail();
             if (n == 0) return;
             var progressed = false;
 
             if (fds[0].revents & (POLL.IN | POLL.HUP | POLL.ERR) != 0) {
                 var buf: [16 * 1024]u8 = undefined;
                 const got = out_f.readStreaming(self.io, &.{&buf}) catch 0;
-                if (got == 0) return self.fail();
+                if (got == 0) {
+                    // The program is gone: the last of what it said on standard error is still in its pipe, and this is the
+                    // last chance to read it (`pump` returns for good after `fail`).
+                    self.drainErr();
+                    return self.fail();
+                }
                 self.framer.push(buf[0..got]) catch return self.fail();
                 progressed = true;
+            }
+            if (err_f) |f| {
+                if (fds[2].revents & (POLL.IN | POLL.HUP | POLL.ERR) != 0) {
+                    _ = self.readErr(f);
+                    progressed = true;
+                }
             }
             if (want_write) {
                 if (fds[1].revents & (POLL.ERR | POLL.HUP) != 0) return self.fail();
@@ -159,6 +176,48 @@ pub const Transport = struct {
                 }
             }
             if (!progressed) return;
+        }
+    }
+
+    /// Reads what the standard error pipe has now, keeping the first `stderr_keep` bytes and dropping the rest, so a program
+    /// that writes more than the pipe holds never blocks on it. False when there was nothing (or the pipe ended).
+    fn readErr(self: *Transport, f: std.Io.File) bool {
+        if (self.err_eof) return false;
+        var buf: [16 * 1024]u8 = undefined;
+        const got = f.readStreaming(self.io, &.{&buf}) catch {
+            self.err_eof = true;
+            return false;
+        };
+        if (got == 0) {
+            self.err_eof = true;
+            return false;
+        }
+        const room = stderr_keep - self.err_len;
+        const keep = @min(room, got);
+        @memcpy(self.err[self.err_len..][0..keep], buf[0..keep]);
+        self.err_len += keep;
+        return true;
+    }
+
+    /// Reads the standard error pipe until it is empty when the program has gone (stdout reached its end): what is left in it
+    /// is the last thing it said, and nothing will read it again. Bounded, so a descendant that keeps the pipe open cannot
+    /// hold the editor.
+    fn drainErr(self: *Transport) void {
+        const POLL = std.posix.POLL;
+        var rounds: usize = 0;
+        while (!self.err_eof and rounds < 64) : (rounds += 1) {
+            const f = self.child.stderr orelse {
+                self.err_eof = true;
+                return;
+            };
+            var fds = [1]std.posix.pollfd{.{ .fd = f.handle, .events = POLL.IN, .revents = 0 }};
+            const n = std.posix.poll(&fds, 0) catch {
+                self.err_eof = true;
+                return;
+            };
+            if (n == 0) return;
+            if (fds[0].revents & (POLL.IN | POLL.HUP | POLL.ERR) == 0) return;
+            if (!self.readErr(f)) return;
         }
     }
 

@@ -320,14 +320,22 @@ pub const Runtime = struct {
     }
 
     /// One `LanguageHealth` per language of the table, in the table's order; the caller frees the slice. Every string in it is
-    /// borrowed: the table's, or the runtime's (the commands and `PATH` live in the host's arena for as long as the runtime does).
+    /// borrowed: the table's, or the runtime's (the commands and `PATH` live in the host's arena for as long as the runtime does;
+    /// `path` and `said` live in the runtime's language-server table, valid until the next call or until that table changes).
     /// Nothing is started: the `found` fields are `access` calls on `PATH`, and the state is what the server table already says.
     /// See `health.zig` for what each field means.
-    pub fn languageHealth(rt: *const Runtime, gpa: std.mem.Allocator) ![]core.LanguageHealth {
+    pub fn languageHealth(rt: *Runtime, gpa: std.mem.Allocator) ![]core.LanguageHealth {
         const out = try gpa.alloc(core.LanguageHealth, syntax.table.len);
         errdefer gpa.free(out);
         for (syntax.table, out, 0..) |row, *h, i| {
             const command = rt.lsp.commands.get(row.lang) orelse &.{};
+            const state = rt.serverState(row.lang, command.len != 0);
+            // where the program is (and how many copies are behind it): only a command has a place to look for
+            const where_ = if (command.len == 0)
+                lsp.program.Where{ .first = null, .others = 0 }
+            else
+                try lsp.program.whereIs(rt.gpa, rt.io, command[0], rt.lsp.path);
+            rt.lsp.setPath(rt.gpa, row.lang, where_);
             h.* = .{
                 .title = row.title,
                 .variable = syntax.server_env_names[i],
@@ -336,10 +344,13 @@ pub const Runtime = struct {
                 .command = command,
                 .source = if (rt.lsp.from_environment.contains(row.lang)) .environment else .table,
                 .found = if (command.len == 0) null else lsp.program.availableIn(rt.io, command[0], rt.lsp.path),
-                .state = rt.serverState(row.lang, command.len != 0),
+                .state = state,
                 .features = rt.serverFeatures(row.lang),
                 .open_buffers = rt.openBuffersOf(row.lang),
                 .hint = row.hint,
+                .path = rt.lsp.pathOf(row.lang),
+                .also_on_path = rt.lsp.otherCopiesOf(row.lang),
+                .said = if (state == .failed or state == .ended) rt.lsp.saidOf(row.lang) else "",
             };
         }
         return out;

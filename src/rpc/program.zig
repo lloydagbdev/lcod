@@ -51,11 +51,43 @@ pub const Where = struct {
 /// in order: the first that has an executable `name` is `first`, each later one adds to `others` (the same entry twice counts once). Null `first` for no `PATH`, no match and on
 /// Windows (the spawn tries the extensions itself, nothing is said). Only `access` calls: nothing is started.
 pub fn whereIs(gpa: std.mem.Allocator, io: std.Io, name: []const u8, path: ?[]const u8) std.mem.Allocator.Error!Where {
-    _ = gpa;
-    _ = io;
-    _ = name;
-    _ = path;
-    @panic("TODO");
+    if (builtin.os.tag == .windows) return .{ .first = null, .others = 0 };
+    const dir = std.Io.Dir.cwd();
+    if (std.mem.indexOfScalar(u8, name, '/') != null) {
+        // a name with a slash is a path: it is itself when it can be run, whatever the PATH
+        if (!access(io, dir, name)) return .{ .first = null, .others = 0 };
+        return .{ .first = try gpa.dupe(u8, name), .others = 0 };
+    }
+    const search = path orelse return .{ .first = null, .others = 0 };
+    var first: ?[]u8 = null;
+    errdefer if (first) |f| gpa.free(f);
+    var others: usize = 0;
+    // The entries that already gave a match: the same entry twice on the PATH is the same program, not a second one.
+    var matched: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer matched.deinit(gpa);
+    var it = std.mem.splitScalar(u8, search, ':');
+    while (it.next()) |entry| {
+        if (entry.len == 0) continue; // an empty entry is not a folder to run from
+        const probe = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ entry, name });
+        defer gpa.free(probe);
+        if (!access(io, dir, probe)) continue;
+        if (first == null) {
+            first = try gpa.dupe(u8, probe);
+            try matched.append(gpa, entry);
+            continue;
+        }
+        var seen = false;
+        for (matched.items) |e| {
+            if (std.mem.eql(u8, e, entry)) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) continue;
+        try matched.append(gpa, entry);
+        others += 1;
+    }
+    return .{ .first = first, .others = others };
 }
 
 // ---------------------------------------------------------------- tests

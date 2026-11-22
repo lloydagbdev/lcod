@@ -64,6 +64,16 @@ const LspServer = struct {
     client: ?*lsp.Client,
     /// The session answered `initialize` before its client went: the server ended, it did not fail to start.
     was_ready: bool = false,
+    /// The first line the server wrote on its standard error before it died (cleaned by `saidLine`), owned here for the
+    /// session: the health check borrows it. Empty until it dies (or when it said nothing).
+    said: []u8 = &.{},
+};
+
+/// The health check's look at the `PATH` for one language: where the program is and how many copies are behind it (owned here,
+/// remade by `Runtime.languageHealth`).
+const PathAnswer = struct {
+    first: ?[]u8 = null,
+    others: usize = 0,
 };
 
 /// A buffer the language server of its language has been told about.
@@ -110,6 +120,9 @@ pub const State = struct {
     /// The languages whose command `FUGON_LSP_<NAME>` replaced (`configureServers`), for the health check's source.
     from_environment: std.EnumSet(syntax.Lang) = .empty,
     servers: std.ArrayList(LspServer) = .empty,
+    /// Where each language's program is, as `languageHealth` last looked on the `PATH` (owned here: the returned health data
+    /// borrows it).
+    paths: std.EnumArray(syntax.Lang, PathAnswer) = std.EnumArray(syntax.Lang, PathAnswer).initFill(.{}),
     docs: std.ArrayList(LspDoc) = .empty,
     /// The completion request in flight, if any (a newer request replaces it).
     completion: ?PendingCompletion = null,
@@ -164,8 +177,38 @@ pub const State = struct {
         self.jumps.deinit(gpa);
         for (self.docs.items) |*d| freeDoc(gpa, d);
         self.docs.deinit(gpa);
-        for (self.servers.items) |sv| if (sv.client) |c| c.deinit();
+        for (self.servers.items) |sv| {
+            if (sv.client) |c| c.deinit();
+            gpa.free(sv.said);
+        }
         self.servers.deinit(gpa);
+        for (&self.paths.values) |*p| if (p.first) |f| gpa.free(f);
+    }
+
+    /// Replaces what the health check knows about where `lang`'s program is (the old answer is freed; the new one is owned here).
+    pub fn setPath(self: *State, gpa: std.mem.Allocator, lang: syntax.Lang, where_: lsp.program.Where) void {
+        const slot = self.paths.getPtr(lang);
+        if (slot.first) |f| gpa.free(f);
+        slot.first = where_.first;
+        slot.others = where_.others;
+    }
+
+    /// Where `lang`'s program is, as the last `languageHealth` found it; empty when it is not known.
+    pub fn pathOf(self: *const State, lang: syntax.Lang) []const u8 {
+        return if (self.paths.getPtrConst(lang).first) |f| f else "";
+    }
+
+    /// How many more programs of `lang`'s name are behind the one that runs on the `PATH`.
+    pub fn otherCopiesOf(self: *const State, lang: syntax.Lang) usize {
+        return self.paths.getPtrConst(lang).others;
+    }
+
+    /// What `lang`'s server wrote on its standard error before it died, cleaned; empty when it said nothing or has not died.
+    pub fn saidOf(self: *const State, lang: syntax.Lang) []const u8 {
+        for (self.servers.items) |sv| {
+            if (sv.lang == lang) return sv.said;
+        }
+        return "";
     }
 };
 
@@ -173,9 +216,27 @@ fn serverFor(rt: *Runtime, lang: syntax.Lang) Runtime.Error!?*lsp.Client {
     for (rt.lsp.servers.items) |sv| {
         if (sv.lang == lang) return sv.client;
     }
-    const argv = rt.lsp.commands.get(lang) orelse return null;
+    const command = rt.lsp.commands.get(lang) orelse return null;
+    // The host's PATH says which copy runs: the same one the health check names. Without a PATH the spawn decides as before;
+    // with one, a program that is not there is not started at all (the inherited process PATH is not the host's).
+    var argv = command;
+    var resolved: ?[]const []const u8 = null;
+    defer if (resolved) |a| rt.gpa.free(a);
+    var where_: ?lsp.program.Where = null;
+    defer if (where_) |w| w.deinit(rt.gpa);
+    if (command.len > 0) {
+        where_ = try lsp.program.whereIs(rt.gpa, rt.io, command[0], rt.lsp.path);
+        if (where_.?.first) |first| {
+            const words = try rt.gpa.alloc([]const u8, command.len);
+            @memcpy(words, command);
+            words[0] = first;
+            argv = words;
+            resolved = words;
+        }
+    }
     // started once; one that cannot be (not installed) is remembered as such
-    const client = lsp.Client.start(rt.gpa, rt.io, argv, rt.root, null) catch |err| switch (err) {
+    const found = rt.lsp.path == null or (where_ != null and where_.?.first != null);
+    const client: ?*lsp.Client = if (command.len == 0 or !found) null else lsp.Client.start(rt.gpa, rt.io, argv, rt.root, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     };
@@ -188,6 +249,23 @@ fn freeDoc(gpa: std.mem.Allocator, d: *LspDoc) void {
     gpa.free(d.messages);
     gpa.free(d.path);
     gpa.free(d.uri);
+}
+
+/// The first line of what a program wrote on its standard error, as the health report shows it: cut at a line break, at most
+/// `core.said_max` bytes (a cut inside a UTF-8 sequence goes back to the start of that character), every control byte (below
+/// 0x20, and 0x7f) shown as `?` so a terminal escape cannot reach the screen, and trailing blanks taken off. Owned by `gpa`.
+fn saidLine(gpa: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error![]u8 {
+    var line = text;
+    if (std.mem.indexOfAny(u8, line, "\r\n")) |i| line = line[0..i];
+    var n = @min(line.len, core.said_max);
+    if (n < line.len) {
+        // the byte at `n` would start the kept text: if it is a continuation, the character before it is not whole
+        while (n > 0 and line[n] & 0xC0 == 0x80) n -= 1;
+    }
+    const kept = std.mem.trimEnd(u8, line[0..n], " \t");
+    const out = try gpa.alloc(u8, kept.len);
+    for (kept, out) |c, *o| o.* = if (c < 0x20 or c == 0x7f) '?' else c;
+    return out;
 }
 
 fn docOf(rt: *Runtime, id: core.BufferId) ?*LspDoc {
@@ -332,18 +410,25 @@ pub fn serviceLsp(rt: *Runtime) Runtime.Error!void {
         errdefer rt.gpa.free(doc_path);
         try rt.lsp.docs.append(rt.gpa, .{ .id = id, .lang = lang, .path = doc_path, .uri = uri });
     }
-    // each server is started when a document needs it, listened to, and its documents brought up to date
+    // each server is started when a document needs it, listened to, and its documents brought up to date. Listening comes
+    // first: a server that has gone is freed below, with what it said, in the same round that notices it (the health check
+    // that sees `failed` must already be able to say why).
+    for (rt.lsp.servers.items) |sv| if (sv.client) |c| c.update();
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
     for (rt.lsp.docs.items) |*d| {
         const client = (try serverFor(rt, d.lang)) orelse continue;
         if (client.session.state == .dead) {
-            // the server went away: it is not started again, and what it said is no longer true
+            // the server went away: it is not started again, and what it said is no longer true. What it wrote on its standard
+            // error before it went is why: keep its first line with the server, for the health check, then free the client.
             const was_ready = client.session.was_ready;
+            const said = try saidLine(rt.gpa, client.standardError());
             client.deinit();
             for (rt.lsp.servers.items) |*sv| {
                 if (sv.lang == d.lang) {
                     sv.was_ready = sv.was_ready or was_ready;
                     sv.client = null;
+                    rt.gpa.free(sv.said);
+                    sv.said = said;
                 }
             }
             for (rt.lsp.docs.items) |*o| {

@@ -1444,6 +1444,10 @@ pub const Ui = struct {
         errdefer freeWords(gpa, command);
         const hint = try gpa.dupe(u8, h.hint);
         errdefer gpa.free(hint);
+        const path = try gpa.dupe(u8, h.path);
+        errdefer gpa.free(path);
+        const said = try gpa.dupe(u8, h.said);
+        errdefer gpa.free(said);
         return .{
             .title = title,
             .variable = variable,
@@ -1456,6 +1460,9 @@ pub const Ui = struct {
             .features = h.features,
             .open_buffers = h.open_buffers,
             .hint = hint,
+            .path = path,
+            .also_on_path = h.also_on_path,
+            .said = said,
         };
     }
 
@@ -1842,6 +1849,8 @@ fn freeLanguage(gpa: std.mem.Allocator, h: editor.LanguageHealth) void {
     freeWords(gpa, h.extensions);
     freeWords(gpa, h.command);
     gpa.free(h.hint);
+    gpa.free(h.path);
+    gpa.free(h.said);
 }
 
 /// A palette entry's keys column: `{direct}, {chord}`, with whichever there is; empty when there is neither. Copied into `arena`: a chord

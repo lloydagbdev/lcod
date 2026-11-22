@@ -27,6 +27,17 @@ pub const Pattern = struct {
         return .{ .body = if (anchored) src[1..] else src, .anchor_start = anchored };
     }
 
+    /// What `matchesCounted` says: whether it matched, how many steps it took, and whether it gave up at `stepBudget` (a pattern that backtracks without end on a text: it counts as no match).
+    pub const Result = struct { matched: bool, steps: usize, exhausted: bool };
+
+    /// `matches` that also reports its cost. A match attempt takes at most `stepBudget(pattern length, text length)` steps (a step is one atom tried at one place of the text, a group
+    /// alternative entered, or one start position of an unanchored search); past that it stops and says `exhausted` with `matched == false`, so no pattern can hang the editor. TODO.
+    pub fn matchesCounted(self: Pattern, text: []const u8) Result {
+        _ = self;
+        _ = text;
+        @panic("TODO");
+    }
+
     /// Whether `text` contains a match (anchored at the start when the pattern was `^`-prefixed).
     pub fn matches(self: Pattern, text: []const u8) bool {
         if (self.anchor_start) {
@@ -41,6 +52,15 @@ pub const Pattern = struct {
         return false;
     }
 };
+
+/// The most steps one match attempt may take: a generous multiple of the sizes (an honest pattern takes about one step per byte of text and per atom), plus a floor for tiny ones.
+/// Backtracking patterns that are accepted by `compile` (`a*a*a*b`, a chain of overlapping groups) take polynomial or exponential time on some texts; the budget bounds them.
+pub fn stepBudget(pattern_len: usize, text_len: usize) usize {
+    return 100 * (pattern_len + text_len) + 10_000;
+}
+
+/// How deep groups may nest in a pattern: past it `compile` says `Unsupported` (the matcher must not recurse on a depth a query file chooses).
+pub const max_depth: usize = 32;
 
 /// Whether the pattern uses only what the matcher knows (see the module comment).
 fn valid(pat: []const u8) bool {
@@ -367,4 +387,137 @@ test "lua-style classes" {
     try testing.expect(!try m("^[-+]?%d+$", "1x"));
     try testing.expect(try m("^[-+]?%d*%.%d*$", "3.14"));
     try testing.expect(!try m("^[-+]?%d*%.%d*$", "314"));
+}
+
+fn repeated(gpa: std.mem.Allocator, unit: []const u8, n: usize, head: []const u8, tail: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, head);
+    var i: usize = 0;
+    while (i < n) : (i += 1) try out.appendSlice(gpa, unit);
+    try out.appendSlice(gpa, tail);
+    return out.toOwnedSlice(gpa);
+}
+
+test "a class that starts with ] is the same inside a group as outside it" {
+    try testing.expect(try m("^([])])$", ")"));
+    try testing.expect(try m("^([])])$", "]"));
+    try testing.expect(!try m("^([])])$", "a"));
+    for ([_][]const u8{ "|", "]", "a" }) |t| try testing.expect(try m("^([]|a])$", t));
+    try testing.expect(!try m("^([]|a])$", "b"));
+    try testing.expect(try m("^([^]|a])$", "x"));
+    try testing.expect(!try m("^([^]|a])$", "]"));
+    try testing.expect(!try m("^([^]|a])$", "|"));
+    try testing.expect(try m("^[]|a]$", "|")); // outside a group it always worked
+    try testing.expect(try m("^(b|[]])c$", "]c"));
+}
+
+test "a pattern that would take exponential or polynomial time is cut off by the step budget; honest patterns are not" {
+    const gpa = testing.allocator;
+    const evil = try repeated(gpa, "(a|aa)", 26, "^", "x$");
+    defer gpa.free(evil);
+    const forty = try repeated(gpa, "a", 40, "", "");
+    defer gpa.free(forty);
+    const r1 = (try Pattern.compile(evil)).matchesCounted(forty);
+    try testing.expect(r1.exhausted and !r1.matched);
+    try testing.expect(r1.steps <= stepBudget(evil.len, forty.len) + 1000);
+
+    const stars = "^a*a*a*a*b$";
+    const three_hundred = try repeated(gpa, "a", 300, "", "");
+    defer gpa.free(three_hundred);
+    const r2 = (try Pattern.compile(stars)).matchesCounted(three_hundred);
+    try testing.expect(r2.exhausted and !r2.matched);
+    try testing.expect(r2.steps <= stepBudget(stars.len, three_hundred.len) + 1000);
+    try testing.expect(!(try Pattern.compile(stars)).matches(three_hundred)); // `matches` is the same call, and false
+
+    // honest ones: found or not found, never exhausted
+    const names = try Pattern.compile("^(abs|all|any|bin|bool|bytes|callable|chr)$");
+    const ok = names.matchesCounted("callable");
+    try testing.expect(ok.matched and !ok.exhausted);
+    const no = names.matchesCounted("callables");
+    try testing.expect(!no.matched and !no.exhausted);
+    const big = try gpa.alloc(u8, 2 << 20);
+    defer gpa.free(big);
+    @memset(big, 'a');
+    const scan = (try Pattern.compile("x")).matchesCounted(big); // an unanchored search of 2 MiB for a letter that is not there
+    try testing.expect(!scan.matched and !scan.exhausted);
+    const upper = (try Pattern.compile("^[A-Z]")).matchesCounted(big);
+    try testing.expect(!upper.matched and !upper.exhausted and upper.steps < 100);
+    const ones = try repeated(gpa, "1", 1000, "", ".5");
+    defer gpa.free(ones);
+    const digits = (try Pattern.compile("^[-+]?[0-9]*\\.[0-9]*$")).matchesCounted(ones);
+    try testing.expect(digits.matched and !digits.exhausted);
+}
+
+test "groups nest to max_depth and no deeper; a long chain of atoms does not overflow the stack" {
+    const gpa = testing.allocator;
+    const ok = try repeated(gpa, "(", max_depth, "^", "");
+    defer gpa.free(ok);
+    var ok2: std.ArrayList(u8) = .empty;
+    defer ok2.deinit(gpa);
+    try ok2.appendSlice(gpa, ok);
+    try ok2.append(gpa, 'a');
+    try ok2.appendNTimes(gpa, ')', max_depth);
+    try testing.expect(try m(ok2.items, "a"));
+
+    const deep = try repeated(gpa, "(", max_depth + 1, "^", "");
+    defer gpa.free(deep);
+    var deep2: std.ArrayList(u8) = .empty;
+    defer deep2.deinit(gpa);
+    try deep2.appendSlice(gpa, deep);
+    try deep2.append(gpa, 'a');
+    try deep2.appendNTimes(gpa, ')', max_depth + 1);
+    try testing.expectError(error.Unsupported, Pattern.compile(deep2.items));
+
+    var huge: std.ArrayList(u8) = .empty;
+    defer huge.deinit(gpa);
+    try huge.appendNTimes(gpa, '(', 10_000);
+    try testing.expectError(error.Unsupported, Pattern.compile(huge.items)); // 10 000 deep: rejected, not a crash
+
+    const chain = try repeated(gpa, "a", 200_000, "^", "$");
+    defer gpa.free(chain);
+    const text = try gpa.alloc(u8, 200_000);
+    defer gpa.free(text);
+    @memset(text, 'a');
+    try testing.expect((try Pattern.compile(chain)).matches(text));
+    text[199_999] = 'b';
+    try testing.expect(!(try Pattern.compile(chain)).matches(text));
+}
+
+test "patterns that could never match, or mean something else than they say, do not compile" {
+    for ([_][]const u8{
+        "^abc\\", // a trailing backslash
+        "\\",
+        "%", // a trailing %
+        "abc%",
+        "^*", // a quantifier with nothing before it
+        "*a",
+        "+",
+        "a**", // two quantifiers
+        "^a??",
+        "a+*",
+        "%p", // a Lua class this matcher does not have
+        "%x",
+        "%l",
+        "%u",
+        "%c",
+        "%g",
+        "%z",
+        "%b",
+        "(^a|b)", // an anchor that is not at the start
+        "a^b",
+    }) |pat| {
+        _ = Pattern.compile(pat) catch |err| {
+            try testing.expectEqual(error.Unsupported, err);
+            continue;
+        };
+        std.debug.print("compiled, and it must not: \"{s}\"\n", .{pat});
+        return error.ShouldNotCompile;
+    }
+    // what stays supported: the sets, `%.` and its like, a literal ^ in a class, `$` at the end, and a `^` right after `[`
+    try testing.expect(try m("^[-+]?%d*%.%d*$", "3.14"));
+    try testing.expect(try m("^%a+%-%a+$", "ab-cd"));
+    try testing.expect(try m("^[^a]$", "b"));
+    try testing.expect(try m("^[a^]$", "^"));
+    try testing.expect(try m("^(a|b)c$", "bc"));
 }

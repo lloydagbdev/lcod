@@ -6,7 +6,7 @@ const std = @import("std");
 /// An opaque sRGB colour, 8 bits a channel.
 pub const Rgb = struct { r: u8, g: u8, b: u8 };
 
-/// OKLCH: `l` lightness 0 (black) to 1 (white), `c` chroma 0 (grey) up (about 0.37 at most in sRGB), `h` hue in degrees, 0 up to but not including 360 (0 for a grey).
+/// OKLCH: `l` lightness 0 (black) to 1 (white), `c` chroma 0 (grey) up (about 0.32 at most in sRGB), `h` hue in degrees, 0 up to but not including 360 (0 for a grey).
 pub const Oklch = struct { l: f32, c: f32, h: f32 };
 
 /// Below this chroma a colour is a grey and its hue is only the residue of the matrix round trip (a grey of the 8-bit grid comes back with a
@@ -308,7 +308,7 @@ test "luminance and contrast: the WCAG numbers" {
     try testing.expectApproxEqAbs(@as(f32, 21.0), contrast(rgb(255, 255, 255), rgb(0, 0, 0)), 0.01);
     try testing.expectApproxEqAbs(@as(f32, 21.0), contrast(rgb(0, 0, 0), rgb(255, 255, 255)), 0.01);
     try testing.expectApproxEqAbs(@as(f32, 1.0), contrast(rgb(40, 50, 60), rgb(40, 50, 60)), 0.001);
-    try testing.expectApproxEqAbs(@as(f32, 4.54), contrast(rgb(119, 119, 119), rgb(255, 255, 255)), 0.05); // #777 on white, the classic 4.5 grey
+    try testing.expectApproxEqAbs(@as(f32, 4.54), contrast(rgb(118, 118, 118), rgb(255, 255, 255)), 0.01); // #767676 on white, the classic 4.5 grey (#777777 is 4.48)
 }
 
 test "the guard leaves a readable colour alone and moves only the lightness of an unreadable one" {

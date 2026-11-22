@@ -27,6 +27,7 @@
 //! (`HOME`), on Windows `fugon\settings.zon` under `APPDATA`. No variable set: no file.
 const std = @import("std");
 const builtin = @import("builtin");
+const zon_guard = @import("dap").zon_guard;
 
 /// The settings. Every field has a default; the file names only what it changes.
 pub const Settings = struct {
@@ -137,10 +138,16 @@ pub const Outcome = union(enum) {
     bad: []u8,
 };
 
+/// The longest settings file read: a file of settings and a few dozen key bindings is a few kilobytes; 256 KiB is far more than any real one.
+const max_file_bytes: usize = 256 * 1024;
+
 /// Parses `source`, a `settings.zon`. A field that is not named keeps its default. Any problem (syntax, an unknown field, a value of the wrong type, `tab_width` outside
 /// `tab_width_min`..`tab_width_max`) is `.bad` with the first problem's message; nothing is applied then. Any bytes in, no panic out (a file that is not UTF-8 is `.bad`).
 pub fn parse(gpa: std.mem.Allocator, source: []const u8) error{OutOfMemory}!Outcome {
     if (!std.unicode.utf8ValidateSlice(source)) return .{ .bad = try gpa.dupe(u8, file_name ++ ":1:1: the file is not UTF-8 text") };
+    // std.zon recurses on the text's own nesting and overflows the stack: refuse a file that is too long or nests too deep before it sees it (rule 5)
+    if (source.len > max_file_bytes) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}:1:1: the file is longer than {d} bytes", .{ file_name, max_file_bytes }) };
+    if (zon_guard.nestsTooDeep(source)) return .{ .bad = try std.fmt.allocPrint(gpa, "{s}:1:1: the file nests deeper than {d}", .{ file_name, zon_guard.max_nesting }) };
     // The ZON parser wants a sentinel after the source; the arena holds the values it builds (and the strings in them).
     const z = try gpa.dupeSentinel(u8, source, 0);
     defer gpa.free(z);
@@ -503,4 +510,40 @@ test "the focus settings: unfocused panes are dimmed at first, and the focused b
     try testing.expectEqual(@as(u8, 0), q.settings.pane_dim);
     try testing.expect(q.settings.pane_focus_border);
     try expectBad(".{ .pane_dim = 81 }", "pane_dim");
+}
+
+test "a settings file that is huge or nests very deep is bad, not a crash" {
+    const gpa = testing.allocator;
+    var deep: std.ArrayList(u8) = .empty;
+    defer deep.deinit(gpa);
+    try deep.appendNTimes(gpa, '{', 100_000);
+    const r = try parse(gpa, deep.items);
+    switch (r) {
+        .ok => |*o| {
+            var ok = o.*;
+            ok.arena.deinit();
+            return error.TestUnexpectedResult;
+        },
+        .bad => |m| {
+            defer gpa.free(m);
+            try testing.expect(std.mem.startsWith(u8, m, "settings.zon:"));
+            try testing.expect(std.mem.indexOf(u8, m, "nests deeper") != null or std.mem.indexOf(u8, m, "longer than") != null);
+        },
+    }
+    var wide: std.ArrayList(u8) = .empty;
+    defer wide.deinit(gpa);
+    try wide.appendSlice(gpa, ".{ .syntax = \"");
+    try wide.appendNTimes(gpa, 'a', 300_000);
+    try wide.appendSlice(gpa, "\" }");
+    switch (try parse(gpa, wide.items)) {
+        .ok => |*o| {
+            var ok = o.*;
+            ok.arena.deinit();
+            return error.TestUnexpectedResult;
+        },
+        .bad => |m| {
+            defer gpa.free(m);
+            try testing.expect(std.mem.indexOf(u8, m, "longer than") != null);
+        },
+    }
 }

@@ -6,6 +6,8 @@ pub const frame = @import("frame.zig");
 /// Small helpers over `std.json.Value` for reading protocol messages.
 pub const json = @import("json.zig");
 pub const program = @import("program.zig");
+/// A check to make before a `.zon` text goes to `std.zon`, whose parser overflows the stack on deep nesting.
+pub const zon_guard = @import("zon_guard.zig");
 pub const Transport = @import("transport.zig").Transport;
 /// The client both protocols share: a transport and a session, joined.
 pub const Client = @import("client.zig").Client;
@@ -13,6 +15,7 @@ pub const Client = @import("client.zig").Client;
 test {
     _ = @import("frame.zig");
     _ = @import("program.zig");
+    _ = @import("zon_guard.zig");
     _ = @import("transport.zig");
     _ = @import("client.zig");
 }

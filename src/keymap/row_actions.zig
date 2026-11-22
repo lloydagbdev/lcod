@@ -573,3 +573,26 @@ test "the languages list: Rust, not installed, offers all three; the list can be
     try fx.key(.enter);
     try std.testing.expectEqualStrings("rustup component add rust-analyzer", fx.clip());
 }
+
+test "the languages list keeps its own copy of what the server said and where it runs from, and shows it in the report" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var py = try heapLanguage(gpa, "Python", &.{ "pyright-langserver", "--stdio" }, "npm i -g pyright", .failed, true);
+    py.said = try gpa.dupe(u8, "ModuleNotFoundError: No module named 'pyright'");
+    py.path = try gpa.dupe(u8, "/home/me/.local/bin/pyright-langserver");
+    py.also_on_path = 1;
+    try fx.ui.showLanguagesFrom(gpa, &.{py}, .{});
+    gpa.free(py.said);
+    gpa.free(py.path);
+    freeHeapLanguage(gpa, py);
+    try fx.key(.enter);
+    var said = false;
+    var behind = false;
+    for (fx.ui.finder.items.items) |item| {
+        if (std.mem.eql(u8, item.label, "server said: ModuleNotFoundError: No module named 'pyright'")) said = true;
+        if (std.mem.eql(u8, item.label, "1 more on PATH behind it (which -a pyright-langserver)")) behind = true;
+    }
+    try std.testing.expect(said and behind);
+}

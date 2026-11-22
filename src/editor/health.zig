@@ -38,6 +38,9 @@ pub const Features = struct {
 /// Where the command to run came from.
 pub const CommandSource = enum { table, environment };
 
+/// The longest `said` kept, in bytes (a line cut there).
+pub const said_max: usize = 200;
+
 /// One language. Every slice is borrowed: static (the table) or owned by the runtime for as long as it lives; the caller copies what it keeps.
 pub const LanguageHealth = struct {
     /// The name to show (`Python`, `C#`, `TypeScript`).
@@ -61,6 +64,13 @@ pub const LanguageHealth = struct {
     open_buffers: usize = 0,
     /// How to install the server, one line; empty for none.
     hint: []const u8 = "",
+    /// Where `command[0]` is: the path that would run (a `PATH` entry and the name, or the name itself when it has a slash); empty when it is not known (no command, not found, no `PATH` known, Windows).
+    path: []const u8 = "",
+    /// How many more programs of that name are behind it on the `PATH` (`rpc.program.whereIs`): a second copy that is not the one that runs, which is how a stale one hides a good one.
+    also_on_path: usize = 0,
+    /// The first line of what the server wrote on its standard error before it died (`failed` and `ended`), at most `said_max` bytes, control bytes shown as `?`; empty when it said nothing, did
+    /// not die, or the system cannot say. It is why a server `failed to start` (`ModuleNotFoundError: No module named 'pyright'`).
+    said: []const u8 = "",
 };
 
 /// The tools that are not a language's.

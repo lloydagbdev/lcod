@@ -59,6 +59,11 @@ pub fn Client(comptime Session: type, comptime Hooks: type) type {
             c.flush();
         }
 
+        /// What the program wrote on its standard error, the first bytes (see `Transport.stderrText`); empty on Windows.
+        pub fn standardError(c: *const @This()) []const u8 {
+            return c.transport.stderrText();
+        }
+
         /// One round: what the process sent is handled, and what is queued to send goes out. Never blocks.
         pub fn update(c: *@This()) void {
             c.transport.pump();

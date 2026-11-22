@@ -36,6 +36,8 @@ pub const ToolHealth = @import("health.zig").ToolHealth;
 pub const ServerState = @import("health.zig").ServerState;
 pub const ServerFeatures = @import("health.zig").Features;
 pub const CommandSource = @import("health.zig").CommandSource;
+/// The longest line a server said that the health report keeps.
+pub const said_max = @import("health.zig").said_max;
 /// The environment variables that replace a language server (`FUGON_LSP_ZIG`, ...), for a host's `--help`.
 pub const server_env_names = @import("syntax").server_env_names;
 /// What the runtime reports on its own: a file saved, reloaded, changed under unsaved edits, deleted, a command that failed.
@@ -2312,6 +2314,7 @@ test {
     _ = @import("runtime_health_test.zig");
     _ = @import("runtime_launch_test.zig");
     _ = @import("launch_default.zig");
+    _ = @import("runtime_why_test.zig");
     _ = @import("runtime_shebang_test.zig");
     _ = @import("runtime_root_test.zig");
     _ = @import("runtime_tidy_test.zig");

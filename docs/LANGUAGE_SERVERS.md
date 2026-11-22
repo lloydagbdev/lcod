@@ -162,8 +162,12 @@ Open a file of the language. If the program is on the `PATH`, the editor starts 
 and the file opens with colours only. A server that dies is not restarted.
 
 To see which programs the editor would run, read the table in `docs/USER_GUIDE.md` (section 8) or the variables in `fugon --help`. To see whether a
-program itself is there, `command -v <program>`. A list of every language with its server, whether it was found, whether it is running and what it
-can do is planned for `Alt+K l l`; it is not in the editor yet (`docs/ROADMAP.md`, "Next: a list of the languages, and a health check").
+program itself is there, `command -v <program>`. `Alt+K l l` lists every language with its server, whether it was found, whether it is running and what it
+can do; `Enter` on a row opens its health check. For the server, the check says which copy on `PATH` the editor runs (`runs from {path}`) and, when
+other copies of the same name are behind it, `{n} more on PATH behind it (which -a {program})`: a stale copy earlier on `PATH` is how a good one stops
+being used. A server that failed to start or stopped also has its first line of standard error in the report (`server said: ...`), which is usually the
+reason: the pip `pyright-langserver` above says `ModuleNotFoundError: No module named 'pyright'`. There is no exit status in the report, and on Windows
+the standard error is not read yet, so there the report stops at `server failed to start`.
 
 ## On this machine
 

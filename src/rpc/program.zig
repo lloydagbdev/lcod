@@ -35,6 +35,61 @@ fn access(io: std.Io, dir: std.Io.Dir, path: []const u8) bool {
     return true;
 }
 
+/// Where a program is: the first match, and how many more there are behind it on the `PATH`.
+pub const Where = struct {
+    /// The path of the program that would run (a `PATH` entry, a slash and the name; or the name itself when it has a slash), allocated; null when there is none.
+    first: ?[]u8,
+    /// Further matches in other `PATH` entries (a name with a slash has none).
+    others: usize,
+
+    pub fn deinit(self: Where, gpa: std.mem.Allocator) void {
+        if (self.first) |f| gpa.free(f);
+    }
+};
+
+/// Looks for `name` as `available` does, but says where: a name with a `/` is itself when it can be run (`others` 0); else each entry of `path` (split at `:`; an empty entry is skipped)
+/// in order: the first that has an executable `name` is `first`, each later one adds to `others` (the same entry twice counts once). Null `first` for no `PATH`, no match and on
+/// Windows (the spawn tries the extensions itself, nothing is said). Only `access` calls: nothing is started.
+pub fn whereIs(gpa: std.mem.Allocator, io: std.Io, name: []const u8, path: ?[]const u8) std.mem.Allocator.Error!Where {
+    if (builtin.os.tag == .windows) return .{ .first = null, .others = 0 };
+    const dir = std.Io.Dir.cwd();
+    if (std.mem.indexOfScalar(u8, name, '/') != null) {
+        // a name with a slash is a path: it is itself when it can be run, whatever the PATH
+        if (!access(io, dir, name)) return .{ .first = null, .others = 0 };
+        return .{ .first = try gpa.dupe(u8, name), .others = 0 };
+    }
+    const search = path orelse return .{ .first = null, .others = 0 };
+    var first: ?[]u8 = null;
+    errdefer if (first) |f| gpa.free(f);
+    var others: usize = 0;
+    // The entries that already gave a match: the same entry twice on the PATH is the same program, not a second one.
+    var matched: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer matched.deinit(gpa);
+    var it = std.mem.splitScalar(u8, search, ':');
+    while (it.next()) |entry| {
+        if (entry.len == 0) continue; // an empty entry is not a folder to run from
+        const probe = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ entry, name });
+        defer gpa.free(probe);
+        if (!access(io, dir, probe)) continue;
+        if (first == null) {
+            first = try gpa.dupe(u8, probe);
+            try matched.append(gpa, entry);
+            continue;
+        }
+        var seen = false;
+        for (matched.items) |e| {
+            if (std.mem.eql(u8, e, entry)) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) continue;
+        try matched.append(gpa, entry);
+        others += 1;
+    }
+    return .{ .first = first, .others = others };
+}
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -63,4 +118,43 @@ test "availableIn says nothing without a PATH, and a path is checked whatever th
     // a name with a slash is a path: it does not need a PATH
     try testing.expectEqual(@as(?bool, true), availableIn(testing.io, "/bin/sh", null));
     try testing.expectEqual(@as(?bool, false), availableIn(testing.io, "/nonexistent-dir-for-test/sh", null));
+}
+
+test "whereIs: the first match and how many are behind it; entries twice, empty ones and files that cannot be run do not count" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "a", "b", "c", "d" }) |d| try tmp.dir.createDirPath(testing.io, d);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/tool", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b/tool", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "c/tool", .data = "not runnable\n", .flags = .{ .permissions = .fromMode(0o644) } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "d/tool", .data = "#!/bin/sh\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const path = try std.fmt.allocPrint(testing.allocator, "{s}/nothing::{s}/a:{s}/c:{s}/b:{s}/a:{s}/d", .{ root, root, root, root, root, root });
+    defer testing.allocator.free(path);
+
+    const w = try whereIs(testing.allocator, testing.io, "tool", path);
+    defer w.deinit(testing.allocator);
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/a/tool", .{root});
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(want, w.first.?);
+    try testing.expectEqual(@as(usize, 2), w.others); // b and d; c cannot be run and the second a is the first again
+
+    const none = try whereIs(testing.allocator, testing.io, "no-such-tool", path);
+    defer none.deinit(testing.allocator);
+    try testing.expect(none.first == null);
+    try testing.expectEqual(@as(usize, 0), none.others);
+
+    const no_path = try whereIs(testing.allocator, testing.io, "tool", null);
+    try testing.expect(no_path.first == null);
+
+    const abs = try std.fmt.allocPrint(testing.allocator, "{s}/b/tool", .{root});
+    defer testing.allocator.free(abs);
+    const direct = try whereIs(testing.allocator, testing.io, abs, path); // a name with a slash is itself, whatever the PATH
+    defer direct.deinit(testing.allocator);
+    try testing.expectEqualStrings(abs, direct.first.?);
+    try testing.expectEqual(@as(usize, 0), direct.others);
+    const missing = try whereIs(testing.allocator, testing.io, "/no/such/dir/tool", path);
+    try testing.expect(missing.first == null);
 }

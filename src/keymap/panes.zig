@@ -19,12 +19,75 @@ pub const Placed = struct { view: editor.ViewId, rect: Rect };
 /// One seam: the gap between the two halves of a split, as a handle that stays good until the tree changes shape (a split or a close).
 pub const Seam = enum(usize) { _ };
 
+/// A dock: an area against one edge of the window, outside the tree of panes, empty until something is put in it (`docs/ROADMAP.md`, "Next, before the debug pane:
+/// docks"). The left and right docks take the whole height, the bottom one the width between them. The same three as `tiles.Dock` (the window's pixel model).
+pub const Dock = enum {
+    left,
+    right,
+    bottom,
+
+    pub const all = [_]Dock{ .left, .right, .bottom };
+
+    pub fn index(d: Dock) usize {
+        return @backingInt(d);
+    }
+};
+
+/// The smallest a dock gets in the terminal's cells (columns for the sides, rows for the bottom one): a dock smaller than this has no room for its title.
+pub const dock_min: u32 = 6;
+/// A dock's first size in cells: columns for the left and the right dock, rows for the bottom one.
+pub const dock_default: [3]u32 = .{ 28, 32, 10 };
+/// The most of the room (in thousandths) a dock may take: the panes always keep the rest.
+pub const dock_max_share: u32 = 600;
+
+/// The terminal's docks: which are open, how big (cells) and which holds the focus. Pure data and geometry; the window's docks are `tiles.Docks` in pixels, behind the same
+/// `Backend.DockVTable`.
+pub const DockState = struct {
+    open: [3]bool = @splat(false),
+    size: [3]u32 = dock_default,
+    /// The dock that has the focus; the core's focused view stays what it was (the focus returns to it when the dock closes or the focus leaves).
+    focus: ?Dock = null,
+
+    /// Where the open docks and what is left for the panes are, for a window of `area` with `gap` cells between a dock and what is beside it. The left dock is cut
+    /// first, then the right, then the bottom one from what remains (so the bottom dock lies between the side ones). A size is kept between `dock_min` and
+    /// `dock_max_share` of the room it is cut from, less the gap; an area too small for that gives a dock of size 0 and never a negative size or a panic.
+    pub fn room(s: *const DockState, area: Rect, gap: u32) Room {
+        _ = .{ s, area, gap };
+        @panic("TODO");
+    }
+
+    pub const Room = struct {
+        /// Indexed by `Dock`; null for a dock that is closed.
+        docks: [3]?Rect = @splat(null),
+        /// What the panes share.
+        panes: Rect,
+    };
+};
+
 /// What the shared UI (`Ui`) needs of a layout, whoever keeps it: the terminal's cell tree (`Layout`, behind the `Ui` itself) or the window's tiles (`src/tiles`, in
 /// `src/desktop`). The geometry stays in the layout: `neighbour`, `exchange` and `resize` are asked in terms of directions and views, so a pane means a pixel
 /// rectangle to one host and a cell rectangle to the other. A backend holds `ViewId`s, never anything of a buffer.
 pub const Backend = struct {
     ctx: *anyopaque,
     vt: *const VTable,
+    /// How docks work in this layout; null when it has none (the shared UI then says so and does nothing).
+    docks: ?*const DockVTable = null,
+
+    /// What the shared UI needs of docks, whoever keeps them. Geometry stays in the layout, as for panes.
+    pub const DockVTable = struct {
+        is_open: *const fn (ctx: *anyopaque, d: Dock) bool,
+        /// Opens a closed dock (and gives it the focus) or closes an open one (focus that was in it goes back to the panes).
+        toggle: *const fn (ctx: *anyopaque, d: Dock) void,
+        /// The dock that has the focus, if one has.
+        focused: *const fn (ctx: *anyopaque) ?Dock,
+        /// Moves the focus one step in `dir` between the panes and the docks: from the focused dock to the dock or the panes that lie that way, or, with the focus in the
+        /// panes, from `view`'s pane (which has no neighbouring pane that way) to an open dock beyond its edge. False, and nothing changes, when nothing lies that way.
+        focus_toward: *const fn (ctx: *anyopaque, view: editor.ViewId, dir: Dir) bool,
+        /// The focused dock's contents go to dock `to` (they trade places with what `to` held, open or not); the focus follows them. False when no dock has the focus or `to` is it.
+        send: *const fn (ctx: *anyopaque, to: Dock) bool,
+        /// Moves the inner edge of dock `d` by one step of the layout's own size: bigger when `grow`. False when it is closed or already at its limit.
+        resize: *const fn (ctx: *anyopaque, d: Dock, grow: bool) bool,
+    };
 
     pub const VTable = struct {
         /// The most panes this layout holds (at most `max_panes`).

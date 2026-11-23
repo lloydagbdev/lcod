@@ -95,6 +95,8 @@ pub const Ui = struct {
     /// `panes`, `pane_area`, `placedPanes`, `focusPaneAt` and the seam functions (all of them cell geometry) are not used.
     pane_backend: ?keymap.panes.Backend = null,
     pane_area: keymap.panes.Rect = .{},
+    /// The terminal's docks (`keymap.panes.DockState`); a host with its own layout (`pane_backend`) keeps its own and these are not used.
+    docks: keymap.panes.DockState = .{},
     pane_gap: u32 = 1,
     /// Which side of the focused pane the next new pane goes on: set by the `Alt+W` mode and the split actions, `.right` for a split that came from
     /// the core's own command (the palette's "Split view").
@@ -889,6 +891,12 @@ pub const Ui = struct {
                 .pane_exchange_right => try ui.paneAction(gpa, rt, .{ .exchange = .right }),
                 .pane_exchange_up => try ui.paneAction(gpa, rt, .{ .exchange = .up }),
                 .pane_exchange_down => try ui.paneAction(gpa, rt, .{ .exchange = .down }),
+                .dock_left => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
+                .dock_right => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
+                .dock_bottom => try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom }),
+                .dock_send_left => try ui.paneAction(gpa, rt, .{ .dock_send = .left }),
+                .dock_send_right => try ui.paneAction(gpa, rt, .{ .dock_send = .right }),
+                .dock_send_bottom => try ui.paneAction(gpa, rt, .{ .dock_send = .bottom }),
             },
         }
     }
@@ -905,6 +913,10 @@ pub const Ui = struct {
         exchange: keymap.panes.Dir,
         /// Closes the focused pane (its view; the file stays open). Says so, and does nothing, when it is the only pane.
         close,
+        /// Shows the dock, or hides it when it is shown; showing it gives it the focus.
+        dock_toggle: keymap.panes.Dock,
+        /// The focused dock's contents go to that dock (the focus follows them). Says so when no dock has the focus.
+        dock_send: keymap.panes.Dock,
     };
 
     /// A key while the `Alt+W` mode is on, as the host reads it.
@@ -1004,13 +1016,35 @@ pub const Ui = struct {
 
     /// The layout the pane actions go through: the host's (`pane_backend`), or the terminal's cell tree kept in `panes`.
     pub fn paneBackend(ui: *Ui) keymap.panes.Backend {
-        return ui.pane_backend orelse .{ .ctx = ui, .vt = &cell_backend };
+        return ui.pane_backend orelse .{ .ctx = ui, .vt = &cell_backend, .docks = &cell_docks };
     }
 
     /// Where each pane is, in the order of the tree, for the area `setPaneArea` gave: what a host draws. Empty before the first `syncPanes`.
     pub fn placedPanes(ui: *const Ui, out: *[keymap.panes.max_panes]keymap.panes.Placed) []keymap.panes.Placed {
         if (ui.panes) |*layout| return layout.place(ui.pane_area, ui.pane_gap, out);
         return out[0..0];
+    }
+
+    /// One open dock, placed: where it is, and whether it holds the focus. What a dock shows is the host's (an empty dock shows its name and that it is empty).
+    pub const PlacedDock = struct { dock: keymap.panes.Dock, rect: keymap.panes.Rect, focused: bool };
+
+    /// The open docks, left, right, bottom, with their rectangles in the pane area (`setPaneArea`); the panes of `placedPanes` lie in what they leave. For a host
+    /// with its own layout (`pane_backend`) this is empty: it places its own.
+    pub fn placedDocks(ui: *const Ui, out: *[3]PlacedDock) []PlacedDock {
+        _ = .{ ui, out };
+        @panic("TODO");
+    }
+
+    /// The dock that has the focus (so typing must not reach a buffer: an empty dock takes no text), for either kind of layout.
+    pub fn dockFocused(ui: *Ui) ?keymap.panes.Dock {
+        const docks = ui.paneBackend().docks orelse return null;
+        return docks.focused(ui.paneBackend().ctx);
+    }
+
+    /// Whether the dock is shown.
+    pub fn dockOpen(ui: *Ui, d: keymap.panes.Dock) bool {
+        const docks = ui.paneBackend().docks orelse return false;
+        return docks.is_open(ui.paneBackend().ctx, d);
     }
 
     /// Runs a pane command (see `PaneAction`), and keeps the tree following the views (`syncPanes`).
@@ -1035,6 +1069,7 @@ pub const Ui = struct {
                 // The focus stays with the same view: it is the pane that moves.
                 _ = layout.exchange(rt.focusedView(), dir);
             },
+            .dock_toggle, .dock_send => @panic("TODO"),
             .close => {
                 if (layout.count() <= 1) return ui.say(gpa, "only pane: nothing to close", .{});
                 try rt.run(.{ .view = .close });
@@ -2063,6 +2098,45 @@ fn cellExchange(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir) boo
 fn cellResize(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir, grow: bool) bool {
     const layout = if (cellUi(ctx).panes) |*l| l else return false;
     return layout.resize(view, dir, if (grow) 50 else -50);
+}
+
+const cell_docks: keymap.panes.Backend.DockVTable = .{
+    .is_open = cellDockOpen,
+    .toggle = cellDockToggle,
+    .focused = cellDockFocused,
+    .focus_toward = cellDockFocusToward,
+    .send = cellDockSend,
+    .resize = cellDockResize,
+};
+
+fn cellDockOpen(ctx: *anyopaque, d: keymap.panes.Dock) bool {
+    _ = .{ ctx, d };
+    @panic("TODO");
+}
+
+fn cellDockToggle(ctx: *anyopaque, d: keymap.panes.Dock) void {
+    _ = .{ ctx, d };
+    @panic("TODO");
+}
+
+fn cellDockFocused(ctx: *anyopaque) ?keymap.panes.Dock {
+    _ = ctx;
+    @panic("TODO");
+}
+
+fn cellDockFocusToward(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir) bool {
+    _ = .{ ctx, view, dir };
+    @panic("TODO");
+}
+
+fn cellDockSend(ctx: *anyopaque, to: keymap.panes.Dock) bool {
+    _ = .{ ctx, to };
+    @panic("TODO");
+}
+
+fn cellDockResize(ctx: *anyopaque, d: keymap.panes.Dock, grow: bool) bool {
+    _ = .{ ctx, d, grow };
+    @panic("TODO");
 }
 
 const cell_backend: keymap.panes.Backend.VTable = .{

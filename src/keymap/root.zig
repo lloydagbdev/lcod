@@ -138,6 +138,13 @@ pub const Shell = enum {
     pane_exchange_right,
     pane_exchange_up,
     pane_exchange_down,
+    /// Docks: show or hide the left, right or bottom dock (`Alt+1`, `Alt+2`, `Alt+3`), and send the focused dock's contents to another dock (`Alt+Shift+1/2/3`).
+    dock_left,
+    dock_right,
+    dock_bottom,
+    dock_send_left,
+    dock_send_right,
+    dock_send_bottom,
 };
 
 /// What a chord runs: an editor action by its catalog id, or a shell action.
@@ -293,6 +300,16 @@ pub const root: []const Entry = &.{
             .{ .key = 'k', .label = "up", .node = .{ .run = .{ .shell = .pane_exchange_up } } },
             .{ .key = 'l', .label = "right", .node = .{ .run = .{ .shell = .pane_exchange_right } } },
         } } },
+        .{ .key = 'd', .label = "docks", .node = .{ .menu = &.{
+            .{ .key = 'l', .label = "left", .node = .{ .run = .{ .shell = .dock_left } } },
+            .{ .key = 'r', .label = "right", .node = .{ .run = .{ .shell = .dock_right } } },
+            .{ .key = 'b', .label = "bottom", .node = .{ .run = .{ .shell = .dock_bottom } } },
+        } } },
+        .{ .key = 'o', .label = "send dock to", .node = .{ .menu = &.{
+            .{ .key = 'l', .label = "left", .node = .{ .run = .{ .shell = .dock_send_left } } },
+            .{ .key = 'r', .label = "right", .node = .{ .run = .{ .shell = .dock_send_right } } },
+            .{ .key = 'b', .label = "bottom", .node = .{ .run = .{ .shell = .dock_send_bottom } } },
+        } } },
         .{ .key = 's', .label = "resize", .node = .{ .run = .{ .shell = .pane_resize } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "view.close" } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "view.next" } } },
@@ -357,6 +374,12 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_split_right => "Split pane right",
         .pane_split_up => "Split pane up",
         .pane_split_down => "Split pane down",
+        .dock_left => "Left dock",
+        .dock_right => "Right dock",
+        .dock_bottom => "Bottom dock",
+        .dock_send_left => "Send dock to the left",
+        .dock_send_right => "Send dock to the right",
+        .dock_send_bottom => "Send dock to the bottom",
         .pane_focus_left => "Focus pane left",
         .pane_focus_right => "Focus pane right",
         .pane_focus_up => "Focus pane up",
@@ -415,6 +438,12 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_split_right => "Show the current buffer in a new pane on the right of this one.",
         .pane_split_up => "Show the current buffer in a new pane on the up of this one.",
         .pane_split_down => "Show the current buffer in a new pane on the down of this one.",
+        .dock_left => "Show the left dock, or hide it when it is shown. A dock is empty until something is put in it.",
+        .dock_right => "Show the right dock, or hide it when it is shown. A dock is empty until something is put in it.",
+        .dock_bottom => "Show the bottom dock, or hide it when it is shown. A dock is empty until something is put in it.",
+        .dock_send_left => "Move what the focused dock holds to the left dock.",
+        .dock_send_right => "Move what the focused dock holds to the right dock.",
+        .dock_send_bottom => "Move what the focused dock holds to the bottom dock.",
         .pane_focus_left => "Give the focus to the pane on the left of this one.",
         .pane_focus_right => "Give the focus to the pane on the right of this one.",
         .pane_focus_up => "Give the focus to the pane on the up of this one.",
@@ -902,6 +931,12 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
     .{ .chord = "wmk", .runs = "shell:pane_exchange_up" },
     .{ .chord = "wml", .runs = "shell:pane_exchange_right" },
+    .{ .chord = "wdl", .runs = "shell:dock_left" },
+    .{ .chord = "wdr", .runs = "shell:dock_right" },
+    .{ .chord = "wdb", .runs = "shell:dock_bottom" },
+    .{ .chord = "wol", .runs = "shell:dock_send_left" },
+    .{ .chord = "wor", .runs = "shell:dock_send_right" },
+    .{ .chord = "wob", .runs = "shell:dock_send_bottom" },
     .{ .chord = "ws", .runs = "shell:pane_resize" },
     .{ .chord = "wc", .runs = "view.close" },
     .{ .chord = "wn", .runs = "view.next" },
@@ -1024,4 +1059,5 @@ test {
 test {
     _ = @import("panes_test.zig");
     _ = @import("ui_panes_test.zig");
+    _ = @import("ui_docks_test.zig");
 }

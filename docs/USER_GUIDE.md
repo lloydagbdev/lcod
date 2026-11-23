@@ -246,7 +246,7 @@ bars' colour, so the bars and the seams read as one frame.
 
 ### The docks
 
-A **dock** is an area against the left, right or bottom edge of the window, outside the tree of panes. Both editors have the same three docks; they are **empty for now** (the debug sections and a file tree will be put in them later), and showing one gives it the focus, with its name and `empty` written in it. The terminal draws a dock as a band in its status colour; the window draws it as a rounded, bordered surface like a pane, with its name in the title strip and `empty` dim in the middle, and a dock without the focus is dimmed by `pane_dim` as a pane without it is. In the window a dock's inner divider is dragged with the mouse, with the resize cursor over it.
+A **dock** is an area against the left, right or bottom edge of the window, outside the tree of panes. Both editors have the same three docks; they are **empty for now** (the debug sections and a file tree will be put in them later), and showing one gives it the focus, with its name and `empty` written in it. The terminal draws a dock on the terminal's own background, like the buffer views, set apart by the seams; the window draws it as a rounded, bordered surface like a pane, with its name in the title strip and `empty` dim in the middle, and a dock without the focus is dimmed by `pane_dim` as a pane without it is. In the window a dock's inner divider is dragged with the mouse, with the resize cursor over it.
 
 | Key | What it does |
 |---|---|

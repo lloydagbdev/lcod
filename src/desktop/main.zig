@@ -637,6 +637,9 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         if (rt.available(step)) try rt.run(step);
     } else if (key == .escape and try ui.escape(gpa, rt)) {
         // Esc ended the search; the carets are left alone
+    } else if (ui.debugOwnsKeys()) {
+        // The debug pane is in the focused dock: its keys are the pane's (its letters arrive as text, `handleText`), the rest goes nowhere
+        if (debugKeyOf(key, mods)) |k| try ui.debugKey(gpa, rt, k, ui.debug_rows);
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and docks are empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
         // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).
@@ -685,12 +688,33 @@ fn nav(key: gris.Key, mods: gris.Mods) ?keymap.Ui.Nav {
 
 /// Typed text (a `.text` event): into the prompt or the file picker when one is open, else into the buffer. A chord's
 /// letters are not typing.
+/// The pane's key for a window key, or null (its letters, `a` and `e`, come as text).
+fn debugKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.debug_pane.Key {
+    if (mods.alt or mods.ctrl) return null;
+    return switch (key) {
+        .up => .up,
+        .down => .down,
+        .left => .left,
+        .right => .right,
+        .page_up => .page_up,
+        .page_down => .page_down,
+        .home => .home,
+        .end => .end,
+        .tab => if (mods.shift) .prev_section else .next_section,
+        .enter => .enter,
+        .delete => .delete,
+        else => null,
+    };
+}
+
 fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u21) !void {
     if (ui.chord.active()) return;
     var utf8: [4]u8 = undefined;
     const n = std.unicode.utf8Encode(cp, &utf8) catch return;
     if (ui.modal()) {
         _ = try ui.modalKey(gpa, rt, .{ .text = utf8[0..n] });
+    } else if (ui.debugOwnsKeys()) {
+        if (keymap.debug_pane.charKey(cp)) |k| try ui.debugKey(gpa, rt, k, ui.debug_rows);
     } else if (ui.dockFocused() != null) {
         // A dock takes no text (it holds nothing yet): a printable key or a paste reaches no buffer.
     } else {
@@ -1193,6 +1217,8 @@ fn maskCorner(canvas: *gris.Canvas, pal: *const theme.Palette, x: f32, y: f32, r
 fn drawDock(
     canvas: *gris.Canvas,
     shell: *gris.Font,
+    ui: *keymap.Ui,
+    frame: std.mem.Allocator,
     pal: *const theme.Palette,
     r: gris.Rect,
     dock: tiles.Dock,
@@ -1201,7 +1227,7 @@ fn drawDock(
     border: f32,
     focus_border: bool,
     dim_percent: u8,
-) void {
+) !void {
     if (r.w <= 0 or r.h <= 0) return;
     canvas.rect(r, .{ .fill = pal.gutter });
     maskCorner(canvas, pal, r.x, r.y, radius, 1, 1);
@@ -1217,7 +1243,9 @@ fn drawDock(
         .bottom => "bottom",
     };
     drawText(canvas, shell, name, .{ .x = r.x + 8, .y = r.y, .w = @max(0, r.w - 16), .h = title_h }, false, pal.text_bright);
-    if (r.h > title_h) {
+    if (dock == .bottom and ui.debugDockShown()) {
+        try drawDebugPane(canvas, shell, ui, frame, pal, r, title_h, focused);
+    } else if (r.h > title_h) {
         const text = "empty";
         const width = @min(shell.measure(text), r.w);
         drawText(canvas, shell, text, .{
@@ -1235,6 +1263,42 @@ fn drawDock(
         var veil = pal.window;
         veil.a = @intCast(@as(u32, dim_percent) * 255 / 100);
         canvas.rect(r, .{ .fill = veil, .radius = radius });
+    }
+}
+
+/// The debug pane in the bottom dock: the tabs in the title strip (the shown one bright, the others dim), the rows below, the cursor's row on a band while the
+/// dock has the focus. What there is to show is the shared model's (`keymap.debug_pane`); this paints it.
+fn drawDebugPane(canvas: *gris.Canvas, shell: *gris.Font, ui: *keymap.Ui, frame: std.mem.Allocator, pal: *const theme.Palette, r: gris.Rect, title_h: f32, focused: bool) !void {
+    const m = metrics(shell);
+    const rows: usize = @intFromFloat(@max(0, @floor((r.h - title_h) / m.line_height)));
+    ui.debug_rows = @max(1, rows);
+    const v = (try ui.debugView(frame, rows)) orelse return;
+    // the tabs replace the dock's name in the title strip
+    canvas.rect(.{ .x = r.x + 1, .y = r.y, .w = @max(0, r.w - 2), .h = title_h }, .{ .fill = pal.gutter });
+    var x = r.x + 8;
+    inline for (@typeInfo(keymap.debug_pane.Section).@"enum".field_names) |name| {
+        const sec = @field(keymap.debug_pane.Section, name);
+        const label = sec.label();
+        const w = shell.measure(label);
+        drawText(canvas, shell, label, .{ .x = x, .y = r.y, .w = w, .h = title_h }, false, if (sec == v.current) pal.text_bright else pal.dim);
+        if (sec == v.current) canvas.rect(.{ .x = x, .y = r.y + title_h - 2, .w = w, .h = 2 }, .{ .fill = pal.caret });
+        x += w + 16;
+    }
+    if (v.lines.len == 0) {
+        drawText(canvas, shell, v.note, .{ .x = r.x + 8, .y = r.y + title_h, .w = @max(0, r.w - 16), .h = m.line_height }, false, pal.dim);
+        return;
+    }
+    for (v.lines, 0..) |line, i| {
+        const row: gris.Rect = .{ .x = r.x + 4, .y = r.y + title_h + @as(f32, @floatFromInt(i)) * m.line_height, .w = @max(0, r.w - 8), .h = m.line_height };
+        if (line.cursor and focused) canvas.rect(row, .{ .fill = pal.current_line });
+        const colour = switch (line.tone) {
+            .normal => pal.text,
+            .selected => pal.text_bright,
+            .dim => pal.dim,
+            .failed => pal.diag_error,
+            .input => pal.diag_info,
+        };
+        drawText(canvas, shell, line.text, .{ .x = row.x + 4, .y = row.y, .w = @max(0, row.w - 8), .h = row.h }, false, colour);
     }
 }
 
@@ -1282,7 +1346,7 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
     // the open docks, around the tiles: the one holding the layout's focus is the lit one
     for (layout.leafList()) |leaf| {
         const dock = tiles.Dock.of(leaf.pane) orelse continue;
-        drawDock(canvas, shell, pal, leaf.rect, dock, leaf.pane == tiles_.state.focus, radius, border, app.rt.settings.pane_focus_border, app.rt.settings.pane_dim);
+        try drawDock(canvas, shell, app.ui, app.frame_arena.allocator(), pal, leaf.rect, dock, leaf.pane == tiles_.state.focus, radius, border, app.rt.settings.pane_focus_border, app.rt.settings.pane_dim);
     }
     // the bar to grab a pane by, where the pointer is near the top of one; or, while one is being dragged, where it would land
     const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
@@ -1498,6 +1562,7 @@ const Desktop = struct {
         t.setBody(pane_body);
         t.state.tuning = app.tuning();
         try app.ui.syncPanes(app.gpa, app.rt);
+        try app.ui.debugSync(app.gpa, app.rt); // may open or close the bottom dock
         t.follow(app.rt.focusedView());
         if (!app.multi()) {
             app.snaps.clear();

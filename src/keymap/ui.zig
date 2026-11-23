@@ -108,6 +108,9 @@ pub const Ui = struct {
     /// The bottom dock was opened by `debugSync` when a session began (it is closed when the session ends, unless the user closed it first or it was open before).
     debug_opened: bool = false,
     debug_was_active: bool = false,
+    /// How many rows the pane has in the dock (the host sets it when it lays the dock out): what the page keys move by. A host that lays out its own docks
+    /// (the window) sets it; the terminal's `dockRows` is the same number.
+    debug_rows: usize = 10,
     /// Which side of the focused pane the next new pane goes on: set by the `Alt+W` mode and the split actions, `.right` for a split that came from
     /// the core's own command (the palette's "Split view").
     pane_split_dir: keymap.panes.Dir = .right,

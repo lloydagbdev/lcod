@@ -51,7 +51,7 @@ pub const Tiles = struct {
     }
 
     pub fn backend(t: *Tiles) keymap.panes.Backend {
-        return .{ .ctx = t, .vt = &vtable };
+        return .{ .ctx = t, .vt = &vtable, .docks = &dock_vtable };
     }
 
     fn of(ctx: *anyopaque) *Tiles {
@@ -155,6 +155,53 @@ pub const Tiles = struct {
         return true;
     }
 
+    fn dockOf(d: keymap.panes.Dock) tiles.Dock {
+        return switch (d) {
+            .left => .left,
+            .right => .right,
+            .bottom => .bottom,
+        };
+    }
+
+    fn dockIsOpen(ctx: *anyopaque, d: keymap.panes.Dock) bool {
+        _ = .{ ctx, d };
+        return false; // TODO
+    }
+
+    fn dockToggle(ctx: *anyopaque, d: keymap.panes.Dock) void {
+        _ = .{ ctx, d };
+        @panic("TODO");
+    }
+
+    fn dockFocused(ctx: *anyopaque) ?keymap.panes.Dock {
+        _ = ctx;
+        return null; // TODO
+    }
+
+    fn dockFocusToward(ctx: *anyopaque, view: editor.ViewId, dir: Dir) bool {
+        _ = .{ ctx, view, dir };
+        return false; // TODO
+    }
+
+    fn dockSend(ctx: *anyopaque, to: keymap.panes.Dock) bool {
+        _ = .{ ctx, to };
+        @panic("TODO");
+    }
+
+    fn dockResize(ctx: *anyopaque, d: keymap.panes.Dock, grow: bool) bool {
+        _ = .{ ctx, d, grow };
+        @panic("TODO");
+    }
+
+    const dock_vtable: keymap.panes.Backend.DockVTable = .{
+        .is_open = dockIsOpen,
+        .toggle = dockToggle,
+        .focused = dockFocused,
+        .focus_toward = dockFocusToward,
+        .send = dockSend,
+        .resize = dockResize,
+    };
+
     const vtable: keymap.panes.Backend.VTable = .{
         .limit = limit,
         .list = list,
@@ -247,4 +294,109 @@ test "the tree follows the core's focus, and a closed pane gives its focus to it
     try std.testing.expectEqual(t.paneOf(vw(2)).?, t.state.focus);
     try b.close(vw(2));
     try std.testing.expectEqual(t.paneOf(vw(1)).?, t.state.focus);
+}
+
+const Dock = keymap.panes.Dock;
+
+fn dockRect(t: *const Tiles, d: Dock) ?gris.Rect {
+    const l = t.layout();
+    return l.rectOf(Tiles.dockOf(d).pane());
+}
+
+test "toggling a dock opens it with the focus, and closing the focused one returns the focus to the tile" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const docks = b.docks.?;
+    try std.testing.expect(!docks.is_open(b.ctx, .left));
+    docks.toggle(b.ctx, .left);
+    try std.testing.expect(docks.is_open(b.ctx, .left));
+    try std.testing.expectEqual(@as(?Dock, .left), docks.focused(b.ctx));
+    try std.testing.expect(dockRect(&t, .left) != null);
+    docks.toggle(b.ctx, .left);
+    try std.testing.expect(!docks.is_open(b.ctx, .left));
+    try std.testing.expectEqual(@as(?Dock, null), docks.focused(b.ctx));
+    try std.testing.expect(dockRect(&t, .left) == null);
+    // the tile has its room back
+    try std.testing.expect(rectOf(&t, vw(1)).w > test_body.w - 2 * tiles.margin - 1);
+}
+
+test "the tiles keep clear of the docks, and nothing overlaps" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    try b.split(vw(1), .right, vw(2));
+    inline for (Dock.all) |d| b.docks.?.toggle(b.ctx, d);
+    const l = t.layout();
+    for (l.leafList(), 0..) |a, i| {
+        for (l.leafList()[i + 1 ..]) |c| {
+            const r = a.rect;
+            const q = c.rect;
+            try std.testing.expect(r.x + r.w <= q.x + 0.01 or q.x + q.w <= r.x + 0.01 or r.y + r.h <= q.y + 0.01 or q.y + q.h <= r.y + 0.01);
+        }
+    }
+    const left = dockRect(&t, .left).?;
+    const bottom = dockRect(&t, .bottom).?;
+    try std.testing.expect(rectOf(&t, vw(1)).x >= left.x + left.w);
+    try std.testing.expect(rectOf(&t, vw(1)).y + rectOf(&t, vw(1)).h <= bottom.y + 0.01);
+}
+
+test "focus_toward: from a tile with no neighbour that way into a shown dock, from a dock to the tiles or the other dock" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const docks = b.docks.?;
+    try std.testing.expect(!docks.focus_toward(b.ctx, vw(1), .left)); // a closed dock is nowhere to go
+    docks.toggle(b.ctx, .left);
+    docks.toggle(b.ctx, .bottom);
+    try std.testing.expectEqual(@as(?Dock, .bottom), docks.focused(b.ctx));
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .up)); // the bottom dock's up: the tiles
+    try std.testing.expectEqual(@as(?Dock, null), docks.focused(b.ctx));
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .left)); // the tile's left edge: the left dock
+    try std.testing.expectEqual(@as(?Dock, .left), docks.focused(b.ctx));
+    try std.testing.expect(!docks.focus_toward(b.ctx, vw(1), .down)); // the left dock spans the height: nothing below
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .right)); // the tiles lie to its right, not the bottom dock
+    try std.testing.expectEqual(@as(?Dock, null), docks.focused(b.ctx));
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .down)); // the tile's bottom edge: the bottom dock
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .left)); // the bottom dock lies between the side docks: left of it is the left dock
+    try std.testing.expectEqual(@as(?Dock, .left), docks.focused(b.ctx));
+}
+
+test "send: the dock goes to the other edge open, the focus follows it, the size stays with its edge" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const docks = b.docks.?;
+    try std.testing.expect(!docks.send(b.ctx, .right)); // no dock has the focus
+    t.state.docks.slots[0].size = 200;
+    t.state.docks.slots[1].size = 300;
+    docks.toggle(b.ctx, .left);
+    try std.testing.expect(docks.send(b.ctx, .right));
+    try std.testing.expect(docks.is_open(b.ctx, .right) and !docks.is_open(b.ctx, .left));
+    try std.testing.expectEqual(@as(?Dock, .right), docks.focused(b.ctx));
+    try std.testing.expectApproxEqAbs(@as(f32, 300), dockRect(&t, .right).?.w, 0.01);
+    try std.testing.expect(!docks.send(b.ctx, .right)); // to itself: nothing
+}
+
+test "resize moves a dock's inner edge by a step, within its limits" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const docks = b.docks.?;
+    try std.testing.expect(!docks.resize(b.ctx, .left, true)); // closed
+    docks.toggle(b.ctx, .left);
+    const before = dockRect(&t, .left).?.w;
+    try std.testing.expect(docks.resize(b.ctx, .left, true));
+    try std.testing.expectApproxEqAbs(before + tiles.resize_step, dockRect(&t, .left).?.w, 0.01);
+    try std.testing.expect(docks.resize(b.ctx, .left, false));
+    try std.testing.expectApproxEqAbs(before, dockRect(&t, .left).?.w, 0.01);
+    docks.toggle(b.ctx, .bottom);
+    const h = dockRect(&t, .bottom).?.h;
+    try std.testing.expect(docks.resize(b.ctx, .bottom, true));
+    try std.testing.expect(dockRect(&t, .bottom).?.h > h); // the bottom dock grows upward
+    while (docks.resize(b.ctx, .left, false)) {}
+    try std.testing.expectApproxEqAbs(tiles.min_dock, dockRect(&t, .left).?.w, 0.01);
+}
+
+test "the tree's follow of the core's focus does not take the focus out of a dock" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    b.docks.?.toggle(b.ctx, .left);
+    t.follow(vw(1)); // every frame the host tells the tiles which view the core has focused
+    try std.testing.expectEqual(@as(?Dock, .left), b.docks.?.focused(b.ctx));
 }

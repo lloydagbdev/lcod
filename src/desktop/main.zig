@@ -3935,3 +3935,182 @@ test "a window in the light theme draws no colour of the old dark look (headless
     try h.pixels(&pixels);
     try expectNoDarkOnlyColour(&pixels, 480, light, "the leader's list in the light theme");
 }
+
+// ---- docks (`docs/ROADMAP.md`, "Next, before the debug pane: docks"; the model is `tiles`, the seam `keymap.panes.Backend.docks`)
+
+fn caretColumn(app: *App) !usize {
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    _ = try app.rt.snapshot(&snap, 10, 0);
+    return snap.position.col;
+}
+
+fn dockLeaf(h: *Rig, d: keymap.panes.Dock) ?gris.Rect {
+    const layout = h.desktop.tiles.?.layout();
+    return layout.rectOf(@as(tiles.Dock, switch (d) {
+        .left => .left,
+        .right => .right,
+        .bottom => .bottom,
+    }).pane());
+}
+
+test "Alt+1 shows the left dock beside the buffer and gives it the focus; Alt+1 again hides it (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    const full = h.desktop.rectOf(h.driver.cx(), app.rt.focusedView());
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    const dock = dockLeaf(&h, .left) orelse return error.NoDock;
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), app.ui.dockFocused());
+    const narrowed = h.desktop.rectOf(h.driver.cx(), app.rt.focusedView());
+    try std.testing.expect(narrowed.w < full.w);
+    try std.testing.expect(narrowed.x >= dock.x + dock.w); // beside the dock, never under it
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    try std.testing.expect(dockLeaf(&h, .left) == null);
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
+    try std.testing.expectApproxEqAbs(full.w, h.desktop.rectOf(h.driver.cx(), app.rt.focusedView()).w, 0.5);
+}
+
+test "Alt+2 and Alt+3 show the right and the bottom dock; Alt+Shift+1 sends the focused dock to the left (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 700, 400);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n2, .{ .alt = true });
+    h.step();
+    try std.testing.expect(dockLeaf(&h, .right) != null);
+    h.driver.key(.n3, .{ .alt = true });
+    h.step();
+    try std.testing.expect(dockLeaf(&h, .bottom) != null);
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .bottom), app.ui.dockFocused());
+    h.driver.key(.n1, .{ .alt = true, .shift = true });
+    h.step();
+    try std.testing.expect(dockLeaf(&h, .left) != null and dockLeaf(&h, .bottom) == null);
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), app.ui.dockFocused());
+}
+
+test "with a dock focused typing reaches no buffer, Esc or Alt+arrow gives the focus back, and then typing works (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    h.driver.key(.x, .{});
+    h.driver.text("x");
+    h.driver.key(.enter, .{});
+    h.driver.key(.backspace, .{});
+    h.step();
+    try std.testing.expectEqual(@as(usize, 0), try caretColumn(&app));
+    h.driver.key(.right, .{ .alt = true }); // from the dock, the buffer lies to its right
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
+    h.driver.text("x");
+    h.step();
+    try std.testing.expectEqual(@as(usize, 1), try caretColumn(&app));
+    h.driver.key(.left, .{ .alt = true }); // the buffer's left edge: the dock again
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), app.ui.dockFocused());
+    h.driver.key(.escape, .{});
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
+}
+
+test "the leader's chords reach the docks in the window too (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    try app.chord("wdb"); // Alt+K w d b
+    h.step();
+    try std.testing.expect(dockLeaf(&h, .bottom) != null);
+    try app.chord("wol");
+    h.step();
+    try std.testing.expect(dockLeaf(&h, .left) != null and dockLeaf(&h, .bottom) == null);
+}
+
+test "a click in a dock focuses it and a click in the buffer takes the focus back; the divider of a dock resizes it (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 700, 400);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    h.driver.key(.right, .{ .alt = true });
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
+    const dock = dockLeaf(&h, .left).?;
+    h.driver.click(dock.x + dock.w / 2, dock.y + dock.h / 2);
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), app.ui.dockFocused());
+    const view = h.desktop.rectOf(h.driver.cx(), app.rt.focusedView());
+    h.driver.click(view.x + view.w / 2, view.y + 10);
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
+    // the divider between the dock and the buffer
+    const layout = h.desktop.tiles.?.layout();
+    const d = layout.dividerList()[0];
+    h.driver.moveTo(d.rect.center().x, d.rect.center().y);
+    h.driver.press();
+    h.step();
+    h.driver.moveTo(d.rect.center().x + 50, d.rect.center().y);
+    h.step();
+    h.driver.release();
+    h.step();
+    try std.testing.expect(dockLeaf(&h, .left).?.w > dock.w + 30);
+}
+
+test "an open dock is drawn, empty, and the window draws no dock when none is open (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    const dock = dockLeaf(&h, .left).?;
+    var pixels: [600 * 300 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    const at = struct {
+        fn colour(px: []const u8, w: usize, x: f32, y: f32) [3]u8 {
+            const i = (@as(usize, @intFromFloat(y)) * w + @as(usize, @intFromFloat(x))) * 4;
+            return .{ px[i], px[i + 1], px[i + 2] };
+        }
+    }.colour;
+    const window = app_window_colour(&h);
+    // the middle of the dock is its own surface, not the window's colour and not the buffer's, and the title strip has glyphs on it
+    const inner = at(&pixels, 600, dock.x + dock.w / 2, dock.y + dock.h - 20);
+    try std.testing.expect(!std.mem.eql(u8, &inner, &window));
+    var glyphs = false;
+    var x: f32 = dock.x + 4;
+    while (x < dock.x + dock.w - 4) : (x += 1) {
+        const c = at(&pixels, 600, x, dock.y + 10);
+        if (!std.mem.eql(u8, &c, &at(&pixels, 600, dock.x + dock.w - 3, dock.y + 10))) glyphs = true;
+    }
+    try std.testing.expect(glyphs); // the dock's name is drawn in its title strip
+}
+
+fn app_window_colour(h: *Rig) [3]u8 {
+    const c = h.desktop.palette.window;
+    return .{ c.r, c.g, c.b };
+}

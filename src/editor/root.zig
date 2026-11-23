@@ -2343,6 +2343,7 @@ test {
     _ = @import("runtime_health_test.zig");
     _ = @import("runtime_launch_test.zig");
     _ = @import("runtime_debug_panel_test.zig");
+    _ = @import("runtime_unverified_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");
     _ = @import("runtime_why_test.zig");

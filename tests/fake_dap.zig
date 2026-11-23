@@ -7,7 +7,8 @@
 //! with reason `step` (the frame is `main`, `callee` after a step in); each is answered, then `continued`, then `stopped`. `stackTrace`
 //! answers one frame at the current place (asked for more than one level: that frame and `outer`, line 2, of the same file); `threads` lists `main` (1) and `worker` (2); `scopes` are `Locals` (11) and `Registers` (12, expensive); `variables` 11 are `x` and `p` (21, a struct of `a` and `b`), 12 is `rax`; `evaluate` answers `val(<expression>)`, and `bad` is refused with "cannot evaluate"; `disconnect` is answered and ends the adapter. With no breakpoints at all the program
 //! ends at once. With `--fail-launch` the `launch` answer is a failure ("cannot launch the program"). Anything else is answered with an
-//! empty success. Requests from the adapter, such as `runInTerminal`, are never sent.
+//! empty success. A breakpoint on line 7 is answered `verified: false` and becomes verified with a `breakpoint` event (`changed`) after `configurationDone`;
+//! one on line 8 or later has no code: it stays unverified and is never hit. Every breakpoint has the id of its line. Requests from the adapter, such as `runInTerminal`, are never sent.
 const std = @import("std");
 const rpc = @import("rpc");
 
@@ -23,6 +24,11 @@ fn emit(gpa: std.mem.Allocator, out: *std.Io.Writer, value: anytype) !void {
     defer gpa.free(body);
     try send(gpa, out, body);
 }
+
+/// The first line the fake's program has no code on: a breakpoint there is never verified and never hit.
+const no_code_from: u32 = 8;
+/// A breakpoint on this line is unverified at first and verified by an event after `configurationDone`.
+const late_line: u32 = 7;
 
 const Source = struct { path: []u8, lines: std.ArrayList(u32) = .empty };
 
@@ -85,9 +91,9 @@ pub fn main(init: std.process.Init) !void {
                     };
                 }
                 std.mem.sort(u32, entry.lines.items, {}, std.sort.asc(u32));
-                const verified = try gpa.alloc(struct { verified: bool, line: u32 }, entry.lines.items.len);
+                const verified = try gpa.alloc(struct { id: u32, verified: bool, line: u32 }, entry.lines.items.len);
                 defer gpa.free(verified);
-                for (verified, entry.lines.items) |*v, l| v.* = .{ .verified = true, .line = l };
+                for (verified, entry.lines.items) |*v, l| v.* = .{ .id = l, .verified = l < late_line, .line = l };
                 try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .breakpoints = verified } });
             } else if (std.mem.eql(u8, command, "configurationDone")) {
                 try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command });
@@ -100,6 +106,9 @@ pub fn main(init: std.process.Init) !void {
                     launch_seq = null;
                 }
                 running = true;
+                for (sources.items) |src| for (src.lines.items) |l| if (l == late_line) {
+                    try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "event", .event = "breakpoint", .body = .{ .reason = "changed", .breakpoint = .{ .id = l, .verified = true, .line = l } } });
+                };
                 try stopAtNext(gpa, out, &seq, sources.items, &at_path, &at_line, &running, true);
             } else if (std.mem.eql(u8, command, "threads")) {
                 try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .threads = &[_]struct { id: i64, name: []const u8 }{ .{ .id = 1, .name = "main" }, .{ .id = 2, .name = "worker" } } } });
@@ -169,6 +178,7 @@ fn stopAtNext(gpa: std.mem.Allocator, out: *std.Io.Writer, seq: *i64, sources: [
     if (sources.len > 0) {
         const s = sources[0]; // the file heard of first
         for (s.lines.items) |l| {
+            if (l >= no_code_from) continue;
             if (first or (std.mem.eql(u8, at_path.*, s.path) and l > at_line.*)) {
                 at_path.* = s.path;
                 at_line.* = l;

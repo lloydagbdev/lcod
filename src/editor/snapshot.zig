@@ -38,6 +38,8 @@ pub const Row = struct {
     /// There is a breakpoint on this line, and the debugger is stopped at this line: marks for the gutter and the line (`Buffer.toggleBreakpoint`,
     /// `Buffer.setExecutionLine`).
     breakpoint: bool = false,
+    /// The line has a breakpoint the debug adapter said it could not place (no code there): drawn differently from a placed one. Only while a session exists and has said so.
+    breakpoint_unverified: bool = false,
     execution: bool = false,
     /// How this line differs from the committed text: the gutter's change bar (`Snapshot.setLineChanges`, set by the runtime).
     change: core.ChangeMark = .none,

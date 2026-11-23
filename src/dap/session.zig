@@ -602,6 +602,20 @@ pub const Session = struct {
         if (s.configured) try s.sendBreakpoints(owned.path, owned.lines);
     }
 
+    /// Whether the adapter placed the breakpoint of `path` on `line` (the line as it was sent). True when nothing says otherwise: before the adapter answered, for a
+    /// line that was never set, after an answer that failed or had no entry for it. False only when the adapter said `verified: false` (and has not said
+    /// otherwise since: a `breakpoint` event with the same id updates it). A new `setBreakpoints` for the file forgets what was said about it.
+    pub fn breakpointVerified(s: *const Session, path: []const u8, line: u32) bool {
+        _ = .{ s, path, line };
+        @panic("TODO");
+    }
+
+    /// How many of the breakpoints that were set, over all files, the adapter said it could not place.
+    pub fn unverifiedCount(s: *const Session) usize {
+        _ = s;
+        @panic("TODO");
+    }
+
     /// One message from the adapter (a body, without framing).
     pub fn receive(s: *Session, body: []const u8) !void {
         var parsed = std.json.parseFromSlice(std.json.Value, s.gpa, body, .{}) catch return; // not JSON: ignored
@@ -1164,4 +1178,5 @@ fn getInt(v: std.json.Value, key: []const u8) ?i64 {
 test {
     _ = @import("session_test.zig");
     _ = @import("session_inspect_test.zig");
+    _ = @import("session_verified_test.zig");
 }

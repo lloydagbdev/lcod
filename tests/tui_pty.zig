@@ -1978,6 +1978,37 @@ test "the debug pane: a stop opens the bottom dock with the stack; Alt+Down focu
     try s.waitForTextGone("Variables"); // the session ended: the dock it opened is closed
 }
 
+test "a breakpoint on a line without code is a hollow circle in the gutter while debugging, and a program that ends without stopping says why" {
+    var d = try Dir.init(&.{.{ "a.zig", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n" }});
+    defer d.deinit();
+    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
+    try d.write(".fugon/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
+    const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
+    defer std.testing.allocator.free(cwd);
+    const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
+    defer std.testing.allocator.free(fake);
+    const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
+    defer std.testing.allocator.free(fake_z);
+    _ = setenv("FUGON_DAP", fake_z, 1);
+    defer _ = unsetenv("FUGON_DAP");
+
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.down ++ key.down); // line 3
+    try s.send(key.f9);
+    try s.send(key.down ++ key.down ++ key.down ++ key.down ++ key.down); // line 8
+    try s.send(key.f9);
+    try s.send(key.f5);
+    try s.waitForText("stopped at breakpoint in main (a.zig:3)");
+    try waitForRow(&s, 7, "\u{25cb}"); // the hollow circle on line 8: the adapter could not place it
+    const placed = try s.rowText(2);
+    defer s.gpa.free(placed);
+    try std.testing.expect(!std.mem.startsWith(u8, placed, "\u{25cb}"));
+    try s.send(key.f5); // line 8 is never hit: the program ends
+    try s.waitForText("exited with code 0");
+    try std.testing.expect(!try s.screenHas("\u{25cb}"));
+}
+
 test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
     defer d.deinit();

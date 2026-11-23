@@ -39,6 +39,8 @@ pub const State = struct {
     panel_version: u64 = 0,
     /// `Session.changes` last seen: when it moved, the panel's rows changed.
     seen_changes: u64 = 0,
+    /// The breakpoints' fingerprint last seen (`breakpointFingerprint`): when it moves, the panel's breakpoint rows changed.
+    breakpoints_print: u64 = 0,
     /// The last change of `stops` was `select_frame`, not a new stop: the status line names the frame then, not the stop's reason.
     frame_selected: bool = false,
 
@@ -87,6 +89,11 @@ pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
 }
 
 /// The debug commands.
+/// - `debug_inspect`: the pane's actions (see `docs/design-debug-pane.md`). `panel` says the pane is shown (every stop is inspected while it
+///   is), `select_frame`, `select_thread`, `toggle_variable`, `watch_add`, `watch_remove` and `eval` need a stopped program; `goto_breakpoint`
+///   and `remove_breakpoint` index the breakpoint list (`DebugPanel.breakpoints`) and need no session, saying "no such breakpoint" for an index
+///   that is not there. `goto_breakpoint` opens the row's file and puts the caret on its line; `remove_breakpoint` takes the mark off its buffer
+///   (no caret move, no buffer switch), tells the adapter when there is a session, and moves the panel's version.
 /// - `debug_breakpoint`: toggles a breakpoint on the current buffer's caret line (`Buffer.toggleBreakpoint`); with a session, the
 ///   adapter is told the file's breakpoints now (`syncBreakpoints`).
 /// - `debug_start` (`F5`): needs `dap.enabled` and no session. Reads `.fugon/launch.zon` under the root; starts the configuration used
@@ -120,7 +127,8 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                     }
                     rt.redraw = true;
                 },
-                .goto_breakpoint, .remove_breakpoint => @panic("TODO"),
+                .goto_breakpoint => |index| try gotoBreakpoint(rt, index),
+                .remove_breakpoint => |index| try removeBreakpoint(rt, index),
                 .select_frame => |index| {
                     const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
                     if (c.session.state != .stopped) return setDebugMessage(rt, "not stopped", .{});
@@ -197,6 +205,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
         .debug_breakpoint => {
             _ = try rt.ws.current().toggleBreakpoint();
             try syncBreakpoints(rt, rt.ws.currentId());
+            checkBreakpoints(rt);
             rt.redraw = true;
         },
         .debug_start => {
@@ -610,6 +619,85 @@ fn dapSyncedIndex(rt: *const Runtime, id: core.BufferId) ?usize {
     return null;
 }
 
+/// One breakpoint of the panel's list: the buffer that holds it, its file and its 1-based line.
+const BreakpointPlace = struct { id: core.BufferId, path: []const u8, line: u32 };
+
+/// The breakpoint at `index` of the list the panel shows (`DebugPanel.breakpoints`): every breakpoint of every open buffer that has a
+/// file, in the buffers' order and then by line. Null past the last. `path` is borrowed from the workspace.
+fn breakpointPlace(rt: *Runtime, index: usize) Runtime.Error!?BreakpointPlace {
+    var seen: usize = 0;
+    var i: usize = 0;
+    while (i < rt.ws.count()) : (i += 1) {
+        const id = rt.ws.idAt(i);
+        const path = rt.ws.pathOf(id) orelse continue; // a buffer with no file has no row: the adapter cannot be told of it
+        const ed = rt.ws.bufferOf(id) orelse continue;
+        const lines = try ed.breakpointLines(rt.gpa);
+        defer rt.gpa.free(lines);
+        for (lines) |line| {
+            if (seen == index) return .{ .id = id, .path = path, .line = line };
+            seen += 1;
+        }
+    }
+    return null;
+}
+
+/// `debug_inspect.goto_breakpoint`: opens the file of the row (it may not be the current buffer) and puts the caret on the line, the view
+/// following it. A bad index says so and changes nothing.
+fn gotoBreakpoint(rt: *Runtime, index: usize) Runtime.Error!void {
+    const place = (try breakpointPlace(rt, index)) orelse return setDebugMessage(rt, "no such breakpoint", .{});
+    // The file may not be the current buffer: opening it switches to the buffer that has it.
+    _ = (try rt.openFile(place.path)) orelse return;
+    try rt.ws.run(.{ .move = .{ .to_line_cell = .{ .line = @intCast(place.line - 1), .cell = 0 } } });
+    rt.redraw = true;
+}
+
+/// `debug_inspect.remove_breakpoint`: takes the breakpoint of the row off its buffer (no caret move, no change of the current buffer),
+/// tells the adapter when there is a session (`syncBreakpoints`), and moves the panel's version. A bad index says so and changes nothing.
+fn removeBreakpoint(rt: *Runtime, index: usize) Runtime.Error!void {
+    const place = (try breakpointPlace(rt, index)) orelse return setDebugMessage(rt, "no such breakpoint", .{});
+    const ed = rt.ws.bufferOf(place.id) orelse return setDebugMessage(rt, "no such breakpoint", .{});
+    if (!try ed.removeBreakpointLine(place.line)) return setDebugMessage(rt, "no such breakpoint", .{});
+    try syncBreakpoints(rt, place.id);
+    bumpBreakpoints(rt);
+}
+
+/// A number for the breakpoint rows the panel would show: a buffer that has a file and breakpoints contributes its id and the hash of
+/// its breakpoint lines. 0 when there is no such breakpoint. Cheap enough to compare after every command (it does not allocate).
+fn breakpointFingerprint(rt: *const Runtime) u64 {
+    var h = std.hash.Wyhash.init(0);
+    var buffers: u64 = 0;
+    var i: usize = 0;
+    while (i < rt.ws.count()) : (i += 1) {
+        const id = rt.ws.idAt(i);
+        if (rt.ws.pathOf(id) == null) continue;
+        const ed = rt.ws.bufferOf(id) orelse continue;
+        const hash = ed.breakpointsHash();
+        if (hash == 0) continue;
+        var id_bits: u32 = @backingInt(id);
+        h.update(std.mem.asBytes(&id_bits));
+        h.update(std.mem.asBytes(&hash));
+        buffers += 1;
+    }
+    if (buffers == 0) return 0;
+    h.update(std.mem.asBytes(&buffers));
+    return h.final();
+}
+
+/// Compares the breakpoints as they are now with what the panel last showed: when they differ, the rows did, so the version moves.
+pub fn checkBreakpoints(rt: *Runtime) void {
+    const print = breakpointFingerprint(rt);
+    if (print == rt.dap.breakpoints_print) return;
+    rt.dap.breakpoints_print = print;
+    bumpPanel(rt);
+}
+
+/// The breakpoints changed by a command of the debugger's own (a removal): the version moves now, and the fingerprint is brought up to
+/// date so the check after the command does not count the same change twice.
+fn bumpBreakpoints(rt: *Runtime) void {
+    rt.dap.breakpoints_print = breakpointFingerprint(rt);
+    bumpPanel(rt);
+}
+
 /// Removes the execution mark, if there is one.
 fn clearExecution(rt: *Runtime) void {
     const id = rt.dap.exec orelse return;
@@ -902,12 +990,36 @@ fn buildThreads(s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]con
     return rows;
 }
 
+/// Every breakpoint of every open buffer that has a file, in the buffers' order and then by line, with whether the adapter placed it (all
+/// of them are when there is no session).
+fn buildBreakpoints(rt: *Runtime, s: ?*const dap.Session, a: std.mem.Allocator) Runtime.Error![]const core.DebugBreakpointRow {
+    var rows: std.ArrayList(core.DebugBreakpointRow) = .empty;
+    var i: usize = 0;
+    while (i < rt.ws.count()) : (i += 1) {
+        const id = rt.ws.idAt(i);
+        const path = rt.ws.pathOf(id) orelse continue;
+        const ed = rt.ws.bufferOf(id) orelse continue;
+        const lines = try ed.breakpointLines(rt.gpa);
+        defer rt.gpa.free(lines);
+        for (lines) |line| try rows.append(a, .{
+            .text = try std.fmt.allocPrint(a, "{s}:{d}", .{ std.fs.path.basename(path), line }),
+            .path = try a.dupe(u8, path),
+            .line = line,
+            .verified = if (s) |session| session.breakpointVerified(path, line) else true,
+        });
+    }
+    return rows.toOwnedSlice(a);
+}
+
 pub fn fillDebugPanel(rt: *Runtime, panel: *core.DebugPanel) Runtime.Error!void {
     const a = panel.arena.allocator();
     const c = rt.dap.client;
 
     panel.active = if (c) |cl| cl.session.state != .idle and cl.session.state != .ended else false;
     panel.stopped = if (c) |cl| cl.session.state == .stopped else false;
+
+    // The user's breakpoints, with or without a session (the list is the user's, not the session's); the session only says which are placed.
+    panel.breakpoints = try buildBreakpoints(rt, if (c) |cl| &cl.session else null, a);
 
     if (c) |cl| {
         const s = &cl.session;

@@ -1549,6 +1549,8 @@ pub fn BufferOf(comptime Store: type) type {
         // ---- debug marks ---- (moved to buffer_marks.zig)
 
         pub const toggleBreakpoint = MarksOf(Self).toggleBreakpoint;
+        pub const removeBreakpointLine = MarksOf(Self).removeBreakpointLine;
+        pub const breakpointsHash = MarksOf(Self).breakpointsHash;
         pub const breakpointLines = MarksOf(Self).breakpointLines;
         pub const setExecutionLine = MarksOf(Self).setExecutionLine;
         pub const executionLine = MarksOf(Self).executionLine;

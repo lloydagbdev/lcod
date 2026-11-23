@@ -217,7 +217,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K w m l` | Exchange pane right | Trade places with the pane on the right. | shell |
 | `Alt+K w d l` | Left dock | Show or hide the left dock; showing it gives it the focus. It is empty for now. | shell |
 | `Alt+K w d r` | Right dock | Show or hide the right dock; showing it gives it the focus. It is empty for now. | shell |
-| `Alt+K w d b` | Bottom dock | Show or hide the bottom dock; showing it gives it the focus. It is empty for now. | shell |
+| `Alt+K w d b` | Bottom dock | Show or hide the bottom dock; showing it gives it the focus. While a debug session runs it holds the debug pane; it is empty otherwise. | shell |
 | `Alt+K w o l` | Send dock to the left | Move what the focused dock holds to the left dock; the focus follows. | shell |
 | `Alt+K w o r` | Send dock to the right | Move what the focused dock holds to the right dock; the focus follows. | shell |
 | `Alt+K w o b` | Send dock to the bottom | Move what the focused dock holds to the bottom dock; the focus follows. | shell |
@@ -246,12 +246,12 @@ bars' colour, so the bars and the seams read as one frame.
 
 ### The docks
 
-A **dock** is an area against the left, right or bottom edge of the window, outside the tree of panes. Both editors have the same three docks; they are **empty for now** (the debug sections and a file tree will be put in them later), and showing one gives it the focus, with its name and `empty` written in it. The terminal draws a dock on the terminal's own background, like the buffer views, set apart by the seams; the window draws it as a rounded, bordered surface like a pane, with its name in the title strip and `empty` dim in the middle, and a dock without the focus is dimmed by `pane_dim` as a pane without it is. In the window a dock's inner divider is dragged with the mouse, with the resize cursor over it.
+A **dock** is an area against the left, right or bottom edge of the window, outside the tree of panes. Both editors have the same three docks; the left and right ones are **empty for now** (a file tree will be put in them later), and showing one gives it the focus, with its name and `empty` written in it. The bottom dock holds the **debug pane** while a debug session runs (section 9) and says `empty` otherwise. The terminal draws a dock on the terminal's own background, like the buffer views, set apart by the seams; the window draws it as a rounded, bordered surface like a pane, with its name in the title strip and `empty` dim in the middle, and a dock without the focus is dimmed by `pane_dim` as a pane without it is. In the window a dock's inner divider is dragged with the mouse, with the resize cursor over it.
 
 | Key | What it does |
 |---|---|
 | `Alt+1`, `Alt+2`, `Alt+3` | Show or hide the left, right and bottom dock. Showing a dock gives it the focus; hiding the focused dock gives the focus back to the pane that had it. |
-| `Alt+Shift+1`, `Alt+Shift+2`, `Alt+Shift+3` | Send what the focused dock holds to the left, right or bottom dock (empty for now, so this only moves the dock). In the terminal on a US layout these arrive as `Alt+!`, `Alt+@` and `Alt+#`; on other layouts the shifted digit is another character and the key cannot be told, so use `Alt+K w o l`, `Alt+K w o r` or `Alt+K w o b`. The window reports the digit with Shift, so the keys work there. |
+| `Alt+Shift+1`, `Alt+Shift+2`, `Alt+Shift+3` | Send what the focused dock holds to the left, right or bottom dock (nothing for now, so this only moves the dock). In the terminal on a US layout these arrive as `Alt+!`, `Alt+@` and `Alt+#`; on other layouts the shifted digit is another character and the key cannot be told, so use `Alt+K w o l`, `Alt+K w o r` or `Alt+K w o b`. The window reports the digit with Shift, so the keys work there. |
 | `Alt+K w d l`, `Alt+K w d r`, `Alt+K w d b` | The same as `Alt+1`, `Alt+2` and `Alt+3`, through the leader: these work on every layout. |
 | `Alt+K w o l`, `Alt+K w o r`, `Alt+K w o b` | The same as `Alt+Shift+1`, `Alt+Shift+2` and `Alt+Shift+3`, through the leader. |
 | `Alt+Left`, `Alt+Right`, `Alt+Up`, `Alt+Down` | Move the focus between panes and docks: from a pane with no neighbour that way, into the open dock beyond that edge; from a dock, to the panes or the dock that lies that way. A closed dock is never a target. |
@@ -671,7 +671,15 @@ With no file, the picker offers `Run the built-in default for {language}` (from 
 
 ### What is shown
 
-A breakpoint is a red dot in the terminal's gutter, or a small red square in the window's. When the adapter says it could not place a breakpoint (there is no code on that line, so the program will never stop there), the mark is hollow: a red `○` in the terminal, a red ring in the window, in the same colour. The line where the program is stopped gets a yellow `▶` in the terminal, and a yellow square plus a tinted row in the window. The caret moves to that line. The status bar carries the debugger's words: `starting debugger`, `stopped at breakpoint in main (a.zig:3)`, `exited with code 0`, or an error. A program that ends without ever stopping while some breakpoints had no code says why: `exited with code 0 without stopping: 2 breakpoints had no code (a.zig:8, a.zig:10)` (one is `1 breakpoint had no code`). There are no variable or call-stack panels yet.
+A breakpoint is a red dot in the terminal's gutter, or a small red square in the window's. When the adapter says it could not place a breakpoint (there is no code on that line, so the program will never stop there), the mark is hollow: a red `○` in the terminal, a red ring in the window, in the same colour. The line where the program is stopped gets a yellow `▶` in the terminal, and a yellow square plus a tinted row in the window. The caret moves to that line. The status bar carries the debugger's words: `starting debugger`, `stopped at breakpoint in main (a.zig:3)`, `exited with code 0`, or an error. A program that ends without ever stopping while some breakpoints had no code says why: `exited with code 0 without stopping: 2 breakpoints had no code (a.zig:8, a.zig:10)` (one is `1 breakpoint had no code`).
+
+### The debug pane
+
+While a session runs the bottom dock holds the **debug pane**, so its tabs sit where the dock is: Stack, Variables, Watch, Breakpoints, Console and Output. It opens by itself when the session begins (the focus stays in the buffer) and closes when the session ends, unless you had the dock open yourself, in which case it stays as you left it. `Alt+3` shows or hides it by hand and `Esc` leaves it (the dock stays open). `Tab` and `Shift+Tab` change the tab, Up and Down move through its rows, `Home`/`End` and the page keys go to the ends and by a page, and the cursor's row is marked while the dock has the focus.
+
+The **Breakpoints** tab is the list of every breakpoint of the open files: the files in the order they were opened, the lines in order in each, as `● a.zig:8`, with a hollow dot for a breakpoint the adapter could not place while a session runs. `Enter` opens that file (it need not be the buffer you are in) and puts the caret on the line, the view following it. `Delete` takes the breakpoint off its line, without moving the caret or changing the buffer you are in; while a session runs, the adapter is told. An empty list says `no breakpoints (F9 toggles one)`. The list comes from the marks in the open buffers, not from the session: without one, every dot is solid.
+
+The other tabs are the stop's: Stack (Enter selects a frame; the caret and the execution mark go to it), Variables (Left and Right close and open a scope or a value), Watch (`a` adds an expression, Delete removes one), Console (`e` evaluates an expression; the answers stay) and Output (what the debugged program printed).
 
 ### `.fugon/launch.zon`
 
@@ -868,7 +876,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 - Soft wrap.
 - Window themes beyond choosing one in `settings.zon`: the switcher and applying the chosen theme are next (sections 5 and 12). Each host's colours are otherwise fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
-- Debug panels: variables, the call stack and evaluation. The debugger shows gutter marks and a status line only.
+- Debug panels beyond the pane: conditional breakpoints, logpoints, the thread list (when there is more than one) and a file tree in the docks. The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
 - A language server for JSON, SQL, Makefile, PowerShell or GLSL (none has one by default).

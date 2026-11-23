@@ -81,6 +81,46 @@ pub fn MarksOf(comptime Self: type) type {
             return !found;
         }
 
+        /// Removes the breakpoint on `line` (1-based), if there is one, and says whether one was removed. The caret, the selections, the
+        /// current buffer and every other mark stay as they are (the `execution` mark too).
+        pub fn removeBreakpointLine(ed: *Self, line: u32) !bool {
+            if (line == 0) return false;
+            const index: usize = line - 1;
+            if (index >= ed.store.lineCount()) return false;
+            const ls = ed.store.lineStart(index);
+            const le = ls + ed.store.line(index).len;
+
+            var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var items: std.ArrayList(core.Decoration) = .empty;
+            var found = false;
+            for (ed.decos.get(.debug).items) |d| {
+                if (d.kind == .breakpoint and d.start >= ls and d.start <= le) {
+                    found = true;
+                    continue;
+                }
+                try items.append(a, d);
+            }
+            if (found) try ed.setDecorations(.debug, items.items);
+            return found;
+        }
+
+        /// A number for "did the breakpoints change" checks, with no allocation: a hash of the lines that have one (not of their byte
+        /// offsets, which move when text on the same line changes), or 0 when there is no breakpoint at all.
+        pub fn breakpointsHash(ed: *const Self) u64 {
+            var any = false;
+            var h = std.hash.Wyhash.init(0x9e3779b9);
+            for (ed.decos.get(.debug).items) |d| {
+                if (d.kind != .breakpoint) continue;
+                any = true;
+                var line: u32 = @intCast(ed.store.lineOf(d.start) + 1);
+                h.update(std.mem.asBytes(&line));
+            }
+            if (!any) return 0;
+            return h.final();
+        }
+
         /// The lines that have a breakpoint, 1-based, ascending. The caller frees the slice.
         pub fn breakpointLines(ed: *const Self, gpa: std.mem.Allocator) ![]u32 {
             var lines: std.ArrayList(u32) = .empty;

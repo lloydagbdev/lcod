@@ -879,7 +879,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         try drawText(pane_win, snap, frame, look);
     }
 
-    drawSeams(win, placed, docks, focused_pane.rect, look);
+    drawSeams(win, placed, docks, look);
     for (docks) |dock| try drawDock(win, ui, frame, dock, look);
 
     // What has the pane to itself: its completion list, its hover box and its caret, all counted from its own cells.
@@ -1042,20 +1042,11 @@ fn seamGlyph(placed: []const keymap.panes.Placed, x: u32, y: u32) []const u8 {
     return "│";
 }
 
-/// How a seam cell looks: the colour of the status bars' background, so the seams and the bars read as one frame, and brighter (the status bars' dim text colour) on
-/// the cells that touch the focused pane. Without colours (plain, and `mono`): dim, and bold next to the focused pane.
-fn seamStyle(focused: bool, look: chrome.Look) vaxis.Style {
-    if (!look.mono) if (look.tints) |t| return .{ .fg = rgbOf(if (focused) t.dim else t.status) };
-    return if (focused) .{ .bold = true } else .{ .dim = true };
-}
-
-/// Whether cell (`x`, `y`) is on a side of a pane or of its bar (the pane's rectangle and the row under it), not a corner: the seam cells that touch the focused pane.
-fn touchesPane(r: keymap.panes.Rect, x: u32, y: u32) bool {
-    const h = r.h +| 1; // the bar's row
-    const in_x = x >= r.x and x < r.x +| r.w;
-    const in_y = y >= r.y and y < r.y +| h;
-    return (in_y and (x +| 1 == r.x or x == r.x +| r.w)) or
-        (in_x and (y +| 1 == r.y or y == r.y +| h));
+/// How a seam cell looks: the colour of the status bars' background, so the seams and the bars read as one frame; the same next to every pane, the focused one
+/// included (the focus shows in the pane's bar). Without colours (plain, and `mono`): dim.
+fn seamStyle(look: chrome.Look) vaxis.Style {
+    if (!look.mono) if (look.tints) |t| return .{ .fg = rgbOf(t.status) };
+    return .{ .dim = true };
 }
 
 /// Whether a dock covers cell (`x`, `y`).
@@ -1071,16 +1062,18 @@ fn dockCovers(docks: []const keymap.Ui.PlacedDock, x: u32, y: u32) bool {
 /// The seams between the panes: every cell of the window no pane, bar or dock covers (the gap `setPaneArea` left) is a vertical line, in the status
 /// colour, brighter where it touches the focused pane. The line goes through the bars' row too: a bar stops at the seam and does not cross it. The
 /// window's own bar (the last row) is not a seam row: it is drawn after, with no background of its own. One pane covers the whole area: no cell is a seam.
-fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, docks: []const keymap.Ui.PlacedDock, focused: keymap.panes.Rect, look: chrome.Look) void {
+fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, docks: []const keymap.Ui.PlacedDock, look: chrome.Look) void {
     var y: u32 = 0;
     const rows: u32 = win.height -| 1; // the last row is the window's bar
     while (y < rows) : (y += 1) {
         var x: u32 = 0;
         while (x < win.width) : (x += 1) {
             if (paneCovers(placed, x, y) or barCovers(placed, x, y) or dockCovers(docks, x, y)) continue;
+            // The row under the panes' area is a pane's bar row; under a dock there is no bar, and a seam there would be a dotted line for nothing.
+            if (y > 0 and y == rows -| 1 and dockCovers(docks, x, y - 1)) continue;
             win.writeCell(@intCast(x), @intCast(y), .{
                 .char = .{ .grapheme = seamGlyph(placed, x, y) },
-                .style = seamStyle(touchesPane(focused, x, y), look),
+                .style = seamStyle(look),
             });
         }
     }
@@ -2317,28 +2310,12 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-test "the seams are drawn in the colour of the status bars' background, brighter next to the focused pane, and dim or bold when there are no colours" {
+test "the seams are drawn in the colour of the status bars' background, the same next to the focused pane, and dim when there are no colours" {
     const tints = chrome.derive(.{ .r = 0x20, .g = 0x24, .b = 0x2c }, .{ .r = 0xd0, .g = 0xd4, .b = 0xdc });
-    const style = seamStyle(false, .{ .tints = tints });
+    const style = seamStyle(.{ .tints = tints });
     try std.testing.expect(std.meta.eql(style.fg, rgbOf(tints.status)));
     try std.testing.expect(!style.dim);
     try std.testing.expect(std.meta.eql(statusBase(.{ .tints = tints }).bg, rgbOf(tints.status))); // the same colour the bar is drawn on
-    const near = seamStyle(true, .{ .tints = tints }); // next to the focused pane
-    try std.testing.expect(std.meta.eql(near.fg, rgbOf(tints.dim)));
-    try std.testing.expect(!std.meta.eql(near.fg, style.fg));
-    try std.testing.expect(seamStyle(false, .{}).dim);
-    try std.testing.expect(!seamStyle(true, .{}).dim and seamStyle(true, .{}).bold); // plain: bold tells the focused pane's seams apart
-    try std.testing.expect(seamStyle(false, .{ .mono = true, .tints = tints }).dim); // NO_COLOR wins
-    try std.testing.expect(seamStyle(true, .{ .mono = true, .tints = tints }).bold);
-}
-
-test "the seam cells that touch a pane: its sides and its bar's row, not the corners" {
-    const r: keymap.panes.Rect = .{ .x = 0, .y = 0, .w = 3, .h = 4 }; // its bar is the row 4
-    try std.testing.expect(touchesPane(r, 3, 0)); // right of the first row
-    try std.testing.expect(touchesPane(r, 3, 3)); // right of the last row
-    try std.testing.expect(touchesPane(r, 3, 4)); // right of its bar
-    try std.testing.expect(!touchesPane(r, 3, 5)); // below the bar: a corner or further
-    try std.testing.expect(!touchesPane(r, 4, 2)); // one cell further
-    const other: keymap.panes.Rect = .{ .x = 4, .y = 0, .w = 3, .h = 4 };
-    try std.testing.expect(touchesPane(other, 3, 2)); // the same seam cell touches the pane on its right too
+    try std.testing.expect(seamStyle(.{}).dim);
+    try std.testing.expect(seamStyle(.{ .mono = true, .tints = tints }).dim); // NO_COLOR wins
 }

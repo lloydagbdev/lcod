@@ -198,7 +198,8 @@ fn drawChangeMark(win: vaxis.Window, row: i17, gutter: u16, change: editor.Chang
     _ = win.child(.{ .x_off = gutter - 1, .y_off = row, .width = 1, .height = 1 }).print(&.{mark}, .{ .wrap = .none });
 }
 
-/// Where the text starts: a gutter wide enough for the line numbers.
+/// Where the text starts: a gutter of the mark column (the first, reserved for breakpoints and the debugger's marks, and any later marks), the line numbers (three
+/// columns at least, more once the file has 1000 lines) and the change bar's column.
 pub fn gutterWidth(total_lines: usize) u16 {
     const digits = @max(3, std.fmt.count("{d}", .{total_lines}));
     return @intCast(digits + 2);

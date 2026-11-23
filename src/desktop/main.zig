@@ -844,16 +844,22 @@ fn drawExecutionLine(canvas: *gris.Canvas, pal: *const theme.Palette, lay: Layou
     canvas.rect(.{ .x = lay.gutter_w, .y = r.y, .w = w - lay.gutter_w, .h = r.h }, .{ .fill = pal.execution_line });
 }
 
+/// The side of a gutter mark: the row's height over `divisor`, and never wider than 0.9 of a cell, so the mark stays inside the first cell of the gutter and
+/// the line number (right-aligned, at least three digits, starting at the second cell) never reaches it, however many digits the numbers have.
+fn markSide(font: *gris.Font, r: gris.Rect, divisor: f32) f32 {
+    return @min(r.h / divisor, metrics(font).cell_width * 0.9);
+}
+
 /// The marks in the gutter for one row: a breakpoint (`snap_row.breakpoint`) is a filled square of side `r.h / 2`, centered vertically in the
-/// row and horizontally at `cell_width` from the window's left edge, in `palette.breakpoint`; one the adapter could not place
+/// row and horizontally in the middle of the gutter's first cell, in `palette.breakpoint`; one the adapter could not place
 /// (`snap_row.breakpoint_unverified`) is a ring of the same size and colour instead. The line the debugger is stopped at
 /// (`snap_row.execution`) gets the same square in `palette.execution_mark`, over the breakpoint's if it has one. A line with a diagnostic and
 /// no debugger mark gets a smaller square (`r.h / 3`) in the diagnostic's colour, in the same place. Nothing for other rows.
 fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, r: gris.Rect, snap_row: editor.Row) void {
     if (!snap_row.breakpoint and !snap_row.execution) {
         const kind = keymap.status.strongestDiagnostic(snap_row.decorations) orelse return;
-        const side = r.h / 3;
-        const small: gris.Rect = .{ .x = metrics(font).cell_width - side / 2, .y = r.y + r.h / 2 - side / 2, .w = side, .h = side };
+        const side = markSide(font, r, 3);
+        const small: gris.Rect = .{ .x = metrics(font).cell_width / 2 - side / 2, .y = r.y + r.h / 2 - side / 2, .w = side, .h = side };
         canvas.rect(small, .{ .fill = switch (kind) {
             .diagnostic_error => pal.diag_error,
             .diagnostic_warning => pal.diag_warning,
@@ -861,9 +867,9 @@ fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palet
         } });
         return;
     }
-    const side = r.h / 2;
+    const side = markSide(font, r, 2);
     const mark: gris.Rect = .{
-        .x = metrics(font).cell_width - side / 2,
+        .x = metrics(font).cell_width / 2 - side / 2,
         .y = r.y + r.h / 2 - side / 2,
         .w = side,
         .h = side,
@@ -880,7 +886,7 @@ fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palet
 
 /// The change bar in the gutter's last columns (`snap_row.change`): added and modified are a 3 px vertical bar over the row's height, in
 /// `palette.vcs_added` and `palette.vcs_modified`; removed is an 8 px wide, 3 px high bar at the top of the row, in `palette.vcs_removed`. Its
-/// right edge is the gutter's right edge, so it stays clear of the breakpoint dot (at `cell_width`) and of the text (which starts past the
+/// right edge is the gutter's right edge, so it stays clear of the breakpoint dot (in the first cell) and of the text (which starts past the
 /// gutter). Nothing for a line that is as committed.
 fn drawChangeBar(canvas: *gris.Canvas, pal: *const theme.Palette, lay: Layout, r: gris.Rect, snap_row: editor.Row) void {
     switch (snap_row.change) {
@@ -2277,8 +2283,8 @@ test "a selection is drawn over a search match under it, and a diagnostic marks 
     const second = lay.lineRect(1);
     try expectPixel(&pixels, first.x + 2 * cw, first.y + 1, theme.dark.selection); // not the match's colour
     // the mark is in the breakpoint's column; the line without a diagnostic has none
-    try expectPixel(&pixels, cw, second.y + second.h / 2, theme.dark.diag_error);
-    try expectPixel(&pixels, cw, first.y + first.h / 2, theme.dark.gutter);
+    try expectPixel(&pixels, cw / 2, second.y + second.h / 2, theme.dark.diag_error);
+    try expectPixel(&pixels, cw / 2, first.y + first.h / 2, theme.dark.gutter);
 }
 
 test "the leader walks the chord tree, and an action runs only when it applies" {
@@ -2860,10 +2866,10 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     const r1 = lay.lineRect(1); // line 2: a breakpoint
     const r2 = lay.lineRect(2); // line 3: a breakpoint, and where it is stopped
     const r3 = lay.lineRect(3); // line 4: nothing
-    try expectPixel(&pixels, cw, r1.y + r1.h / 2, theme.dark.breakpoint);
-    try expectPixel(&pixels, cw, r2.y + r2.h / 2, theme.dark.execution_mark); // the marker over the dot
-    try expectPixel(&pixels, cw, r3.y + r3.h / 2, theme.dark.gutter);
-    try expectPixel(&pixels, 1, r1.y + r1.h / 2, theme.dark.gutter); // the dot is small
+    try expectPixel(&pixels, cw / 2, r1.y + r1.h / 2, theme.dark.breakpoint);
+    try expectPixel(&pixels, cw / 2, r2.y + r2.h / 2, theme.dark.execution_mark); // the marker over the dot
+    try expectPixel(&pixels, cw / 2, r3.y + r3.h / 2, theme.dark.gutter);
+    try expectPixel(&pixels, cw + 1, r1.y + r1.h / 2, theme.dark.gutter); // the dot stays inside the first cell
     // the stopped line is tinted from the gutter's edge on, the others are not
     try expectPixel(&pixels, lay.gutter_w + 3 * cw, r2.y + 1, theme.dark.execution_line);
     try expectPixel(&pixels, lay.gutter_w + 3 * cw, r1.y + 1, theme.dark.bg);
@@ -2908,12 +2914,12 @@ test "an unverified breakpoint is a ring in the gutter, not a filled dot (headle
     const r = lay.lineRect(0);
     const side = r.h / 2;
     // the middle is the gutter: the mark is hollow, where a placed breakpoint would be filled
-    try expectPixel(&pixels, cw, r.y + r.h / 2, theme.dark.gutter);
+    try expectPixel(&pixels, cw / 2, r.y + r.h / 2, theme.dark.gutter);
     // and its outline is drawn: some pixel of the mark's box is the breakpoint's colour (the curved edge is antialiased,
     // so not every pixel of the ring is exactly the colour)
     var inked = false;
-    const x0: usize = @intFromFloat(cw - side / 2);
-    const x1: usize = @intFromFloat(cw + side / 2);
+    const x0: usize = @intFromFloat(cw / 2 - side / 2);
+    const x1: usize = @intFromFloat(cw / 2 + side / 2);
     const y0: usize = @intFromFloat(r.y + r.h / 2 - side / 2);
     const y1: usize = @intFromFloat(r.y + r.h / 2 + side / 2);
     for (y0..y1) |y| {

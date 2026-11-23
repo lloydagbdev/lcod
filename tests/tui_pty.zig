@@ -2009,6 +2009,38 @@ test "a breakpoint on a line without code is a hollow circle in the gutter while
     try std.testing.expect(!try s.screenHas("\u{25cb}"));
 }
 
+test "a breakpoint shows in the gutter when the file has more than 999 lines" {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    for (0..1500) |i| try text.print(std.testing.allocator, "const line_{d} = @import(\"std\"); // fn pub\n", .{i + 1});
+    var d = try Dir.init(&.{.{ "big.zig", text.items }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"big.zig"});
+    defer s.deinit();
+    try s.send(key.down ++ key.down); // line 3
+    try s.send(key.f9);
+    const row = try s.rowText(2);
+    defer s.gpa.free(row);
+    try std.testing.expect(std.mem.startsWith(u8, row, "\u{25cf}"));
+    try expectRow(&s, 2, "   3 ");
+    // and far down the file, where the line numbers have four digits
+    try s.send(key.ctrl_end);
+    try s.send(key.up ++ key.up);
+    try s.send(key.f9);
+    try s.waitForText("1499");
+    var found = false;
+    var r: usize = 0;
+    while (r < 22) : (r += 1) {
+        const t = try s.rowText(r);
+        defer s.gpa.free(t);
+        if (std.mem.indexOf(u8, t, "1499 const") != null) {
+            found = std.mem.startsWith(u8, t, "\u{25cf}1499"); // the mark in the first column, the number in the next four
+        }
+    }
+    if (!found) s.dump();
+    try std.testing.expect(found);
+}
+
 test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
     defer d.deinit();

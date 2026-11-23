@@ -45,8 +45,14 @@ pub const Tiles = struct {
         return t.state.contentOf(pane);
     }
 
-    /// The focus follows the core's (the focused view owns the keyboard): tiles keeps one for its own edits.
+    /// The focus follows the core's (the focused view owns the keyboard): tiles keeps one for its own edits. A dock that has the focus keeps it
+    /// while the core's focused view is still the tile that had it; the focus moves into the tiles only when the core's moves to another view.
     pub fn follow(t: *Tiles, focused: editor.ViewId) void {
+        if (tiles.Dock.of(t.state.focus) != null) {
+            const p = t.paneOf(focused) orelse return;
+            if (p != t.state.last_tile) t.state.setFocus(p);
+            return;
+        }
         if (t.paneOf(focused)) |p| t.state.setFocus(p);
     }
 
@@ -164,33 +170,88 @@ pub const Tiles = struct {
     }
 
     fn dockIsOpen(ctx: *anyopaque, d: keymap.panes.Dock) bool {
-        _ = .{ ctx, d };
-        return false; // TODO
+        return of(ctx).state.docks.get(dockOf(d)).open;
     }
 
     fn dockToggle(ctx: *anyopaque, d: keymap.panes.Dock) void {
-        _ = .{ ctx, d };
-        @panic("TODO");
+        of(ctx).state.toggleDock(dockOf(d));
     }
 
     fn dockFocused(ctx: *anyopaque) ?keymap.panes.Dock {
-        _ = ctx;
-        return null; // TODO
+        const d = tiles.Dock.of(of(ctx).state.focus) orelse return null;
+        return switch (d) {
+            .left => .left,
+            .right => .right,
+            .bottom => .bottom,
+        };
     }
 
     fn dockFocusToward(ctx: *anyopaque, view: editor.ViewId, dir: Dir) bool {
-        _ = .{ ctx, view, dir };
-        return false; // TODO
+        const t = of(ctx);
+        if (tiles.Dock.of(t.state.focus)) |from| {
+            // A dock has the focus: the panes or the other dock that lies that way. The side docks touch the panes on their inner edge and
+            // have nothing above or below; the bottom dock lies between the side docks.
+            const toward_tiles = switch (from) {
+                .left => dir == .right,
+                .right => dir == .left,
+                .bottom => dir == .up,
+            };
+            if (toward_tiles) {
+                t.state.setFocus(t.state.last_tile);
+                return true;
+            }
+            if (from == .bottom) {
+                const to: tiles.Dock = switch (dir) {
+                    .left => .left,
+                    .right => .right,
+                    else => return false,
+                };
+                if (!t.state.docks.get(to).open) return false;
+                t.state.setFocus(to.pane());
+                return true;
+            }
+            return false;
+        }
+        // In the panes: a tile with no tile neighbour that way goes into the open dock beyond the edge it is against (there is no dock above).
+        const pane = t.paneOf(view) orelse return false;
+        const l = t.layout();
+        if (l.neighbour(pane, side(dir))) |next| {
+            if (tiles.Dock.of(next) == null) return false;
+        }
+        const to: tiles.Dock = switch (dir) {
+            .left => .left,
+            .right => .right,
+            .down => .bottom,
+            .up => return false,
+        };
+        if (!t.state.docks.get(to).open) return false;
+        t.state.setFocus(to.pane());
+        return true;
     }
 
     fn dockSend(ctx: *anyopaque, to: keymap.panes.Dock) bool {
-        _ = .{ ctx, to };
-        @panic("TODO");
+        const t = of(ctx);
+        const from = tiles.Dock.of(t.state.focus) orelse return false;
+        if (from == dockOf(to)) return false;
+        t.state.moveDock(from, dockOf(to));
+        return true;
     }
 
     fn dockResize(ctx: *anyopaque, d: keymap.panes.Dock, grow: bool) bool {
-        _ = .{ ctx, d, grow };
-        @panic("TODO");
+        const t = of(ctx);
+        const dock = dockOf(d);
+        if (!t.state.docks.get(dock).open) return false;
+        const l = t.layout();
+        const div = l.dividerFor(.{ .dock = dock }) orelse return false;
+        // The size it is drawn at: what the model clamps, and what is left of the room it is cut from (a body too small for the dock shows less).
+        const extent = if (dock == .bottom) div.bounds.h else div.bounds.w;
+        const current = @min(tiles.Docks.clampedWith(dock, t.state.docks.get(dock).size, div.bounds, t.state.tuning), extent);
+        const step = t.state.tuning.resize_step;
+        const wanted = current + (if (grow) step else -step);
+        const shown = @min(tiles.Docks.clampedWith(dock, wanted, div.bounds, t.state.tuning), extent);
+        if (shown == current) return false; // already at its smallest or largest
+        t.state.docks.resizeWith(dock, wanted, div.bounds, t.state.tuning);
+        return true;
     }
 
     const dock_vtable: keymap.panes.Backend.DockVTable = .{
@@ -399,4 +460,27 @@ test "the tree's follow of the core's focus does not take the focus out of a doc
     b.docks.?.toggle(b.ctx, .left);
     t.follow(vw(1)); // every frame the host tells the tiles which view the core has focused
     try std.testing.expectEqual(@as(?Dock, .left), b.docks.?.focused(b.ctx));
+}
+
+test "the follow leaves a dock when the core's focus moves to another view" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    try b.split(vw(1), .right, vw(2));
+    t.follow(vw(1));
+    b.docks.?.toggle(b.ctx, .left);
+    t.follow(vw(2)); // the core's focused view changed: the focus leaves the dock
+    try std.testing.expectEqual(@as(?Dock, null), b.docks.?.focused(b.ctx));
+    try std.testing.expectEqual(t.paneOf(vw(2)).?, t.state.focus);
+}
+
+test "docks in a body smaller than their minimum stay harmless, and a resize stops at the limit" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    inline for (Dock.all) |d| b.docks.?.toggle(b.ctx, d);
+    t.setBody(.{ .x = 0, .y = 0, .w = 40, .h = 30 });
+    const l = t.layout();
+    inline for (Dock.all) |d| try std.testing.expect(l.rectOf(Tiles.dockOf(d).pane()) != null);
+    // every open dock is still there, and a resize of one is bounded: the room is already the limit, so it says it cannot move rather than panic
+    try std.testing.expect(!b.docks.?.resize(b.ctx, .left, true));
+    try std.testing.expect(!b.docks.?.resize(b.ctx, .bottom, false));
 }

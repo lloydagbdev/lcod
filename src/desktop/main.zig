@@ -339,6 +339,12 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Ctrl+Alt+Up" },
     .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Ctrl+Alt+Down" },
     .{ .binding = .{ .shell = .pane_mode }, .keys = "Alt+W" },
+    .{ .binding = .{ .shell = .dock_left }, .keys = "Alt+1" },
+    .{ .binding = .{ .shell = .dock_right }, .keys = "Alt+2" },
+    .{ .binding = .{ .shell = .dock_bottom }, .keys = "Alt+3" },
+    .{ .binding = .{ .shell = .dock_send_left }, .keys = "Alt+Shift+1" },
+    .{ .binding = .{ .shell = .dock_send_right }, .keys = "Alt+Shift+2" },
+    .{ .binding = .{ .shell = .dock_send_bottom }, .keys = "Alt+Shift+3" },
     .{ .binding = .{ .editor = "edit.move_lines_up" }, .keys = "Alt+Shift+Up" },
     .{ .binding = .{ .editor = "edit.move_lines_down" }, .keys = "Alt+Shift+Down" },
     .{ .binding = .{ .editor = "edit.delete_word_back" }, .keys = "Ctrl+Backspace" },
@@ -375,6 +381,12 @@ fn shortcutKey(keys: []const u8) ?struct { key: gris.Key, mods: gris.Mods } {
         .{ .keys = "Ctrl+Alt+Up", .key = .up, .mods = ctrl_alt },
         .{ .keys = "Ctrl+Alt+Down", .key = .down, .mods = ctrl_alt },
         .{ .keys = "Alt+W", .key = .w, .mods = alt },
+        .{ .keys = "Alt+1", .key = .n1, .mods = alt },
+        .{ .keys = "Alt+2", .key = .n2, .mods = alt },
+        .{ .keys = "Alt+3", .key = .n3, .mods = alt },
+        .{ .keys = "Alt+Shift+1", .key = .n1, .mods = alt_shift },
+        .{ .keys = "Alt+Shift+2", .key = .n2, .mods = alt_shift },
+        .{ .keys = "Alt+Shift+3", .key = .n3, .mods = alt_shift },
         .{ .keys = "Alt+Shift+Up", .key = .up, .mods = alt_shift },
         .{ .keys = "Alt+Shift+Down", .key = .down, .mods = alt_shift },
         .{ .keys = "Ctrl+Backspace", .key = .backspace, .mods = ctrl },
@@ -576,6 +588,18 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         try ui.paneModeBegin(gpa);
     } else if (isLeader(key, mods)) {
         ui.chord.begin();
+    } else if (mods.alt and !mods.ctrl and !mods.shift and key == .n1) {
+        try ui.paneAction(gpa, rt, .{ .dock_toggle = .left });
+    } else if (mods.alt and !mods.ctrl and !mods.shift and key == .n2) {
+        try ui.paneAction(gpa, rt, .{ .dock_toggle = .right });
+    } else if (mods.alt and !mods.ctrl and !mods.shift and key == .n3) {
+        try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom });
+    } else if (mods.alt and !mods.ctrl and mods.shift and key == .n1) {
+        try ui.paneAction(gpa, rt, .{ .dock_send = .left });
+    } else if (mods.alt and !mods.ctrl and mods.shift and key == .n2) {
+        try ui.paneAction(gpa, rt, .{ .dock_send = .right });
+    } else if (mods.alt and !mods.ctrl and mods.shift and key == .n3) {
+        try ui.paneAction(gpa, rt, .{ .dock_send = .bottom });
     } else if (mods.ctrl and key == .space) {
         try ui.complete(gpa, rt);
     } else if (mods.ctrl and key == .s) {
@@ -613,6 +637,9 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         if (rt.available(step)) try rt.run(step);
     } else if (key == .escape and try ui.escape(gpa, rt)) {
         // Esc ended the search; the carets are left alone
+    } else if (ui.dockFocused() != null) {
+        // A dock has the focus and docks are empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
+        // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).
     } else if (mods.ctrl and key == .c) {
         try ui.copy(gpa, rt);
     } else if (mods.ctrl and key == .x) {
@@ -664,6 +691,8 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
     const n = std.unicode.utf8Encode(cp, &utf8) catch return;
     if (ui.modal()) {
         _ = try ui.modalKey(gpa, rt, .{ .text = utf8[0..n] });
+    } else if (ui.dockFocused() != null) {
+        // A dock takes no text (it holds nothing yet): a printable key or a paste reaches no buffer.
     } else {
         try rt.run(.{ .insert = utf8[0..n] });
     }
@@ -1158,6 +1187,57 @@ fn maskCorner(canvas: *gris.Canvas, pal: *const theme.Palette, x: f32, y: f32, r
     canvas.fillPath(&path, pal.window);
 }
 
+/// One open dock, in its rectangle: its own surface (`palette.gutter`), rounded and bordered like a pane, with its name in the title strip in the
+/// shell's face and `empty` dim in the middle of what is left (a dock holds nothing yet). A dock without the focus is dimmed by `pane_dim`, as a
+/// pane without it is.
+fn drawDock(
+    canvas: *gris.Canvas,
+    shell: *gris.Font,
+    pal: *const theme.Palette,
+    r: gris.Rect,
+    dock: tiles.Dock,
+    focused: bool,
+    radius: f32,
+    border: f32,
+    focus_border: bool,
+    dim_percent: u8,
+) void {
+    if (r.w <= 0 or r.h <= 0) return;
+    canvas.rect(r, .{ .fill = pal.gutter });
+    maskCorner(canvas, pal, r.x, r.y, radius, 1, 1);
+    maskCorner(canvas, pal, r.x + r.w, r.y, radius, -1, 1);
+    maskCorner(canvas, pal, r.x, r.y + r.h, radius, 1, -1);
+    maskCorner(canvas, pal, r.x + r.w, r.y + r.h, radius, -1, -1);
+
+    const m = metrics(shell);
+    const title_h = tiles.titleHeight(m.line_height);
+    const name: []const u8 = switch (dock) {
+        .left => "left",
+        .right => "right",
+        .bottom => "bottom",
+    };
+    drawText(canvas, shell, name, .{ .x = r.x + 8, .y = r.y, .w = @max(0, r.w - 16), .h = title_h }, false, pal.text_bright);
+    if (r.h > title_h) {
+        const text = "empty";
+        const width = @min(shell.measure(text), r.w);
+        drawText(canvas, shell, text, .{
+            .x = r.x + @max(0, (r.w - width) / 2),
+            .y = r.y + title_h,
+            .w = width,
+            .h = r.h - title_h,
+        }, false, pal.dim);
+    }
+    if (border > 0) {
+        const colour = if (focused and focus_border) pal.border_focus else pal.border;
+        canvas.rect(r, .{ .stroke = colour, .radius = radius, .stroke_width = border });
+    }
+    if (!focused and dim_percent > 0) {
+        var veil = pal.window;
+        veil.a = @intCast(@as(u32, dim_percent) * 255 / 100);
+        canvas.rect(r, .{ .fill = veil, .radius = radius });
+    }
+}
+
 /// A window with several panes: the window colour shows between and round them, each pane is drawn in its own rectangle (its own snapshot, its own status bar), with its
 /// corners rounded and a border, brighter on the pane that has the focus. The lists and the prompt belong to the window: over the panes, over the full width.
 fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !void {
@@ -1199,6 +1279,11 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
             canvas.rect(r, .{ .fill = veil, .radius = radius });
         }
     }
+    // the open docks, around the tiles: the one holding the layout's focus is the lit one
+    for (layout.leafList()) |leaf| {
+        const dock = tiles.Dock.of(leaf.pane) orelse continue;
+        drawDock(canvas, shell, pal, leaf.rect, dock, leaf.pane == tiles_.state.focus, radius, border, app.rt.settings.pane_focus_border, app.rt.settings.pane_dim);
+    }
     // the bar to grab a pane by, where the pointer is near the top of one; or, while one is being dragged, where it would land
     const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
     if (app.grab) |grabbed| {
@@ -1211,6 +1296,7 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
             if (layout.rectOf(pane)) |r| drawPill(canvas, pal, grabPill(r, grab_h));
         }
     } else for (layout.leafList()) |leaf| {
+        if (tiles_.viewOf(leaf.pane) == null) continue; // a dock has no grab bar: it is not moved by dragging
         const r = leaf.rect;
         if (!r.contains(g.pointer.x, g.pointer.y) or g.pointer.y >= r.y + grabBand(grab_h)) continue;
         drawPill(canvas, pal, grabPill(r, grab_h));
@@ -1383,8 +1469,13 @@ const Desktop = struct {
         cx.quit();
     }
 
+    /// Whether the tiled layout is active: more than one tile, or an open dock. Then every pane is drawn in its own rectangle and the layout
+    /// (rather than the whole body) says where things are; with one tile and no dock the window keeps its original look.
     fn multi(app: *const Desktop) bool {
-        return if (app.tiles) |*t| t.state.tree.count() > 1 else false;
+        const t = if (app.tiles) |*t| t else return false;
+        if (t.state.tree.count() > 1) return true;
+        for (tiles.Dock.all) |d| if (t.state.docks.get(d).open) return true;
+        return false;
     }
 
     fn tuning(app: *const Desktop) tiles.Tuning {
@@ -1546,6 +1637,10 @@ const Desktop = struct {
                             if (b.y >= leaf.rect.y + grabBand(grab_h) or !leaf.rect.contains(b.x, b.y)) continue;
                             if (!grabPill(leaf.rect, grab_h).inset(-2).contains(b.x, b.y)) continue;
                             const view = app.tiles.?.viewOf(leaf.pane) orelse continue;
+                            // the pane takes the focus from a dock, as any click in it does
+                            if (tiles.Dock.of(app.tiles.?.state.focus) != null) {
+                                if (app.tiles.?.paneOf(view)) |p| app.tiles.?.state.setFocus(p);
+                            }
                             if (view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = view } });
                             app.grab = view;
                             return;
@@ -1561,7 +1656,23 @@ const Desktop = struct {
                             }
                         }
                     }
+                    // a click in a dock gives it the focus and starts nothing else (a dock holds nothing yet)
+                    if (app.multi()) {
+                        const layout = app.tiles.?.layout();
+                        if (layout.paneAt(b.x, b.y)) |leaf| {
+                            if (tiles.Dock.of(leaf.pane) != null) {
+                                app.tiles.?.state.setFocus(leaf.pane);
+                                return;
+                            }
+                        }
+                    }
                     const spot = app.paneAt(cx, b.x, b.y) orelse return;
+                    // a click in a tile takes the focus from a dock, even when the core's focused view is already this pane's
+                    if (app.tiles) |*t| {
+                        if (tiles.Dock.of(t.state.focus) != null) {
+                            if (t.paneOf(spot.view)) |p| t.state.setFocus(p);
+                        }
+                    }
                     if (spot.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = spot.view } });
                     const snap = try app.snapOf(spot.view);
                     _ = try refreshViewWith(rt, snap, spot.view, buffer, shell, spot.rect.w, spot.rect.h); // the rows as they are now, after the keys in this batch
@@ -1590,6 +1701,7 @@ const Desktop = struct {
         const px = cx.pointer.x;
         const py = cx.pointer.y;
         for (layout.leafList()) |leaf| {
+            if (app.tiles.?.viewOf(leaf.pane) == null) continue; // a dock has no grab bar
             if (py >= leaf.rect.y + grabBand(grab_h) or !leaf.rect.contains(px, py)) continue;
             if (grabPill(leaf.rect, grab_h).inset(-2).contains(px, py)) return cx.setCursor(.move);
         }
@@ -4113,4 +4225,124 @@ test "an open dock is drawn, empty, and the window draws no dock when none is op
 fn app_window_colour(h: *Rig) [3]u8 {
     const c = h.desktop.palette.window;
     return .{ c.r, c.g, c.b };
+}
+
+test "Esc leaves a focused dock open and gives the panes the focus back (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), app.ui.dockFocused());
+    h.driver.key(.escape, .{});
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
+    try std.testing.expect(dockLeaf(&h, .left) != null); // it stays open
+}
+
+test "with a dock focused a paste reaches no buffer (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    app.clipboard.put("XYZ");
+    h.driver.key(.v, .{ .ctrl = true });
+    h.step();
+    try app.expectText("abc");
+    // the same paste reaches the buffer once the focus is back in it
+    h.driver.key(.right, .{ .alt = true });
+    h.step();
+    h.driver.key(.v, .{ .ctrl = true });
+    h.step();
+    try app.expectText("XYZabc");
+}
+
+test "a dock without the focus is dimmed like a pane without it (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    const dock = dockLeaf(&h, .left).?;
+    const x = dock.x + dock.w - 20;
+    const y = dock.y + dock.h - 20;
+    var pixels: [600 * 300 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    // focused: the dock's own surface
+    try std.testing.expectEqual(rgb(h.desktop.palette.gutter), pixelAt(&pixels, 600, x, y));
+    // the buffer takes the focus: the dock stays open and is dimmed by `pane_dim`
+    h.driver.key(.right, .{ .alt = true });
+    h.step();
+    try h.pixels(&pixels);
+    try expectDimmed(&h.desktop.palette, h.desktop.palette.gutter, 30, pixelAt(&pixels, 600, x, y));
+}
+
+test "a dock in the light theme is drawn in the light palette (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    app.rt.settings.theme = "light";
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    var pixels: [600 * 300 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    try expectNoDarkOnlyColour(&pixels, 600, theme.derive(theme.light_theme), "the docks in the light theme");
+}
+
+test "a theme file's palette draws the docks too (headless)" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    try themeFixture(&app, &tmp, &.{.{ "night", ".{ .background = \"#304050\" }" }});
+    app.rt.settings.theme = "night";
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    try std.testing.expectEqualStrings("night", h.desktop.theme_name);
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    var pixels: [600 * 300 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    try expectNoDarkOnlyColour(&pixels, 600, h.desktop.palette, "the docks in a theme file");
+}
+
+test "a dock open in a window smaller than its minimum draws without a panic (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 120, 90);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    h.driver.key(.n2, .{ .alt = true });
+    h.step();
+    h.driver.key(.n3, .{ .alt = true });
+    h.step();
+    var pixels: [120 * 90 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    // the docks are all open, clamped by the room; drawing them neither panics nor loses the buffer's focus
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .bottom), app.ui.dockFocused());
+    try std.testing.expect(dockLeaf(&h, .left) != null);
 }

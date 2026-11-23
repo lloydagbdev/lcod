@@ -111,7 +111,7 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
                     m.len += 1;
                 }
             },
-            .quick_open, .recent_files, .recent_dirs => {
+            .quick_open, .recent_files, .recent_dirs, .changed_files => {
                 if (item.value >= ui.finder_paths.len) return false;
                 m.title = try gpa.dupe(u8, item.label);
                 m.path = try absolute(gpa, rt.root, ui.finder_paths[item.value]);

@@ -8,6 +8,7 @@ const std = @import("std");
 const editor = @import("editor");
 const keymap = @import("root.zig");
 const user_keys = @import("user_keys.zig");
+const changed = keymap.changed;
 const recent = @import("recent.zig");
 const row_actions = @import("row_actions.zig");
 const path_complete = @import("path_complete.zig");
@@ -152,7 +153,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, languages, language_report, launch, themes };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, changed_files, languages, language_report, launch, themes };
 
     /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
     /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
@@ -947,6 +948,7 @@ pub const Ui = struct {
                 .buffer_list => ui.picker.show(gpa, try rt.buffers(gpa)),
                 .file_open => try ui.openFilePicker(gpa, rt),
                 .recent_files => try recent.show(ui, gpa, rt, .files),
+                .changed_files => try changed.show(ui, gpa, rt),
                 .recent_dirs => try recent.show(ui, gpa, rt, .dirs),
                 .diagnostics => try ui.showDiagnostics(gpa, rt),
                 .last_places => try ui.reopenPlaces(gpa),
@@ -2098,6 +2100,7 @@ pub const Ui = struct {
                         try rt.run(.{ .code_action = index });
                     },
                     .recent_files => try recent.choose(ui, gpa, rt, .files, item.value),
+                    .changed_files => try changed.choose(ui, gpa, rt, item.value),
                     .recent_dirs => try recent.choose(ui, gpa, rt, .dirs, item.value),
                     .syntax_style => {
                         const style = keymap.syntax_choices[item.value];

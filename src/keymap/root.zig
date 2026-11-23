@@ -32,6 +32,8 @@ pub const hover = @import("hover.zig");
 pub const panes = @import("panes.zig");
 /// The debug pane's model: sections, rows, the cursor and what a key does (pure; both editors draw it).
 pub const debug_pane = @import("debug_pane.zig");
+/// The changed files (git), as a list to choose from.
+pub const changed = @import("changed.zig");
 pub const Mouse = @import("mouse.zig").Mouse;
 /// The direct keys of a host, as data the menus show beside an action: see `shortcuts.zig`.
 pub const shortcuts = @import("shortcuts.zig");
@@ -114,6 +116,8 @@ pub const Shell = enum {
     /// Recently opened files, and recently used root directories (kept between sessions): a choice, Enter closes the list.
     recent_files,
     recent_dirs,
+    /// The files that differ from the last commit (git), to open one.
+    changed_files,
     /// A prompt for the new name of the name under the caret (it starts with the old one); Enter asks the language server to rename it.
     rename,
     /// Syntax colours of the terminal editor: the next density (quiet, rich, none) and the next variant (the hues). The window editor has none.
@@ -278,6 +282,8 @@ pub const root: []const Entry = &.{
     .{ .key = 'h', .label = "changes (git)", .node = .{ .menu = &.{
         .{ .key = 'n', .node = .{ .run = .{ .editor = "vcs.next_change" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "vcs.previous_change" } } },
+        .{ .key = 'r', .node = .{ .run = .{ .editor = "vcs.revert_hunk" } } },
+        .{ .key = 'f', .label = "changed files...", .node = .{ .run = .{ .shell = .changed_files } } },
         .{ .key = 'h', .label = "changes...", .node = .{ .run = .{ .shell = .changes } } },
     } } },
     .{ .key = 'r', .label = "recording", .node = .{ .menu = &.{
@@ -364,6 +370,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .changes => "Changes...",
         .breakpoints => "Breakpoints...",
         .recent_files => "Recent files...",
+        .changed_files => "Changed files...",
         .recent_dirs => "Recent directories...",
         .project_replace => "Replace in files...",
         .syntax_next_density => "Syntax colours: next density",
@@ -428,6 +435,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .breakpoints => "List the breakpoints of the open files, to open one.",
         .diagnostics => "List the language server's errors, warnings and hints of every open file, errors first, to open one.",
         .recent_files => "List the files opened recently, most recent first, to open one.",
+        .changed_files => "List the files that differ from the last commit (git status), to open one.",
         .recent_dirs => "List the root directories used recently, most recent first, to make one the root.",
         .rename => "Ask for a new name for the name under the caret and rename it everywhere, as the language server does.",
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
@@ -918,6 +926,8 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "dx", .runs = "debug.stop" },
     .{ .chord = "hn", .runs = "vcs.next_change" },
     .{ .chord = "hp", .runs = "vcs.previous_change" },
+    .{ .chord = "hr", .runs = "vcs.revert_hunk" },
+    .{ .chord = "hf", .runs = "shell:changed_files" },
     .{ .chord = "rr", .runs = "macro.record" },
     .{ .chord = "rs", .runs = "macro.stop" },
     .{ .chord = "rp", .runs = "macro.replay" },
@@ -1064,5 +1074,6 @@ test {
     _ = @import("ui_docks_test.zig");
     _ = @import("docks_extra_test.zig");
     _ = @import("debug_pane_test.zig");
+    _ = @import("changed_test.zig");
     _ = @import("ui_debug_pane_test.zig");
 }

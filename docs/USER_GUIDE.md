@@ -198,6 +198,8 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K d l` | Breakpoints... | List the breakpoints of the open files, to open one. | shell |
 | `Alt+K h n` | Next change | Go to the next changed stretch of lines against the last commit. | editor |
 | `Alt+K h p` | Previous change | Go to the previous changed stretch of lines against the last commit. | editor |
+| `Alt+K h r` | Revert change | Put the committed lines back over the changed stretch the caret is in (one undo step; nothing to revert says so). | editor |
+| `Alt+K h f` | Changed files... | List the files that differ from the last commit (`M` modified, `A` added, `D` deleted, `R` renamed, `?` untracked, `U` conflicted), to open one. | both |
 | `Alt+K h h` | Changes... | List the changed hunks of the open files against the last commit, to open one. | shell |
 | `Alt+K r r` | Start recording | Record the commands that follow. | editor |
 | `Alt+K r s` | Stop recording | Stop recording. | editor |
@@ -753,6 +755,10 @@ In the terminal the bar is in the last column of the gutter, between the line nu
 **The branch.** The window's status bar shows the checked-out branch after the root folder, separated by a colon: `~/code/fugon:dev`. With a detached head it shows `(@` and the first seven characters of the commit`)`. Outside a repository only the folder is shown. A checkout, or a commit made from another tool, is noticed within about half a second and the marks are made again against the new commit.
 
 **Walking the changes.** `Alt+K h n` goes to the next changed stretch of lines and `Alt+K h p` to the previous one; past the last one it wraps to the first. A stretch is a run of lines with the same mark. The palette has them as "Next change" and "Previous change". With no changes they do nothing.
+
+**Reverting a change.** `Alt+K h r` ("Revert change") puts the committed lines back over the stretch the caret is in: an added stretch is removed, a modified one gets its old lines back, a removed one is inserted again. It is one undo step, so `Ctrl+Z` brings the change back. The editor does not stage or commit; this only edits the buffer.
+
+**Changed files.** `Alt+K h f` lists the files that differ from the last commit, from `git status` (asked every few seconds, never while you type), as `M a.zig`; Enter opens one (a deleted file says it is gone).
 
 **Reverting a change.** The palette has "Revert change": the committed lines go back over the stretch the caret is in, as one undo step, so `Alt+K e u` brings the change back. An added stretch is removed, a changed one gets its old lines, a removed one is inserted again. With the caret outside every changed stretch nothing is edited and the status bar says "no change here". It compares the buffer as it is now with the last commit, so a stretch the text has moved is still reverted where it is now. There is no chord for it yet: use the palette (`Alt+K p`) until the hosts give it keys.
 

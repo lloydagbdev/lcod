@@ -515,7 +515,16 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = protocol })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dap })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap })).step);
+    // the keymap's tests also drive the fake debug adapter (the debug pane in the dock)
+    const keymap_tests = b.createModule(.{
+        .root_source_file = b.path("src/keymap/root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+            .{ .name = "test_options", .module = editor_test_options.createModule() },
+        },
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap_tests })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tiles })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);

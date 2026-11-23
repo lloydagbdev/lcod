@@ -35,6 +35,10 @@ pub const Prompt = struct {
         workspace_symbols,
         /// The new name of the name under the caret; Enter renames it (`Command.rename`).
         rename,
+        /// A watch expression for the debug pane (`Command.debug_inspect` `watch_add`).
+        debug_watch,
+        /// An expression to evaluate in the debug console (`debug_inspect` `eval`).
+        debug_eval,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -51,6 +55,8 @@ pub const Prompt = struct {
             .project_replace_with => "Replace with",
             .rename => "Rename to",
             .workspace_symbols => "Symbols in the project",
+            .debug_watch => "Watch expression",
+            .debug_eval => "Evaluate",
         };
     }
 

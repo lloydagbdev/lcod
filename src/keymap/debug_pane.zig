@@ -343,3 +343,12 @@ fn outputLineAt(panel: *const editor.DebugPanel, index: usize) []const u8 {
     }
     return "";
 }
+
+/// The key a typed letter is in the pane: `a` adds a watch, `e` evaluates. Null for any other character.
+pub fn charKey(cp: u21) ?Key {
+    return switch (cp) {
+        'a' => .add_watch,
+        'e' => .evaluate,
+        else => null,
+    };
+}

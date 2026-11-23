@@ -98,6 +98,16 @@ pub const Ui = struct {
     /// The terminal's docks (`keymap.panes.DockState`); a host with its own layout (`pane_backend`) keeps its own and these are not used.
     docks: keymap.panes.DockState = .{},
     pane_gap: u32 = 1,
+    /// The debug pane in the bottom dock (`debugSync`, `debugView`, `debugKey`): its section and cursor, the rows the core last gave, the version they were
+    /// filled at, and what this Ui did to the dock (so it undoes only its own opening).
+    debug_pane: keymap.debug_pane.Pane = .{},
+    debug_panel: ?editor.DebugPanel = null,
+    debug_seen: u64 = std.math.maxInt(u64),
+    /// The core was told the pane is shown (`Command.debug_inspect` `panel`).
+    debug_told: bool = false,
+    /// The bottom dock was opened by `debugSync` when a session began (it is closed when the session ends, unless the user closed it first or it was open before).
+    debug_opened: bool = false,
+    debug_was_active: bool = false,
     /// Which side of the focused pane the next new pane goes on: set by the `Alt+W` mode and the split actions, `.right` for a split that came from
     /// the core's own command (the palette's "Split view").
     pane_split_dir: keymap.panes.Dir = .right,
@@ -166,8 +176,45 @@ pub const Ui = struct {
         return message;
     }
 
+    // ---- the debug pane in the bottom dock ----
+
+    /// Called each frame after `syncPanes`. Refills the rows when the core's `debugPanelVersion` moved; when a session begins it opens the bottom dock
+    /// without giving it the focus, and when it ends it closes the dock it opened (not one the user opened, nor one the user closed meanwhile); it tells
+    /// the core (`debug_inspect` `panel`) whether the pane is shown (the dock is open and a session exists), so a hidden pane costs the adapter nothing.
+    pub fn debugSync(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        _ = .{ ui, gpa, rt };
+        @panic("TODO");
+    }
+
+    /// The bottom dock is open and a session exists: the dock shows the pane instead of "empty".
+    pub fn debugDockShown(ui: *Ui) bool {
+        _ = ui;
+        @panic("TODO");
+    }
+
+    /// The pane's rows for a dock `rows` tall, in `frame`'s memory; null when `debugDockShown` is false.
+    pub fn debugView(ui: *Ui, frame: std.mem.Allocator, rows: usize) !?keymap.debug_pane.View {
+        _ = .{ ui, frame, rows };
+        @panic("TODO");
+    }
+
+    /// The bottom dock has the focus and shows the pane: the host sends its keys to `debugKey` (and the letters `debug_pane.charKey` knows) instead of
+    /// swallowing them.
+    pub fn debugOwnsKeys(ui: *Ui) bool {
+        _ = ui;
+        @panic("TODO");
+    }
+
+    /// A key for the pane: moves the cursor, or runs the effect (`debug_inspect`, or the prompt for a watch / an expression). A no-op unless `debugOwnsKeys`.
+    /// The prompt's Enter runs `watch_add` / `eval` with the text (empty text does nothing); Esc closes it.
+    pub fn debugKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, k: keymap.debug_pane.Key, rows: usize) !void {
+        _ = .{ ui, gpa, rt, k, rows };
+        @panic("TODO");
+    }
+
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
         if (ui.panes) |*p| p.deinit();
+        if (ui.debug_panel) |*p| p.deinit();
         if (ui.keys_arena) |*a| a.deinit();
         ui.hideFinder(gpa);
         ui.finder_bindings.deinit(gpa);
@@ -519,6 +566,10 @@ pub const Ui = struct {
                     defer gpa.free(text);
                     pr.hide(gpa);
                     if (text.len > 0) try rt.run(.{ .rename = text }); // the runtime says what happened
+                },
+                .debug_watch, .debug_eval => {
+                    // the pane's prompts: Enter runs `watch_add` / `eval` with the text (empty does nothing); the host's tests specify it
+                    @panic("TODO");
                 },
                 .workspace_symbols => {
                     const text = try gpa.dupe(u8, pr.text());

@@ -1064,4 +1064,5 @@ test {
     _ = @import("ui_docks_test.zig");
     _ = @import("docks_extra_test.zig");
     _ = @import("debug_pane_test.zig");
+    _ = @import("ui_debug_pane_test.zig");
 }

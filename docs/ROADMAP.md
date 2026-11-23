@@ -442,6 +442,7 @@ Both editors are close to usable every day. This is the list of what is left, ra
 - Merge-conflict helpers: accept ours, theirs or both from the marker lines.
 - Per-language settings (tab width, formatter).
 - Files that are not valid UTF-8 (today refused) and images.
+- **User markers** (asked for 2026-11-23). Not a common feature in other editors, and very useful: the user puts a mark in the code (a place, with an optional short note), lists the marks (a picker over the project, in the dock too), goes to one, renames or removes it, and steps to the next or previous mark. A mark follows its line when the text above it changes (like a breakpoint does), is kept with the project (not in the file), and shows in the gutter like a breakpoint with its own glyph and colour. One `Command` family in the core and the catalog, the list as a picker both hosts share, so both interfaces get it together (rule 6). To design before building: what a mark is anchored to (a line, or a line and a column), what happens when its line is deleted, and where the marks are stored (`.fugon/` in the project).
 
 **Housekeeping before calling it a daily driver:** the window's idle wakeups and memory growth (see "To watch: memory and idle CPU"), the desktop crash seen once, and the real text storage (below).
 

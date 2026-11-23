@@ -1,7 +1,8 @@
 # The debug pane: looking at a stop
 
-**Status: the session half and the core half are built** (`src/dap/session.zig`, specified by `session_inspect_test.zig`; `src/editor/runtime_dap.zig` and
-`src/editor/debug_panel.zig`, specified by `runtime_debug_panel_test.zig`). The pane itself is still ahead. This note fixes the rules the rest builds on.
+**Status: the session half, the core half and the pane's model are built** (`src/dap/session.zig`, specified by `session_inspect_test.zig`; `src/editor/runtime_dap.zig` and
+`src/editor/debug_panel.zig`, specified by `runtime_debug_panel_test.zig`; `src/keymap/debug_pane.zig`, specified by `debug_pane_test.zig`). Drawing the pane in the two
+hosts is next. This note fixes the rules the rest builds on.
 
 ## The core: rows and actions (done 2026-11-23)
 
@@ -69,11 +70,20 @@ cleared when the generation moves; the watch expressions and the console are not
 Strings from the adapter are copied, and anything missing or of the wrong JSON type becomes an empty string, 0, or no entry: an adapter's odd
 answer leaves what cannot be given empty rather than panicking.
 
+## The pane's model (done 2026-11-23)
+
+`src/keymap/debug_pane.zig` is the pane's pure model, shared by both hosts: the sections in tab order (stack, variables, watch, console, output);
+the rows each one lists, with their text and `Tone`; the note shown instead of lines (not debugging, not stopped, no watches, nothing yet, no
+output, no frames, no variables); a row cursor and the scroll that follows it; and what a key does, as an `Effect` the host carries out (a
+`Command.debug_inspect`, or a prompt for a watch or an expression). It reads an `editor.DebugPanel` and never touches a session, a file or a host's
+keys and colours (rule 2); only `view` allocates, in the frame the host owns. `debug_pane_test.zig` is its specification.
+
 ## Next
 
 1. **The core** (done 2026-11-23): the frames, threads, scopes, variables, watches and console are the editor's rows (`Runtime.fillDebugPanel`,
    `src/editor/debug_panel.zig`) and `Command.debug_inspect` drives the session; the rows and the actions are tested by `runtime_debug_panel_test.zig`.
    Both editors read the same stop.
-2. **The pane**: the shared debug pane in `src/keymap` for the bottom dock, in both interfaces (rule 6): call stack, variables, watch,
-   breakpoints, console, and the thread list when there is more than one.
+2. **Drawing the pane** (the model is done 2026-11-23): `src/keymap/debug_pane.zig` gives both interfaces the same sections, rows, notes, cursor
+   and key effects. Next is to draw it in the bottom dock of each host (rule 6): the tabs, the rows and their tones, the notes, and the prompt
+   the `Effect` asks for. The breakpoints list and the thread list (when there is more than one) still need model rows first.
 3. **Conditional breakpoints and logpoints**, once the breakpoint list is in the pane.

@@ -14,8 +14,13 @@ pub const Section = enum {
 
     /// The tab's text: "Stack", "Variables", "Watch", "Console", "Output".
     pub fn label(s: Section) []const u8 {
-        _ = s;
-        @panic("TODO");
+        return switch (s) {
+            .stack => "Stack",
+            .variables => "Variables",
+            .watch => "Watch",
+            .console => "Console",
+            .output => "Output",
+        };
     }
 };
 
@@ -61,6 +66,8 @@ pub const View = struct {
     note: []const u8,
 };
 
+const section_count = @typeInfo(Section).@"enum".field_names.len;
+
 pub const Pane = struct {
     section: Section = .stack,
     /// The row index inside the section (0-based; clamped to the section's rows at each use).
@@ -70,19 +77,269 @@ pub const Pane = struct {
 
     /// How many rows the section has for this panel.
     pub fn rowCount(p: *const Pane, panel: *const editor.DebugPanel) usize {
-        _ = .{ p, panel };
-        @panic("TODO");
+        if (!panel.active) return 0;
+        return switch (p.section) {
+            .stack => if (panel.stopped) panel.frames.len else 0,
+            .variables => if (panel.stopped) panel.variables.len else 0,
+            .watch => panel.watches.len,
+            .console => panel.console.len,
+            .output => outputLineCount(panel),
+        };
     }
 
     /// A key; `rows` is how many rows the host can show (the page keys move by it, and the scroll keeps the cursor in view).
     pub fn key(p: *Pane, panel: *const editor.DebugPanel, k: Key, rows: usize) Effect {
-        _ = .{ p, panel, k, rows };
-        @panic("TODO");
+        switch (k) {
+            .next_section => {
+                p.section = @fromBackingInt(@intCast((@backingInt(p.section) + 1) % section_count));
+                p.cursor = 0;
+                p.top = 0;
+                return .none;
+            },
+            .prev_section => {
+                p.section = @fromBackingInt(@intCast((@backingInt(p.section) + section_count - 1) % section_count));
+                p.cursor = 0;
+                p.top = 0;
+                return .none;
+            },
+            else => {},
+        }
+
+        const count = p.rowCount(panel);
+        if (count == 0) {
+            p.cursor = 0;
+        } else if (p.cursor >= count) {
+            p.cursor = count - 1;
+        }
+
+        var effect: Effect = .none;
+        switch (k) {
+            .up => {
+                if (p.cursor > 0) p.cursor -= 1;
+            },
+            .down => {
+                if (count != 0 and p.cursor + 1 < count) p.cursor += 1;
+            },
+            .home => {
+                p.cursor = 0;
+            },
+            .end => {
+                p.cursor = if (count == 0) 0 else count - 1;
+            },
+            .page_up, .page_down => {
+                const step = @max(rows, 1);
+                if (k == .page_down) {
+                    const last = if (count == 0) 0 else count - 1;
+                    p.cursor = @min(p.cursor +| step, last);
+                } else {
+                    p.cursor = if (p.cursor > step) p.cursor - step else 0;
+                }
+            },
+            .enter => effect = enterEffect(p, panel),
+            .delete => {
+                if (p.section == .watch and panel.active and p.cursor < panel.watches.len) {
+                    effect = .{ .run = .{ .watch_remove = p.cursor } };
+                }
+            },
+            .left => effect = toggleEffect(p, panel, false),
+            .right => effect = toggleEffect(p, panel, true),
+            .add_watch => {
+                if (panel.active) effect = .ask_watch;
+            },
+            .evaluate => {
+                if (panel.active) effect = .ask_eval;
+            },
+            .next_section, .prev_section => unreachable,
+        }
+        p.follow(rows);
+        return effect;
     }
 
     /// The rows to draw, as lines made in `frame`'s memory.
     pub fn view(p: *Pane, frame: std.mem.Allocator, panel: *const editor.DebugPanel, rows: usize) !View {
-        _ = .{ p, frame, panel, rows };
-        @panic("TODO");
+        const count = p.rowCount(panel);
+        if (count == 0) {
+            p.cursor = 0;
+        } else if (p.cursor >= count) {
+            p.cursor = count - 1;
+        }
+        p.follow(rows);
+
+        const shown = if (rows == 0) 0 else @min(rows, count - p.top);
+        const lines = try frame.alloc(Line, shown);
+        errdefer frame.free(lines);
+        for (lines, 0..) |*line, i| {
+            const index = p.top + i;
+            line.* = switch (p.section) {
+                .stack => blk: {
+                    const row = panel.frames[index];
+                    break :blk .{
+                        .text = row.text,
+                        .tone = if (row.selected) .selected else .normal,
+                        .cursor = index == p.cursor,
+                    };
+                },
+                .variables => blk: {
+                    const row = panel.variables[index];
+                    break :blk .{
+                        .text = try variableLine(frame, row),
+                        .tone = .normal,
+                        .cursor = index == p.cursor,
+                    };
+                },
+                .watch => blk: {
+                    const row = panel.watches[index];
+                    break :blk .{
+                        .text = try watchLine(frame, row),
+                        .tone = if (row.failed) .failed else if (row.value.len == 0) .dim else .normal,
+                        .cursor = index == p.cursor,
+                    };
+                },
+                .console => blk: {
+                    const row = panel.console[index];
+                    break :blk if (row.input) .{
+                        .text = try std.fmt.allocPrint(frame, "> {s}", .{row.text}),
+                        .tone = .input,
+                        .cursor = index == p.cursor,
+                    } else .{
+                        .text = row.text,
+                        .tone = .normal,
+                        .cursor = index == p.cursor,
+                    };
+                },
+                .output => .{
+                    .text = outputLineAt(panel, index),
+                    .tone = .normal,
+                    .cursor = index == p.cursor,
+                },
+            };
+        }
+
+        var note = sectionNote(p.section, panel);
+        if (shown == 0 and note.len == 0) note = "no room";
+        return .{ .current = p.section, .lines = lines, .note = note };
+    }
+
+    /// Keeps the cursor inside the `rows` shown, moving the scroll to it.
+    fn follow(p: *Pane, rows: usize) void {
+        if (rows == 0) {
+            p.top = p.cursor;
+            return;
+        }
+        if (p.cursor < p.top) {
+            p.top = p.cursor;
+        } else if (p.cursor - p.top >= rows) {
+            p.top = p.cursor - rows + 1;
+        }
     }
 };
+
+fn enterEffect(p: *const Pane, panel: *const editor.DebugPanel) Effect {
+    return switch (p.section) {
+        .stack => if (panel.active and panel.stopped and p.cursor < panel.frames.len)
+            .{ .run = .{ .select_frame = p.cursor } }
+        else
+            .none,
+        .variables => if (panel.active and panel.stopped and p.cursor < panel.variables.len) blk: {
+            const row = panel.variables[p.cursor];
+            if (!row.expandable or row.reference == 0) break :blk .none;
+            break :blk .{ .run = .{ .toggle_variable = row.reference } };
+        } else .none,
+        .console => if (panel.active) .ask_eval else .none,
+        .watch, .output => .none,
+    };
+}
+
+/// Left closes the row under the cursor when it is open; Right opens it when it is closed.
+fn toggleEffect(p: *const Pane, panel: *const editor.DebugPanel, open: bool) Effect {
+    if (p.section != .variables) return .none;
+    if (!panel.active or !panel.stopped) return .none;
+    if (p.cursor >= panel.variables.len) return .none;
+    const row = panel.variables[p.cursor];
+    if (!row.expandable or row.reference == 0) return .none;
+    if (open == row.expanded) return .none;
+    return .{ .run = .{ .toggle_variable = row.reference } };
+}
+
+fn sectionNote(s: Section, panel: *const editor.DebugPanel) []const u8 {
+    if (!panel.active) return "not debugging";
+    return switch (s) {
+        .stack => if (!panel.stopped)
+            "not stopped"
+        else if (panel.frames.len == 0)
+            "no frames"
+        else
+            "",
+        .variables => if (!panel.stopped)
+            "not stopped"
+        else if (panel.variables.len == 0)
+            "no variables"
+        else
+            "",
+        .watch => if (panel.watches.len == 0) "no watches (a adds one)" else "",
+        .console => if (panel.console.len == 0) "nothing yet (e evaluates)" else "",
+        .output => if (outputLineCount(panel) == 0) "no output" else "",
+    };
+}
+
+fn variableLine(frame: std.mem.Allocator, row: editor.DebugVariableRow) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(frame);
+    const depth: usize = row.depth;
+    try out.appendNTimes(frame, ' ', depth * 2);
+    if (row.expanded) {
+        try out.appendSlice(frame, "- ");
+    } else if (row.expandable) {
+        try out.appendSlice(frame, "+ ");
+    } else {
+        try out.appendSlice(frame, "  ");
+    }
+    try out.appendSlice(frame, row.name);
+    if (row.loading) {
+        try out.appendSlice(frame, "  (loading)");
+    } else if (row.value.len != 0) {
+        try out.appendSlice(frame, " = ");
+        try out.appendSlice(frame, row.value);
+    }
+    if (row.type_name.len != 0) {
+        try out.appendSlice(frame, "  ");
+        try out.appendSlice(frame, row.type_name);
+    }
+    return out.toOwnedSlice(frame);
+}
+
+fn watchLine(frame: std.mem.Allocator, row: editor.DebugWatchRow) ![]const u8 {
+    if (row.failed) return std.fmt.allocPrint(frame, "{s} = {s}", .{ row.expression, row.value });
+    if (row.value.len == 0) return row.expression;
+    if (row.type_name.len == 0) return std.fmt.allocPrint(frame, "{s} = {s}", .{ row.expression, row.value });
+    return std.fmt.allocPrint(frame, "{s} = {s}  {s}", .{ row.expression, row.value, row.type_name });
+}
+
+/// The program's output pieces as lines: a line break ends a line, and an empty piece after it makes no line.
+fn outputLineCount(panel: *const editor.DebugPanel) usize {
+    var n: usize = 0;
+    for (panel.output) |piece| {
+        n += std.mem.count(u8, piece, "\n");
+        if (piece.len != 0 and piece[piece.len - 1] != '\n') n += 1;
+    }
+    return n;
+}
+
+fn outputLineAt(panel: *const editor.DebugPanel, index: usize) []const u8 {
+    var remaining = index;
+    for (panel.output) |piece| {
+        var start: usize = 0;
+        var i: usize = 0;
+        while (i <= piece.len) : (i += 1) {
+            if (i != piece.len and piece[i] != '\n') continue;
+            if (i == piece.len and i == start) break;
+            if (remaining == 0) {
+                const end = if (i > start and piece[i - 1] == '\r') i - 1 else i;
+                return piece[start..end];
+            }
+            remaining -= 1;
+            start = i + 1;
+        }
+    }
+    return "";
+}

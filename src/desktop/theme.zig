@@ -91,7 +91,7 @@ pub const Theme = struct {
     accent: Rgb,
     /// The colours of the syntax classes and of comments, when the theme has its own (Ayu, Nord, GitHub and the Visual Studio themes each do); null for each: the hue table (`syntax_hue_base`, one lightness and chroma
     /// for all six) that every theme without them shares. A colour named here is the one **before the guard**: if it already reads on every surface it is drawn on (`pairs`) it is used exactly; if not, only its lightness
-    /// moves, as little as it takes (its hue stays), exactly as for the derived colours. `comment` is the palette's `dim` (comments, line numbers, details). TODO: `derive` ignores these.
+    /// moves, as little as it takes (its hue stays), exactly as for the derived colours. `comment` is the palette's `dim` (comments, line numbers, details).
     syntax_keyword: ?Rgb = null,
     syntax_string: ?Rgb = null,
     syntax_number: ?Rgb = null,
@@ -319,18 +319,81 @@ fn same(a: Rgb, b: Rgb) bool {
     return a.r == b.r and a.g == b.g and a.b == b.b;
 }
 
+/// One of the colours a theme may name: the `Theme` field and the `Palette` field have the same name (`comment` becomes `dim`).
+const OwnColour = struct { field: []const u8, named: ?Rgb };
+
+/// The seven colours a theme may name, in the order `derive` settles them.
+fn ownColours(t: Theme) [7]OwnColour {
+    return .{
+        .{ .field = "syntax_keyword", .named = t.syntax_keyword },
+        .{ .field = "syntax_string", .named = t.syntax_string },
+        .{ .field = "syntax_number", .named = t.syntax_number },
+        .{ .field = "syntax_function", .named = t.syntax_function },
+        .{ .field = "syntax_type", .named = t.syntax_type },
+        .{ .field = "syntax_operator", .named = t.syntax_operator },
+        .{ .field = "dim", .named = t.comment },
+    };
+}
+
+/// Whether `c` reaches every pair of `pairs` whose foreground is `field`: the six syntax colours and `dim` are only ever text on a surface.
+fn ownReads(p: *const Palette, field: []const u8, c: Rgb, min_text: f32, min_dim: f32) bool {
+    for (pairs) |pair| {
+        if (!std.mem.eql(u8, pair.fg, field)) continue;
+        const minimum: f32 = switch (pair.min) {
+            .text => min_text,
+            .dim => min_dim,
+            .mark, .surface => continue,
+        };
+        if (color.contrast(c, rgbOf(p, pair.bg)) < minimum) return false;
+    }
+    return true;
+}
+
+/// A theme's own colour as the guard should leave it: `named` exactly when it reads on every surface it is drawn on; otherwise its lightness
+/// moved away from the base (`dir`), the hue and (as far as the gamut allows) the chroma kept, as little as it takes. When even the end of that
+/// direction cannot reach a minimum, that end is the answer (the best black or white can do), as for the derived colours.
+fn settleOwn(p: *Palette, field: []const u8, named: Rgb, dir: f32, min_text: f32, min_dim: f32) void {
+    if (ownReads(p, field, named, min_text, min_dim)) {
+        setRgb(p, field, named);
+        return;
+    }
+    const o = color.toOklch(named);
+    const end: f32 = if (dir > 0.0) 1.0 else 0.0;
+    const far = atLightness(end, o.c, o.h);
+    if (!ownReads(p, field, far, min_text, min_dim)) {
+        setRgb(p, field, far);
+        return;
+    }
+    // Contrast grows as the lightness moves away from the base, so halving between the named colour and that end finds the closest lightness
+    // that reaches every minimum.
+    var failing = clampLightness(o.l);
+    var reaching = end;
+    var step: u8 = 0;
+    while (step < safety_steps) : (step += 1) {
+        const mid = (failing + reaching) * 0.5;
+        if (ownReads(p, field, atLightness(mid, o.c, o.h), min_text, min_dim)) {
+            reaching = mid;
+        } else {
+            failing = mid;
+        }
+    }
+    setRgb(p, field, atLightness(reaching, o.c, o.h));
+}
+
 /// The palette a theme makes. Pure and deterministic. Rules: `bg` is `t.background`; each surface (`window`, `gutter`, `status`, `popup`, `current_line`, `border`, `grab`) is
 /// `color.elevate(background, its step)` in all but the direction: the text's side (the base's luminance, see below) picks it rather than the base's OKLab lightness, so a
 /// saturated base cannot send a surface and its text opposite ways; the flip described at `Theme` still applies. `selection` has the accent's hue (and a part of its chroma) at the base's lightness plus `selection_step` towards the foreground; `match`, `match_current` and `execution_line` are tints of
 /// the warning hue the same way; `text` is the foreground, `text_bright` a step brighter, `dim` a step towards the base; the accent colours (`caret`, `border_focus`, `drop_preview`, `pair`, `diag_info`, `vcs_modified`)
 /// have the accent's hue; the status colours (`warn`, `caret_extra`, `diag_warning`, `diag_error`, `breakpoint`, `execution_mark`, `vcs_added`, `vcs_removed`, the badges) have fixed hues of their own (red, orange, yellow,
-/// green, blue) at a lightness and chroma the guard then adjusts; the six `syntax_*` hues are spread round the hue wheel at one lightness and chroma, then adjusted. Last, **every pair of `pairs` is guarded**
+/// green, blue) at a lightness and chroma the guard then adjusts; the six `syntax_*` hues are the theme's own when it names them, else spread round the hue wheel at one lightness and chroma, and `dim` is the theme's `comment`
+/// when it names one; those seven named colours are the colour the guard starts from and are settled after it (`settleOwn`). Last, **every pair of `pairs` is guarded**
 /// (`color.ensureContrast`, lightness only, text against each surface it is drawn on, in the order of `pairs`, repeated until nothing changes or three passes), and every surface pair is kept `surface_min` apart: the result
 /// meets each minimum or the best black or white can do.
 ///
 /// Two rules keep a mid-lightness base from making the guard chase itself: the text's side is chosen by the base's *luminance* (where black and
 /// white meet `min_text`), and every background a text colour is drawn on is kept far enough on that side that only the text's own end can reach the
-/// minimum (`tint_margin`). Then the guard's moves all go the same way, and the three passes settle.
+/// minimum (`tint_margin`). Then the guard's moves all go the same way, and the three passes settle. A theme's own colours can be anywhere, on a base
+/// the theme picks, which those rules do not cover, so they are settled last with one fixed direction rather than one per surface.
 pub fn derive(t: Theme) Palette {
     const background = t.background;
     const base = color.toOklch(background);
@@ -372,7 +435,9 @@ pub fn derive(t: Theme) Palette {
         .execution_line = colorOf(tintColor(base, dir, t.execution_line_step, hue_yellow, warn_chroma * clampFraction(t.execution_line_chroma), light_text, text_limit)),
         .text = Color.rgb(foreground.r, foreground.g, foreground.b),
         .text_bright = colorOf(atLightness(fg.l + clampStep(t.text_bright_step) * dir, fg.c, fg.h)),
-        .dim = colorOf(atLightness(dim_l, fg.c, fg.h)),
+        // A theme's own comment colour (`dim`) when it names one; the derived dim otherwise. Like the syntax colours below, a named one is
+        // the colour the guard starts from, so it is used exactly when it reads and only its lightness moves when it does not.
+        .dim = colorOf(t.comment orelse atLightness(dim_l, fg.c, fg.h)),
         // The accent's own colours: the caret, the focused border, the drop preview and an informational diagnostic are the accent exactly;
         // the bracket pair is a lighter accent (less chroma) and a modified line's version-control mark a slightly darker one.
         .caret = Color.rgb(t.accent.r, t.accent.g, t.accent.b),
@@ -395,13 +460,14 @@ pub fn derive(t: Theme) Palette {
         .badge_rec = colorOf(tintColor(base, dir, t.badge_step, hue_red, badge_rec_chroma, light_text, text_limit)),
         .badge_leader = colorOf(tintColor(base, dir, t.badge_step + t.badge_leader_step, hue_leader, badge_leader_chroma, light_text, text_limit)),
         .badge_text = .{ .r = if (light_text) 255 else 0, .g = if (light_text) 255 else 0, .b = if (light_text) 255 else 0 },
-        // Six hues, 60 degrees apart, one lightness and chroma.
-        .syntax_operator = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base)),
-        .syntax_number = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + syntax_hue_step)),
-        .syntax_string = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 2 * syntax_hue_step)),
-        .syntax_type = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 3 * syntax_hue_step)),
-        .syntax_function = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 4 * syntax_hue_step)),
-        .syntax_keyword = colorOf(atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 5 * syntax_hue_step)),
+        // The theme's own syntax colours when it names them (each is the colour the guard starts from: used exactly when it reads, and only its
+        // lightness moves when it does not), else six hues 60 degrees apart at one lightness and chroma.
+        .syntax_operator = colorOf(t.syntax_operator orelse atLightness(syntax_lightness, syntax_chroma, syntax_hue_base)),
+        .syntax_number = colorOf(t.syntax_number orelse atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + syntax_hue_step)),
+        .syntax_string = colorOf(t.syntax_string orelse atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 2 * syntax_hue_step)),
+        .syntax_type = colorOf(t.syntax_type orelse atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 3 * syntax_hue_step)),
+        .syntax_function = colorOf(t.syntax_function orelse atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 4 * syntax_hue_step)),
+        .syntax_keyword = colorOf(t.syntax_keyword orelse atLightness(syntax_lightness, syntax_chroma, syntax_hue_base + 5 * syntax_hue_step)),
     };
 
     // The guard: every pair, in the order of `pairs`, again while anything moves (three passes at most). A surface pair moves the surface further
@@ -434,6 +500,15 @@ pub fn derive(t: Theme) Palette {
             }
         }
         if (!changed) break;
+    }
+
+    // A theme's own syntax and comment colours are the colours the guard started from. The pairs above check each against one surface at a
+    // time, so a base of middle lightness can leave a surface between the minima where both black and white reach, and the guard then pulls the
+    // colour one way on the base and the other on that surface. Settling them last, in the direction the guard moves the other text colours,
+    // makes the answer the same whichever pair is checked first. A colour that reads on every pair is used exactly; a theme that names none is
+    // untouched.
+    for (ownColours(t)) |own| {
+        if (own.named) |named| settleOwn(&p, own.field, named, dir, min_text, min_dim);
     }
     return p;
 }

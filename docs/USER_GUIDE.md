@@ -252,17 +252,21 @@ The which-key list uses a few shorter labels than the palette; for example `Alt+
 
 The window ships two themes, `dark` and `light`; `.theme` in `settings.zon` chooses one (section 12). Every other theme is a file `themes/<name>.zon` next to `settings.zon` (a `themes` folder beside the file, wherever the settings file is), and `.theme = "<name>"` chooses it. The folder is read at startup: the names are the file names without `.zon`, and a folder or a dot file is not a theme.
 
-A theme file is a Zig object literal like the settings file. It names a built-in `.base` to start from (`dark` when it says nothing) and gives only what differs; an unknown field is ignored. Colours are `"#rrggbb"` or `"#rgb"` strings (each digit of the short form is doubled, so `"#f80"` is `"#ff8800"`). The fields are the base colours `.background`, `.foreground` (derived from the base when the file does not name one) and `.accent`; the surface steps `.window_step`, `.gutter_step`, `.status_step`, `.popup_step`, `.current_line_step`, `.border_step`, `.grab_step` and `.selection_step`, each `-0.5` to `0.5` (a positive step raises a surface towards the foreground, a negative one recesses it); and the readability minimums `.min_text`, `.min_dim` and `.min_mark`, each `1` to `21`. For example:
+A theme file is a Zig object literal like the settings file. It names a built-in `.base` to start from (`dark` when it says nothing) and gives only what differs; an unknown field is ignored. Colours are `"#rrggbb"` or `"#rgb"` strings (each digit of the short form is doubled, so `"#f80"` is `"#ff8800"`). The fields are the base colours `.background`, `.foreground` (derived from the base when the file does not name one) and `.accent`; the syntax colours `.syntax_keyword`, `.syntax_string`, `.syntax_number`, `.syntax_function`, `.syntax_type` and `.syntax_operator`, and `.comment` (the colour of comments, line numbers and other dim text), which are optional — a theme that names no syntax colour keeps the shared hue table, and one that names no comment keeps the derived dim colour; the surface steps `.window_step`, `.gutter_step`, `.status_step`, `.popup_step`, `.current_line_step`, `.border_step`, `.grab_step` and `.selection_step`, each `-0.5` to `0.5` (a positive step raises a surface towards the foreground, a negative one recesses it); and the readability minimums `.min_text`, `.min_dim` and `.min_mark`, each `1` to `21`. For example:
 
 ```zig
 .{
     .base = "dark",
     .background = "#101820",
     .accent = "#f80",
+    .syntax_keyword = "#ff8f40",
+    .comment = "#8a939e",
     .status_step = 0.05,
     .min_text = 5.5,
 }
 ```
+
+A syntax or comment colour is used as it is when it reads on every surface it is drawn on (the pane, the caret's line and the selection for a syntax colour; the pane, the gutter, the lists and the status bar for a comment). A colour that does not read is moved in lightness only — its hue stays — just enough to reach the minimum, lighter on a dark theme and darker on a light one, so the readability rule applies to the theme's own colours as it does to the derived ones.
 
 A bad file — not valid `.zon`, a colour that is not hex, a `.base` that is not a built-in, a step or a minimum outside its range, a file over 64 KiB or one that nests too deep — is named in one line with its place when the parser knows it (`themes/night.zon:3:5: ...`). The window says so and keeps the theme it had; it never applies half a theme. The same is true of a theme the setting names that cannot be had: the window starts in `dark` and says why. A theme file named like a built-in is listed and read once, as the built-in.
 

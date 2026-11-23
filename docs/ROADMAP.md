@@ -410,6 +410,7 @@ Both editors are close to usable every day. This is the list of what is left, ra
   3. An evaluate prompt or debug console, and (good to have) variable values inline at the stopped line.
   4. Conditional breakpoints and logpoints (after the breakpoint list).
   5. Debug adapters beyond `lldb-dap` (Python, Go...): already listed under the launch configuration.
+  Session half of 1: done (2026-11-23), in `src/dap/session.zig` (`inspect` and what follows: frames, threads, scopes, variables, watches, console; `docs/design-debug-pane.md`); the core's data and the pane are next.
 - **Version control** (today: gutter marks, the branch, next and previous change, revert hunk; `docs/design-vcs.md`).
   1. A **diff view**, in both modes: inline (removed lines shown dim in the buffer view, for review while typing) and side by side (in a split, which the splits model makes natural).
   2. A **changed-files list** (a picker, like `git status`) that opens the file or its diff.

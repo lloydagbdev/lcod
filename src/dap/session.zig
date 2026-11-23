@@ -94,7 +94,17 @@ const Kind = enum {
     launch,
     set_breakpoints,
     configuration_done,
+    /// The top frame only (`levels: 1`), sent by the `stopped` event: where the program is.
     stack_trace,
+    /// All the frames of the selected thread (`levels: max_frames`), sent by `inspect` and `selectThread`.
+    frames,
+    threads,
+    scopes,
+    variables,
+    /// One watch's value: `index` in `Session.watches`.
+    evaluate_watch,
+    /// A line typed in the debug console.
+    evaluate_repl,
     next,
     step_in,
     step_out,
@@ -105,6 +115,18 @@ const Kind = enum {
 const Pending = struct {
     seq: i64,
     kind: Kind,
+    /// The stop generation it was asked in: an answer from an earlier stop, or after the program went on, is dropped.
+    gen: u64,
+    /// The `variablesReference` of a `.variables` request.
+    reference: i64 = 0,
+    /// The index in `Session.watches` of a `.evaluate_watch` request.
+    index: usize = 0,
+};
+
+/// One reference's variables, kept after their `variables` answer (at most `max_variable_sets` of them).
+const VariableSet = struct {
+    reference: i64,
+    variables: []Variable,
 };
 
 /// What to launch, copied from the caller's `Launch`.
@@ -152,6 +174,12 @@ pub const Session = struct {
     thread_id: i64 = 0,
     /// What the program printed, oldest first; at most `max_output` pieces.
     output: std.ArrayList([]u8) = .empty,
+    /// Counts stops and the program going on. Every pending request remembers it, so an answer to an earlier stop is not applied to this one.
+    gen: u64 = 0,
+    /// `inspect` was called for this stop: the frames and threads are asked once.
+    inspected: bool = false,
+    /// Variables answers kept by `variablesReference`; cleared with the stop.
+    variable_sets: std.ArrayList(VariableSet) = .empty,
 
     /// What the inspection of a stop has learned (`inspect`): nothing is asked until `inspect` is called, so a host that shows no debug pane pays nothing. All of it
     /// belongs to the current stop and is cleared when the program goes on (`continued`, a step, `terminate`).
@@ -175,6 +203,9 @@ pub const Session = struct {
     pub const max_variables = 200;
     /// The most expressions watched.
     pub const max_watches = 50;
+    /// The most variable sets cached (a scope's or a variable's children), beyond which `expand` refuses: a user walks a tree one node at a time, so 64
+    /// sets of at most `max_variables` names and values is already far more than a debug pane shows, and the cache must not grow without bound.
+    const max_variable_sets = 64;
     /// The longest expression, in bytes (a watch or a console line).
     pub const max_expression = 1024;
     /// The most console lines kept.
@@ -202,6 +233,14 @@ pub const Session = struct {
         s.pending.deinit(s.gpa);
         for (s.output.items) |piece| s.gpa.free(piece);
         s.output.deinit(s.gpa);
+        s.freeFrames();
+        s.freeThreads();
+        s.freeScopes();
+        s.freeVariableSets();
+        for (s.watches.items) |w| freeWatch(s.gpa, w);
+        s.watches.deinit(s.gpa);
+        for (s.console.items) |line| s.gpa.free(line.text);
+        s.console.deinit(s.gpa);
     }
 
     /// The next message to send (a body, without framing), owned by the caller; null when there is none.
@@ -228,10 +267,18 @@ pub const Session = struct {
             .arguments = arguments,
         }, .{});
         errdefer s.gpa.free(body);
-        try s.pending.append(s.gpa, .{ .seq = seq, .kind = kind });
+        try s.pending.append(s.gpa, .{ .seq = seq, .kind = kind, .gen = s.gen });
         errdefer _ = s.pending.pop();
         try s.outbox.append(s.gpa, body);
         s.next_seq = seq + 1;
+    }
+
+    /// A request whose answer needs more than its kind: the reference of a `variables` request, the index of a watch.
+    fn sendRequestFor(s: *Session, kind: Kind, command: []const u8, arguments: anytype, reference: i64, index: usize) !void {
+        try s.sendRequest(kind, command, arguments);
+        const p = &s.pending.items[s.pending.items.len - 1];
+        p.reference = reference;
+        p.index = index;
     }
 
     /// A request without arguments (the `arguments` field is left out entirely).
@@ -243,7 +290,7 @@ pub const Session = struct {
             .command = command,
         }, .{});
         errdefer s.gpa.free(body);
-        try s.pending.append(s.gpa, .{ .seq = seq, .kind = kind });
+        try s.pending.append(s.gpa, .{ .seq = seq, .kind = kind, .gen = s.gen });
         errdefer _ = s.pending.pop();
         try s.outbox.append(s.gpa, body);
         s.next_seq = seq + 1;
@@ -338,6 +385,159 @@ pub const Session = struct {
         }
     }
 
+    // ---- what a stop learned, and the caches of it ----
+
+    fn freeFrame(gpa: std.mem.Allocator, f: Frame) void {
+        gpa.free(f.name);
+        gpa.free(f.path);
+    }
+
+    fn freeFrames(s: *Session) void {
+        for (s.frames) |f| freeFrame(s.gpa, f);
+        s.gpa.free(s.frames);
+        s.frames = &.{};
+        s.frames_truncated = false;
+    }
+
+    fn freeThreads(s: *Session) void {
+        for (s.threads) |t| s.gpa.free(t.name);
+        s.gpa.free(s.threads);
+        s.threads = &.{};
+    }
+
+    fn freeScopes(s: *Session) void {
+        for (s.scopes) |sc| s.gpa.free(sc.name);
+        s.gpa.free(s.scopes);
+        s.scopes = &.{};
+    }
+
+    fn freeVariable(gpa: std.mem.Allocator, v: Variable) void {
+        gpa.free(v.name);
+        gpa.free(v.value);
+        gpa.free(v.type_name);
+    }
+
+    fn freeVariableSets(s: *Session) void {
+        for (s.variable_sets.items) |set| {
+            for (set.variables) |v| freeVariable(s.gpa, v);
+            s.gpa.free(set.variables);
+        }
+        s.variable_sets.deinit(s.gpa);
+        s.variable_sets = .empty;
+    }
+
+    fn freeWatch(gpa: std.mem.Allocator, w: Watch) void {
+        gpa.free(w.expression);
+        if (w.value) |v| gpa.free(v);
+        gpa.free(w.type_name);
+    }
+
+    fn clearWatchValues(s: *Session) void {
+        for (s.watches.items) |*w| {
+            if (w.value) |v| s.gpa.free(v);
+            s.gpa.free(w.type_name);
+            w.value = null;
+            w.type_name = &.{};
+            w.reference = 0;
+            w.failed = false;
+        }
+    }
+
+    /// The program went on: everything the stop learned goes, the watches stay (their values are cleared), the console stays.
+    fn clearStop(s: *Session) void {
+        s.freeFrames();
+        s.freeThreads();
+        s.freeScopes();
+        s.freeVariableSets();
+        s.clearWatchValues();
+        s.selected_frame = 0;
+        s.inspected = false;
+    }
+
+    fn clearScopes(s: *Session) void {
+        s.freeScopes();
+        s.freeVariableSets();
+    }
+
+    fn findVariableSet(s: *const Session, reference: i64) ?[]const Variable {
+        for (s.variable_sets.items) |set| {
+            if (set.reference == reference) return set.variables;
+        }
+        return null;
+    }
+
+    fn variablesAsked(s: *const Session, reference: i64) bool {
+        for (s.pending.items) |p| {
+            if (p.kind == .variables and p.reference == reference and p.gen == s.gen) return true;
+        }
+        return false;
+    }
+
+    /// Asks for the variables under `reference` unless they are known, already asked for, or the cache is full. False when nothing can be asked now.
+    fn requestVariables(s: *Session, reference: i64) !bool {
+        if (s.state != .stopped) return false;
+        if (s.findVariableSet(reference) != null) return true;
+        if (s.variablesAsked(reference)) return true;
+        if (s.variable_sets.items.len >= max_variable_sets) return false;
+        try s.sendRequestFor(.variables, "variables", .{
+            .variablesReference = reference,
+            .count = max_variables,
+        }, reference, 0);
+        return true;
+    }
+
+    fn keepVariableSet(s: *Session, reference: i64, variables: []Variable) void {
+        if (s.variable_sets.items.len >= max_variable_sets) {
+            for (variables) |v| freeVariable(s.gpa, v);
+            s.gpa.free(variables);
+            return;
+        }
+        s.variable_sets.append(s.gpa, .{ .reference = reference, .variables = variables }) catch {
+            for (variables) |v| freeVariable(s.gpa, v);
+            s.gpa.free(variables);
+        };
+    }
+
+    /// The place of the selected frame; counted as a stop only when there was no place for this stop yet (the top-frame answer and the frames answer may
+    /// arrive in either order, and the stop counts once).
+    fn setLocationFromSelection(s: *Session) !void {
+        if (s.selected_frame >= s.frames.len) return;
+        const f = s.frames[s.selected_frame];
+        const had = s.location != null;
+        try s.setLocation(f.path, f.line, f.name);
+        if (!had) s.stops += 1;
+    }
+
+    fn requestScopes(s: *Session) !void {
+        if (s.selected_frame >= s.frames.len) return;
+        try s.sendRequest(.scopes, "scopes", .{ .frameId = s.frames[s.selected_frame].id });
+    }
+
+    /// Asks for every watch's value in the selected frame; called when the frames arrive and when the selected frame changes.
+    fn evaluateWatches(s: *Session) !void {
+        if (s.frames.len == 0 or s.selected_frame >= s.frames.len) return;
+        for (s.watches.items, 0..) |_, i| try s.evaluateWatch(i);
+    }
+
+    fn evaluateWatch(s: *Session, index: usize) !void {
+        if (index >= s.watches.items.len or s.frames.len == 0 or s.selected_frame >= s.frames.len) return;
+        try s.sendRequestFor(.evaluate_watch, "evaluate", .{
+            .expression = s.watches.items[index].expression,
+            .frameId = s.frames[s.selected_frame].id,
+            .context = "watch",
+        }, 0, index);
+    }
+
+    fn addConsole(s: *Session, input: bool, text: []const u8) !void {
+        const copy = try s.gpa.dupe(u8, text);
+        errdefer s.gpa.free(copy);
+        try s.console.append(s.gpa, .{ .input = input, .text = copy });
+        if (s.console.items.len > max_console) {
+            s.gpa.free(s.console.items[0].text);
+            _ = s.console.orderedRemove(0);
+        }
+    }
+
     // ---- the conversation ----
 
     /// Starts the conversation: queues `initialize`, remembers what to launch. State: `starting`.
@@ -419,12 +619,12 @@ pub const Session = struct {
             }
         }
         const i = at orelse return; // nobody asked for this answer
-        const kind = s.pending.items[i].kind;
+        const request = s.pending.items[i];
         _ = s.pending.orderedRemove(i);
 
         const success = if (get(msg, "success")) |v| v == .bool and v.bool else false;
         const message = getString(msg, "message") orelse "";
-        switch (kind) {
+        switch (request.kind) {
             .initialize => {
                 if (!success) {
                     s.state = .ended;
@@ -441,8 +641,27 @@ pub const Session = struct {
                 }
                 if (s.state != .ended) s.state = .running;
             },
+            // Everything a stop is: an answer from an earlier stop, or after the program went on, is not about this state.
             .stack_trace => {
-                if (success) try s.receiveStackTrace(get(msg, "body") orelse return);
+                if (success and request.gen == s.gen) try s.receiveStackTrace(get(msg, "body") orelse return);
+            },
+            .frames => {
+                if (success and request.gen == s.gen) try s.receiveFrames(get(msg, "body") orelse return);
+            },
+            .threads => {
+                if (success and request.gen == s.gen) try s.receiveThreads(get(msg, "body") orelse return);
+            },
+            .scopes => {
+                if (success and request.gen == s.gen) try s.receiveScopes(get(msg, "body") orelse return);
+            },
+            .variables => {
+                if (success and request.gen == s.gen) try s.receiveVariables(request.reference, get(msg, "body") orelse return);
+            },
+            .evaluate_watch => {
+                if (request.gen == s.gen) try s.receiveWatch(request.index, success, message, get(msg, "body"));
+            },
+            .evaluate_repl => {
+                if (request.gen == s.gen) try s.receiveRepl(success, message, get(msg, "body"));
             },
             else => {},
         }
@@ -450,8 +669,6 @@ pub const Session = struct {
 
     /// The top frame of a `stackTrace` answer: where the program stopped.
     fn receiveStackTrace(s: *Session, body: std.json.Value) !void {
-        // an answer that comes after the program went on is about a stop that is over
-        if (s.state != .stopped) return;
         const frames = get(body, "stackFrames") orelse {
             s.clearLocation();
             return;
@@ -465,8 +682,196 @@ pub const Session = struct {
         const line: usize = @intCast(@max(0, getInt(frame, "line") orelse 0));
         var path: []const u8 = "";
         if (get(frame, "source")) |source| path = getString(source, "path") orelse "";
+        const had = s.location != null;
         try s.setLocation(path, line, name);
-        s.stops += 1;
+        if (!had) s.stops += 1;
+    }
+
+    /// All the frames of a `stackTrace` answer (`levels: max_frames`), and then the scopes of the selected one and the watches.
+    fn receiveFrames(s: *Session, body: std.json.Value) !void {
+        s.freeFrames();
+        s.freeScopes();
+        s.freeVariableSets();
+        s.clearWatchValues();
+
+        const raw = get(body, "stackFrames");
+        if (raw != null and raw.? == .array) {
+            const items = raw.?.array.items;
+            const take = @min(items.len, max_frames);
+            var n: usize = 0;
+            for (items[0..take]) |item| {
+                if (item == .object) n += 1;
+            }
+            const frames = try s.gpa.alloc(Frame, n);
+            var done: usize = 0;
+            errdefer {
+                for (frames[0..done]) |f| freeFrame(s.gpa, f);
+                s.gpa.free(frames);
+            }
+            for (items[0..take]) |item| {
+                if (item != .object) continue;
+                const name = getString(item, "name") orelse "";
+                const line: usize = @intCast(@max(0, getInt(item, "line") orelse 0));
+                var path: []const u8 = "";
+                if (get(item, "source")) |source| path = getString(source, "path") orelse "";
+                const name_copy = try s.gpa.dupe(u8, name);
+                errdefer s.gpa.free(name_copy);
+                const path_copy = try s.gpa.dupe(u8, path);
+                errdefer s.gpa.free(path_copy);
+                frames[done] = .{
+                    .id = getInt(item, "id") orelse 0,
+                    .name = name_copy,
+                    .path = path_copy,
+                    .line = line,
+                };
+                done += 1;
+            }
+            s.frames = frames;
+            const total = getInt(body, "totalFrames") orelse @as(i64, @intCast(n));
+            s.frames_truncated = total > @as(i64, @intCast(n)) or items.len > take;
+        }
+
+        if (s.selected_frame >= s.frames.len) s.selected_frame = 0;
+        if (s.frames.len > 0) {
+            try s.setLocationFromSelection();
+            try s.requestScopes();
+            try s.evaluateWatches();
+        }
+    }
+
+    fn receiveThreads(s: *Session, body: std.json.Value) !void {
+        s.freeThreads();
+        const raw = get(body, "threads");
+        if (raw == null or raw.? != .array) return;
+        const items = raw.?.array.items;
+        var n: usize = 0;
+        for (items) |item| {
+            if (item == .object) n += 1;
+        }
+        const threads = try s.gpa.alloc(Thread, n);
+        var done: usize = 0;
+        errdefer {
+            for (threads[0..done]) |t| s.gpa.free(t.name);
+            s.gpa.free(threads);
+        }
+        for (items) |item| {
+            if (item != .object) continue;
+            const name_copy = try s.gpa.dupe(u8, getString(item, "name") orelse "");
+            errdefer s.gpa.free(name_copy);
+            threads[done] = .{ .id = getInt(item, "id") orelse 0, .name = name_copy };
+            done += 1;
+        }
+        s.threads = threads;
+    }
+
+    /// A frame's scopes: kept, and the variables of every one that is not `expensive` are asked (the costly ones only on `expand`).
+    fn receiveScopes(s: *Session, body: std.json.Value) !void {
+        s.freeScopes();
+        s.freeVariableSets();
+        const raw = get(body, "scopes");
+        if (raw == null or raw.? != .array) return;
+        const items = raw.?.array.items;
+        var n: usize = 0;
+        for (items) |item| {
+            if (item == .object) n += 1;
+        }
+        const scopes = try s.gpa.alloc(Scope, n);
+        var done: usize = 0;
+        errdefer {
+            for (scopes[0..done]) |sc| s.gpa.free(sc.name);
+            s.gpa.free(scopes);
+        }
+        for (items) |item| {
+            if (item != .object) continue;
+            const name_copy = try s.gpa.dupe(u8, getString(item, "name") orelse "");
+            errdefer s.gpa.free(name_copy);
+            const expensive = if (get(item, "expensive")) |v| v == .bool and v.bool else false;
+            scopes[done] = .{
+                .name = name_copy,
+                .reference = getInt(item, "variablesReference") orelse 0,
+                .expensive = expensive,
+            };
+            done += 1;
+        }
+        s.scopes = scopes;
+        for (s.scopes) |scope| {
+            if (scope.expensive or scope.reference == 0) continue;
+            _ = try s.requestVariables(scope.reference);
+        }
+    }
+
+    fn receiveVariables(s: *Session, reference: i64, body: std.json.Value) !void {
+        const raw = get(body, "variables");
+        if (raw == null or raw.? != .array) return;
+        const items = raw.?.array.items;
+        const take = @min(items.len, max_variables);
+        var n: usize = 0;
+        for (items[0..take]) |item| {
+            if (item == .object) n += 1;
+        }
+        const variables = try s.gpa.alloc(Variable, n);
+        var done: usize = 0;
+        errdefer {
+            for (variables[0..done]) |v| freeVariable(s.gpa, v);
+            s.gpa.free(variables);
+        }
+        for (items[0..take]) |item| {
+            if (item != .object) continue;
+            const name_copy = try s.gpa.dupe(u8, getString(item, "name") orelse "");
+            errdefer s.gpa.free(name_copy);
+            const value_copy = try s.gpa.dupe(u8, getString(item, "value") orelse "");
+            errdefer s.gpa.free(value_copy);
+            const type_copy = try s.gpa.dupe(u8, getString(item, "type") orelse "");
+            errdefer s.gpa.free(type_copy);
+            variables[done] = .{
+                .name = name_copy,
+                .value = value_copy,
+                .type_name = type_copy,
+                .reference = getInt(item, "variablesReference") orelse 0,
+            };
+            done += 1;
+        }
+        // A set already there (a repeated answer) is replaced.
+        for (s.variable_sets.items, 0..) |set, i| {
+            if (set.reference != reference) continue;
+            for (set.variables) |v| freeVariable(s.gpa, v);
+            s.gpa.free(set.variables);
+            s.variable_sets.items[i] = .{ .reference = reference, .variables = variables };
+            return;
+        }
+        s.keepVariableSet(reference, variables);
+    }
+
+    fn receiveWatch(s: *Session, index: usize, success: bool, message: []const u8, body: ?std.json.Value) !void {
+        if (index >= s.watches.items.len) return; // it was removed while the request was out
+        const w = &s.watches.items[index];
+        if (w.value) |v| s.gpa.free(v);
+        s.gpa.free(w.type_name);
+        w.value = null;
+        w.type_name = &.{};
+        w.reference = 0;
+        w.failed = false;
+        if (!success) {
+            w.value = try s.gpa.dupe(u8, message);
+            w.failed = true;
+            return;
+        }
+        if (body) |b| {
+            const result = getString(b, "result") orelse "";
+            w.value = try s.gpa.dupe(u8, result);
+            w.type_name = try s.gpa.dupe(u8, getString(b, "type") orelse "");
+            w.reference = getInt(b, "variablesReference") orelse 0;
+        } else {
+            w.value = try s.gpa.dupe(u8, "");
+        }
+    }
+
+    fn receiveRepl(s: *Session, success: bool, message: []const u8, body: ?std.json.Value) !void {
+        var text: []const u8 = message;
+        if (success) {
+            if (body) |b| text = getString(b, "result") orelse "" else text = "";
+        }
+        try s.addConsole(false, text);
     }
 
     fn receiveEvent(s: *Session, msg: std.json.Value) !void {
@@ -482,6 +887,9 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, name, "stopped")) {
+            s.gen += 1;
+            s.clearStop();
+            s.clearLocation();
             s.state = .stopped;
             s.thread_id = getInt(body, "threadId") orelse 0;
             try s.setReason(getString(body, "reason") orelse "");
@@ -492,11 +900,16 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, name, "continued")) {
+            s.gen += 1;
+            s.clearStop();
             s.state = .running;
             s.clearLocation();
             return;
         }
         if (std.mem.eql(u8, name, "terminated")) {
+            s.gen += 1;
+            s.clearStop();
+            s.clearLocation();
             // the client already said disconnect when it ended it itself: not twice
             const said = s.state == .ended;
             s.state = .ended;
@@ -538,6 +951,9 @@ pub const Session = struct {
     /// Queues one of the thread's movement requests, when there is a stopped thread to move. False when there is not.
     fn move(s: *Session, kind: Kind, command: []const u8) !bool {
         if (s.state != .stopped) return false;
+        // the stop is over: a late answer is not about what comes next
+        s.gen += 1;
+        s.clearStop();
         try s.sendRequest(kind, command, .{ .threadId = s.thread_id });
         return true;
     }
@@ -566,6 +982,9 @@ pub const Session = struct {
     /// has ended.
     pub fn terminate(s: *Session) !void {
         if (s.state != .starting and s.state != .running and s.state != .stopped) return;
+        s.gen += 1;
+        s.clearStop();
+        s.clearLocation();
         try s.sendRequest(.disconnect, "disconnect", .{ .terminateDebuggee = true });
         s.state = .ended;
     }
@@ -576,52 +995,117 @@ pub const Session = struct {
     /// When the frames arrive the scopes of the selected frame are asked, when those arrive the variables of every scope that is not `expensive`, and each watch
     /// is evaluated in the selected frame. False, and nothing sent, when the program is not stopped.
     pub fn inspect(s: *Session) !bool {
-        _ = s;
-        @panic("TODO");
+        if (s.state != .stopped) return false;
+        if (s.inspected) return true;
+        try s.sendRequest(.frames, "stackTrace", .{
+            .threadId = s.thread_id,
+            .levels = max_frames,
+        });
+        try s.sendRequest(.threads, "threads", .{});
+        s.inspected = true;
+        return true;
     }
 
     /// The user looks at frame `index`: `location` becomes its place (and `stops` counts it, so a host shows it), its scopes, variables and the watches are asked
     /// again. False when there is no such frame (nothing changes).
     pub fn selectFrame(s: *Session, index: usize) !bool {
-        _ = .{ s, index };
-        @panic("TODO");
+        if (s.state != .stopped or index >= s.frames.len) return false;
+        // answers about the frame that was selected before are not about this one
+        s.gen += 1;
+        s.selected_frame = index;
+        s.clearScopes();
+        s.clearWatchValues();
+        try s.setLocationFromSelection();
+        s.stops += 1;
+        try s.requestScopes();
+        try s.evaluateWatches();
+        return true;
     }
 
     /// Makes `id` the thread the stepping and the stack are about, and asks its stack. False when the program is not stopped or the thread is not in `threads`.
     pub fn selectThread(s: *Session, id: i64) !bool {
-        _ = .{ s, id };
-        @panic("TODO");
+        if (s.state != .stopped) return false;
+        var found = false;
+        for (s.threads) |t| {
+            if (t.id == id) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+        s.gen += 1;
+        s.thread_id = id;
+        s.freeFrames();
+        s.clearScopes();
+        s.clearWatchValues();
+        s.selected_frame = 0;
+        s.clearLocation();
+        try s.sendRequest(.frames, "stackTrace", .{
+            .threadId = id,
+            .levels = max_frames,
+        });
+        return true;
     }
 
     /// The variables under `reference` (a scope's or a variable's), once they have arrived; null before that.
     pub fn variablesOf(s: *const Session, reference: i64) ?[]const Variable {
-        _ = .{ s, reference };
-        @panic("TODO");
+        return s.findVariableSet(reference);
     }
 
     /// Asks for the variables under `reference` unless they are known or already asked for. False when not stopped. At most `max_variables` are kept.
     pub fn expand(s: *Session, reference: i64) !bool {
-        _ = .{ s, reference };
-        @panic("TODO");
+        return s.requestVariables(reference);
     }
 
     /// Watches `expression`; evaluated at once when the program is stopped and its frames are known, else at the next stop. `error.ExpressionTooLong` past
     /// `max_expression` bytes, `error.TooManyWatches` past `max_watches`, `error.EmptyExpression` for blank text; the same expression twice is one watch.
     pub fn addWatch(s: *Session, expression: []const u8) !void {
-        _ = .{ s, expression };
-        @panic("TODO");
+        const trimmed = std.mem.trim(u8, expression, " \t\r\n");
+        if (trimmed.len == 0) return error.EmptyExpression;
+        if (trimmed.len > max_expression) return error.ExpressionTooLong;
+        for (s.watches.items) |w| {
+            if (std.mem.eql(u8, w.expression, trimmed)) return; // already watched
+        }
+        if (s.watches.items.len >= max_watches) return error.TooManyWatches;
+        const copy = try s.gpa.dupe(u8, trimmed);
+        errdefer s.gpa.free(copy);
+        try s.watches.append(s.gpa, .{ .expression = copy });
+        if (s.frames.len > 0 and s.selected_frame < s.frames.len) try s.evaluateWatch(s.watches.items.len - 1);
     }
 
     pub fn removeWatch(s: *Session, index: usize) bool {
-        _ = .{ s, index };
-        @panic("TODO");
+        if (index >= s.watches.items.len) return false;
+        // a watch after it moves down: its pending answer must follow, and the removed watch's answer is no longer wanted
+        var i: usize = 0;
+        while (i < s.pending.items.len) {
+            const p = &s.pending.items[i];
+            if (p.kind == .evaluate_watch) {
+                if (p.index == index) {
+                    _ = s.pending.orderedRemove(i);
+                    continue;
+                }
+                if (p.index > index) p.index -= 1;
+            }
+            i += 1;
+        }
+        freeWatch(s.gpa, s.watches.orderedRemove(index));
+        return true;
     }
 
     /// Evaluates `expression` in the selected frame for the debug console: the line typed and then the adapter's answer (or its error message) are added to `console`.
     /// False when the program is not stopped or has no frames yet. The same limits on the expression as `addWatch`.
     pub fn evaluateRepl(s: *Session, expression: []const u8) !bool {
-        _ = .{ s, expression };
-        @panic("TODO");
+        if (s.state != .stopped or s.frames.len == 0 or s.selected_frame >= s.frames.len) return false;
+        const trimmed = std.mem.trim(u8, expression, " \t\r\n");
+        if (trimmed.len == 0) return error.EmptyExpression;
+        if (trimmed.len > max_expression) return error.ExpressionTooLong;
+        try s.addConsole(true, trimmed);
+        try s.sendRequest(.evaluate_repl, "evaluate", .{
+            .expression = trimmed,
+            .frameId = s.frames[s.selected_frame].id,
+            .context = "repl",
+        });
+        return true;
     }
 
     /// The next piece of what the program printed (the adapter's `output` events of category `stdout` and `stderr`), owned by the

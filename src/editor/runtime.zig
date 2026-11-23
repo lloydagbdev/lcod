@@ -46,6 +46,7 @@ const runtime_recent = @import("runtime_recent.zig");
 const runtime_changes = @import("runtime_changes.zig");
 const runtime_breakpoints = @import("runtime_breakpoints.zig");
 const runtime_dap = @import("runtime_dap.zig");
+const runtime_marks = @import("runtime_marks.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const atomic_write = @import("atomic_write.zig");
@@ -799,6 +800,7 @@ pub const Runtime = struct {
             .definition_back => try rt.jumpBack(),
             .auto_complete => try rt.toggleAutoComplete(),
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
+            .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => try rt.runMarks(cmd),
             else => try rt.ws.run(cmd),
         }
     }
@@ -831,6 +833,7 @@ pub const Runtime = struct {
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete => return true,
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
+            .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => return rt.marksAvailable(cmd),
             else => return rt.ws.available(cmd),
         }
     }
@@ -1495,6 +1498,10 @@ pub const Runtime = struct {
     pub const debugPanelVersion = runtime_dap.debugPanelVersion;
     /// Fills `panel` (after `panel.reset()`) with what the debug pane shows now.
     pub const fillDebugPanel = runtime_dap.fillDebugPanel;
+    const marksAvailable = runtime_marks.marksAvailable;
+    const runMarks = runtime_marks.runMarks;
+    /// The user's markers of every file, by path then line (`runtime_marks.zig`): copied into `arena`, which the caller owns.
+    pub const markList = runtime_marks.markList;
     const debugAvailable = runtime_dap.debugAvailable;
     const runDebug = runtime_dap.runDebug;
     const serviceDap = runtime_dap.serviceDap;

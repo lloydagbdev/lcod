@@ -42,6 +42,8 @@ pub const Row = struct {
     breakpoint: bool = false,
     /// The line has a breakpoint the debug adapter said it could not place (no code there): drawn differently from a placed one. Only while a session exists and has said so.
     breakpoint_unverified: bool = false,
+    /// The line has a user mark (`Command.mark_toggle`): drawn in the gutter's first column, below the debugger's marks in priority.
+    user_mark: bool = false,
     /// What kind of breakpoint is on the line (when `breakpoint`): a plain one, one with a condition, or a logpoint (it has a log message, whatever else it has).
     breakpoint_kind: BreakpointKind = .plain,
     execution: bool = false,

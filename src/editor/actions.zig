@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, language, debug, macro, vcs };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, language, debug, macro, vcs, mark };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -78,6 +78,11 @@ pub const catalog = [_]Action{
     .{ .id = "edit.move_lines_down", .group = .edit, .label = "Move lines down", .description = "Swap the lines the carets touch with the line below.", .command = .move_lines_down },
     .{ .id = "edit.indent", .group = .edit, .label = "Indent lines", .description = "Put a tab's worth of spaces at the start of the lines the carets touch.", .command = .indent },
     .{ .id = "edit.outdent", .group = .edit, .label = "Outdent lines", .description = "Take one level of indentation off the lines the carets touch.", .command = .outdent },
+    // user markers
+    .{ .id = "mark.toggle", .group = .mark, .label = "Toggle mark", .description = "Put a mark on the caret's line, or take it off.", .command = .mark_toggle },
+    .{ .id = "mark.next", .group = .mark, .label = "Next mark", .description = "Go to the next mark of the project.", .command = .mark_next },
+    .{ .id = "mark.previous", .group = .mark, .label = "Previous mark", .description = "Go to the previous mark of the project.", .command = .mark_previous },
+    .{ .id = "mark.clear_file", .group = .mark, .label = "Clear marks in this file", .description = "Take off every mark of the current file.", .command = .mark_clear_file },
     .{ .id = "vcs.next_change", .group = .vcs, .label = "Next change", .description = "Go to the next changed stretch of lines against the last commit.", .command = .vcs_next_change },
     .{ .id = "vcs.previous_change", .group = .vcs, .label = "Previous change", .description = "Go to the previous changed stretch of lines against the last commit.", .command = .vcs_previous_change },
     .{ .id = "edit.toggle_comment", .group = .edit, .label = "Toggle comment", .description = "Comment or uncomment the lines the carets touch.", .command = .toggle_comment },
@@ -166,7 +171,7 @@ pub fn byId(id: []const u8) ?*const Action {
 }
 
 /// Commands that take their argument from the moment and so are not in the catalog.
-const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename", "code_action", "workspace_symbols", "debug_start_with", "debug_inspect" };
+const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename", "code_action", "workspace_symbols", "debug_start_with", "debug_inspect", "mark_goto", "mark_remove", "mark_note" };
 
 test "ids are unique, lower case and dotted, with a label and a description" {
     for (catalog, 0..) |a, i| {

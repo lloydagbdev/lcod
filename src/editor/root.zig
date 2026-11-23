@@ -93,6 +93,8 @@ pub const actions = @import("actions.zig");
 /// Everything a host needs to paint one frame, in one reusable value that owns what is in it.
 pub const Snapshot = @import("snapshot.zig").Snapshot;
 pub const Row = @import("snapshot.zig").Row;
+/// A user mark as the list shows it (`Runtime.markList`).
+pub const MarkInfo = @import("runtime_marks.zig").MarkInfo;
 /// What kind of breakpoint a row has: plain, conditional or a logpoint (`Row.breakpoint_kind`).
 pub const BreakpointKind = @import("snapshot.zig").BreakpointKind;
 pub const CompletionRow = @import("snapshot.zig").CompletionRow;
@@ -526,6 +528,21 @@ pub const Command = union(enum) {
     /// Looking at a stop: the debug pane's actions (`DebugInspect`).
     debug_inspect: DebugInspect,
 
+    /// User markers (`runtime_marks.zig`, docs/ROADMAP.md "User markers"): a place in the code the user marks, with an optional note. The runtime's.
+    /// Toggles a mark on the caret's line.
+    mark_toggle,
+    /// Goes to the next / previous mark in the project's list (files by path, lines in order; wraps; opens the file when it is not the current one).
+    mark_next,
+    mark_previous,
+    /// Removes every mark of the current buffer.
+    mark_clear_file,
+    /// Goes to mark `index` of `Runtime.markList`.
+    mark_goto: usize,
+    /// Removes mark `index` of `Runtime.markList`.
+    mark_remove: usize,
+    /// Sets the note of the mark on the caret's line (creating the mark when there is none); an empty note leaves the mark with no note.
+    mark_note: []const u8,
+
     undo,
     redo,
 
@@ -945,7 +962,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -1094,7 +1111,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -2413,6 +2430,7 @@ test {
     _ = @import("runtime_unverified_test.zig");
     _ = @import("runtime_breakpoint_rows_test.zig");
     _ = @import("runtime_breakpoint_details_test.zig");
+    _ = @import("runtime_marks_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");
     _ = @import("runtime_why_test.zig");

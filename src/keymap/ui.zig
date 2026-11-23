@@ -182,34 +182,73 @@ pub const Ui = struct {
     /// without giving it the focus, and when it ends it closes the dock it opened (not one the user opened, nor one the user closed meanwhile); it tells
     /// the core (`debug_inspect` `panel`) whether the pane is shown (the dock is open and a session exists), so a hidden pane costs the adapter nothing.
     pub fn debugSync(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        _ = .{ ui, gpa, rt };
-        @panic("TODO");
+        const version = rt.debugPanelVersion();
+        if (version != ui.debug_seen) {
+            if (ui.debug_panel == null) ui.debug_panel = editor.DebugPanel.init(gpa);
+            const panel = &ui.debug_panel.?;
+            panel.reset();
+            try rt.fillDebugPanel(panel);
+            ui.debug_seen = version;
+
+            // A session began: open the bottom dock unless the user already has it open, and give the focus back to the panes. One the user
+            // opened stays the user's (it is not closed when the session ends).
+            if (panel.active and !ui.debug_was_active) {
+                if (ui.dockOpen(.bottom)) {
+                    ui.debug_opened = false;
+                } else {
+                    try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom });
+                    _ = ui.leaveDock(rt);
+                    ui.debug_opened = true;
+                }
+            } else if (!panel.active and ui.debug_was_active) {
+                // A session ended: close the dock this Ui opened for it, unless the user closed it first or it was open before.
+                if (ui.debug_opened and ui.dockOpen(.bottom))
+                    try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom });
+                ui.debug_opened = false;
+            }
+            ui.debug_was_active = panel.active;
+        }
+
+        // Tell the core only when what it is asked changes: while the pane is shown every stop is inspected, and a hidden one costs nothing.
+        const shown = ui.debugDockShown();
+        if (shown != ui.debug_told) {
+            ui.debug_told = shown;
+            try rt.run(.{ .debug_inspect = .{ .panel = shown } });
+        }
     }
 
     /// The bottom dock is open and a session exists: the dock shows the pane instead of "empty".
     pub fn debugDockShown(ui: *Ui) bool {
-        _ = ui;
-        @panic("TODO");
+        const panel = if (ui.debug_panel) |*p| p else return false;
+        return panel.active and ui.dockOpen(.bottom);
     }
 
     /// The pane's rows for a dock `rows` tall, in `frame`'s memory; null when `debugDockShown` is false.
     pub fn debugView(ui: *Ui, frame: std.mem.Allocator, rows: usize) !?keymap.debug_pane.View {
-        _ = .{ ui, frame, rows };
-        @panic("TODO");
+        if (!ui.debugDockShown()) return null;
+        const panel = if (ui.debug_panel) |*p| p else return null;
+        return try ui.debug_pane.view(frame, panel, rows);
     }
 
     /// The bottom dock has the focus and shows the pane: the host sends its keys to `debugKey` (and the letters `debug_pane.charKey` knows) instead of
     /// swallowing them.
     pub fn debugOwnsKeys(ui: *Ui) bool {
-        _ = ui;
-        @panic("TODO");
+        if (!ui.debugDockShown()) return false;
+        const d = ui.dockFocused() orelse return false;
+        return d == .bottom;
     }
 
     /// A key for the pane: moves the cursor, or runs the effect (`debug_inspect`, or the prompt for a watch / an expression). A no-op unless `debugOwnsKeys`.
     /// The prompt's Enter runs `watch_add` / `eval` with the text (empty text does nothing); Esc closes it.
     pub fn debugKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, k: keymap.debug_pane.Key, rows: usize) !void {
-        _ = .{ ui, gpa, rt, k, rows };
-        @panic("TODO");
+        if (!ui.debugOwnsKeys()) return;
+        const panel = if (ui.debug_panel) |*p| p else return;
+        switch (ui.debug_pane.key(panel, k, rows)) {
+            .none => {},
+            .run => |what| try rt.run(.{ .debug_inspect = what }),
+            .ask_watch => try ui.prompt.show(gpa, .debug_watch, ""),
+            .ask_eval => try ui.prompt.show(gpa, .debug_eval, ""),
+        }
     }
 
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
@@ -569,7 +608,17 @@ pub const Ui = struct {
                 },
                 .debug_watch, .debug_eval => {
                     // the pane's prompts: Enter runs `watch_add` / `eval` with the text (empty does nothing); the host's tests specify it
-                    @panic("TODO");
+                    const kind = pr.kind;
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    if (text.len > 0) {
+                        const what: editor.DebugInspect = switch (kind) {
+                            .debug_watch => .{ .watch_add = text },
+                            else => .{ .eval = text },
+                        };
+                        try rt.run(.{ .debug_inspect = what });
+                    }
                 },
                 .workspace_symbols => {
                     const text = try gpa.dupe(u8, pr.text());

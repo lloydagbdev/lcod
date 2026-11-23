@@ -1,8 +1,9 @@
 # The debug pane: looking at a stop
 
-**Status: the session half, the core half and the pane's model are built** (`src/dap/session.zig`, specified by `session_inspect_test.zig`; `src/editor/runtime_dap.zig` and
-`src/editor/debug_panel.zig`, specified by `runtime_debug_panel_test.zig`; `src/keymap/debug_pane.zig`, specified by `debug_pane_test.zig`). Drawing the pane in the two
-hosts is next. This note fixes the rules the rest builds on.
+**Status: the session half, the core half, the pane's model and the shared Ui side are built** (`src/dap/session.zig`, specified by `session_inspect_test.zig`;
+`src/editor/runtime_dap.zig` and `src/editor/debug_panel.zig`, specified by `runtime_debug_panel_test.zig`; `src/keymap/debug_pane.zig`, specified by
+`debug_pane_test.zig`; the host-side logic in `Ui.debugSync`/`debugView`/`debugKey`, specified by `ui_debug_pane_test.zig`). Drawing the pane in the two hosts is
+next. This note fixes the rules the rest builds on.
 
 ## The core: rows and actions (done 2026-11-23)
 
@@ -78,12 +79,26 @@ output, no frames, no variables); a row cursor and the scroll that follows it; a
 `Command.debug_inspect`, or a prompt for a watch or an expression). It reads an `editor.DebugPanel` and never touches a session, a file or a host's
 keys and colours (rule 2); only `view` allocates, in the frame the host owns. `debug_pane_test.zig` is its specification.
 
+## The pane in the bottom dock: the Ui side (done 2026-11-23)
+
+The host-independent half of showing the pane is `Ui.debugSync` (`src/keymap/ui.zig`), called each frame after `syncPanes`. It refills the
+`editor.DebugPanel` only when `Runtime.debugPanelVersion` moved, so a host costs nothing while nothing changes. A session beginning opens the bottom dock
+(through the same `paneAction` the keys use) and gives the focus straight back to the panes, so typing keeps going to the buffer; a dock the user already
+had open is left alone and is not the pane's to close. When the session ends only a dock `debugSync` opened is closed; a dock the user closed meanwhile
+stays closed, and the pane is not reopened while that session goes on. The core is told `debug_inspect` `panel` only when "shown" (the dock is open and
+there is a session) changes, so a hidden pane costs the adapter nothing beyond the stop's top frame. `debugView` is the model's `view` for the filled
+panel, `debugOwnsKeys` is "shown and the bottom dock has the focus", and `debugKey` runs the model's `Effect`: a `Command.debug_inspect`, or the watch /
+evaluate prompt whose Enter sends `watch_add` / `eval` (empty text does nothing). How the dock is drawn from those rows is each host's.
+
 ## Next
 
 1. **The core** (done 2026-11-23): the frames, threads, scopes, variables, watches and console are the editor's rows (`Runtime.fillDebugPanel`,
    `src/editor/debug_panel.zig`) and `Command.debug_inspect` drives the session; the rows and the actions are tested by `runtime_debug_panel_test.zig`.
    Both editors read the same stop.
-2. **Drawing the pane** (the model is done 2026-11-23): `src/keymap/debug_pane.zig` gives both interfaces the same sections, rows, notes, cursor
-   and key effects. Next is to draw it in the bottom dock of each host (rule 6): the tabs, the rows and their tones, the notes, and the prompt
-   the `Effect` asks for. The breakpoints list and the thread list (when there is more than one) still need model rows first.
+2. **Drawing the pane** (the shared Ui side is done 2026-11-23; the model was done 2026-11-23): `src/keymap/debug_pane.zig` gives both interfaces the same
+   sections, rows, notes, cursor and key effects, and `Ui.debugSync` follows the core's `debugPanelVersion`, opens the bottom dock when a session begins (without
+   taking the focus), closes only the dock it opened when the session ends, tells the core `panel` only when "shown" changes, and turns `debugKey` into a
+   `Command.debug_inspect` or the watch / evaluate prompt (`ui_debug_pane_test.zig`). Next is to draw it in the bottom dock of each host (rule 6): the tabs, the
+   rows and their tones, the notes, and the prompt the `Effect` asks for. The breakpoints list and the thread list (when there is more than one) still need model
+   rows first.
 3. **Conditional breakpoints and logpoints**, once the breakpoint list is in the pane.

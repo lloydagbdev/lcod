@@ -219,7 +219,7 @@ test "Variables: Tab shows the locals; Enter on p expands it and its children co
     try fx.ui.debugKey(gpa, &fx.rt, .down, 20);
     try fx.ui.debugKey(gpa, &fx.rt, .enter, 20);
     try fx.waitLine("  - p = {...}  Point");
-    try fx.waitLine("      a = 1");
+    try fx.waitLine("      a = 1  i32");
 }
 
 test "`a` asks for a watch; Enter adds it and its value comes; Esc cancels" {
@@ -237,7 +237,7 @@ test "`a` asks for a watch; Enter adds it and its value comes; Esc cancels" {
     _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
     try testing.expect(!fx.ui.prompt.open);
     fx.ui.debug_pane.section = .watch;
-    try fx.waitLine("x = val(x)");
+    try fx.waitLine("x = val(x)  i32");
     // Esc cancels, empty text does nothing
     try fx.ui.debugKey(gpa, &fx.rt, .add_watch, 20);
     _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
@@ -261,7 +261,7 @@ test "Delete on a watch removes it" {
     try fx.ui.paneAction(gpa, &fx.rt, .{ .dock_toggle = .bottom });
     try fx.ui.paneAction(gpa, &fx.rt, .{ .dock_toggle = .bottom });
     fx.ui.debug_pane.section = .watch;
-    try fx.waitLine("x = val(x)");
+    try fx.waitLine("x = val(x)  i32");
     try fx.ui.debugKey(gpa, &fx.rt, .delete, 20);
     try fx.turn();
     var arena = std.heap.ArenaAllocator.init(gpa);

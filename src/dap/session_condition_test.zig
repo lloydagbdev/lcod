@@ -98,7 +98,7 @@ test "a detail longer than max_expression is refused and nothing changes" {
     defer s.deinit();
     try configured(&s);
     try s.setBreakpointSpecs("/p/a.zig", &.{.{ .line = 4, .condition = "x" }});
-    _ = try takeSetBreakpoints(&s);
+    if (try takeSetBreakpoints(&s)) |sent| testing.allocator.free(sent);
     const long = try testing.allocator.alloc(u8, Session.max_expression + 1);
     defer testing.allocator.free(long);
     @memset(long, 'a');

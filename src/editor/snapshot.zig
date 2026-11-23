@@ -246,7 +246,7 @@ pub const Snapshot = struct {
     /// Per row, where its pieces start in the pools, while the rows are being built.
     drafts: std.ArrayList(Draft) = .empty,
 
-    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, ex: bool };
+    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, bp_kind: core.BreakpointKind, ex: bool };
 
     pub fn init(gpa: std.mem.Allocator) Snapshot {
         return .{ .gpa = gpa };
@@ -326,11 +326,21 @@ pub const Snapshot = struct {
             try ed.decorationsBetween(s.gpa, ls, ls + text_len, &s.decos_pool);
             // line marks of the debug owner: on this line when they start from its first byte through its newline
             var bp = false;
+            var bp_kind: core.BreakpointKind = .plain;
             var ex = false;
             for (ed.decos.get(.debug).items) |d| {
                 if (d.start < ls) continue;
                 if (d.start > ls + text_len) break;
-                if (d.kind == .breakpoint) bp = true;
+                if (d.kind == .breakpoint) {
+                    bp = true;
+                    if (ed.breakpointDetail(d.id)) |detail| {
+                        if (detail.log_message.len > 0) {
+                            bp_kind = .log; // a log message wins over a condition
+                        } else if (detail.condition.len > 0 and bp_kind != .log) {
+                            bp_kind = .conditional;
+                        }
+                    }
+                }
                 if (d.kind == .execution) ex = true;
             }
             s.drafts.appendAssumeCapacity(.{
@@ -345,6 +355,7 @@ pub const Snapshot = struct {
                 .d1 = s.decos_pool.items.len,
                 .primary = marks.primary,
                 .bp = bp,
+                .bp_kind = bp_kind,
                 .ex = ex,
             });
             ls += text_len + 1;
@@ -365,6 +376,7 @@ pub const Snapshot = struct {
             .primary = d.primary,
             .decorations = s.decos_pool.items[d.d0..d.d1],
             .breakpoint = d.bp,
+            .breakpoint_kind = d.bp_kind,
             .execution = d.ex,
             .change = if (d.line < s.line_changes.items.len) s.line_changes.items[d.line] else .none,
             .tab_width = s.tab_width,

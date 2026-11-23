@@ -92,8 +92,10 @@ pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
 /// - `debug_inspect`: the pane's actions (see `docs/design-debug-pane.md`). `panel` says the pane is shown (every stop is inspected while it
 ///   is), `select_frame`, `select_thread`, `toggle_variable`, `watch_add`, `watch_remove` and `eval` need a stopped program; `goto_breakpoint`
 ///   and `remove_breakpoint` index the breakpoint list (`DebugPanel.breakpoints`) and need no session, saying "no such breakpoint" for an index
-///   that is not there. `goto_breakpoint` opens the row's file and puts the caret on its line; `remove_breakpoint` takes the mark off its buffer
-///   (no caret move, no buffer switch), tells the adapter when there is a session, and moves the panel's version.
+///   that is not there. `breakpoint_condition` and `breakpoint_log` index the same list (empty text clears; a text past `Session.max_expression`
+///   says it is too long) and set the detail on the breakpoint, telling the adapter that buffer's list when there is a session. `goto_breakpoint`
+///   opens the row's file and puts the caret on its line; `remove_breakpoint` takes the mark off its buffer (no caret move, no buffer switch),
+///   tells the adapter when there is a session, and moves the panel's version.
 /// - `debug_breakpoint`: toggles a breakpoint on the current buffer's caret line (`Buffer.toggleBreakpoint`); with a session, the
 ///   adapter is told the file's breakpoints now (`syncBreakpoints`).
 /// - `debug_start` (`F5`): needs `dap.enabled` and no session. Reads `.fugon/launch.zon` under the root; starts the configuration used
@@ -127,7 +129,8 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                     }
                     rt.redraw = true;
                 },
-                .breakpoint_condition, .breakpoint_log => @panic("TODO"),
+                .breakpoint_condition => |arg| try setBreakpointCondition(rt, arg),
+                .breakpoint_log => |arg| try setBreakpointLog(rt, arg),
                 .goto_breakpoint => |index| try gotoBreakpoint(rt, index),
                 .remove_breakpoint => |index| try removeBreakpoint(rt, index),
                 .select_frame => |index| {
@@ -470,10 +473,10 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
     for (infos) |info| {
         const p = info.path orelse continue;
         const ed = rt.ws.bufferOf(info.id) orelse continue;
-        const lines = try ed.breakpointLines(rt.gpa);
-        defer rt.gpa.free(lines);
-        if (lines.len == 0) continue;
-        try client.session.setBreakpoints(p, lines);
+        const specs = try breakpointSpecsOf(ed, rt.gpa);
+        defer rt.gpa.free(specs);
+        if (specs.len == 0) continue;
+        try sendBreakpointSpecs(&client.session, p, specs);
         try rt.dap.synced.append(rt.gpa, info.id);
     }
     try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd });
@@ -586,23 +589,44 @@ fn entry(gpa: std.mem.Allocator, index: usize, config: dap.launch.Config) error{
     return .{ .index = index, .name = name, .language = language, .program = program };
 }
 
+/// Gives a session one buffer's breakpoints. The runtime refuses a condition or message past `Session.max_expression` before it stores
+/// one, so `ExpressionTooLong` cannot come from here; if it somehow did, the adapter keeps the list it had rather than the editor failing.
+fn sendBreakpointSpecs(session: *dap.Session, path: []const u8, specs: []const dap.BreakpointSpec) Runtime.Error!void {
+    session.setBreakpointSpecs(path, specs) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ExpressionTooLong => return,
+    };
+}
+
+/// The breakpoints of one buffer as the session takes them (lines are 1-based), with their conditions and log messages: what
+/// `setBreakpointSpecs` is given. The strings are borrowed from the buffer; the caller frees the slice.
+fn breakpointSpecsOf(ed: *core.Buffer, gpa: std.mem.Allocator) Runtime.Error![]dap.BreakpointSpec {
+    const infos = try ed.breakpointInfos(gpa);
+    defer gpa.free(infos);
+    const specs = try gpa.alloc(dap.BreakpointSpec, infos.len);
+    for (infos, specs) |info, *spec| {
+        spec.* = .{ .line = info.line, .condition = info.condition, .log_message = info.log_message };
+    }
+    return specs;
+}
+
 /// Tells the adapter the breakpoints of one buffer (lines are 1-based) when it has a path, or an empty list for a buffer that had some
 /// and has none now. Does nothing without a session. Absolute paths: that is what the adapter gets.
 fn syncBreakpoints(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
     const c = rt.dap.client orelse return;
     const ed = rt.ws.bufferOf(id) orelse return;
-    const lines = try ed.breakpointLines(rt.gpa);
-    defer rt.gpa.free(lines);
+    const specs = try breakpointSpecsOf(ed, rt.gpa);
+    defer rt.gpa.free(specs);
     const was = dapSyncedIndex(rt, id) != null;
     const path = rt.ws.pathOf(id) orelse {
         if (was) _ = rt.dap.synced.orderedRemove(dapSyncedIndex(rt, id).?);
         return;
     };
-    if (lines.len > 0) {
-        try c.session.setBreakpoints(path, lines);
+    if (specs.len > 0) {
+        try sendBreakpointSpecs(&c.session, path, specs);
         if (!was) try rt.dap.synced.append(rt.gpa, id);
     } else if (was) {
-        try c.session.setBreakpoints(path, lines);
+        try sendBreakpointSpecs(&c.session, path, specs);
         _ = rt.dap.synced.orderedRemove(dapSyncedIndex(rt, id).?);
     }
 }
@@ -658,6 +682,27 @@ fn removeBreakpoint(rt: *Runtime, index: usize) Runtime.Error!void {
     const place = (try breakpointPlace(rt, index)) orelse return setDebugMessage(rt, "no such breakpoint", .{});
     const ed = rt.ws.bufferOf(place.id) orelse return setDebugMessage(rt, "no such breakpoint", .{});
     if (!try ed.removeBreakpointLine(place.line)) return setDebugMessage(rt, "no such breakpoint", .{});
+    try syncBreakpoints(rt, place.id);
+    bumpBreakpoints(rt);
+}
+
+/// `debug_inspect.breakpoint_condition`: sets (empty text clears) the condition of the row's breakpoint, tells the adapter when there is a
+/// session and moves the panel's version. A bad index or a text past `Session.max_expression` says so and changes nothing.
+fn setBreakpointCondition(rt: *Runtime, what: core.BreakpointText) Runtime.Error!void {
+    if (what.text.len > dap.Session.max_expression) return setDebugMessage(rt, "condition too long", .{});
+    const place = (try breakpointPlace(rt, what.index)) orelse return setDebugMessage(rt, "no such breakpoint", .{});
+    const ed = rt.ws.bufferOf(place.id) orelse return setDebugMessage(rt, "no such breakpoint", .{});
+    if (!try ed.setBreakpointCondition(place.line, what.text)) return setDebugMessage(rt, "no such breakpoint", .{});
+    try syncBreakpoints(rt, place.id);
+    bumpBreakpoints(rt);
+}
+
+/// `debug_inspect.breakpoint_log`: the same for the row's log message (a logpoint prints it and does not stop).
+fn setBreakpointLog(rt: *Runtime, what: core.BreakpointText) Runtime.Error!void {
+    if (what.text.len > dap.Session.max_expression) return setDebugMessage(rt, "message too long", .{});
+    const place = (try breakpointPlace(rt, what.index)) orelse return setDebugMessage(rt, "no such breakpoint", .{});
+    const ed = rt.ws.bufferOf(place.id) orelse return setDebugMessage(rt, "no such breakpoint", .{});
+    if (!try ed.setBreakpointLog(place.line, what.text)) return setDebugMessage(rt, "no such breakpoint", .{});
     try syncBreakpoints(rt, place.id);
     bumpBreakpoints(rt);
 }
@@ -992,7 +1037,7 @@ fn buildThreads(s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]con
 }
 
 /// Every breakpoint of every open buffer that has a file, in the buffers' order and then by line, with whether the adapter placed it (all
-/// of them are when there is no session).
+/// of them are when there is no session) and its condition and log message.
 fn buildBreakpoints(rt: *Runtime, s: ?*const dap.Session, a: std.mem.Allocator) Runtime.Error![]const core.DebugBreakpointRow {
     var rows: std.ArrayList(core.DebugBreakpointRow) = .empty;
     var i: usize = 0;
@@ -1000,13 +1045,15 @@ fn buildBreakpoints(rt: *Runtime, s: ?*const dap.Session, a: std.mem.Allocator) 
         const id = rt.ws.idAt(i);
         const path = rt.ws.pathOf(id) orelse continue;
         const ed = rt.ws.bufferOf(id) orelse continue;
-        const lines = try ed.breakpointLines(rt.gpa);
-        defer rt.gpa.free(lines);
-        for (lines) |line| try rows.append(a, .{
-            .text = try std.fmt.allocPrint(a, "{s}:{d}", .{ std.fs.path.basename(path), line }),
+        const infos = try ed.breakpointInfos(rt.gpa);
+        defer rt.gpa.free(infos);
+        for (infos) |info| try rows.append(a, .{
+            .text = try std.fmt.allocPrint(a, "{s}:{d}", .{ std.fs.path.basename(path), info.line }),
             .path = try a.dupe(u8, path),
-            .line = line,
-            .verified = if (s) |session| session.breakpointVerified(path, line) else true,
+            .line = info.line,
+            .verified = if (s) |session| session.breakpointVerified(path, info.line) else true,
+            .condition = try a.dupe(u8, info.condition),
+            .log_message = try a.dupe(u8, info.log_message),
         });
     }
     return rows.toOwnedSlice(a);

@@ -145,18 +145,18 @@ const OwnedLaunch = struct {
 const BreakpointEntry = struct { id: ?i64 = null, verified: bool = true };
 
 /// The breakpoints of one file: all of them, replacing the earlier list, and what the adapter said about each in the order they were
-/// sent. `revision` tells a late answer to an older request apart.
+/// sent. `conditions` and `logs` go with `lines` (empty for a breakpoint with none); `revision` tells a late answer to an older request apart.
 const FileBreakpoints = struct {
     path: []u8,
     lines: []u32,
+    conditions: [][]u8,
+    logs: [][]u8,
     entries: []BreakpointEntry,
     revision: u64 = 0,
 };
 
 /// A breakpoint the adapter said it could not place: the file as it was sent, and the line (1-based).
 pub const Unverified = struct { path: []const u8, line: u32 };
-
-const BreakpointArgument = struct { line: u32 };
 
 /// One breakpoint as the user set it: a line, and optionally a condition (the adapter stops only when it is true) or a log message (a logpoint: the adapter
 /// prints it, with `{expression}` pieces evaluated, and does not stop). Empty means none. Borrowed: the session copies what it keeps.
@@ -252,11 +252,7 @@ pub const Session = struct {
         s.gpa.free(s.reason);
         s.gpa.free(s.failure);
         s.freeLaunch();
-        for (s.breakpoints.items) |b| {
-            s.gpa.free(b.path);
-            s.gpa.free(b.lines);
-            s.gpa.free(b.entries);
-        }
+        for (s.breakpoints.items) |b| freeFileBreakpoints(s.gpa, b);
         s.breakpoints.deinit(s.gpa);
         s.pending.deinit(s.gpa);
         for (s.output.items) |piece| s.gpa.free(piece);
@@ -336,12 +332,23 @@ pub const Session = struct {
 
     fn sendBreakpoints(s: *Session, file: usize) !void {
         const b = &s.breakpoints.items[file];
-        var list: std.ArrayList(BreakpointArgument) = .empty;
-        defer list.deinit(s.gpa);
-        for (b.lines) |line| try list.append(s.gpa, .{ .line = line });
+        // The fields go in the protocol's order, and a detail is only there when it is set: a temporary JSON value does both (a struct
+        // would always write both fields, and the array is built with the same allocator only until the message is made).
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var list: std.json.Array = .init(a);
+        try list.ensureTotalCapacity(b.lines.len);
+        for (b.lines, 0..) |line, i| {
+            var item: std.json.ObjectMap = .empty;
+            try item.put(a, "line", .{ .integer = @intCast(line) });
+            if (b.conditions[i].len > 0) try item.put(a, "condition", .{ .string = b.conditions[i] });
+            if (b.logs[i].len > 0) try item.put(a, "logMessage", .{ .string = b.logs[i] });
+            list.appendAssumeCapacity(.{ .object = item });
+        }
         try s.sendRequest(.set_breakpoints, "setBreakpoints", .{
             .source = .{ .path = b.path },
-            .breakpoints = list.items,
+            .breakpoints = std.json.Value{ .array = list },
         });
         const p = &s.pending.items[s.pending.items.len - 1];
         p.bp_file = file;
@@ -349,6 +356,16 @@ pub const Session = struct {
     }
 
     // ---- what is remembered ----
+
+    fn freeFileBreakpoints(gpa: std.mem.Allocator, b: FileBreakpoints) void {
+        gpa.free(b.path);
+        gpa.free(b.lines);
+        for (b.conditions) |condition| gpa.free(condition);
+        gpa.free(b.conditions);
+        for (b.logs) |log| gpa.free(log);
+        gpa.free(b.logs);
+        gpa.free(b.entries);
+    }
 
     fn freeLaunch(s: *Session) void {
         if (s.launch) |l| {
@@ -604,16 +621,22 @@ pub const Session = struct {
     /// The breakpoints of one file: all of them, replacing what was set for that file (an empty list clears it). Remembered, and sent when
     /// the adapter is ready for them (at the `initialized` event) or, if it already is, at once.
     pub fn setBreakpoints(s: *Session, path: []const u8, lines: []const u32) !void {
-        const owned: FileBreakpoints = blk: {
-            const p = try s.gpa.dupe(u8, path);
-            errdefer s.gpa.free(p);
-            const l = try s.gpa.dupe(u32, lines);
-            errdefer s.gpa.free(l);
-            const e = try s.gpa.alloc(BreakpointEntry, lines.len);
-            errdefer s.gpa.free(e);
-            for (e) |*entry| entry.* = .{};
-            break :blk .{ .path = p, .lines = l, .entries = e };
-        };
+        const specs = try s.gpa.alloc(BreakpointSpec, lines.len);
+        defer s.gpa.free(specs);
+        for (lines, 0..) |line, i| specs[i] = .{ .line = line };
+        try s.setBreakpointSpecs(path, specs);
+    }
+
+    /// Like `setBreakpoints`, with a condition or a log message on some of them: they go out as `condition` and `logMessage` of that breakpoint in the
+    /// `setBreakpoints` request (a field only when it is not empty; the order of the fields is `line`, `condition`, `logMessage`), are remembered with the
+    /// lines and sent again whenever the file's list is. A condition or a message longer than `max_expression` is `error.ExpressionTooLong` and changes nothing.
+    /// `setBreakpoints` is this with no details: it removes the ones that had.
+    pub fn setBreakpointSpecs(s: *Session, path: []const u8, specs: []const BreakpointSpec) !void {
+        // Nothing changes when a detail is too long: check them all first.
+        for (specs) |spec| {
+            if (spec.condition.len > max_expression or spec.log_message.len > max_expression) return error.ExpressionTooLong;
+        }
+        const owned = try s.makeFileBreakpoints(path, specs);
         s.bp_revision +%= 1;
         var fresh = owned;
         fresh.revision = s.bp_revision;
@@ -626,16 +649,11 @@ pub const Session = struct {
             }
         }
         if (found) |i| {
-            const old = s.breakpoints.items[i];
-            s.gpa.free(old.path);
-            s.gpa.free(old.lines);
-            s.gpa.free(old.entries);
+            freeFileBreakpoints(s.gpa, s.breakpoints.items[i]);
             s.breakpoints.items[i] = fresh;
         } else {
             s.breakpoints.append(s.gpa, fresh) catch |err| {
-                s.gpa.free(fresh.path);
-                s.gpa.free(fresh.lines);
-                s.gpa.free(fresh.entries);
+                freeFileBreakpoints(s.gpa, fresh);
                 return err;
             };
         }
@@ -645,13 +663,35 @@ pub const Session = struct {
         if (s.configured) try s.sendBreakpoints(found orelse s.breakpoints.items.len - 1);
     }
 
-    /// Like `setBreakpoints`, with a condition or a log message on some of them: they go out as `condition` and `logMessage` of that breakpoint in the
-    /// `setBreakpoints` request (a field only when it is not empty; the order of the fields is `line`, `condition`, `logMessage`), are remembered with the
-    /// lines and sent again whenever the file's list is. A condition or a message longer than `max_expression` is `error.ExpressionTooLong` and changes nothing.
-    /// `setBreakpoints` is this with no details: it removes the ones that had.
-    pub fn setBreakpointSpecs(s: *Session, path: []const u8, specs: []const BreakpointSpec) !void {
-        _ = .{ s, path, specs };
-        @panic("TODO");
+    /// A file's breakpoint list with its details copied: what `setBreakpointSpecs` keeps. The caller owns it (and frees it with
+    /// `freeFileBreakpoints`).
+    fn makeFileBreakpoints(s: *Session, path: []const u8, specs: []const BreakpointSpec) !FileBreakpoints {
+        const p = try s.gpa.dupe(u8, path);
+        errdefer s.gpa.free(p);
+        const l = try s.gpa.alloc(u32, specs.len);
+        errdefer s.gpa.free(l);
+        const e = try s.gpa.alloc(BreakpointEntry, specs.len);
+        errdefer s.gpa.free(e);
+        const c = try s.gpa.alloc([]u8, specs.len);
+        errdefer {
+            for (c) |condition| s.gpa.free(condition);
+            s.gpa.free(c);
+        }
+        const lg = try s.gpa.alloc([]u8, specs.len);
+        errdefer {
+            for (lg) |log| s.gpa.free(log);
+            s.gpa.free(lg);
+        }
+        // Start them empty so the cleanup above can free every one, however far this gets.
+        for (c) |*condition| condition.* = &.{};
+        for (lg) |*log| log.* = &.{};
+        for (specs, 0..) |spec, i| {
+            l[i] = spec.line;
+            e[i] = .{};
+            c[i] = try s.gpa.dupe(u8, spec.condition);
+            lg[i] = try s.gpa.dupe(u8, spec.log_message);
+        }
+        return .{ .path = p, .lines = l, .conditions = c, .logs = lg, .entries = e };
     }
 
     /// Forgets what the adapter said about every breakpoint (a new session starts knowing nothing).
@@ -1078,9 +1118,17 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, name, "output")) {
-            const category = getString(body, "category") orelse return; // the console's own chatter
+            const category = getString(body, "category") orelse return; // no category: the console's own chatter, not the program's
+            const text = getString(body, "output") orelse "";
+            if (std.mem.eql(u8, category, "console")) {
+                // A logpoint's message (and whatever else the adapter writes to the console) is a console line, not the program's output.
+                // It comes with the adapter's line ending, which belongs to no line.
+                try s.addConsole(false, std.mem.trimEnd(u8, text, "\r\n"));
+                s.changed();
+                return;
+            }
             if (!std.mem.eql(u8, category, "stdout") and !std.mem.eql(u8, category, "stderr")) return;
-            try s.keepOutput(getString(body, "output") orelse "");
+            try s.keepOutput(text);
             s.changed();
             return;
         }
@@ -1117,6 +1165,9 @@ pub const Session = struct {
         // the stop is over: a late answer is not about what comes next
         s.gen += 1;
         s.clearStop();
+        // The place was where the program was; it is moving now, so a host is not told it is still stopped there (the `continued`
+        // event would clear it a round later, after the host may already have looked).
+        s.clearLocation();
         s.changed();
         try s.sendRequest(kind, command, .{ .threadId = s.thread_id });
         return true;

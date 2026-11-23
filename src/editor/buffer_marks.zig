@@ -5,6 +5,16 @@ const vcs = @import("vcs");
 
 pub fn MarksOf(comptime Self: type) type {
     return struct {
+        const Marks = @This();
+        const DetailField = enum { condition, log_message };
+
+        /// What one breakpoint is, for [`breakpointInfos`](#breakpointInfos): its 1-based line and its details, borrowed from the buffer.
+        pub const BreakpointInfo = struct {
+            line: u32,
+            condition: []const u8 = "",
+            log_message: []const u8 = "",
+        };
+
         /// Sets what the gutter shows for each line against the committed text (a copy; one mark per line, `vcs.diff.marks`), replacing what was there. Not
         /// an edit: no undo step, no change of the text's version, but the buffer's `version_counter` rises so a host redraws. Marks do not move with
         /// the text; the runtime sets them again when it has compared the text with the commit (`runtime_vcs.zig`). An empty slice means none.
@@ -55,8 +65,9 @@ pub fn MarksOf(comptime Self: type) type {
 
         /// Toggles a breakpoint on the line of the primary caret and says whether there is one now. A line mark that moves with the text (it is
         /// a `debug` decoration covering the first byte of the line, `[line start, line start + 1)`; the newline counts as a byte, so an empty line
-        /// can have one). The last line, when it is empty and at the end of the text, has no byte to mark: nothing is set and the answer is false.
-        /// The `execution` mark, if there is one, is left as it is.
+        /// can have one). The decoration carries an id (never 0) that survives edits: the breakpoint's condition and log message are keyed by it.
+        /// Taking the breakpoint off forgets them. The last line, when it is empty and at the end of the text, has no byte to mark: nothing is
+        /// set and the answer is false. The `execution` mark, if there is one, is left as it is.
         pub fn toggleBreakpoint(ed: *Self) !bool {
             const caret = ed.sels.items[ed.primary].head;
             const line = ed.store.lineOf(caret);
@@ -72,17 +83,23 @@ pub fn MarksOf(comptime Self: type) type {
             for (ed.decos.get(.debug).items) |d| {
                 if (d.kind == .breakpoint and d.start >= ls and d.start <= le) {
                     found = true;
+                    Marks.forgetBreakpointDetail(ed, d.id);
                     continue;
                 }
                 try items.append(a, d);
             }
-            if (!found) try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .breakpoint });
+            if (!found) {
+                const id = ed.next_breakpoint_id;
+                ed.next_breakpoint_id +%= 1;
+                if (ed.next_breakpoint_id == 0) ed.next_breakpoint_id = 1;
+                try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .breakpoint, .id = id });
+            }
             try ed.setDecorations(.debug, items.items);
             return !found;
         }
 
-        /// Removes the breakpoint on `line` (1-based), if there is one, and says whether one was removed. The caret, the selections, the
-        /// current buffer and every other mark stay as they are (the `execution` mark too).
+        /// Removes the breakpoint on `line` (1-based), if there is one, and says whether one was removed. Its details are forgotten. The caret,
+        /// the selections, the current buffer and every other mark stay as they are (the `execution` mark too).
         pub fn removeBreakpointLine(ed: *Self, line: u32) !bool {
             if (line == 0) return false;
             const index: usize = line - 1;
@@ -98,6 +115,7 @@ pub fn MarksOf(comptime Self: type) type {
             for (ed.decos.get(.debug).items) |d| {
                 if (d.kind == .breakpoint and d.start >= ls and d.start <= le) {
                     found = true;
+                    Marks.forgetBreakpointDetail(ed, d.id);
                     continue;
                 }
                 try items.append(a, d);
@@ -106,8 +124,87 @@ pub fn MarksOf(comptime Self: type) type {
             return found;
         }
 
+        /// Sets (empty text clears) the condition of the breakpoint on `line` (1-based), and says whether there was one. The text is copied.
+        /// An empty condition on a breakpoint with no log message leaves no detail behind.
+        pub fn setBreakpointCondition(ed: *Self, line: u32, text: []const u8) !bool {
+            return Marks.setBreakpointDetail(ed, line, .condition, text);
+        }
+
+        /// Sets (empty text clears) the log message of the breakpoint on `line` (1-based), making it a logpoint, and says whether there was one.
+        /// The text is copied.
+        pub fn setBreakpointLog(ed: *Self, line: u32, text: []const u8) !bool {
+            return Marks.setBreakpointDetail(ed, line, .log_message, text);
+        }
+
+        /// The detail of the breakpoint whose decoration has `id`, borrowed; null when it has none.
+        pub fn breakpointDetail(ed: *const Self, id: u32) ?core.BreakpointDetail {
+            const at = Marks.detailIndex(ed, id) orelse return null;
+            return ed.breakpoint_details.items[at];
+        }
+
+        fn detailIndex(ed: *const Self, id: u32) ?usize {
+            for (ed.breakpoint_details.items, 0..) |d, i| {
+                if (d.id == id) return i;
+            }
+            return null;
+        }
+
+        fn forgetBreakpointDetail(ed: *Self, id: u32) void {
+            const at = Marks.detailIndex(ed, id) orelse return;
+            const d = ed.breakpoint_details.orderedRemove(at);
+            ed.store.gpa.free(d.condition);
+            ed.store.gpa.free(d.log_message);
+        }
+
+        /// The id of the breakpoint on `line` (1-based), if there is one.
+        fn breakpointIdOnLine(ed: *const Self, line: u32) ?u32 {
+            if (line == 0) return null;
+            const index: usize = line - 1;
+            if (index >= ed.store.lineCount()) return null;
+            const ls = ed.store.lineStart(index);
+            const le = ls + ed.store.line(index).len;
+            for (ed.decos.get(.debug).items) |d| {
+                if (d.kind == .breakpoint and d.start >= ls and d.start <= le) return d.id;
+            }
+            return null;
+        }
+
+        fn setBreakpointDetail(ed: *Self, line: u32, field: DetailField, text: []const u8) !bool {
+            const id = Marks.breakpointIdOnLine(ed, line) orelse return false;
+            const gpa = ed.store.gpa;
+            const at = Marks.detailIndex(ed, id);
+            if (at == null and text.len == 0) return true; // nothing there to clear
+            const copy = try gpa.dupe(u8, text);
+            if (at) |i| {
+                const d = &ed.breakpoint_details.items[i];
+                const slot = switch (field) {
+                    .condition => &d.condition,
+                    .log_message => &d.log_message,
+                };
+                gpa.free(slot.*);
+                slot.* = copy;
+                // A detail with neither a condition nor a message says nothing: keep none.
+                if (d.condition.len == 0 and d.log_message.len == 0) {
+                    gpa.free(d.condition);
+                    gpa.free(d.log_message);
+                    _ = ed.breakpoint_details.orderedRemove(i);
+                }
+            } else {
+                ed.breakpoint_details.append(gpa, .{
+                    .id = id,
+                    .condition = if (field == .condition) copy else &.{},
+                    .log_message = if (field == .log_message) copy else &.{},
+                }) catch |err| {
+                    gpa.free(copy);
+                    return err;
+                };
+            }
+            ed.version_counter +%= 1;
+            return true;
+        }
+
         /// A number for "did the breakpoints change" checks, with no allocation: a hash of the lines that have one (not of their byte
-        /// offsets, which move when text on the same line changes), or 0 when there is no breakpoint at all.
+        /// offsets, which move when text on the same line changes) and of their details, or 0 when there is no breakpoint at all.
         pub fn breakpointsHash(ed: *const Self) u64 {
             var any = false;
             var h = std.hash.Wyhash.init(0x9e3779b9);
@@ -116,6 +213,10 @@ pub fn MarksOf(comptime Self: type) type {
                 any = true;
                 var line: u32 = @intCast(ed.store.lineOf(d.start) + 1);
                 h.update(std.mem.asBytes(&line));
+                if (Marks.breakpointDetail(ed, d.id)) |detail| {
+                    h.update(detail.condition);
+                    h.update(detail.log_message);
+                }
             }
             if (!any) return 0;
             return h.final();
@@ -136,6 +237,34 @@ pub fn MarksOf(comptime Self: type) type {
             }
             std.mem.sort(u32, lines.items, {}, std.sort.asc(u32));
             return lines.toOwnedSlice(gpa);
+        }
+
+        /// Every breakpoint, 1-based lines ascending, with its details borrowed from the buffer (`condition` and `log_message` empty when it
+        /// has none). The caller frees the slice; the strings stay the buffer's.
+        pub fn breakpointInfos(ed: *const Self, gpa: std.mem.Allocator) ![]BreakpointInfo {
+            var infos: std.ArrayList(BreakpointInfo) = .empty;
+            errdefer infos.deinit(gpa);
+            for (ed.decos.get(.debug).items) |d| {
+                if (d.kind != .breakpoint) continue;
+                const line: u32 = @intCast(ed.store.lineOf(d.start) + 1);
+                var seen = false;
+                for (infos.items) |info| {
+                    if (info.line == line) seen = true;
+                }
+                if (seen) continue;
+                const detail = Marks.breakpointDetail(ed, d.id);
+                try infos.append(gpa, .{
+                    .line = line,
+                    .condition = if (detail) |x| x.condition else "",
+                    .log_message = if (detail) |x| x.log_message else "",
+                });
+            }
+            std.mem.sort(BreakpointInfo, infos.items, {}, struct {
+                fn less(_: void, a: BreakpointInfo, b: BreakpointInfo) bool {
+                    return a.line < b.line;
+                }
+            }.less);
+            return infos.toOwnedSlice(gpa);
         }
 
         /// Marks the line (1-based) the debugger has stopped at, replacing any earlier mark, or clears it with null. A line past the end of the

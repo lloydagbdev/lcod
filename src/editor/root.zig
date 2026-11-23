@@ -608,6 +608,14 @@ pub const Change = struct {
 /// How many changes a buffer remembers. A consumer that falls further behind than this starts over from the whole text.
 const max_changes = 512;
 
+/// A breakpoint's condition and log message, keyed by the id of its `.breakpoint` decoration (`buffer_marks.zig`). The decoration's id
+/// survives edits, so the details follow the line the breakpoint moves to; the buffer owns the strings.
+pub const BreakpointDetail = struct {
+    id: u32,
+    condition: []u8 = &.{},
+    log_message: []u8 = &.{},
+};
+
 /// The active search of a buffer: the query, the matches (absolute byte ranges, in order), which one is current, and the
 /// text version they were found in (a change to the text makes them stale until they are found again).
 pub const SearchState = struct {
@@ -663,6 +671,11 @@ pub fn BufferOf(comptime Store: type) type {
         macro_arena: std.heap.ArenaAllocator,
         /// What services say about ranges of text (syntax, diagnostics, search), per owner: see `decoration.zig`.
         decos: std.EnumArray(decoration.Owner, std.ArrayList(Decoration)) = .initFill(.empty),
+        /// A breakpoint's condition and log message, keyed by the id of its `.breakpoint` decoration: the id survives edits, so a detail
+        /// follows its breakpoint's line.
+        breakpoint_details: std.ArrayList(BreakpointDetail) = .empty,
+        /// The id the next breakpoint decoration gets: never 0, and not reused within a buffer's life (a detail is keyed by it).
+        next_breakpoint_id: u32 = 1,
         /// What the gutter shows for each line against the committed text, set by the runtime (`setChangeMarks`); empty when there is no comparison.
         change_marks: std.ArrayList(vcs.diff.Mark) = .empty,
         /// The active search, if any.
@@ -699,6 +712,11 @@ pub fn BufferOf(comptime Store: type) type {
             ed.macro_arena.deinit();
             ed.sels.deinit(gpa);
             for (&ed.decos.values) |*list| list.deinit(gpa);
+            for (ed.breakpoint_details.items) |d| {
+                gpa.free(d.condition);
+                gpa.free(d.log_message);
+            }
+            ed.breakpoint_details.deinit(gpa);
             ed.change_marks.deinit(gpa);
             if (ed.search) |*st| st.deinit(gpa);
             for (ed.parked.items) |*p| {
@@ -732,11 +750,18 @@ pub fn BufferOf(comptime Store: type) type {
 
         /// Drops every decoration. Every change to the text does it, until decorations are mapped through edits.
         pub fn clearDecorations(ed: *Self) void {
+            const gpa = ed.store.gpa;
             var any = false;
             for (&ed.decos.values) |*list| {
                 if (list.items.len > 0) any = true;
                 list.clearRetainingCapacity();
             }
+            for (ed.breakpoint_details.items) |d| {
+                gpa.free(d.condition);
+                gpa.free(d.log_message);
+            }
+            if (ed.breakpoint_details.items.len > 0) any = true;
+            ed.breakpoint_details.clearRetainingCapacity();
             if (any) ed.version_counter +%= 1;
         }
 
@@ -1354,6 +1379,28 @@ pub fn BufferOf(comptime Store: type) type {
                 }
                 list.shrinkRetainingCapacity(n);
             }
+            // A breakpoint the edit removed loses its details with it.
+            if (ed.breakpoint_details.items.len > 0) {
+                const gpa = ed.store.gpa;
+                var n: usize = 0;
+                for (ed.breakpoint_details.items) |detail| {
+                    var live = false;
+                    for (ed.decos.get(.debug).items) |deco| {
+                        if (deco.kind == .breakpoint and deco.id == detail.id) {
+                            live = true;
+                            break;
+                        }
+                    }
+                    if (live) {
+                        ed.breakpoint_details.items[n] = detail;
+                        n += 1;
+                    } else {
+                        gpa.free(detail.condition);
+                        gpa.free(detail.log_message);
+                    }
+                }
+                ed.breakpoint_details.shrinkRetainingCapacity(n);
+            }
             if (any) ed.version_counter +%= 1;
         }
 
@@ -1561,6 +1608,10 @@ pub fn BufferOf(comptime Store: type) type {
         pub const removeBreakpointLine = MarksOf(Self).removeBreakpointLine;
         pub const breakpointsHash = MarksOf(Self).breakpointsHash;
         pub const breakpointLines = MarksOf(Self).breakpointLines;
+        pub const breakpointInfos = MarksOf(Self).breakpointInfos;
+        pub const breakpointDetail = MarksOf(Self).breakpointDetail;
+        pub const setBreakpointCondition = MarksOf(Self).setBreakpointCondition;
+        pub const setBreakpointLog = MarksOf(Self).setBreakpointLog;
         pub const setExecutionLine = MarksOf(Self).setExecutionLine;
         pub const executionLine = MarksOf(Self).executionLine;
         pub const setChangeMarks = MarksOf(Self).setChangeMarks;

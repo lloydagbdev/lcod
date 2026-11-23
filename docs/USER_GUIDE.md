@@ -646,6 +646,12 @@ The language-server variables are `FUGON_NO_LSP` (any value keeps all servers of
 
 `F9` or `Alt+K d b` sets or removes a breakpoint on the caret's line. A breakpoint is a dot in the gutter. Breakpoints belong to their buffer and move with the lines as you edit; while a session is running, the adapter is told the current lines. If the adapter says it could not place one (the program has no code on that line), the dot is hollow while the session lasts; see "What is shown".
 
+### Conditions and logpoints
+
+A breakpoint can have a **condition**: the program then stops there only when the condition is true (the adapter evaluates it, so it is written in the language being debugged). A breakpoint with a **log message** is a **logpoint**: reaching it does not stop the program; the adapter prints the message, with any `{expression}` pieces in it evaluated, as a line of the debug console. A logpoint's message wins if it has a condition too.
+
+The editor keeps each breakpoint's condition and log message with the breakpoint, so they follow its line through edits; taking the breakpoint off forgets them. The breakpoints list shows them, and the core tells the adapter on every sync. A condition or a message is limited to the same length as a watch (1024 bytes). The keys and prompts for setting them from the debug pane come with the pane's next unit; until then a host reaches them through `Command.debug_inspect` (`breakpoint_condition` and `breakpoint_log`).
+
 ### Starting, continuing and stepping
 
 | Key | What it does |
@@ -876,7 +882,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 - Soft wrap.
 - Window themes beyond choosing one in `settings.zon`: the switcher and applying the chosen theme are next (sections 5 and 12). Each host's colours are otherwise fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
-- Debug panels beyond the pane: conditional breakpoints, logpoints, the thread list (when there is more than one) and a file tree in the docks. The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
+- Debug panels beyond the pane: the thread list (when there is more than one) and a file tree in the docks, and the keys and prompts for editing a breakpoint's condition or log message (the core and the session have them; section 9). The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
 - Git staging and committing, blame, and a diff view (section 10 describes what is there).
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
 - A language server for JSON, SQL, Makefile, PowerShell or GLSL (none has one by default).

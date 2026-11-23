@@ -799,6 +799,7 @@ pub const Runtime = struct {
             .definition_back => try rt.jumpBack(),
             .auto_complete => try rt.toggleAutoComplete(),
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
+            .vcs_revert_hunk => try rt.revertHunk(),
             else => try rt.ws.run(cmd),
         }
     }
@@ -831,6 +832,7 @@ pub const Runtime = struct {
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete => return true,
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
+            .vcs_revert_hunk => return rt.revertHunkAvailable(),
             else => return rt.ws.available(cmd),
         }
     }
@@ -1511,6 +1513,10 @@ pub const Runtime = struct {
     pub const vcsBranch = runtime_vcs.vcsBranch;
     const serviceVcs = runtime_vcs.serviceVcs;
     const vcsFileChanged = runtime_vcs.vcsFileChanged;
+    const revertHunk = runtime_vcs.revertHunk;
+    const revertHunkAvailable = runtime_vcs.revertHunkAvailable;
+    /// The files that differ from the last commit (modified, added, deleted, renamed, untracked, conflicted), by path: what `git status` said at the last look (`runtime_vcs.zig`), copied into `arena`.
+    pub const changedFiles = runtime_vcs.changedFiles;
 };
 
 /// Writes the template a new settings file holds, and flushes it so the file the caller opens is complete on disk.

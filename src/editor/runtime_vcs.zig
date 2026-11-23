@@ -35,6 +35,8 @@ pub const State = struct {
     entries: std.ArrayList(Entry) = .empty,
     /// The root `repo` was found from: a `set_root` changes it, and the repository is looked for again.
     checked_root: ?[]u8 = null,
+    /// How often `git status` is asked for the changed files (every `poll` when 0): the list is a look at the disk, not live.
+    changed_poll_ms: u32 = 3000,
     /// What the status bar shows for `head`: the branch, or `@` and the short commit (owned).
     label: std.ArrayList(u8) = .empty,
 
@@ -314,4 +316,32 @@ fn markEntry(rt: *Runtime, e: *Entry) Runtime.Error!void {
     }
     e.seq = seq;
     e.changed_at = null;
+}
+
+/// How a file differs from the last commit (staged and unstaged changes are not told apart: the editor does not stage).
+pub const ChangeStatus = enum { modified, added, deleted, renamed, untracked, conflicted };
+
+pub const ChangedFile = struct {
+    /// Relative to the repository's root, `/` separated (the repository's root is the project's root, or an ancestor of it: then the path is relative to the project's root).
+    path: []const u8,
+    status: ChangeStatus,
+};
+
+/// Whether `vcs_revert_hunk` would do something: version control is on, the current buffer has marks, and the caret is in a changed stretch.
+pub fn revertHunkAvailable(rt: *const Runtime) bool {
+    _ = rt;
+    return false; // skeleton: a stub that answers, so the catalog and palette tests keep running; the tests say what it must be
+}
+
+/// `vcs_revert_hunk`: see the command.
+pub fn revertHunk(rt: *Runtime) Runtime.Error!void {
+    _ = rt;
+    @panic("TODO");
+}
+
+/// The files that differ from the last commit, by path: `git status` is asked at most every `changed_poll_ms` from `poll` (it never blocks a key), and
+/// this returns what it said last, copied into `arena`. Empty without a repository, with version control off, or before the first answer.
+pub fn changedFiles(rt: *Runtime, arena: std.mem.Allocator) Runtime.Error![]const ChangedFile {
+    _ = .{ rt, arena };
+    @panic("TODO");
 }

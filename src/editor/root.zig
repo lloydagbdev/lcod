@@ -93,6 +93,9 @@ pub const actions = @import("actions.zig");
 /// Everything a host needs to paint one frame, in one reusable value that owns what is in it.
 pub const Snapshot = @import("snapshot.zig").Snapshot;
 pub const Row = @import("snapshot.zig").Row;
+/// A file that differs from the last commit (`Runtime.changedFiles`).
+pub const ChangedFile = @import("runtime_vcs.zig").ChangedFile;
+pub const ChangeStatus = @import("runtime_vcs.zig").ChangeStatus;
 /// What kind of breakpoint a row has: plain, conditional or a logpoint (`Row.breakpoint_kind`).
 pub const BreakpointKind = @import("snapshot.zig").BreakpointKind;
 pub const CompletionRow = @import("snapshot.zig").CompletionRow;
@@ -414,6 +417,9 @@ pub const Command = union(enum) {
     /// against the committed text (`setChangeMarks`), wrapping at the ends of the text. Nothing when the buffer has no marks.
     vcs_next_change,
     vcs_previous_change,
+    /// Puts the committed lines back over the changed stretch (hunk) the caret is in: an added stretch is removed, a modified one gets its old lines, a removed one is
+    /// inserted again. One undo step; the marks are made again. The runtime's (it holds the committed text): `runtime_vcs.zig`.
+    vcs_revert_hunk,
 
     /// Structure (the runtime's: they need the syntax tree or the text around the caret, see `runtime_pairs.zig` and `runtime_expand.zig`).
     /// Every caret next to a bracket or a quote moves to its partner, keeping which side of the delimiter it was on (inside or outside).
@@ -945,7 +951,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -1094,7 +1100,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -2413,6 +2419,7 @@ test {
     _ = @import("runtime_unverified_test.zig");
     _ = @import("runtime_breakpoint_rows_test.zig");
     _ = @import("runtime_breakpoint_details_test.zig");
+    _ = @import("runtime_vcs_more_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");
     _ = @import("runtime_why_test.zig");

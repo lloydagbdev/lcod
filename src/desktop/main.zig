@@ -1785,7 +1785,7 @@ const Desktop = struct {
     fn step(app: *Desktop, cx: *gris.Context) !void {
         const rt = app.rt;
         const ui = app.ui;
-        cx.wakeAfter(0.25); // the runtime looks at the disk now and then, with the window idle
+        cx.wakeAfter(rt.idleWake()); // the runtime looks at the disk now and then (and listens to its servers), with the window idle
         // the sizes from the settings (once) and any a chord or the palette asked for, before anything measures the faces
         app.applyFonts(cx);
         app.applyThemes();

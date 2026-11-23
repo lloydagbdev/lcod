@@ -176,3 +176,17 @@ test "a program that stopped says nothing of it, and one that ends with no break
         try testing.expectEqualStrings("exited with code 0", fx.snap.debug_message);
     }
 }
+
+test "a host may sleep longer when no server or adapter is running, and wakes at the quarter second while one is" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake());
+    try fx.breakpoint(3);
+    try fx.rt.run(.debug_start);
+    try fx.waitState(.stopped);
+    try testing.expectEqual(@as(f32, 0.25), fx.rt.idleWake());
+    try fx.rt.run(.debug_stop);
+    try fx.waitState(.off);
+    try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake());
+}

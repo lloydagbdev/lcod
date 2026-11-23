@@ -1149,6 +1149,14 @@ pub const Runtime = struct {
         return rt.syn.busy;
     }
 
+    /// How long a host with nothing to do may sleep before it calls `poll` again, in seconds: a quarter of a second while a language server or a debug adapter is running
+    /// (their answers wait in a pipe until `poll` reads them), `poll_interval_ms` otherwise (only the disk and the branch are looked at then). A host that sleeps for
+    /// input and nothing else gets the idle CPU down by the ratio.
+    pub fn idleWake(rt: *const Runtime) f32 {
+        if (rt.dap.client != null or rt.lsp.servers.items.len > 0) return 0.25;
+        return @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0;
+    }
+
     /// Whether something changed that a host should draw (colours arrived) since the last call. Clears it.
     pub fn takeRedraw(rt: *Runtime) bool {
         defer rt.redraw = false;

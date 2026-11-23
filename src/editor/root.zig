@@ -633,6 +633,13 @@ pub const BreakpointDetail = struct {
     log_message: []u8 = &.{},
 };
 
+/// The note of a user mark, keyed by the id of its `.user_mark` decoration (`runtime_marks.zig`). The id survives edits, so the
+/// note follows the line the mark moves to; the buffer owns the string.
+pub const MarkNote = struct {
+    id: u32,
+    note: []u8 = &.{},
+};
+
 /// The active search of a buffer: the query, the matches (absolute byte ranges, in order), which one is current, and the
 /// text version they were found in (a change to the text makes them stale until they are found again).
 pub const SearchState = struct {
@@ -693,6 +700,10 @@ pub fn BufferOf(comptime Store: type) type {
         breakpoint_details: std.ArrayList(BreakpointDetail) = .empty,
         /// The id the next breakpoint decoration gets: never 0, and not reused within a buffer's life (a detail is keyed by it).
         next_breakpoint_id: u32 = 1,
+        /// The note of each user mark, keyed by the id of its `.user_mark` decoration (the same pattern as `breakpoint_details`).
+        mark_notes: std.ArrayList(MarkNote) = .empty,
+        /// The id the next `.user_mark` decoration gets: never 0, and not reused within a buffer's life (a note is keyed by it).
+        next_mark_id: u32 = 1,
         /// What the gutter shows for each line against the committed text, set by the runtime (`setChangeMarks`); empty when there is no comparison.
         change_marks: std.ArrayList(vcs.diff.Mark) = .empty,
         /// The active search, if any.
@@ -734,6 +745,8 @@ pub fn BufferOf(comptime Store: type) type {
                 gpa.free(d.log_message);
             }
             ed.breakpoint_details.deinit(gpa);
+            for (ed.mark_notes.items) |m| gpa.free(m.note);
+            ed.mark_notes.deinit(gpa);
             ed.change_marks.deinit(gpa);
             if (ed.search) |*st| st.deinit(gpa);
             for (ed.parked.items) |*p| {
@@ -779,6 +792,9 @@ pub fn BufferOf(comptime Store: type) type {
             }
             if (ed.breakpoint_details.items.len > 0) any = true;
             ed.breakpoint_details.clearRetainingCapacity();
+            for (ed.mark_notes.items) |m| gpa.free(m.note);
+            if (ed.mark_notes.items.len > 0) any = true;
+            ed.mark_notes.clearRetainingCapacity();
             if (any) ed.version_counter +%= 1;
         }
 
@@ -792,6 +808,7 @@ pub fn BufferOf(comptime Store: type) type {
         pub fn decorationsBetween(ed: *const Self, gpa: std.mem.Allocator, ls: usize, le: usize, out: *std.ArrayList(Decoration)) !void {
             for (ed.decos.values, 0..) |list, owner| {
                 if (owner == @backingInt(decoration.Owner.debug)) continue; // line marks: the snapshot flags the row, they are not ranges to draw
+                if (owner == @backingInt(decoration.Owner.mark)) continue; // the user's line marks too
                 for (list.items) |d| {
                     if (d.start > le) break; // sorted by start: nothing after this one reaches the line
                     if (d.end <= ls) continue;
@@ -1418,6 +1435,27 @@ pub fn BufferOf(comptime Store: type) type {
                 }
                 ed.breakpoint_details.shrinkRetainingCapacity(n);
             }
+            // A user mark the edit removed loses its note with it.
+            if (ed.mark_notes.items.len > 0) {
+                const gpa = ed.store.gpa;
+                var n: usize = 0;
+                for (ed.mark_notes.items) |note| {
+                    var live = false;
+                    for (ed.decos.get(.mark).items) |deco| {
+                        if (deco.kind == .user_mark and deco.id == note.id) {
+                            live = true;
+                            break;
+                        }
+                    }
+                    if (live) {
+                        ed.mark_notes.items[n] = note;
+                        n += 1;
+                    } else {
+                        gpa.free(note.note);
+                    }
+                }
+                ed.mark_notes.shrinkRetainingCapacity(n);
+            }
             if (any) ed.version_counter +%= 1;
         }
 
@@ -1634,6 +1672,18 @@ pub fn BufferOf(comptime Store: type) type {
         pub const setChangeMarks = MarksOf(Self).setChangeMarks;
         pub const changeMarks = MarksOf(Self).changeMarks;
         pub const jumpToChange = MarksOf(Self).jumpToChange;
+        // ---- user marks ----
+        pub const MarkSpec = MarksOf(Self).MarkSpec;
+        pub const MarkEntry = MarksOf(Self).MarkEntry;
+        pub const toggleUserMark = MarksOf(Self).toggleUserMark;
+        pub const removeUserMarkLine = MarksOf(Self).removeUserMarkLine;
+        pub const setMarkNote = MarksOf(Self).setMarkNote;
+        pub const markNoteOnLine = MarksOf(Self).markNoteOnLine;
+        pub const userMarkIdOnLine = MarksOf(Self).userMarkIdOnLine;
+        pub const userMarkEntries = MarksOf(Self).userMarkEntries;
+        pub const userMarkCount = MarksOf(Self).userMarkCount;
+        pub const clearUserMarks = MarksOf(Self).clearUserMarks;
+        pub const applyUserMarks = MarksOf(Self).applyUserMarks;
 
         // ---- completion ---- (moved to buffer_completion.zig)
 

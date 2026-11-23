@@ -736,6 +736,27 @@ The built-in default exists for Zig (`${workspaceFolder}/zig-out/bin/<root folde
 
 The adapter for a configuration is its language's (`lldb-dap` for Zig, C, C++ and Rust), or the configuration's own `.adapter`. `FUGON_DAP` replaces every adapter's command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `FUGON_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
 
+## 9b. Markers
+
+A marker is a line you mark for yourself, with an optional short note: a place to come back to, a reminder, a bookmark. It belongs
+to the project, not to the file: the marks are kept in `.fugon/marks.zon` under the root, and a mark moves with its line when the
+text above it changes, as a breakpoint does. Marks survive closing the file and the editor. A mark on a line that is deleted goes
+with it. A file outside the root is kept by its absolute path; a mark of a file that is gone is kept, because the file may come
+back. The gutter glyph and the picker come with the hosts unit; the core (the commands below, the list, the file, and marks that
+move with the text) is done.
+
+The commands are in the command palette under the mark group:
+
+| Palette name | What it does |
+|---|---|
+| Toggle mark | Put a mark on the caret's line, or take one off (with its note). |
+| Next mark | Go to the next mark of the project, across files, wrapping at the end; with no marks it says `no marks`. |
+| Previous mark | The same backwards. |
+| Clear marks in this file | Take off every mark of the current buffer only. |
+
+The mark list, the picker over it, and leader chords for these commands come with the next version; the core (the commands above,
+the list, the file, and the marks that move with the text) is done. The palette and the commands are the same in both editors.
+
 ## 10. Git
 
 Fugon reads git so you can see what you have changed without leaving the editor. It needs the `git` program on your `PATH` and a file inside a repository; with neither, nothing is shown and nothing complains.

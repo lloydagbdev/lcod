@@ -136,6 +136,8 @@ pub const Runtime = struct {
     dap: runtime_dap.State = .{},
     /// Version control: the branch, and the committed text and change marks of the open files. Off unless the host turns it on: see `runtime_vcs.zig`.
     vcs: runtime_vcs.State = .{},
+    /// The user's marks of the project and the file they are kept in: see `runtime_marks.zig`.
+    marks: runtime_marks.State = .{},
     /// The user's settings (`settings.zig`): the defaults until `loadSettings` reads the file. The strings in it live in `settings_arena`.
     settings: settings_mod.Settings = .{},
     settings_arena: ?std.heap.ArenaAllocator = null,
@@ -168,7 +170,11 @@ pub const Runtime = struct {
         var recent: runtime_recent.State = .{};
         errdefer recent.deinit(gpa);
         try runtime_recent.rememberDir(&recent, gpa, abs);
-        return .{ .gpa = gpa, .io = io, .ws = ws, .root = abs, .recent = recent };
+        var rt: Runtime = .{ .gpa = gpa, .io = io, .ws = ws, .root = abs, .recent = recent };
+        // A marks file that cannot be read or parsed is no marks, never a failed start; running out of memory here leaves the
+        // project with no marks for this session, and the next change writes the file again.
+        runtime_marks.load(&rt) catch {};
+        return rt;
     }
 
     pub fn deinit(rt: *Runtime) void {
@@ -178,6 +184,7 @@ pub const Runtime = struct {
         rt.lsp.deinit(rt.gpa);
         rt.dap.deinit(rt.gpa);
         rt.vcs.deinit(rt.gpa);
+        rt.marks.deinit(rt.gpa);
         rt.syn.deinit(rt.gpa);
         rt.expand.deinit(rt.gpa);
         rt.recent.deinit(rt.gpa);
@@ -762,6 +769,8 @@ pub const Runtime = struct {
         // An edit may have moved or deleted a breakpoint's line, and a buffer may have opened, closed or changed its file: the debug
         // pane's breakpoint rows follow the marks, so the version moves when they do (no work at all while there is no breakpoint).
         runtime_dap.checkBreakpoints(rt);
+        // A mark moves with its line on every edit: keep the file of the marks with it.
+        try runtime_marks.afterCommand(rt);
     }
 
     fn runCommand(rt: *Runtime, cmd: core.Command) Error!void {
@@ -895,6 +904,8 @@ pub const Runtime = struct {
             try rt.ws.setFile(id, abs, name, disk);
             try rt.ws.current().load(bytes);
             rt.ws.setEol(id, eol_kind);
+            try runtime_marks.applyToBuffer(rt, id);
+            try runtime_marks.afterCommand(rt);
             try rt.vcsFileChanged(id);
             return id;
         }
@@ -902,6 +913,8 @@ pub const Runtime = struct {
         errdefer rt.ws.run(.{ .buffer = .close }) catch {};
         try rt.ws.setFile(id, abs, name, disk);
         rt.ws.setEol(id, eol_kind);
+        try runtime_marks.applyToBuffer(rt, id);
+        try runtime_marks.afterCommand(rt);
         try rt.vcsFileChanged(id);
         return id;
     }
@@ -923,6 +936,7 @@ pub const Runtime = struct {
         rt.syncBuffers();
         try rt.serviceSyntax();
         runtime_dap.checkBreakpoints(rt);
+        try runtime_marks.afterCommand(rt);
     }
 
     /// `file.save_all`: every buffer with a file and unsaved changes is written, as `save` writes the current one (one `saved` event each, a `failed` event for
@@ -1039,6 +1053,8 @@ pub const Runtime = struct {
         const text = if (eol_kind == .crlf) try eol.toLf(rt.gpa, r.bytes) else r.bytes;
         defer if (eol_kind == .crlf) rt.gpa.free(text);
         try ed.load(text);
+        try runtime_marks.applyToBuffer(rt, id);
+        try runtime_marks.afterCommand(rt);
         rt.ws.setEol(id, eol_kind);
         rt.ws.setDisk(id, r.disk);
         rt.ws.setConflict(id, false);
@@ -1067,6 +1083,8 @@ pub const Runtime = struct {
         // failure here still has `old` to put back.
         try runtime_recent.recordDir(rt, rt.root);
         rt.gpa.free(old);
+        // The marks of the project are the new root's: read them, and the next command writes the open buffers' into its file.
+        try runtime_marks.load(rt);
     }
 
     // ---- comments ----

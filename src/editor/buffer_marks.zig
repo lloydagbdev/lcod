@@ -15,6 +15,18 @@ pub fn MarksOf(comptime Self: type) type {
             log_message: []const u8 = "",
         };
 
+        /// One user mark of a buffer: its 1-based line and its note (borrowed from the buffer).
+        pub const MarkEntry = struct {
+            line: u32,
+            note: []const u8 = "",
+        };
+
+        /// A mark to put in a buffer (`applyUserMarks`): a 1-based line and its note.
+        pub const MarkSpec = struct {
+            line: u32,
+            note: []const u8 = "",
+        };
+
         /// Sets what the gutter shows for each line against the committed text (a copy; one mark per line, `vcs.diff.marks`), replacing what was there. Not
         /// an edit: no undo step, no change of the text's version, but the buffer's `version_counter` rises so a host redraws. Marks do not move with
         /// the text; the runtime sets them again when it has compared the text with the commit (`runtime_vcs.zig`). An empty slice means none.
@@ -61,6 +73,229 @@ pub fn MarksOf(comptime Self: type) type {
             ed.sels.items[0] = .{ .anchor = at, .head = at, .goal_col = ed.cellAt(at) };
             ed.sels.shrinkRetainingCapacity(1);
             ed.primary = 0;
+        }
+
+        // ---- user marks (`runtime_marks.zig`) ----
+
+        /// Toggles a user mark on the line of the primary caret and says whether there is one now. It is a line mark like a
+        /// breakpoint, but of the `mark` owner and the `.user_mark` kind, so one can be on a line with a breakpoint. Its note,
+        /// if any, is keyed by the decoration's id and forgotten when the mark goes. The last empty line has no byte to mark:
+        /// nothing is set and the answer is false.
+        pub fn toggleUserMark(ed: *Self) !bool {
+            const caret = ed.sels.items[ed.primary].head;
+            const line = ed.store.lineOf(caret);
+            const ls = ed.store.lineStart(line);
+            const le = ls + ed.store.line(line).len;
+            if (ls >= ed.store.len()) return false; // the empty last line at the end of the text: no byte to mark
+
+            var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var items: std.ArrayList(core.Decoration) = .empty;
+            var found = false;
+            for (ed.decos.get(.mark).items) |d| {
+                if (d.kind == .user_mark and d.start >= ls and d.start <= le) {
+                    found = true;
+                    Marks.forgetMarkNote(ed, d.id);
+                    continue;
+                }
+                try items.append(a, d);
+            }
+            if (!found) {
+                try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .user_mark, .id = Marks.nextMarkId(ed) });
+            }
+            try ed.setDecorations(.mark, items.items);
+            return !found;
+        }
+
+        /// Removes the user mark on `line` (1-based), if there is one, and says whether one was removed. Its note is forgotten.
+        pub fn removeUserMarkLine(ed: *Self, line: u32) !bool {
+            if (line == 0) return false;
+            const index: usize = line - 1;
+            if (index >= ed.store.lineCount()) return false;
+            const ls = ed.store.lineStart(index);
+            const le = ls + ed.store.line(index).len;
+
+            var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var items: std.ArrayList(core.Decoration) = .empty;
+            var found = false;
+            for (ed.decos.get(.mark).items) |d| {
+                if (d.kind == .user_mark and d.start >= ls and d.start <= le) {
+                    found = true;
+                    Marks.forgetMarkNote(ed, d.id);
+                    continue;
+                }
+                try items.append(a, d);
+            }
+            if (found) try ed.setDecorations(.mark, items.items);
+            return found;
+        }
+
+        /// Sets (empty text clears) the note of the mark on `line` (1-based), creating the mark when there is none, and says
+        /// whether there is a mark there now. The text is copied.
+        pub fn setMarkNote(ed: *Self, line: u32, text: []const u8) !bool {
+            const id = (Marks.userMarkIdOnLine(ed, line) orelse (try Marks.addUserMarkOnLine(ed, line))) orelse return false;
+            const gpa = ed.store.gpa;
+            const at = Marks.markNoteIndex(ed, id);
+            if (text.len == 0) {
+                if (at) |i| {
+                    gpa.free(ed.mark_notes.items[i].note);
+                    _ = ed.mark_notes.orderedRemove(i);
+                }
+            } else {
+                const copy = try gpa.dupe(u8, text);
+                if (at) |i| {
+                    gpa.free(ed.mark_notes.items[i].note);
+                    ed.mark_notes.items[i].note = copy;
+                } else {
+                    ed.mark_notes.append(gpa, .{ .id = id, .note = copy }) catch |err| {
+                        gpa.free(copy);
+                        return err;
+                    };
+                }
+            }
+            ed.version_counter +%= 1;
+            return true;
+        }
+
+        /// The note of the mark on `line` (1-based), borrowed; "" when there is no mark or it has none.
+        pub fn markNoteOnLine(ed: *const Self, line: u32) []const u8 {
+            const id = Marks.userMarkIdOnLine(ed, line) orelse return "";
+            const at = Marks.markNoteIndex(ed, id) orelse return "";
+            return ed.mark_notes.items[at].note;
+        }
+
+        /// The id of the user mark on `line` (1-based), if there is one.
+        pub fn userMarkIdOnLine(ed: *const Self, line: u32) ?u32 {
+            if (line == 0) return null;
+            const index: usize = line - 1;
+            if (index >= ed.store.lineCount()) return null;
+            const ls = ed.store.lineStart(index);
+            const le = ls + ed.store.line(index).len;
+            for (ed.decos.get(.mark).items) |d| {
+                if (d.kind == .user_mark and d.start >= ls and d.start <= le) return d.id;
+            }
+            return null;
+        }
+
+        /// Every user mark of the buffer, by line, with its note borrowed. The caller frees the slice.
+        pub fn userMarkEntries(ed: *const Self, gpa: std.mem.Allocator) ![]MarkEntry {
+            var out: std.ArrayList(MarkEntry) = .empty;
+            errdefer out.deinit(gpa);
+            for (ed.decos.get(.mark).items) |d| {
+                if (d.kind != .user_mark) continue;
+                const line: u32 = @intCast(ed.store.lineOf(d.start) + 1);
+                var seen = false;
+                for (out.items) |m| {
+                    if (m.line == line) seen = true;
+                }
+                if (seen) continue;
+                const note = if (Marks.markNoteIndex(ed, d.id)) |at| ed.mark_notes.items[at].note else "";
+                try out.append(gpa, .{ .line = line, .note = note });
+            }
+            std.mem.sort(MarkEntry, out.items, {}, struct {
+                fn less(_: void, a: MarkEntry, b: MarkEntry) bool {
+                    return a.line < b.line;
+                }
+            }.less);
+            return out.toOwnedSlice(gpa);
+        }
+
+        /// How many user marks the buffer has.
+        pub fn userMarkCount(ed: *const Self) usize {
+            var n: usize = 0;
+            for (ed.decos.get(.mark).items) |d| {
+                if (d.kind == .user_mark) n += 1;
+            }
+            return n;
+        }
+
+        /// Takes every user mark off the buffer, with its note.
+        pub fn clearUserMarks(ed: *Self) !void {
+            if (ed.decos.get(.mark).items.len == 0 and ed.mark_notes.items.len == 0) return;
+            try ed.setDecorations(.mark, &.{});
+            for (ed.mark_notes.items) |m| ed.store.gpa.free(m.note);
+            ed.mark_notes.clearRetainingCapacity();
+        }
+
+        /// Replaces the buffer's user marks with `marks` (a line past the end of the text, or the empty last line, is dropped),
+        /// keeping each note. The ids are new: they belong to this buffer.
+        pub fn applyUserMarks(ed: *Self, marks: []const MarkSpec) !void {
+            if (marks.len == 0) return ed.clearUserMarks();
+            const gpa = ed.store.gpa;
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var items: std.ArrayList(core.Decoration) = .empty;
+            var notes: std.ArrayList(core.MarkNote) = .empty;
+            errdefer {
+                for (notes.items) |m| gpa.free(m.note);
+                notes.deinit(gpa);
+            }
+            for (marks) |m| {
+                if (m.line == 0) continue;
+                const index: usize = m.line - 1;
+                if (index >= ed.store.lineCount()) continue;
+                const ls = ed.store.lineStart(index);
+                if (ls >= ed.store.len()) continue; // no byte to mark: the empty last line
+                var seen = false;
+                for (items.items) |d| {
+                    if (d.start == ls) seen = true;
+                }
+                if (seen) continue;
+                const id = Marks.nextMarkId(ed);
+                try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .user_mark, .id = id });
+                if (m.note.len > 0) {
+                    const copy = try gpa.dupe(u8, m.note);
+                    notes.append(gpa, .{ .id = id, .note = copy }) catch |err| {
+                        gpa.free(copy);
+                        return err;
+                    };
+                }
+            }
+            try ed.setDecorations(.mark, items.items);
+            for (ed.mark_notes.items) |m| gpa.free(m.note);
+            ed.mark_notes.deinit(gpa);
+            ed.mark_notes = notes;
+        }
+
+        fn nextMarkId(ed: *Self) u32 {
+            const id = ed.next_mark_id;
+            ed.next_mark_id +%= 1;
+            if (ed.next_mark_id == 0) ed.next_mark_id = 1;
+            return id;
+        }
+
+        fn addUserMarkOnLine(ed: *Self, line: u32) !?u32 {
+            if (line == 0) return null;
+            const index: usize = line - 1;
+            if (index >= ed.store.lineCount()) return null;
+            const ls = ed.store.lineStart(index);
+            if (ls >= ed.store.len()) return null;
+            var arena: std.heap.ArenaAllocator = .init(ed.store.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var items: std.ArrayList(core.Decoration) = .empty;
+            for (ed.decos.get(.mark).items) |d| try items.append(a, d);
+            const id = Marks.nextMarkId(ed);
+            try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .user_mark, .id = id });
+            try ed.setDecorations(.mark, items.items);
+            return id;
+        }
+
+        fn markNoteIndex(ed: *const Self, id: u32) ?usize {
+            for (ed.mark_notes.items, 0..) |m, i| {
+                if (m.id == id) return i;
+            }
+            return null;
+        }
+
+        fn forgetMarkNote(ed: *Self, id: u32) void {
+            const at = Marks.markNoteIndex(ed, id) orelse return;
+            const m = ed.mark_notes.orderedRemove(at);
+            ed.store.gpa.free(m.note);
         }
 
         /// Toggles a breakpoint on the line of the primary caret and says whether there is one now. A line mark that moves with the text (it is

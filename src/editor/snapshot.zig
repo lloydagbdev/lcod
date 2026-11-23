@@ -490,6 +490,32 @@ pub const Snapshot = struct {
         return true;
     }
 
+    /// Marks the rows whose breakpoint the session could not place (`session.breakpointVerified`, with the lines as they were sent)
+    /// and clears the mark on the others. True if a row changed. The rows are left as they are otherwise: this needs no rebuild.
+    pub fn setUnverified(s: *Snapshot, session: anytype, path: []const u8) bool {
+        var changed = false;
+        for (s.rows_list.items) |*row| {
+            const line = std.math.cast(u32, row.line + 1);
+            const want = row.breakpoint and line != null and !session.breakpointVerified(path, line.?);
+            if (row.breakpoint_unverified != want) {
+                row.breakpoint_unverified = want;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /// Clears `breakpoint_unverified` on every row (there is no session to say otherwise). True if a row changed.
+    pub fn clearUnverified(s: *Snapshot) bool {
+        var changed = false;
+        for (s.rows_list.items) |*row| {
+            if (!row.breakpoint_unverified) continue;
+            row.breakpoint_unverified = false;
+            changed = true;
+        }
+        return changed;
+    }
+
     /// Sets the diagnostic under the caret (null for none). True if it changed.
     pub fn setDiagnostic(s: *Snapshot, d: ?Diagnostic) !bool {
         const kind: ?core.DecorationKind = if (d) |x| x.kind else null;

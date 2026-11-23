@@ -668,8 +668,17 @@ pub fn serviceDap(rt: *Runtime) Runtime.Error!void {
 
     if (c.gone or c.session.state == .ended) {
         clearExecution(rt);
+        // Capture what the session knew before its client is freed: a program that ran to the end without ever stopping, with breakpoints
+        // the adapter said it could not place, says so (the usual reason a debugger "runs and never stops").
+        const stops = rt.dap.stops;
         if (c.session.exit_code) |code| {
-            try setDebugMessage(rt, "exited with code {d}", .{code});
+            if (stops == 0 and c.session.unverifiedCount() > 0) {
+                const text = try unverifiedExitText(rt.gpa, code, &c.session);
+                defer rt.gpa.free(text);
+                try setDebugMessage(rt, "{s}", .{text});
+            } else {
+                try setDebugMessage(rt, "exited with code {d}", .{code});
+            }
         } else if (c.session.failure.len > 0) {
             try setDebugMessage(rt, "{s}", .{c.session.failure});
         } else {
@@ -718,6 +727,27 @@ fn setDebugMessage(rt: *Runtime, comptime fmt: []const u8, args: anytype) Runtim
     rt.gpa.free(rt.dap.message);
     rt.dap.message = message;
     rt.redraw = true;
+}
+
+/// What the status line says when the program ended without a stop and some breakpoints had no code: the exit code, how many, and where
+/// (`exited with code 0 without stopping: 2 breakpoints had no code (a.zig:8, a.zig:10)`). The caller frees the text.
+fn unverifiedExitText(gpa: std.mem.Allocator, code: i64, s: *const dap.Session) Runtime.Error![]u8 {
+    const n = s.unverifiedCount();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    errdefer out.deinit();
+    const w = &out.writer;
+    w.print("exited with code {d} without stopping: {d} breakpoint{s} had no code (", .{
+        code,
+        n,
+        if (n == 1) "" else "s",
+    }) catch return error.OutOfMemory;
+    var i: usize = 0;
+    while (s.unverifiedAt(i)) |place| : (i += 1) {
+        if (i > 0) w.writeAll(", ") catch return error.OutOfMemory;
+        w.print("{s}:{d}", .{ std.fs.path.basename(place.path), place.line }) catch return error.OutOfMemory;
+    }
+    w.writeAll(")") catch return error.OutOfMemory;
+    return out.toOwnedSlice() catch return error.OutOfMemory;
 }
 
 pub fn debugPanelVersion(rt: *const Runtime) u64 {

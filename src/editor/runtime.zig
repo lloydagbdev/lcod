@@ -654,8 +654,13 @@ pub const Runtime = struct {
         });
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
         const debug_changed = try snap.setDebug(rt.debugStatus());
+        // Whether a breakpoint's row says the adapter could not place it: the session knows, and it changes without the text changing.
+        const unverified_changed = if (rt.dap.client) |c| blk: {
+            const path = rt.ws.pathOf(id) orelse break :blk snap.clearUnverified();
+            break :blk snap.setUnverified(&c.session, path);
+        } else snap.clearUnverified();
         const hover_changed = try snap.setHover(rt.hoverShown());
-        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or root_changed or changes_changed;
+        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or root_changed or changes_changed or unverified_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.

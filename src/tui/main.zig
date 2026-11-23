@@ -168,13 +168,14 @@ fn command(key: vaxis.Key) ?editor.Command {
 }
 
 /// The marks in the gutter of screen row `row`, in its first column (the line number is right-aligned and never reaches it): `●` in red
-/// (palette index 1) for a breakpoint (`snap_row.breakpoint`), `▶` in yellow (index 3, bold) for the line the debugger is stopped at
+/// (palette index 1) for a breakpoint (`snap_row.breakpoint`), a hollow `○` in the same colour when the adapter could not place it
+/// (`snap_row.breakpoint_unverified`), `▶` in yellow (index 3, bold) for the line the debugger is stopped at
 /// (`snap_row.execution`), which wins when a line has both. Nothing for other rows.
 fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
     const mark: vaxis.Segment = if (snap_row.execution)
         .{ .text = "▶", .style = .{ .fg = .{ .index = 3 }, .bold = true } }
     else if (snap_row.breakpoint)
-        .{ .text = "●", .style = .{ .fg = .{ .index = 1 } } }
+        .{ .text = if (snap_row.breakpoint_unverified) "○" else "●", .style = .{ .fg = .{ .index = 1 } } }
     else if (keymap.status.strongestDiagnostic(snap_row.decorations)) |kind| switch (kind) {
         // a diagnostic on the line, when the debugger has no mark there: the same colours as its underline
         .diagnostic_error => .{ .text = "!", .style = .{ .fg = .{ .index = 1 }, .bold = true } },

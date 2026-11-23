@@ -405,6 +405,10 @@ Both editors are close to usable every day. This is the list of what is left, ra
 **Essential**
 
 - **Debugging** (today: gutter marks, a status line, and the core's pane data and actions plus the shared pane model and the Ui side that follows it).
+  Breakpoints the adapter could not place are shown (2026-11-23): the session remembers each breakpoint's adapter id and whether it was verified
+  (`Session.breakpointVerified`, `unverifiedCount`), the gutter draws such a breakpoint hollow (`Row.breakpoint_unverified`) in both interfaces,
+  and a program that ends without ever stopping says how many had no code and where (`exited with code 0 without stopping: 1 breakpoint had no
+  code (a.zig:8)`).
   1. A **debug pane in the bottom dock** (see "Next, before the debug pane: docks"), shown only while a session is alive and hidden when it stops: call stack (a click jumps to the frame), variables (scopes, expandable), watch (expressions the user adds), breakpoints (list, enable and disable), the debuggee's output, threads when there are several. Core first: stack, variables and watch as snapshot data through `Runtime` (rule 2: no layout in the core); then the shared pane in `src/keymap` for both interfaces (rule 6).
   2. Step controls (in, over, out, continue) on keys and as leader chords; check which exist next to F5.
   3. An evaluate prompt or debug console, and (good to have) variable values inline at the stopped line.

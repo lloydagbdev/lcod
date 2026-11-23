@@ -35,6 +35,9 @@ After a `stopped` event the session learned only the top frame (`location`). It 
 - `watches`: expressions that survive the program running on, with the value each was last worth (and `failed` when the adapter refused one).
 - `console`: the lines typed for `evaluateRepl` and the adapter's answers, oldest first.
 - The lazy parts of the protocol: `inspect` (once per stop), `selectFrame`, `selectThread`, `expand`, `addWatch`/`removeWatch`, `evaluateRepl`.
+- `breakpointVerified(path, line)`, `unverifiedCount` and `unverifiedAt`: what the adapter said about each breakpoint that was sent (`setBreakpoints`
+  answer, updated by a `breakpoint` event). The runtime uses it for the gutter's hollow mark (`Row.breakpoint_unverified`) and, when a program ends
+  without stopping, the status line's list of breakpoints that had no code.
 
 `selectThread` makes the stepping (`stepOver`, `stepIn`, `stepOut`, `resumeRun`) and the next `stackTrace` about that thread. `selectFrame`
 moves `location` and re-asks the scopes, variables and watches for the new frame.

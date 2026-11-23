@@ -644,7 +644,7 @@ The language-server variables are `FUGON_NO_LSP` (any value keeps all servers of
 
 ### Breakpoints
 
-`F9` or `Alt+K d b` sets or removes a breakpoint on the caret's line. A breakpoint is a dot in the gutter. Breakpoints belong to their buffer and move with the lines as you edit; while a session is running, the adapter is told the current lines.
+`F9` or `Alt+K d b` sets or removes a breakpoint on the caret's line. A breakpoint is a dot in the gutter. Breakpoints belong to their buffer and move with the lines as you edit; while a session is running, the adapter is told the current lines. If the adapter says it could not place one (the program has no code on that line), the dot is hollow while the session lasts; see "What is shown".
 
 ### Starting, continuing and stepping
 
@@ -671,7 +671,7 @@ With no file, the picker offers `Run the built-in default for {language}` (from 
 
 ### What is shown
 
-A breakpoint is a red dot in the terminal's gutter, or a small red square in the window's. The line where the program is stopped gets a yellow `▶` in the terminal, and a yellow square plus a tinted row in the window. The caret moves to that line. The status bar carries the debugger's words: `starting debugger`, `stopped at breakpoint in main (a.zig:3)`, `exited with code 0`, or an error. There are no variable or call-stack panels yet.
+A breakpoint is a red dot in the terminal's gutter, or a small red square in the window's. When the adapter says it could not place a breakpoint (there is no code on that line, so the program will never stop there), the mark is hollow: a red `○` in the terminal, a red ring in the window, in the same colour. The line where the program is stopped gets a yellow `▶` in the terminal, and a yellow square plus a tinted row in the window. The caret moves to that line. The status bar carries the debugger's words: `starting debugger`, `stopped at breakpoint in main (a.zig:3)`, `exited with code 0`, or an error. A program that ends without ever stopping while some breakpoints had no code says why: `exited with code 0 without stopping: 2 breakpoints had no code (a.zig:8, a.zig:10)` (one is `1 breakpoint had no code`). There are no variable or call-stack panels yet.
 
 ### `.fugon/launch.zon`
 

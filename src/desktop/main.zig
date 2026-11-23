@@ -845,7 +845,8 @@ fn drawExecutionLine(canvas: *gris.Canvas, pal: *const theme.Palette, lay: Layou
 }
 
 /// The marks in the gutter for one row: a breakpoint (`snap_row.breakpoint`) is a filled square of side `r.h / 2`, centered vertically in the
-/// row and horizontally at `cell_width` from the window's left edge, in `palette.breakpoint`; the line the debugger is stopped at
+/// row and horizontally at `cell_width` from the window's left edge, in `palette.breakpoint`; one the adapter could not place
+/// (`snap_row.breakpoint_unverified`) is a ring of the same size and colour instead. The line the debugger is stopped at
 /// (`snap_row.execution`) gets the same square in `palette.execution_mark`, over the breakpoint's if it has one. A line with a diagnostic and
 /// no debugger mark gets a smaller square (`r.h / 3`) in the diagnostic's colour, in the same place. Nothing for other rows.
 fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, r: gris.Rect, snap_row: editor.Row) void {
@@ -867,7 +868,13 @@ fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palet
         .w = side,
         .h = side,
     };
-    if (snap_row.breakpoint) canvas.rect(mark, .{ .fill = pal.breakpoint });
+    if (snap_row.breakpoint) {
+        if (snap_row.breakpoint_unverified) {
+            canvas.rect(mark, .{ .stroke = pal.breakpoint, .radius = side / 2, .stroke_width = 1 });
+        } else {
+            canvas.rect(mark, .{ .fill = pal.breakpoint });
+        }
+    }
     if (snap_row.execution) canvas.rect(mark, .{ .fill = pal.execution_mark });
 }
 
@@ -2865,6 +2872,59 @@ test "a breakpoint is a dot in the gutter, the stopped line a marker and a tinte
     defer arena.deinit();
     const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false, "");
     try std.testing.expectEqualStrings("stopped at breakpoint in main (a.zig:3)", bar.left[bar.left.len - 1].text); // the window's bar, not a pane's
+}
+
+test "an unverified breakpoint is a ring in the gutter, not a filled dot (headless)" {
+    const Shown = struct {
+        row: editor.Row,
+        fn paint(state: *anyopaque, c: *gris.Canvas, g: *const gris.Frame) void {
+            const self: *@This() = @ptrCast(@alignCast(state));
+            const lay = Layout.compute(g.body.w, g.body.h, g.fonts.mono, 1);
+            c.rect(g.body, .{ .fill = theme.dark.gutter });
+            drawLineMarks(c, g.fonts.mono, &theme.dark, lay.lineRect(0), self.row);
+        }
+    };
+
+    var shown: Shown = .{ .row = .{
+        .line = 0,
+        .text = "",
+        .ranges = &.{},
+        .carets = &.{},
+        .primary = null,
+        .decorations = &.{},
+        .breakpoint = true,
+        .breakpoint_unverified = true,
+    } };
+    var painter: Painter = .{ .state = &shown, .paint = Shown.paint };
+    var d = try gris.testing.Driver(Painter).init(&painter, 320, 160);
+    defer d.deinit();
+    const font = d.cx().fonts().mono;
+    const cw = metrics(font).cell_width;
+
+    d.step();
+    var pixels: [320 * 160 * 4]u8 = undefined;
+    try d.e.readPixels(&pixels);
+    const lay = Layout.compute(320, 160, font, 1);
+    const r = lay.lineRect(0);
+    const side = r.h / 2;
+    // the middle is the gutter: the mark is hollow, where a placed breakpoint would be filled
+    try expectPixel(&pixels, cw, r.y + r.h / 2, theme.dark.gutter);
+    // and its outline is drawn: some pixel of the mark's box is the breakpoint's colour (the curved edge is antialiased,
+    // so not every pixel of the ring is exactly the colour)
+    var inked = false;
+    const x0: usize = @intFromFloat(cw - side / 2);
+    const x1: usize = @intFromFloat(cw + side / 2);
+    const y0: usize = @intFromFloat(r.y + r.h / 2 - side / 2);
+    const y1: usize = @intFromFloat(r.y + r.h / 2 + side / 2);
+    for (y0..y1) |y| {
+        for (x0..x1) |x| {
+            const i = (y * 320 + x) * 4;
+            if (std.mem.eql(u8, pixels[i..][0..3], &.{ theme.dark.gutter.r, theme.dark.gutter.g, theme.dark.gutter.b })) continue;
+            inked = true;
+            break;
+        }
+    }
+    try std.testing.expect(inked);
 }
 
 test "the change marks are bars in the gutter, and the branch is the window's bar, not the pane's name (headless)" {

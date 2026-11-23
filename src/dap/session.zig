@@ -121,6 +121,10 @@ const Pending = struct {
     reference: i64 = 0,
     /// The index in `Session.watches` of a `.evaluate_watch` request.
     index: usize = 0,
+    /// The file whose breakpoints a `.set_breakpoints` request is about (an index of `Session.breakpoints`), and the revision it was sent for:
+    /// an answer to a request that a newer `setBreakpoints` for the file replaced is dropped.
+    bp_file: usize = 0,
+    bp_revision: u64 = 0,
 };
 
 /// One reference's variables, kept after their `variables` answer (at most `max_variable_sets` of them).
@@ -136,11 +140,21 @@ const OwnedLaunch = struct {
     cwd: []u8,
 };
 
-/// The breakpoints of one file: all of them, replacing the earlier list.
+/// What the adapter said about one breakpoint of a file: its id (used by the `breakpoint` event) and whether it placed it. Unknown is
+/// verified: only an explicit `verified: false` makes a breakpoint unverified.
+const BreakpointEntry = struct { id: ?i64 = null, verified: bool = true };
+
+/// The breakpoints of one file: all of them, replacing the earlier list, and what the adapter said about each in the order they were
+/// sent. `revision` tells a late answer to an older request apart.
 const FileBreakpoints = struct {
     path: []u8,
     lines: []u32,
+    entries: []BreakpointEntry,
+    revision: u64 = 0,
 };
+
+/// A breakpoint the adapter said it could not place: the file as it was sent, and the line (1-based).
+pub const Unverified = struct { path: []const u8, line: u32 };
 
 const BreakpointArgument = struct { line: u32 };
 
@@ -166,6 +180,8 @@ pub const Session = struct {
     launch: ?OwnedLaunch = null,
     /// The breakpoints remembered per file, in the order they were first set.
     breakpoints: std.ArrayList(FileBreakpoints) = .empty,
+    /// The revision given to the last `setBreakpoints`: a request carries the revision it was sent for.
+    bp_revision: u64 = 0,
     /// Requests sent and not answered yet.
     pending: std.ArrayList(Pending) = .empty,
     /// The adapter has sent `initialized`: breakpoints go out as they are set.
@@ -231,6 +247,7 @@ pub const Session = struct {
         for (s.breakpoints.items) |b| {
             s.gpa.free(b.path);
             s.gpa.free(b.lines);
+            s.gpa.free(b.entries);
         }
         s.breakpoints.deinit(s.gpa);
         s.pending.deinit(s.gpa);
@@ -309,14 +326,18 @@ pub const Session = struct {
         });
     }
 
-    fn sendBreakpoints(s: *Session, path: []const u8, lines: []const u32) !void {
+    fn sendBreakpoints(s: *Session, file: usize) !void {
+        const b = &s.breakpoints.items[file];
         var list: std.ArrayList(BreakpointArgument) = .empty;
         defer list.deinit(s.gpa);
-        for (lines) |line| try list.append(s.gpa, .{ .line = line });
+        for (b.lines) |line| try list.append(s.gpa, .{ .line = line });
         try s.sendRequest(.set_breakpoints, "setBreakpoints", .{
-            .source = .{ .path = path },
+            .source = .{ .path = b.path },
             .breakpoints = list.items,
         });
+        const p = &s.pending.items[s.pending.items.len - 1];
+        p.bp_file = file;
+        p.bp_revision = b.revision;
     }
 
     // ---- what is remembered ----
@@ -547,6 +568,11 @@ pub const Session = struct {
     /// Starts the conversation: queues `initialize`, remembers what to launch. State: `starting`.
     pub fn begin(s: *Session, launch: Launch) !void {
         s.freeLaunch();
+        // A new session knows nothing of the old one: its answers, its breakpoints' verification.
+        s.pending.clearRetainingCapacity();
+        s.forgetBreakpointVerification();
+        s.configured = false;
+        s.exit_code = null;
         const owned: OwnedLaunch = blk: {
             const program = try s.gpa.dupe(u8, launch.program);
             errdefer s.gpa.free(program);
@@ -575,8 +601,14 @@ pub const Session = struct {
             errdefer s.gpa.free(p);
             const l = try s.gpa.dupe(u32, lines);
             errdefer s.gpa.free(l);
-            break :blk .{ .path = p, .lines = l };
+            const e = try s.gpa.alloc(BreakpointEntry, lines.len);
+            errdefer s.gpa.free(e);
+            for (e) |*entry| entry.* = .{};
+            break :blk .{ .path = p, .lines = l, .entries = e };
         };
+        s.bp_revision +%= 1;
+        var fresh = owned;
+        fresh.revision = s.bp_revision;
 
         var found: ?usize = null;
         for (s.breakpoints.items, 0..) |b, i| {
@@ -589,31 +621,66 @@ pub const Session = struct {
             const old = s.breakpoints.items[i];
             s.gpa.free(old.path);
             s.gpa.free(old.lines);
-            s.breakpoints.items[i] = owned;
+            s.gpa.free(old.entries);
+            s.breakpoints.items[i] = fresh;
         } else {
-            s.breakpoints.append(s.gpa, owned) catch |err| {
-                s.gpa.free(owned.path);
-                s.gpa.free(owned.lines);
+            s.breakpoints.append(s.gpa, fresh) catch |err| {
+                s.gpa.free(fresh.path);
+                s.gpa.free(fresh.lines);
+                s.gpa.free(fresh.entries);
                 return err;
             };
         }
+        s.changed();
 
         // Once the adapter said `initialized` it wants the breakpoints as they are set; before that they wait.
-        if (s.configured) try s.sendBreakpoints(owned.path, owned.lines);
+        if (s.configured) try s.sendBreakpoints(found orelse s.breakpoints.items.len - 1);
+    }
+
+    /// Forgets what the adapter said about every breakpoint (a new session starts knowing nothing).
+    fn forgetBreakpointVerification(s: *Session) void {
+        for (s.breakpoints.items) |b| {
+            for (b.entries) |*entry| entry.* = .{};
+        }
     }
 
     /// Whether the adapter placed the breakpoint of `path` on `line` (the line as it was sent). True when nothing says otherwise: before the adapter answered, for a
     /// line that was never set, after an answer that failed or had no entry for it. False only when the adapter said `verified: false` (and has not said
     /// otherwise since: a `breakpoint` event with the same id updates it). A new `setBreakpoints` for the file forgets what was said about it.
     pub fn breakpointVerified(s: *const Session, path: []const u8, line: u32) bool {
-        _ = .{ s, path, line };
-        @panic("TODO");
+        for (s.breakpoints.items) |b| {
+            if (!std.mem.eql(u8, b.path, path)) continue;
+            for (b.lines, b.entries) |l, entry| {
+                if (l == line) return entry.verified;
+            }
+            return true; // never set in this file
+        }
+        return true;
     }
 
     /// How many of the breakpoints that were set, over all files, the adapter said it could not place.
     pub fn unverifiedCount(s: *const Session) usize {
-        _ = s;
-        @panic("TODO");
+        var n: usize = 0;
+        for (s.breakpoints.items) |b| {
+            for (b.entries) |entry| {
+                if (!entry.verified) n += 1;
+            }
+        }
+        return n;
+    }
+
+    /// The `index`th breakpoint the adapter said it could not place, in the order the files were first set and their lines were sent
+    /// (ascending); null past the last. The path is the one that was sent, borrowed from the session.
+    pub fn unverifiedAt(s: *const Session, index: usize) ?Unverified {
+        var seen: usize = 0;
+        for (s.breakpoints.items) |b| {
+            for (b.lines, b.entries) |line, entry| {
+                if (entry.verified) continue;
+                if (seen == index) return .{ .path = b.path, .line = line };
+                seen += 1;
+            }
+        }
+        return null;
     }
 
     /// One message from the adapter (a body, without framing).
@@ -681,8 +748,36 @@ pub const Session = struct {
             .evaluate_repl => {
                 if (request.gen == s.gen) try s.receiveRepl(success, message, get(msg, "body"));
             },
+            .set_breakpoints => {
+                if (request.bp_file < s.breakpoints.items.len) {
+                    const b = &s.breakpoints.items[request.bp_file];
+                    // An answer to a request a newer `setBreakpoints` replaced is not about the breakpoints there now.
+                    if (b.revision == request.bp_revision) {
+                        if (success) try s.receiveBreakpoints(b, get(msg, "body"));
+                    }
+                }
+            },
             else => {},
         }
+    }
+
+    /// The `breakpoints` of a `setBreakpoints` answer: one entry per line sent, in that order. A missing or odd entry leaves the line
+    /// unknown (verified); only an object that says `verified: false` makes it unverified.
+    fn receiveBreakpoints(s: *Session, b: *FileBreakpoints, body: ?std.json.Value) !void {
+        const raw = if (body) |value| get(value, "breakpoints") else null;
+        if (raw == null or raw.? != .array) return;
+        var landed = false;
+        for (raw.?.array.items, 0..) |item, i| {
+            if (i >= b.entries.len) break;
+            if (item != .object) continue;
+            const entry = &b.entries[i];
+            const verified = get(item, "verified") orelse continue;
+            if (verified != .bool) continue;
+            entry.verified = verified.bool;
+            if (getInt(item, "id")) |id| entry.id = id;
+            landed = true;
+        }
+        if (landed) s.changed();
     }
 
     /// The top frame of a `stackTrace` answer: where the program stopped.
@@ -904,11 +999,28 @@ pub const Session = struct {
         const body = get(msg, "body") orelse std.json.Value{ .null = {} };
         if (std.mem.eql(u8, name, "initialized")) {
             s.configured = true;
-            for (s.breakpoints.items) |b| {
+            for (s.breakpoints.items, 0..) |b, i| {
                 if (b.lines.len == 0) continue; // nothing there
-                try s.sendBreakpoints(b.path, b.lines);
+                try s.sendBreakpoints(i);
             }
             try s.sendBareRequest(.configuration_done, "configurationDone");
+            return;
+        }
+        if (std.mem.eql(u8, name, "breakpoint")) {
+            // The adapter resolved (or lost) a breakpoint after the answer: update the entry with that id.
+            const bp = get(body, "breakpoint") orelse return;
+            const id = getInt(bp, "id") orelse return;
+            const verified = get(bp, "verified") orelse return;
+            if (verified != .bool) return;
+            for (s.breakpoints.items) |b| {
+                for (b.entries) |*entry| {
+                    if (entry.id != null and entry.id.? == id) {
+                        entry.verified = verified.bool;
+                        s.changed();
+                        return;
+                    }
+                }
+            }
             return;
         }
         if (std.mem.eql(u8, name, "stopped")) {

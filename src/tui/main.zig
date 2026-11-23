@@ -1226,7 +1226,7 @@ fn drawBar(
     }
 }
 
-/// One open dock, in its place: a band of the terminal's own status colour when it says its colours (never reverse video), the dock's name as its
+/// One open dock, in its place: on the terminal's own background (the seams set it apart), the dock's name as its
 /// title on the first row (dim when the dock does not have the focus, as a pane's bar is), and `empty`, dim, below it. A dock holds nothing yet.
 fn drawDock(win: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, dock: keymap.Ui.PlacedDock, look: chrome.Look) !void {
     const r = dock.rect;
@@ -1237,8 +1237,7 @@ fn drawDock(win: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, dock: k
         .width = @intCast(r.w),
         .height = @intCast(r.h),
     });
-    // The pane bars' band, without reverse video: the terminal's own background where the colours are not known.
-    if (!look.mono) if (look.tints) |t| box.fill(.{ .style = .{ .bg = rgbOf(t.status) } });
+    // No background of its own: a dock sits on the terminal's background like the buffer views (the seams separate it from them).
     var title = globalToneStyle(.name, look); // the pane bar's name colour, no background of its own
     if (!dock.focused) title.dim = true;
     if (dock.dock == .bottom and ui.debugDockShown()) {

@@ -150,6 +150,30 @@ pub fn suite(comptime B: type) !void {
         try testing.expectEqual(@as(?usize, null), ed.executionLine());
         try expectLines(&ed, &.{2});
     }
+    // removing one breakpoint by its line: only that one goes, and neither the caret nor the execution mark moves
+    {
+        var ed = try made(B, "a\nb\nc\n", 0);
+        defer ed.deinit();
+        try ed.run(.{ .move = .{ .to = 2 } });
+        _ = try ed.toggleBreakpoint(); // line 2
+        try ed.run(.{ .move = .{ .to = 4 } });
+        _ = try ed.toggleBreakpoint(); // line 3
+        try ed.setExecutionLine(2);
+        try ed.run(.{ .move = .{ .to = 0 } }); // line 1
+        const before = ed.position();
+        const hash = ed.breakpointsHash();
+        try testing.expect(hash != 0);
+        try testing.expect(try ed.removeBreakpointLine(2));
+        try expectLines(&ed, &.{3});
+        try testing.expect(!(try ed.removeBreakpointLine(2))); // there is none there any more
+        try testing.expectEqual(before.line, ed.position().line); // the caret stayed
+        try testing.expectEqual(before.col, ed.position().col);
+        try testing.expectEqual(@as(?usize, 2), ed.executionLine()); // and so did the execution mark
+        try testing.expect(ed.breakpointsHash() != hash); // another set of lines, another number
+        try testing.expect(try ed.removeBreakpointLine(3));
+        try testing.expectEqual(@as(u64, 0), ed.breakpointsHash()); // no breakpoint at all: 0
+        try expectLines(&ed, &.{});
+    }
     // loading new text clears the marks
     {
         var ed = try made(B, "a\nb\n", 2);

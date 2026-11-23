@@ -758,6 +758,9 @@ pub const Runtime = struct {
         runtime_expand.afterCommand(rt, cmd);
         try runtime_pairs.updateMarks(rt);
         try rt.autoCompleteAfter(cmd);
+        // An edit may have moved or deleted a breakpoint's line, and a buffer may have opened, closed or changed its file: the debug
+        // pane's breakpoint rows follow the marks, so the version moves when they do (no work at all while there is no breakpoint).
+        runtime_dap.checkBreakpoints(rt);
     }
 
     fn runCommand(rt: *Runtime, cmd: core.Command) Error!void {
@@ -844,6 +847,7 @@ pub const Runtime = struct {
         rt.syncBuffers();
         try rt.serviceSyntax();
         try runtime_pairs.updateMarks(rt);
+        runtime_dap.checkBreakpoints(rt);
         return id;
     }
 
@@ -915,6 +919,7 @@ pub const Runtime = struct {
     pub fn afterEdit(rt: *Runtime) Error!void {
         rt.syncBuffers();
         try rt.serviceSyntax();
+        runtime_dap.checkBreakpoints(rt);
     }
 
     /// `file.save_all`: every buffer with a file and unsaved changes is written, as `save` writes the current one (one `saved` event each, a `failed` event for
@@ -1186,6 +1191,7 @@ pub const Runtime = struct {
             }
         }
         try rt.serviceSyntax(); // a file reloaded from disk is new text
+        runtime_dap.checkBreakpoints(rt); // and may have moved a breakpoint's line
     }
 
     /// Whether the file is not as it was when `known` was taken. A file that did not exist (null) and still does not is

@@ -1,21 +1,35 @@
 # The debug pane: looking at a stop
 
 **Status: the session half, the core half, the pane's model and the shared Ui side are built** (`src/dap/session.zig`, specified by `session_inspect_test.zig`;
-`src/editor/runtime_dap.zig` and `src/editor/debug_panel.zig`, specified by `runtime_debug_panel_test.zig`; `src/keymap/debug_pane.zig`, specified by
-`debug_pane_test.zig`; the host-side logic in `Ui.debugSync`/`debugView`/`debugKey`, specified by `ui_debug_pane_test.zig`). Drawing the pane in the two hosts is
-next. This note fixes the rules the rest builds on.
+`src/editor/runtime_dap.zig` and `src/editor/debug_panel.zig`, specified by `runtime_debug_panel_test.zig` and `runtime_breakpoint_rows_test.zig`;
+`src/keymap/debug_pane.zig`, specified by `debug_pane_test.zig`; the host-side logic in `Ui.debugSync`/`debugView`/`debugKey`, specified by
+`ui_debug_pane_test.zig`). The breakpoint list is done in the core and the pane's model; conditional breakpoints and logpoints are next. This note fixes
+the rules the rest builds on.
 
 ## The core: rows and actions (done 2026-11-23)
 
 The runtime keeps the stop's data as the plain rows a host paints (`src/editor/debug_panel.zig`: `DebugPanel`, with frames, threads, variables,
-watches, console and output; no layout, colours or keys). `Runtime.fillDebugPanel` fills them from the session, copying every string into the
-panel's arena; `Runtime.debugPanelVersion` moves whenever what that fill would give changes (a frame, a scope or a variable arrived, the user
-toggled a row or added a watch, a stop began or ended), so a host refills only then.
+watches, breakpoints, console and output; no layout, colours or keys). `Runtime.fillDebugPanel` fills them from the session, copying every string
+into the panel's arena; `Runtime.debugPanelVersion` moves whenever what that fill would give changes (a frame, a scope or a variable arrived, the
+user toggled a row or added a watch, a stop began or ended, a breakpoint was toggled or moved), so a host refills only then.
 
 `Command.debug_inspect` is the one action for the pane: `panel` says the pane is shown (every stop is inspected while it is true; a stop with
 the pane off asks nothing beyond its top frame), `select_frame`, `select_thread`, `toggle_variable`, `watch_add`, `watch_remove` and `eval`. A
 watch typed before there is a session is kept in the runtime and handed to the session when it starts, because a session does not exist before
 a start.
+
+**Breakpoints.** `DebugPanel.breakpoints` is every breakpoint of every open buffer that has a file, with or without a session: the buffers in the
+order they were opened, the lines ascending in each, `text` as `basename:line`, and `verified` as `Session.breakpointVerified` when there is a
+session (true without one). The list is the user's, not the session's: `panel.active` stays about the session only. `debug_inspect.goto_breakpoint`
+and `remove_breakpoint` index that same list. `goto_breakpoint` opens the row's file (it may not be the current buffer) and puts the caret on the line,
+the view following it; `remove_breakpoint` takes the mark off its buffer without moving the caret or changing the current buffer, tells the adapter
+when there is a session (`syncBreakpoints`) and moves the version. Either says `no such breakpoint`, and does nothing else, for an index that is not
+there; both are available without a session.
+
+The version follows the breakpoint rows through a cheap fingerprint (`Runtime.run` compares a hash of the breakpoint lines of the buffers that have
+any after every command and every edit, and so do `Runtime.open`, `afterEdit` and a reload from disk), so an edit that moves or deletes a line, or a
+buffer that is opened or closed with breakpoints, moves it right away rather than at the next poll; with no breakpoint at all the comparison costs
+nothing and the version does not move. An adapter's verification changing still comes through `Session.changes`.
 
 **Expansion.** A scope the adapter did not call `expensive` starts shown, everything else (the expensive scopes and every variable) starts
 hidden; `toggle_variable` flips the reference in a per-stop list, so it is `default XOR toggled`. Showing a row asks the session for its children
@@ -76,11 +90,13 @@ answer leaves what cannot be given empty rather than panicking.
 
 ## The pane's model (done 2026-11-23)
 
-`src/keymap/debug_pane.zig` is the pane's pure model, shared by both hosts: the sections in tab order (stack, variables, watch, console, output);
-the rows each one lists, with their text and `Tone`; the note shown instead of lines (not debugging, not stopped, no watches, nothing yet, no
-output, no frames, no variables); a row cursor and the scroll that follows it; and what a key does, as an `Effect` the host carries out (a
-`Command.debug_inspect`, or a prompt for a watch or an expression). It reads an `editor.DebugPanel` and never touches a session, a file or a host's
-keys and colours (rule 2); only `view` allocates, in the frame the host owns. `debug_pane_test.zig` is its specification.
+`src/keymap/debug_pane.zig` is the pane's pure model, shared by both hosts: the sections in tab order (stack, variables, watch, breakpoints, console,
+output); the rows each one lists, with their text and `Tone`; the note shown instead of lines (not debugging, not stopped, no watches, nothing yet, no
+output, no frames, no variables, no breakpoints); a row cursor and the scroll that follows it; and what a key does, as an `Effect` the host carries
+out (a `Command.debug_inspect`, or a prompt for a watch or an expression). It reads an `editor.DebugPanel` and never touches a session, a file or a
+host's keys and colours (rule 2); only `view` allocates, in the frame the host owns. `debug_pane_test.zig` is its specification. In the breakpoints
+section `Enter` is `goto_breakpoint` on the cursor's row and `Delete` is `remove_breakpoint`; the section's rows are the user's list, so it is not
+behind `panel.active` as the stop's sections are.
 
 ## The pane in the bottom dock: the Ui side (done 2026-11-23)
 
@@ -98,10 +114,10 @@ evaluate prompt whose Enter sends `watch_add` / `eval` (empty text does nothing)
 1. **The core** (done 2026-11-23): the frames, threads, scopes, variables, watches and console are the editor's rows (`Runtime.fillDebugPanel`,
    `src/editor/debug_panel.zig`) and `Command.debug_inspect` drives the session; the rows and the actions are tested by `runtime_debug_panel_test.zig`.
    Both editors read the same stop.
-2. **Drawing the pane** (the shared Ui side is done 2026-11-23; the model was done 2026-11-23): `src/keymap/debug_pane.zig` gives both interfaces the same
-   sections, rows, notes, cursor and key effects, and `Ui.debugSync` follows the core's `debugPanelVersion`, opens the bottom dock when a session begins (without
-   taking the focus), closes only the dock it opened when the session ends, tells the core `panel` only when "shown" changes, and turns `debugKey` into a
-   `Command.debug_inspect` or the watch / evaluate prompt (`ui_debug_pane_test.zig`). Next is to draw it in the bottom dock of each host (rule 6): the tabs, the
-   rows and their tones, the notes, and the prompt the `Effect` asks for. The breakpoints list and the thread list (when there is more than one) still need model
-   rows first.
-3. **Conditional breakpoints and logpoints**, once the breakpoint list is in the pane.
+2. **Drawing the pane** (done 2026-11-23): `src/keymap/debug_pane.zig` gives both interfaces the same sections, rows, notes, cursor and key effects,
+   and `Ui.debugSync` follows the core's `debugPanelVersion`, opens the bottom dock when a session begins (without taking the focus), closes only the
+   dock it opened when the session ends, tells the core `panel` only when "shown" changes, and turns `debugKey` into a `Command.debug_inspect` or the
+   watch / evaluate prompt (`ui_debug_pane_test.zig`). Both hosts draw it in the bottom dock from those rows (the tabs, their tones, the notes, and the
+   prompt the `Effect` asks for), and the breakpoint list has its rows and its keys now (the core's half above). A thread list (when there is more than
+   one) still needs model rows first.
+3. **Conditional breakpoints and logpoints**, the next item after the breakpoint list.

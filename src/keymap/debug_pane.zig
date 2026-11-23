@@ -9,15 +9,17 @@ pub const Section = enum {
     stack,
     variables,
     watch,
+    breakpoints,
     console,
     output,
 
-    /// The tab's text: "Stack", "Variables", "Watch", "Console", "Output".
+    /// The tab's text: "Stack", "Variables", "Watch", "Breakpoints", "Console", "Output".
     pub fn label(s: Section) []const u8 {
         return switch (s) {
             .stack => "Stack",
             .variables => "Variables",
             .watch => "Watch",
+            .breakpoints => "Breakpoints",
             .console => "Console",
             .output => "Output",
         };
@@ -77,8 +79,10 @@ pub const Pane = struct {
 
     /// How many rows the section has for this panel.
     pub fn rowCount(p: *const Pane, panel: *const editor.DebugPanel) usize {
+        if (p.section == .breakpoints) return panel.breakpoints.len; // the user's list: it needs no session
         if (!panel.active) return 0;
         return switch (p.section) {
+            .breakpoints => unreachable,
             .stack => if (panel.stopped) panel.frames.len else 0,
             .variables => if (panel.stopped) panel.variables.len else 0,
             .watch => panel.watches.len,
@@ -137,7 +141,9 @@ pub const Pane = struct {
             },
             .enter => effect = enterEffect(p, panel),
             .delete => {
-                if (p.section == .watch and panel.active and p.cursor < panel.watches.len) {
+                if (p.section == .breakpoints and p.cursor < panel.breakpoints.len) {
+                    effect = .{ .run = .{ .remove_breakpoint = p.cursor } };
+                } else if (p.section == .watch and panel.active and p.cursor < panel.watches.len) {
                     effect = .{ .run = .{ .watch_remove = p.cursor } };
                 }
             },
@@ -195,6 +201,14 @@ pub const Pane = struct {
                         .cursor = index == p.cursor,
                     };
                 },
+                .breakpoints => blk: {
+                    const row = panel.breakpoints[index];
+                    break :blk .{
+                        .text = try std.fmt.allocPrint(frame, "{s} {s}", .{ if (row.verified) "\u{25cf}" else "\u{25cb}", row.text }),
+                        .tone = if (row.verified) .normal else .dim,
+                        .cursor = index == p.cursor,
+                    };
+                },
                 .console => blk: {
                     const row = panel.console[index];
                     break :blk if (row.input) .{
@@ -236,6 +250,7 @@ pub const Pane = struct {
 
 fn enterEffect(p: *const Pane, panel: *const editor.DebugPanel) Effect {
     return switch (p.section) {
+        .breakpoints => if (p.cursor < panel.breakpoints.len) .{ .run = .{ .goto_breakpoint = p.cursor } } else .none,
         .stack => if (panel.active and panel.stopped and p.cursor < panel.frames.len)
             .{ .run = .{ .select_frame = p.cursor } }
         else
@@ -262,8 +277,10 @@ fn toggleEffect(p: *const Pane, panel: *const editor.DebugPanel, open: bool) Eff
 }
 
 fn sectionNote(s: Section, panel: *const editor.DebugPanel) []const u8 {
+    if (s == .breakpoints) return if (panel.breakpoints.len == 0) "no breakpoints (F9 toggles one)" else "";
     if (!panel.active) return "not debugging";
     return switch (s) {
+        .breakpoints => unreachable,
         .stack => if (!panel.stopped)
             "not stopped"
         else if (panel.frames.len == 0)

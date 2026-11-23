@@ -43,6 +43,51 @@ pub const Location = struct {
     name: []u8,
 };
 
+/// One frame of the stopped thread's stack, innermost first (`Session.frames`). Owned by the session.
+pub const Frame = struct {
+    /// The adapter's id for it: what `scopes` and `evaluate` are asked about.
+    id: i64,
+    name: []u8,
+    /// The source file's path as the adapter gave it; empty when the frame has no source.
+    path: []u8,
+    /// 1-based; 0 when the adapter gave none.
+    line: usize,
+};
+
+pub const Thread = struct { id: i64, name: []u8 };
+
+/// A group of variables of one frame (Locals, Arguments, Registers...).
+pub const Scope = struct {
+    name: []u8,
+    /// What `variables` is asked about.
+    reference: i64,
+    /// The adapter says fetching it is costly (registers, globals): its variables are fetched only when asked (`Session.expand`).
+    expensive: bool,
+};
+
+pub const Variable = struct {
+    name: []u8,
+    value: []u8,
+    /// The type, as the adapter writes it; empty when it gave none.
+    type_name: []u8,
+    /// Not 0: it has children (a struct's fields, an array's elements) that `Session.expand` fetches.
+    reference: i64,
+};
+
+/// An expression the user watches, and what it was last worth.
+pub const Watch = struct {
+    expression: []u8,
+    /// Null until it is evaluated at a stop (and again after the program goes on).
+    value: ?[]u8 = null,
+    type_name: []u8 = &.{},
+    reference: i64 = 0,
+    /// The adapter refused it: `value` is its message.
+    failed: bool = false,
+};
+
+/// One line of the debug console: what was typed, or what the adapter answered.
+pub const ConsoleLine = struct { input: bool, text: []u8 };
+
 /// What one request we sent was for, so its answer can be routed by `request_seq`.
 const Kind = enum {
     initialize,
@@ -108,8 +153,32 @@ pub const Session = struct {
     /// What the program printed, oldest first; at most `max_output` pieces.
     output: std.ArrayList([]u8) = .empty,
 
+    /// What the inspection of a stop has learned (`inspect`): nothing is asked until `inspect` is called, so a host that shows no debug pane pays nothing. All of it
+    /// belongs to the current stop and is cleared when the program goes on (`continued`, a step, `terminate`).
+    frames: []Frame = &.{},
+    /// The adapter has more frames than `max_frames`.
+    frames_truncated: bool = false,
+    threads: []Thread = &.{},
+    /// The frame the user looks at (an index of `frames`): `location` is its place, and `scopes` are its.
+    selected_frame: usize = 0,
+    scopes: []Scope = &.{},
+    /// What the user watches: it survives the program going on, its values do not.
+    watches: std.ArrayList(Watch) = .empty,
+    /// The debug console, oldest first, at most `max_console` lines.
+    console: std.ArrayList(ConsoleLine) = .empty,
+
     /// The most `output` pieces that are kept (the oldest are dropped).
     const max_output = 100;
+    /// The most frames asked for: a deep recursion shows its innermost ones.
+    pub const max_frames = 100;
+    /// The most variables of one `variables` answer that are kept.
+    pub const max_variables = 200;
+    /// The most expressions watched.
+    pub const max_watches = 50;
+    /// The longest expression, in bytes (a watch or a console line).
+    pub const max_expression = 1024;
+    /// The most console lines kept.
+    pub const max_console = 200;
 
     pub fn init(gpa: std.mem.Allocator) Session {
         return .{ .gpa = gpa };
@@ -501,6 +570,60 @@ pub const Session = struct {
         s.state = .ended;
     }
 
+    // ---- looking at a stop (the debug pane's data). All of it is lazy: nothing is sent until `inspect`. ----
+
+    /// Asks about the current stop: all its frames (`max_frames`, innermost first) and the threads, once per stop (a second call for the same stop sends nothing).
+    /// When the frames arrive the scopes of the selected frame are asked, when those arrive the variables of every scope that is not `expensive`, and each watch
+    /// is evaluated in the selected frame. False, and nothing sent, when the program is not stopped.
+    pub fn inspect(s: *Session) !bool {
+        _ = s;
+        @panic("TODO");
+    }
+
+    /// The user looks at frame `index`: `location` becomes its place (and `stops` counts it, so a host shows it), its scopes, variables and the watches are asked
+    /// again. False when there is no such frame (nothing changes).
+    pub fn selectFrame(s: *Session, index: usize) !bool {
+        _ = .{ s, index };
+        @panic("TODO");
+    }
+
+    /// Makes `id` the thread the stepping and the stack are about, and asks its stack. False when the program is not stopped or the thread is not in `threads`.
+    pub fn selectThread(s: *Session, id: i64) !bool {
+        _ = .{ s, id };
+        @panic("TODO");
+    }
+
+    /// The variables under `reference` (a scope's or a variable's), once they have arrived; null before that.
+    pub fn variablesOf(s: *const Session, reference: i64) ?[]const Variable {
+        _ = .{ s, reference };
+        @panic("TODO");
+    }
+
+    /// Asks for the variables under `reference` unless they are known or already asked for. False when not stopped. At most `max_variables` are kept.
+    pub fn expand(s: *Session, reference: i64) !bool {
+        _ = .{ s, reference };
+        @panic("TODO");
+    }
+
+    /// Watches `expression`; evaluated at once when the program is stopped and its frames are known, else at the next stop. `error.ExpressionTooLong` past
+    /// `max_expression` bytes, `error.TooManyWatches` past `max_watches`, `error.EmptyExpression` for blank text; the same expression twice is one watch.
+    pub fn addWatch(s: *Session, expression: []const u8) !void {
+        _ = .{ s, expression };
+        @panic("TODO");
+    }
+
+    pub fn removeWatch(s: *Session, index: usize) bool {
+        _ = .{ s, index };
+        @panic("TODO");
+    }
+
+    /// Evaluates `expression` in the selected frame for the debug console: the line typed and then the adapter's answer (or its error message) are added to `console`.
+    /// False when the program is not stopped or has no frames yet. The same limits on the expression as `addWatch`.
+    pub fn evaluateRepl(s: *Session, expression: []const u8) !bool {
+        _ = .{ s, expression };
+        @panic("TODO");
+    }
+
     /// The next piece of what the program printed (the adapter's `output` events of category `stdout` and `stderr`), owned by the
     /// caller, oldest first; null when there is none. At most the last 100 pieces are kept.
     pub fn takeOutput(s: *Session) ?[]u8 {
@@ -529,4 +652,5 @@ fn getInt(v: std.json.Value, key: []const u8) ?i64 {
 
 test {
     _ = @import("session_test.zig");
+    _ = @import("session_inspect_test.zig");
 }

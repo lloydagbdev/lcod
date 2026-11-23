@@ -60,6 +60,7 @@ const key = struct {
     const alt_backspace = "\x1b\x7f";
     const ctrl_delete = "\x1b[3;5~";
     const shift_tab = "\x1b[Z";
+    const delete = "\x1b[3~";
     const tab = "\t";
     const shift_down = "\x1b[1;2B";
     const alt_shift_down = "\x1b[1;4B";

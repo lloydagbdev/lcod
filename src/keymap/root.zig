@@ -30,6 +30,8 @@ pub const hover = @import("hover.zig");
 /// The left mouse button: clicks, double and triple clicks, drags.
 /// The tree of panes: where each view is drawn, who is next to whom, split, close, resize, exchange (pure geometry; both editors use it).
 pub const panes = @import("panes.zig");
+/// The debug pane's model: sections, rows, the cursor and what a key does (pure; both editors draw it).
+pub const debug_pane = @import("debug_pane.zig");
 pub const Mouse = @import("mouse.zig").Mouse;
 /// The direct keys of a host, as data the menus show beside an action: see `shortcuts.zig`.
 pub const shortcuts = @import("shortcuts.zig");
@@ -1061,4 +1063,5 @@ test {
     _ = @import("ui_panes_test.zig");
     _ = @import("ui_docks_test.zig");
     _ = @import("docks_extra_test.zig");
+    _ = @import("debug_pane_test.zig");
 }

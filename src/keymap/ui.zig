@@ -613,10 +613,11 @@ pub const Ui = struct {
         }
     }
 
-    /// Esc outside a prompt: it dismisses a visible hover box first, then ends a search (and the host leaves the carets
-    /// alone); false if neither applies.
+    /// Esc outside a prompt: it leaves a focused dock first (the dock stays open; the panes get the focus back), then dismisses a visible hover
+    /// box, then ends a search (and the host leaves the carets alone); false if none applies.
     pub fn escape(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
         _ = gpa;
+        if (ui.leaveDock(rt)) return true;
         if (ui.hover_visible) {
             ui.hoverDismiss();
             rt.clearHover(); // forgotten, not just hidden: asking again must show it again
@@ -1019,10 +1020,16 @@ pub const Ui = struct {
         return ui.pane_backend orelse .{ .ctx = ui, .vt = &cell_backend, .docks = &cell_docks };
     }
 
-    /// Where each pane is, in the order of the tree, for the area `setPaneArea` gave: what a host draws. Empty before the first `syncPanes`.
+    /// Where each pane is, in the order of the tree, for the area `setPaneArea` gave less what the docks take: what a host draws. Empty before the first `syncPanes`.
     pub fn placedPanes(ui: *const Ui, out: *[keymap.panes.max_panes]keymap.panes.Placed) []keymap.panes.Placed {
-        if (ui.panes) |*layout| return layout.place(ui.pane_area, ui.pane_gap, out);
+        if (ui.panes) |*layout| return layout.place(ui.paneArea(), ui.pane_gap, out);
         return out[0..0];
+    }
+
+    /// The part of the pane area the panes themselves get: the whole of it, less the open docks.
+    fn paneArea(ui: *const Ui) keymap.panes.Rect {
+        if (ui.pane_backend != null) return ui.pane_area; // the host's own layout places its own
+        return ui.docks.room(ui.pane_area, ui.pane_gap).panes;
     }
 
     /// One open dock, placed: where it is, and whether it holds the focus. What a dock shows is the host's (an empty dock shows its name and that it is empty).
@@ -1031,8 +1038,15 @@ pub const Ui = struct {
     /// The open docks, left, right, bottom, with their rectangles in the pane area (`setPaneArea`); the panes of `placedPanes` lie in what they leave. For a host
     /// with its own layout (`pane_backend`) this is empty: it places its own.
     pub fn placedDocks(ui: *const Ui, out: *[3]PlacedDock) []PlacedDock {
-        _ = .{ ui, out };
-        @panic("TODO");
+        if (ui.pane_backend != null) return out[0..0]; // the host places its own
+        const room = ui.docks.room(ui.pane_area, ui.pane_gap);
+        var n: usize = 0;
+        for (keymap.panes.Dock.all) |d| {
+            const rect = room.docks[d.index()] orelse continue;
+            out[n] = .{ .dock = d, .rect = rect, .focused = ui.docks.focus == d };
+            n += 1;
+        }
+        return out[0..n];
     }
 
     /// The dock that has the focus (so typing must not reach a buffer: an empty dock takes no text), for either kind of layout.
@@ -1045,6 +1059,20 @@ pub const Ui = struct {
     pub fn dockOpen(ui: *Ui, d: keymap.panes.Dock) bool {
         const docks = ui.paneBackend().docks orelse return false;
         return docks.is_open(ui.paneBackend().ctx, d);
+    }
+
+    /// Gives the focus back to the panes from the focused dock (the dock stays open; the core's focus never left the pane it had).
+    /// False when no dock has the focus. Esc uses it; a click in a pane does the same by itself.
+    pub fn leaveDock(ui: *Ui, rt: *const editor.Runtime) bool {
+        const d = ui.dockFocused() orelse return false;
+        const layout = ui.paneBackend();
+        const docks = layout.docks orelse return false;
+        const toward: keymap.panes.Dir = switch (d) {
+            .left => .right,
+            .right => .left,
+            .bottom => .up,
+        };
+        return docks.focus_toward(layout.ctx, rt.focusedView(), toward);
     }
 
     /// Runs a pane command (see `PaneAction`), and keeps the tree following the views (`syncPanes`).
@@ -1060,16 +1088,37 @@ pub const Ui = struct {
                 try ui.syncPanes(gpa, rt);
             },
             .focus => |dir| {
+                const docks = layout.docks;
+                // From a dock the focus goes to the dock or the panes that lie that way, and never to a pane's neighbour.
+                if (docks) |dv| {
+                    if (dv.focused(layout.ctx) != null) {
+                        _ = dv.focus_toward(layout.ctx, rt.focusedView(), dir);
+                        return;
+                    }
+                }
                 const here = rt.focusedView();
-                const next = layout.neighbour(here, dir) orelse return;
-                if (next == here) return;
-                try rt.run(.{ .view = .{ .focus = next } });
+                if (layout.neighbour(here, dir)) |next| {
+                    if (next == here) return;
+                    try rt.run(.{ .view = .{ .focus = next } });
+                    return;
+                }
+                // No pane that way: an open dock beyond the pane area's edge, when there is one.
+                if (docks) |dv| _ = dv.focus_toward(layout.ctx, here, dir);
             },
             .exchange => |dir| {
                 // The focus stays with the same view: it is the pane that moves.
                 _ = layout.exchange(rt.focusedView(), dir);
             },
-            .dock_toggle, .dock_send => @panic("TODO"),
+            .dock_toggle => |d| {
+                const docks = layout.docks orelse return ui.say(gpa, "docks are not available here", .{});
+                docks.toggle(layout.ctx, d);
+            },
+            .dock_send => |to| {
+                const docks = layout.docks orelse return ui.say(gpa, "docks are not available here", .{});
+                if (docks.send(layout.ctx, to)) return;
+                if (docks.focused(layout.ctx) == null)
+                    return ui.say(gpa, "no dock has the focus: nothing to send", .{});
+            },
             .close => {
                 if (layout.count() <= 1) return ui.say(gpa, "only pane: nothing to close", .{});
                 try rt.run(.{ .view = .close });
@@ -1097,9 +1146,23 @@ pub const Ui = struct {
                 },
                 .arrow => |a| {
                     const layout = ui.paneBackend();
-                    const focused = rt.focusedView();
-                    // the edge on that side moves outward; without one there, the opposite edge moves this way (the pane shrinks)
-                    if (!layout.resize(focused, a.dir, true)) _ = layout.resize(focused, keymap.panes.Backend.opposite(a.dir), false);
+                    if (ui.dockFocused()) |d| {
+                        // The dock's inner edge: the arrow from it toward the panes grows it, the opposite one shrinks it, the other axis does nothing.
+                        const toward: keymap.panes.Dir = switch (d) {
+                            .left => .right,
+                            .right => .left,
+                            .bottom => .up,
+                        };
+                        if (a.dir == toward) {
+                            _ = if (layout.docks) |dv| dv.resize(layout.ctx, d, true) else false;
+                        } else if (a.dir == keymap.panes.Backend.opposite(toward)) {
+                            _ = if (layout.docks) |dv| dv.resize(layout.ctx, d, false) else false;
+                        }
+                    } else {
+                        const focused = rt.focusedView();
+                        // the edge on that side moves outward; without one there, the opposite edge moves this way (the pane shrinks)
+                        if (!layout.resize(focused, a.dir, true)) _ = layout.resize(focused, keymap.panes.Backend.opposite(a.dir), false);
+                    }
                 },
                 .letter, .other => {},
             }
@@ -1147,7 +1210,7 @@ pub const Ui = struct {
     /// A mouse press at (`x`, `y`): true, and the seam is held, when the point is a seam (a gap between panes); false for anything else (the host goes on as for a click).
     pub fn seamPress(ui: *Ui, x: u32, y: u32) bool {
         const layout = if (ui.panes) |*l| l else return false;
-        ui.pane_seam = layout.seamAt(ui.pane_area, ui.pane_gap, x, y) orelse return false;
+        ui.pane_seam = layout.seamAt(ui.paneArea(), ui.pane_gap, x, y) orelse return false;
         return true;
     }
 
@@ -1155,7 +1218,7 @@ pub const Ui = struct {
     pub fn seamDrag(ui: *Ui, x: u32, y: u32) void {
         const seam = ui.pane_seam orelse return;
         const layout = if (ui.panes) |*l| l else return;
-        layout.dragSeam(seam, ui.pane_area, ui.pane_gap, x, y);
+        layout.dragSeam(seam, ui.paneArea(), ui.pane_gap, x, y);
     }
 
     /// The button went up: the seam is let go. True when one was held.
@@ -1171,9 +1234,11 @@ pub const Ui = struct {
         _ = gpa; // nothing is allocated: the focus is the core's
         const layout = if (ui.panes) |*l| l else return null;
         var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
-        for (layout.place(ui.pane_area, ui.pane_gap, &buf)) |p| {
+        for (layout.place(ui.paneArea(), ui.pane_gap, &buf)) |p| {
             const r = p.rect;
             if (x >= r.x and x < r.x +| r.w and y >= r.y and y < r.y +| r.h) {
+                // A click in a pane takes the focus back from a dock, even when the core's focused view is already this pane's.
+                if (ui.pane_backend == null) ui.docks.focus = null;
                 if (p.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = p.view } });
                 return r;
             }
@@ -2019,7 +2084,7 @@ pub const Ui = struct {
             try ui.files.type_(gpa, std.mem.trimEnd(u8, first, "\r"));
         } else if (ui.finder.open) {
             try ui.finder.typeText(gpa, std.mem.trimEnd(u8, first, "\r"));
-        } else if (!ui.modal() and !ui.chord.active()) {
+        } else if (!ui.modal() and !ui.chord.active() and ui.dockFocused() == null) {
             try rt.run(.{ .paste = text });
         }
     }
@@ -2067,7 +2132,7 @@ fn cellList(ctx: *anyopaque, out: *[keymap.panes.max_panes]editor.ViewId) []cons
     const ui = cellUi(ctx);
     const layout = if (ui.panes) |*l| l else return out[0..0];
     var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
-    const placed = layout.place(ui.pane_area, ui.pane_gap, &buf);
+    const placed = layout.place(ui.paneArea(), ui.pane_gap, &buf);
     for (placed, 0..) |p, n| out[n] = p.view;
     return out[0..placed.len];
 }
@@ -2085,13 +2150,13 @@ fn cellClose(ctx: *anyopaque, view: editor.ViewId) keymap.panes.Error!void {
 fn cellNeighbour(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir) ?editor.ViewId {
     const ui = cellUi(ctx);
     const layout = if (ui.panes) |*l| l else return null;
-    return layout.neighbour(view, dir, ui.pane_area, ui.pane_gap);
+    return layout.neighbour(view, dir, ui.paneArea(), ui.pane_gap);
 }
 
 fn cellExchange(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir) bool {
     const ui = cellUi(ctx);
     const layout = if (ui.panes) |*l| l else return false;
-    return layout.exchange(view, dir, ui.pane_area, ui.pane_gap);
+    return layout.exchange(view, dir, ui.paneArea(), ui.pane_gap);
 }
 
 /// One step of the cell tree is 50 thousandths of the split.
@@ -2110,33 +2175,91 @@ const cell_docks: keymap.panes.Backend.DockVTable = .{
 };
 
 fn cellDockOpen(ctx: *anyopaque, d: keymap.panes.Dock) bool {
-    _ = .{ ctx, d };
-    @panic("TODO");
+    const ui = cellUi(ctx);
+    return ui.docks.open[d.index()];
 }
 
 fn cellDockToggle(ctx: *anyopaque, d: keymap.panes.Dock) void {
-    _ = .{ ctx, d };
-    @panic("TODO");
+    const s = &cellUi(ctx).docks;
+    const i = d.index();
+    if (s.open[i]) {
+        s.open[i] = false;
+        if (s.focus == d) s.focus = null;
+    } else {
+        s.open[i] = true;
+        s.focus = d;
+    }
 }
 
 fn cellDockFocused(ctx: *anyopaque) ?keymap.panes.Dock {
-    _ = ctx;
-    @panic("TODO");
+    return cellUi(ctx).docks.focus;
 }
 
 fn cellDockFocusToward(ctx: *anyopaque, view: editor.ViewId, dir: keymap.panes.Dir) bool {
-    _ = .{ ctx, view, dir };
-    @panic("TODO");
+    _ = view; // a dock has the focus only for the panes' side of it; the core's focused view is untouched
+    const s = &cellUi(ctx).docks;
+    if (s.focus) |from| {
+        return switch (from) {
+            .left => if (dir == .right) blk: {
+                s.focus = null;
+                break :blk true;
+            } else false,
+            .right => if (dir == .left) blk: {
+                s.focus = null;
+                break :blk true;
+            } else false,
+            .bottom => switch (dir) {
+                .up => blk: {
+                    s.focus = null;
+                    break :blk true;
+                },
+                // The bottom dock lies between the side docks: sideways is to one of them, when it is open.
+                .left, .right => blk: {
+                    const to: keymap.panes.Dock = if (dir == .left) .left else .right;
+                    if (!s.open[to.index()]) break :blk false;
+                    s.focus = to;
+                    break :blk true;
+                },
+                .down => false,
+            },
+        };
+    }
+    // In the panes: an open dock beyond the edge the movement asks for. There is no dock above.
+    const to: keymap.panes.Dock = switch (dir) {
+        .left => .left,
+        .right => .right,
+        .down => .bottom,
+        .up => return false,
+    };
+    if (!s.open[to.index()]) return false;
+    s.focus = to;
+    return true;
 }
 
 fn cellDockSend(ctx: *anyopaque, to: keymap.panes.Dock) bool {
-    _ = .{ ctx, to };
-    @panic("TODO");
+    const s = &cellUi(ctx).docks;
+    const from = s.focus orelse return false;
+    if (from == to) return false;
+    // What each dock shows moves with its open flag; a size stays with its edge (as `tiles.State.moveDock` does).
+    std.mem.swap(bool, &s.open[from.index()], &s.open[to.index()]);
+    s.focus = to;
+    return true;
 }
 
 fn cellDockResize(ctx: *anyopaque, d: keymap.panes.Dock, grow: bool) bool {
-    _ = .{ ctx, d, grow };
-    @panic("TODO");
+    const ui = cellUi(ctx);
+    const i = d.index();
+    if (!ui.docks.open[i]) return false;
+    // One step is one cell: the size the dock is drawn at now, one more or one less, clamped by the room it is cut from.
+    var probe = ui.docks;
+    const before = probe.room(ui.pane_area, ui.pane_gap).docks[i] orelse return false;
+    const current: u32 = if (d == .bottom) before.h else before.w;
+    probe.size[i] = if (grow) current +| 1 else current -| 1;
+    const after = probe.room(ui.pane_area, ui.pane_gap).docks[i] orelse return false;
+    const got: u32 = if (d == .bottom) after.h else after.w;
+    if (got == current) return false; // already at its smallest or largest
+    ui.docks.size[i] = probe.size[i];
+    return true;
 }
 
 const cell_backend: keymap.panes.Backend.VTable = .{

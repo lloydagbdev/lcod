@@ -215,6 +215,12 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K w m j` | Exchange pane down | Trade places with the pane below. | shell |
 | `Alt+K w m k` | Exchange pane up | Trade places with the pane above. | shell |
 | `Alt+K w m l` | Exchange pane right | Trade places with the pane on the right. | shell |
+| `Alt+K w d l` | Left dock | Show or hide the left dock; showing it gives it the focus. It is empty for now. | shell |
+| `Alt+K w d r` | Right dock | Show or hide the right dock; showing it gives it the focus. It is empty for now. | shell |
+| `Alt+K w d b` | Bottom dock | Show or hide the bottom dock; showing it gives it the focus. It is empty for now. | shell |
+| `Alt+K w o l` | Send dock to the left | Move what the focused dock holds to the left dock; the focus follows. | shell |
+| `Alt+K w o r` | Send dock to the right | Move what the focused dock holds to the right dock; the focus follows. | shell |
+| `Alt+K w o b` | Send dock to the bottom | Move what the focused dock holds to the bottom dock; the focus follows. | shell |
 | `Alt+K w c` | Close pane | Close the focused pane's view; the file stays open. | editor |
 | `Alt+K w n` | Next pane | Give the focus to the next view, in the order the views were made. | editor |
 | `Alt+K w p` | Previous pane | Give the focus to the previous view, in the order the views were made. | editor |
@@ -231,12 +237,28 @@ The pane chords are in the shared host code, and both editors draw the panes (th
 mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `s` turns on the resize mode, `Shift` and an arrow trade places with
 the neighbour that way, and `Esc` cancels. The mode says this on the status bar and takes the next key, so it is never typed. The resize mode (`Alt+W s`, or the leader's
 `Alt+K w s`) keeps the arrows: each one moves the focused pane's edge that way (by 50 thousandths in the terminal, a step in the window), and `Esc` ends it. The mouse drags a seam between two panes to move it.
-`Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane (nothing at the edge of the window); a click gives the focus to the pane
-under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes in the terminal and 8 in the window. With one pane these keys do nothing.
+`Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane, and at the edge of the panes into an open dock (nothing at the edge of the window); a click gives the focus to the pane
+under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes in the terminal and 8 in the window. With one pane and no dock open these keys do nothing.
 
 Each pane has its own status bar, on the row under it and as wide as it: with one pane that is the row above the window's bar, and panes side by side have their bars on
 that same row. When panes are stacked, the upper pane's bar is the line between them, so there is no separate border there. A pane's bar says only its file and its place (see "The status bars"); the messages and the `LEADER` badge are in the window's bar, and the other panes' bars are dimmer. The vertical lines between panes side by side have the status
 bars' colour, so the bars and the seams read as one frame.
+
+### The docks
+
+A **dock** is an area against the left, right or bottom edge of the window, outside the tree of panes. The terminal editor has the same three docks; they are **empty for now** (the debug sections and a file tree will be put in them later), and showing one gives it the focus, with its name and `empty` written in it. The window editor's docks come later.
+
+| Key | What it does |
+|---|---|
+| `Alt+1`, `Alt+2`, `Alt+3` | Show or hide the left, right and bottom dock. Showing a dock gives it the focus; hiding the focused dock gives the focus back to the pane that had it. |
+| `Alt+Shift+1`, `Alt+Shift+2`, `Alt+Shift+3` | Send what the focused dock holds to the left, right or bottom dock (empty for now, so this only moves the dock). On a US layout these arrive as `Alt+!`, `Alt+@` and `Alt+#`; on other layouts the shifted digit is another character and the key cannot be told, so use `Alt+K w o l`, `Alt+K w o r` or `Alt+K w o b`. |
+| `Alt+K w d l`, `Alt+K w d r`, `Alt+K w d b` | The same as `Alt+1`, `Alt+2` and `Alt+3`, through the leader: these work on every layout. |
+| `Alt+K w o l`, `Alt+K w o r`, `Alt+K w o b` | The same as `Alt+Shift+1`, `Alt+Shift+2` and `Alt+Shift+3`, through the leader. |
+| `Alt+Left`, `Alt+Right`, `Alt+Up`, `Alt+Down` | Move the focus between panes and docks: from a pane with no neighbour that way, into the open dock beyond that edge; from a dock, to the panes or the dock that lies that way. A closed dock is never a target. |
+| `Esc` | Leave a focused dock: it stays open and the focus goes back to the pane that had it (a click in a pane does the same). |
+| `Alt+W s`, `Alt+K w s` | In the resize mode the arrows move the focused dock's inner edge: the arrow from the dock toward the panes makes it bigger, the opposite one smaller; the other axis does nothing. |
+
+While a dock has the focus, **no text is typed into any buffer**: printable keys, `Enter`, `Backspace`, `Delete` and a paste are swallowed. The leader, the palette, the Alt chords above and `Esc` still work. A click in a dock gives it the focus; a click in a pane gives the focus to that pane and takes it from the dock.
 
 In the window the panes are tiles: a gap between them and round the window, rounded corners and a border, with the pane's own status bar at its
 bottom; the panes that do not have the focus are dimmed (`pane_dim`, 30 percent at first; `pane_focus_border = true` also highlights the focused pane's border), and the lists and the prompt are drawn over the panes, across the whole window. A pane's divider is dragged with the
@@ -306,7 +328,7 @@ These are the direct bindings, the keys you press without the leader. `Shift` wi
 | `Ctrl+Home`, `Ctrl+End` | Very start or very end of the text |
 | `Shift` + a movement | Extends the selection to where the movement would go |
 | `Ctrl+A` | Select all |
-| `Esc` | Back to one caret and no selection; also leaves a chord, dismisses a hover box, or ends a search |
+| `Esc` | Back to one caret and no selection; also leaves a dock (giving the focus back to its pane), leaves a chord, dismisses a hover box, or ends a search |
 
 Moving up from the first line goes to the very start of the text; moving down from the last line goes to the very end. Vertical movement keeps the display cell, so a short line in between does not lose the column.
 
@@ -406,6 +428,7 @@ Most keys are the same. These are the differences.
 | Paste from another program | The terminal's paste shortcut, arriving as one bracketed paste | `Ctrl+V` |
 | Wheel | Three lines per turn, with a burst of turns added up | Three lines per wheel step |
 | Text size | Nothing: the terminal's font is the terminal's | `Ctrl+=`, `Ctrl++` or `Ctrl+keypad plus` bigger; `Ctrl+-` or `Ctrl+keypad minus` smaller; `Ctrl+0` back to the setting |
+| Docks | Left, right and bottom, empty for now: `Alt+1/2/3`, `Alt+Shift+1/2/3`, `Alt+K w d`/`w o` | Not yet (the window's docks are the next step) |
 
 A terminal can be unable to tell some keys apart. Without a keyboard protocol, `Ctrl+Backspace` usually arrives as a plain `Backspace`, and `Ctrl+Shift` plus a letter arrives as `Ctrl` plus that letter. In those terminals, use `Alt+Backspace` for a word back, and use the chord (`Alt+K ...`) or the command palette for anything that depends on `Ctrl+Shift`. The chord and the palette are the reliable way.
 

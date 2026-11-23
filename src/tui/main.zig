@@ -637,6 +637,9 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .editor = "search.next" }, .keys = "F3" },
     .{ .binding = .{ .editor = "search.previous" }, .keys = "Shift+F3" },
     .{ .binding = .{ .shell = .pane_mode }, .keys = "Alt+W" },
+    .{ .binding = .{ .shell = .dock_left }, .keys = "Alt+1" },
+    .{ .binding = .{ .shell = .dock_right }, .keys = "Alt+2" },
+    .{ .binding = .{ .shell = .dock_bottom }, .keys = "Alt+3" },
     .{ .binding = .{ .shell = .copy }, .keys = "Ctrl+C" },
     .{ .binding = .{ .shell = .cut }, .keys = "Ctrl+X" },
     .{ .binding = .{ .shell = .paste }, .keys = "Ctrl+V" },
@@ -685,6 +688,9 @@ fn shortcutKey(keys: []const u8) ?vaxis.Key {
         .{ .keys = "F3", .key = .{ .codepoint = vaxis.Key.f3 } },
         .{ .keys = "Shift+F3", .key = .{ .codepoint = vaxis.Key.f3, .mods = shift } },
         .{ .keys = "Alt+W", .key = .{ .codepoint = 'w', .mods = alt } },
+        .{ .keys = "Alt+1", .key = .{ .codepoint = '1', .mods = alt } },
+        .{ .keys = "Alt+2", .key = .{ .codepoint = '2', .mods = alt } },
+        .{ .keys = "Alt+3", .key = .{ .codepoint = '3', .mods = alt } },
     };
     for (table) |t| if (std.mem.eql(u8, t.keys, keys)) return t.key;
     return null;
@@ -848,6 +854,8 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         placed_buf[0] = .{ .view = focused, .rect = .{ .x = 0, .y = 0, .w = win.width, .h = text_h } };
         placed = placed_buf[0..1];
     }
+    var dock_buf: [3]keymap.Ui.PlacedDock = undefined;
+    const docks = ui.placedDocks(&dock_buf);
 
     var focused_pane: keymap.panes.Placed = placed[0];
     for (placed) |pane| {
@@ -870,7 +878,8 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         try drawText(pane_win, snap, frame, look);
     }
 
-    drawSeams(win, placed, focused_pane.rect, look);
+    drawSeams(win, placed, docks, focused_pane.rect, look);
+    for (docks) |dock| drawDock(win, dock, look);
 
     // What has the pane to itself: its completion list, its hover box and its caret, all counted from its own cells.
     const pane_win = win.child(.{
@@ -1048,16 +1057,26 @@ fn touchesPane(r: keymap.panes.Rect, x: u32, y: u32) bool {
         (in_x and (y +| 1 == r.y or y == r.y +| h));
 }
 
-/// The seams between the panes: every cell of the window no pane and no bar covers (the gap `setPaneArea` left) is a vertical line, in the status colour, brighter
-/// where it touches the focused pane. The line goes through the bars' row too: a bar stops at the seam and does not cross it. The window's own bar (the last
-/// row) is not a seam row: it is drawn after, with no background of its own. One pane covers the whole area: no cell is a seam.
-fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, focused: keymap.panes.Rect, look: chrome.Look) void {
+/// Whether a dock covers cell (`x`, `y`).
+fn dockCovers(docks: []const keymap.Ui.PlacedDock, x: u32, y: u32) bool {
+    for (docks) |p| {
+        const r = p.rect;
+        if (r.w == 0 or r.h == 0) continue;
+        if (x >= r.x and x < r.x +| r.w and y >= r.y and y < r.y +| r.h) return true;
+    }
+    return false;
+}
+
+/// The seams between the panes: every cell of the window no pane, bar or dock covers (the gap `setPaneArea` left) is a vertical line, in the status
+/// colour, brighter where it touches the focused pane. The line goes through the bars' row too: a bar stops at the seam and does not cross it. The
+/// window's own bar (the last row) is not a seam row: it is drawn after, with no background of its own. One pane covers the whole area: no cell is a seam.
+fn drawSeams(win: vaxis.Window, placed: []const keymap.panes.Placed, docks: []const keymap.Ui.PlacedDock, focused: keymap.panes.Rect, look: chrome.Look) void {
     var y: u32 = 0;
     const rows: u32 = win.height -| 1; // the last row is the window's bar
     while (y < rows) : (y += 1) {
         var x: u32 = 0;
         while (x < win.width) : (x += 1) {
-            if (paneCovers(placed, x, y) or barCovers(placed, x, y)) continue;
+            if (paneCovers(placed, x, y) or barCovers(placed, x, y) or dockCovers(docks, x, y)) continue;
             win.writeCell(@intCast(x), @intCast(y), .{
                 .char = .{ .grapheme = seamGlyph(placed, x, y) },
                 .style = seamStyle(touchesPane(focused, x, y), look),
@@ -1203,6 +1222,32 @@ fn drawBar(
     if (layout.right > 0) {
         const right_win = win.child(.{ .x_off = @intCast(layout.right_x), .width = layout.right, .height = 1 });
         _ = right_win.print(try barSegments(win, frame, bar.right, layout.right_skip, layout.right, base, look, kind, focused), .{ .wrap = .none });
+    }
+}
+
+/// One open dock, in its place: a band of the terminal's own status colour when it says its colours (never reverse video), the dock's name as its
+/// title on the first row (dim when the dock does not have the focus, as a pane's bar is), and `empty`, dim, below it. A dock holds nothing yet.
+fn drawDock(win: vaxis.Window, dock: keymap.Ui.PlacedDock, look: chrome.Look) void {
+    const r = dock.rect;
+    if (r.w == 0 or r.h == 0) return;
+    const box = win.child(.{
+        .x_off = @intCast(r.x),
+        .y_off = @intCast(r.y),
+        .width = @intCast(r.w),
+        .height = @intCast(r.h),
+    });
+    // The pane bars' band, without reverse video: the terminal's own background where the colours are not known.
+    if (!look.mono) if (look.tints) |t| box.fill(.{ .style = .{ .bg = rgbOf(t.status) } });
+    var title = globalToneStyle(.name, look); // the pane bar's name colour, no background of its own
+    if (!dock.focused) title.dim = true;
+    _ = box.child(.{ .height = 1 }).print(&.{.{ .text = switch (dock.dock) {
+        .left => " left",
+        .right => " right",
+        .bottom => " bottom",
+    }, .style = title }}, .{ .wrap = .none });
+    if (box.height > 1) {
+        const note = box.child(.{ .y_off = 1, .height = 1 });
+        _ = note.print(&.{.{ .text = " empty", .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
     }
 }
 
@@ -1590,14 +1635,27 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         } else {
             ui.chord.cancel();
         }
-    } else if (ui.completing(rt) and try ui.completionKey(gpa, rt, nav(key) orelse .{ .text = "" })) {
+    } else if (ui.dockFocused() == null and ui.completing(rt) and try ui.completionKey(gpa, rt, nav(key) orelse .{ .text = "" })) {
         // the completion list took the key
-    } else if (ui.hover_visible and hoverKey(ui, key)) {
+    } else if (ui.dockFocused() == null and ui.hover_visible and hoverKey(ui, key)) {
         // the hover box took the key
     } else if (key.matches('w', .{ .alt = true })) {
         try ui.paneModeBegin(gpa);
     } else if (isLeader(key)) {
         ui.chord.begin();
+    } else if (key.matches('1', .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .dock_toggle = .left });
+    } else if (key.matches('2', .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .dock_toggle = .right });
+    } else if (key.matches('3', .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom });
+    } else if (key.matches('1', .{ .alt = true, .shift = true }) or key.matches('!', .{ .alt = true })) {
+        // Alt+Shift+1 on a US layout arrives as Alt+!, without Shift (as other characters on other layouts: the leader's `Alt+K w o l` always works)
+        try ui.paneAction(gpa, rt, .{ .dock_send = .left });
+    } else if (key.matches('2', .{ .alt = true, .shift = true }) or key.matches('@', .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .dock_send = .right });
+    } else if (key.matches('3', .{ .alt = true, .shift = true }) or key.matches('#', .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .dock_send = .bottom });
     } else if (key.matches('@', .{ .ctrl = true }) or key.matches(' ', .{ .ctrl = true })) {
         // Ctrl+Space: a terminal sends NUL, which vaxis reports as Ctrl+@ (and as Ctrl+Space under the kitty protocol)
         try ui.complete(gpa, rt);
@@ -1644,7 +1702,10 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
     } else if (key.matches(vaxis.Key.f3, .{ .shift = true })) {
         if (rt.available(.search_previous)) try rt.run(.search_previous);
     } else if (key.matches(vaxis.Key.escape, .{}) and try ui.escape(gpa, rt)) {
-        // Esc ended the search; the carets are left alone
+        // Esc left a dock, dismissed a hover box or ended the search; the carets are left alone
+    } else if (ui.dockFocused() != null) {
+        // A dock has the focus and a dock is empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
+        // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).
     } else if (key.matches('c', .{ .ctrl = true })) {
         try ui.copy(gpa, rt);
     } else if (key.matches('x', .{ .ctrl = true })) {
@@ -1699,6 +1760,37 @@ fn paneKeyOf(key: vaxis.Key) keymap.Ui.PaneKey {
     }
     if (typedLetter(key)) |ch| return .{ .letter = ch };
     return .other;
+}
+
+test "with a dock focused, typed text, Enter, Backspace, Delete and a paste reach no buffer; Esc gives the focus back" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "t", "hello");
+    defer rt.deinit();
+    var ui: keymap.Ui = .{};
+    defer ui.deinit(gpa);
+    ui.setPaneArea(.{ .x = 0, .y = 0, .w = 40, .h = 10 }, 1);
+    try ui.syncPanes(gpa, &rt);
+    try ui.runBinding(gpa, &rt, .{ .shell = .dock_left });
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), ui.dockFocused());
+
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    _ = try rt.snapshot(&snap, 3, 0);
+    try std.testing.expectEqualStrings("hello", snap.rows()[0].text);
+    try handleKey(gpa, &rt, &ui, .{ .codepoint = 'x', .text = "x" });
+    try handleKey(gpa, &rt, &ui, .{ .codepoint = vaxis.Key.enter });
+    try handleKey(gpa, &rt, &ui, .{ .codepoint = vaxis.Key.backspace });
+    try handleKey(gpa, &rt, &ui, .{ .codepoint = vaxis.Key.delete });
+    try ui.pasted(gpa, &rt, "pasted");
+    _ = try rt.snapshot(&snap, 3, 0);
+    try std.testing.expectEqualStrings("hello", snap.rows()[0].text);
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), ui.dockFocused());
+
+    try handleKey(gpa, &rt, &ui, .{ .codepoint = vaxis.Key.escape });
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), ui.dockFocused());
+    try handleKey(gpa, &rt, &ui, .{ .codepoint = 'y', .text = "y" });
+    _ = try rt.snapshot(&snap, 3, 0);
+    try std.testing.expectEqualStrings("yhello", snap.rows()[0].text);
 }
 
 test "the pane mode's keys: arrows with and without Shift, a letter, Esc, and anything else" {
@@ -1788,6 +1880,20 @@ pub const State = struct {
         return .{ .x = 0, .y = 0, .w = win.width, .h = win.height -| 2 };
     }
 
+    /// Gives the focus to the dock at cell (`x`, `y`), if there is one open there. True when the click was in a dock.
+    fn focusDockAt(st: *State, x: u32, y: u32) bool {
+        var buf: [3]keymap.Ui.PlacedDock = undefined;
+        for (st.ui.placedDocks(&buf)) |p| {
+            const r = p.rect;
+            if (r.w == 0 or r.h == 0) continue;
+            if (x >= r.x and x < r.x +| r.w and y >= r.y and y < r.y +| r.h) {
+                st.ui.docks.focus = p.dock;
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// Whether a wheel report is over the hover box: the box's cells are the focused pane's (cells and rows of its text area).
     fn overHover(st: *State, mouse: vaxis.Mouse) bool {
         if (!st.ui.hover_visible or mouse.col < 0 or mouse.row < 0) return false;
@@ -1870,7 +1976,9 @@ pub const State = struct {
                         .left => if (mouse.type != .motion and mouse.row >= 0 and mouse.col >= 0) {
                             const col: u32 = @intCast(mouse.col);
                             const row: u32 = @intCast(mouse.row);
-                            if (mouse.type == .press and st.ui.seamPress(col, row)) {
+                            if (mouse.type == .press and st.focusDockAt(col, row)) {
+                                // the click was in a dock: it has the focus (nothing is placed in it, no caret moves)
+                            } else if (mouse.type == .press and st.ui.seamPress(col, row)) {
                                 // the press took a seam: no click, no focus change
                             } else if (mouse.type == .drag and st.ui.pane_seam != null) {
                                 st.ui.seamDrag(col, row); // the held seam follows the pointer, not the text

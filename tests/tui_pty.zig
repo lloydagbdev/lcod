@@ -67,6 +67,13 @@ const key = struct {
     const f12 = "\x1b[24~";
     const alt_left = "\x1b[1;3D";
     const alt_right = "\x1b[1;3C";
+    /// The docks' direct keys: Alt+1/2/3, and Alt+Shift+1/2/3 as a US layout sends them (Alt and the shifted digit: `!`, `@`, `#`).
+    const alt_1 = "\x1b1";
+    const alt_2 = "\x1b2";
+    const alt_3 = "\x1b3";
+    const alt_shift_1 = "\x1b!";
+    const alt_shift_2 = "\x1b@";
+    const alt_shift_3 = "\x1b#";
     /// Add a caret above or below, and go back after a definition (they were Alt+Up, Alt+Down and Alt+Left until Alt+arrows moved the focus between panes).
     const ctrl_alt_up = "\x1b[1;7A";
     const ctrl_alt_down = "\x1b[1;7B";
@@ -465,6 +472,18 @@ const Session = struct {
         s.dump();
         std.debug.print("waiting for: {s}\n", .{needle});
         return error.TextNeverAppeared;
+    }
+
+    /// Waits until `needle` is no longer on the screen; the failure shows the screen.
+    fn waitForTextGone(s: *Session, needle: []const u8) !void {
+        const deadline = nowMs() + 8000;
+        while (nowMs() < deadline) {
+            if (!try s.screenHas(needle)) return;
+            if (!try s.pump(50)) break;
+        }
+        s.dump();
+        std.debug.print("waiting for it to go: {s}\n", .{needle});
+        return error.TextNeverWent;
     }
 
     fn dump(s: *Session) void {
@@ -2598,6 +2617,66 @@ test "the panes follow a resize" {
     try s.resize(12, 50);
     try waitForRowCount(&s, 0, "alpha", 2);
     try s.waitForText("\u{2502}");
+}
+
+test "Alt+1 shows the left dock empty; typing reaches no buffer; Alt+Right gives the focus back; Alt+1 hides it" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.waitForText("1 alpha");
+
+    try s.send(key.alt_1);
+    try s.waitForText("empty");
+    try expectRow(&s, 0, " left"); // the dock's title, on its first row
+    try expectRow(&s, 1, " empty"); // and what it holds: nothing yet
+    try expectRow(&s, 0, "alpha"); // the pane is beside it, still showing the text
+
+    // The dock has the focus: a printable key, Enter, Backspace, Delete and a paste would go nowhere (a dock is empty).
+    try s.send("x");
+    _ = try s.pump(200);
+    try std.testing.expect(!try s.screenHas("xalpha"));
+    try std.testing.expect(!try s.screenHas("a.txt*")); // the buffer was not modified
+    try expectRow(&s, 0, "alpha");
+
+    // From the left dock the panes lie to its right; the pane that had the focus still has it.
+    try s.send(key.alt_right);
+    try s.send("y");
+    try s.waitForText("yalpha");
+    try std.testing.expect(!try s.screenHas("xyalpha"));
+
+    // A click in the dock gives it the focus (typing is swallowed); a click in the pane takes the focus back.
+    try s.send(key.click(2, 1));
+    try s.send("z");
+    _ = try s.pump(200);
+    try std.testing.expect(!try s.screenHas("z"));
+    try s.send(key.click(35, 1)); // the pane's text starts at column 35 (the dock, the gap and the gutter are left of it)
+    try s.send("w");
+    try s.waitForText("wyalpha");
+    try std.testing.expect(!try s.screenHas("z"));
+
+    try s.send(key.alt_1);
+    try s.waitForTextGone("empty");
+    try expectRow(&s, 0, "1 wyalpha"); // the panes have the whole area again
+}
+
+test "Alt+2 and Alt+3 show the right and bottom docks; Alt+Shift+1 sends the focused one to the left" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.waitForText("1 alpha");
+    try s.send(key.alt_2);
+    try s.waitForText(" right");
+    try s.send(key.alt_2);
+    try s.waitForTextGone(" right");
+    try s.send(key.alt_3);
+    try s.waitForText(" bottom");
+    // Alt+Shift+1 (a US layout's Alt+!): the bottom dock's contents go to the left dock, which opens; the bottom one closes
+    try s.send(key.alt_shift_1);
+    try s.waitForText(" left");
+    try s.waitForTextGone(" bottom");
+    try std.testing.expect(try s.screenHas("empty"));
 }
 
 test "the leader's list and the palette span the whole window, not the focused pane" {

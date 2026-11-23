@@ -40,6 +40,17 @@ pub const dock_default: [3]u32 = .{ 28, 32, 10 };
 /// The most of the room (in thousandths) a dock may take: the panes always keep the rest.
 pub const dock_max_share: u32 = 600;
 
+/// How big a dock is cut when it wants `want` cells from a room `extent` cells long: at least `dock_min`, at most its share of the room less the gap;
+/// 0 when even the smallest does not fit (an area too small for a dock gives none, never a negative size or a panic).
+fn dockFit(want: u32, extent: u32, gap: u32) u32 {
+    if (extent == 0) return 0;
+    const share: u64 = @as(u64, extent) * dock_max_share / 1000;
+    const max: u32 = @intCast(@min(share, std.math.maxInt(u32)));
+    const limit = max -| gap; // what is left is the panes'
+    if (limit < dock_min) return 0;
+    return std.math.clamp(want, dock_min, limit);
+}
+
 /// The terminal's docks: which are open, how big (cells) and which holds the focus. Pure data and geometry; the window's docks are `tiles.Docks` in pixels, behind the same
 /// `Backend.DockVTable`.
 pub const DockState = struct {
@@ -52,8 +63,41 @@ pub const DockState = struct {
     /// first, then the right, then the bottom one from what remains (so the bottom dock lies between the side ones). A size is kept between `dock_min` and
     /// `dock_max_share` of the room it is cut from, less the gap; an area too small for that gives a dock of size 0 and never a negative size or a panic.
     pub fn room(s: *const DockState, area: Rect, gap: u32) Room {
-        _ = .{ s, area, gap };
-        @panic("TODO");
+        var out: Room = .{ .panes = area };
+        // What is left of the area: the left and right docks cut from its sides, the bottom one from its foot.
+        var remaining = area;
+        for (Dock.all) |d| {
+            const i = d.index();
+            if (!s.open[i]) continue;
+            const extent: u32 = if (d == .bottom) remaining.h else remaining.w;
+            const size = dockFit(s.size[i], extent, gap);
+            switch (d) {
+                .left => {
+                    out.docks[i] = .{ .x = remaining.x, .y = remaining.y, .w = size, .h = remaining.h };
+                    if (size > 0) {
+                        const take = size +| gap;
+                        remaining.x +|= take;
+                        remaining.w -|= take;
+                    }
+                },
+                .right => {
+                    out.docks[i] = .{ .x = remaining.x + remaining.w - size, .y = remaining.y, .w = size, .h = remaining.h };
+                    if (size > 0) {
+                        const take = size +| gap;
+                        remaining.w -|= take;
+                    }
+                },
+                .bottom => {
+                    out.docks[i] = .{ .x = remaining.x, .y = remaining.y + remaining.h - size, .w = remaining.w, .h = size };
+                    if (size > 0) {
+                        const take = size +| gap;
+                        remaining.h -|= take;
+                    }
+                },
+            }
+        }
+        out.panes = remaining;
+        return out;
     }
 
     pub const Room = struct {

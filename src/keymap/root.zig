@@ -1060,4 +1060,5 @@ test {
     _ = @import("panes_test.zig");
     _ = @import("ui_panes_test.zig");
     _ = @import("ui_docks_test.zig");
+    _ = @import("docks_extra_test.zig");
 }

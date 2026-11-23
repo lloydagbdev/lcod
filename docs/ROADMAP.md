@@ -386,6 +386,46 @@ The terminal editor's chrome follows the terminal's own colours and stays that w
 
 - **To watch: memory and idle CPU (2026-11-23).** Measured on the terminal editor in a pty (the core is shared): ReleaseSafe 6 MB with no file, 9 MB with a 20 KB `.zig`, 22 MB with a 190 KB `.zig` (the syntax tree and its spans cost about 1.2 MB of heap; the rest of the growth is the text, the highlight and the allocator's slack), idle CPU 0.0%; Debug is about 9 MB more. The desktop editor was reported at 25 MB -> 100+ MB (Debug) after opening a `.zig` file: the core cannot account for that, so look at the window side (glyph atlas and texture growth, per-frame arenas, frame retention) with a headless measurement. Idle CPU in the window must be 0%: `Desktop.step` asks `cx.wakeAfter(0.25)` every turn, so the window wakes four times a second to poll; make it sleep until the next real deadline (file watch, language server, git) or an event. The text storage is a placeholder and will be reworked before 0.1.0.
 
+### Toward daily use: what is missing (2026-11-23)
+
+Both editors are close to usable every day. This is the list of what is left, ranked by how often it would get in the way. Nothing here is built yet; each item becomes its own section when it starts. Whether the editor stages and commits is **not decided** (see Version control, 3).
+
+**Essential**
+
+- **Debugging** (today: gutter marks and a status line).
+  1. A **debug pane at the bottom**, shown only while a session is alive and hidden when it stops: call stack (a click jumps to the frame), variables (scopes, expandable), watch (expressions the user adds), breakpoints (list, enable and disable), the debuggee's output, threads when there are several. Core first: stack, variables and watch as snapshot data through `Runtime` (rule 2: no layout in the core); then the shared pane in `src/keymap` for both interfaces (rule 6).
+  2. Step controls (in, over, out, continue) on keys and as leader chords; check which exist next to F5.
+  3. An evaluate prompt or debug console, and (good to have) variable values inline at the stopped line.
+  4. Conditional breakpoints and logpoints (after the breakpoint list).
+  5. Debug adapters beyond `lldb-dap` (Python, Go...): already listed under the launch configuration.
+- **Version control** (today: gutter marks, the branch, next and previous change, revert hunk; `docs/design-vcs.md`).
+  1. A **diff view**, in both modes: inline (removed lines shown dim in the buffer view, for review while typing) and side by side (in a split, which the splits model makes natural).
+  2. A **changed-files list** (a picker, like `git status`) that opens the file or its diff.
+  3. **Stage and unstage a hunk, and commit with a message prompt.** Decision pending: the design doc keeps the editor from writing to the index. If it does, always as an explicit action, never implicit.
+  4. **Blame** for the caret's line in the status bar (`git blame --porcelain`, polled).
+  5. Discard file changes, then file history.
+- **Editing and navigation** (named in the guide's "Not yet").
+  1. Bracket matching and jump to the matching bracket (small and constant: first).
+  2. Go to symbol, in the file and in the workspace (definitions and references already exist through the language server).
+  3. A problems list: every diagnostic of the workspace in a picker.
+  4. Soft wrap (decided in the design, not built), folds, indent guides.
+  5. A file tree or sidebar, and tabs or a buffer list (the pickers cover opening files, so this weighs less).
+
+**Good to have**
+
+- An integrated terminal pane, or the lighter form: run a command, show its output, jump to the error (a problem matcher).
+- Reloading `settings.zon` without a restart; `theme = "system"`; theme overrides of the other tokens.
+- Rename symbol, code actions and quick fixes (check which are already wired).
+- Restoring a session: open files, layout, carets.
+- Search and replace across files (check what exists).
+- Merge-conflict helpers: accept ours, theirs or both from the marker lines.
+- Per-language settings (tab width, formatter).
+- Files that are not valid UTF-8 (today refused) and images.
+
+**Housekeeping before calling it a daily driver:** the window's idle wakeups and memory growth (see "To watch: memory and idle CPU"), the desktop crash seen once, and the real text storage (below).
+
+**Suggested order:** (1) the debug pane, core data first; (2) the diff view with the changed-files list; (3) bracket matching, go to symbol and the problems list, small units OpenCode can take in parallel with the first two; (4) the window's idle CPU and memory, alongside.
+
 ### To watch: a desktop crash, and bars under lists
 
 - A **crash of the desktop editor** was seen once (2026-11-22, build `ed62040`) and not reproduced: Debug on X11 with every new prompt, list, pane operation, mouse path and window resize showed nothing. Untried: the native Wayland backend, a Release build, a language server or debugger running. USER_GUIDE section 15 says what to report. Until it is found, the first thing to ask on a report is the terminal output of `fugon-desktop` run from a shell.

@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Instructions for coding agents (and a quick orientation for people) working in this repository. Read this first; `docs/ROADMAP.md` has the
-design and the reasons, `docs/design-vcs.md` the git awareness, `docs/USER_GUIDE.md` what the editors do for the user.
+design and the reasons, `docs/design-vcs.md` the git awareness, `docs/design-agents.md` the agent decisions (ACP and `--listen`),
+`docs/USER_GUIDE.md` what the editors do for the user.
 
 ## What this is
 

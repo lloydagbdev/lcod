@@ -108,6 +108,8 @@ pub const Ui = struct {
     /// The bottom dock was opened by `debugSync` when a session began (it is closed when the session ends, unless the user closed it first or it was open before).
     debug_opened: bool = false,
     debug_was_active: bool = false,
+    /// The breakpoint (an index into the pane's list) whose condition or log message the open prompt is editing.
+    debug_edit: usize = 0,
     /// How many rows the pane has in the dock (the host sets it when it lays the dock out): what the page keys move by. A host that lays out its own docks
     /// (the window) sets it; the terminal's `dockRows` is the same number.
     debug_rows: usize = 10,
@@ -220,10 +222,10 @@ pub const Ui = struct {
         }
     }
 
-    /// The bottom dock is open and a session exists: the dock shows the pane instead of "empty".
+    /// The bottom dock is open: it shows the debug pane (its breakpoint list is the user's, so it needs no session; the other tabs say "not debugging").
     pub fn debugDockShown(ui: *Ui) bool {
-        const panel = if (ui.debug_panel) |*p| p else return false;
-        return panel.active and ui.dockOpen(.bottom);
+        if (ui.debug_panel == null) return false;
+        return ui.dockOpen(.bottom);
     }
 
     /// The pane's rows for a dock `rows` tall, in `frame`'s memory; null when `debugDockShown` is false.
@@ -251,6 +253,14 @@ pub const Ui = struct {
             .run => |what| try rt.run(.{ .debug_inspect = what }),
             .ask_watch => try ui.prompt.show(gpa, .debug_watch, ""),
             .ask_eval => try ui.prompt.show(gpa, .debug_eval, ""),
+            .ask_condition => |i| {
+                ui.debug_edit = i;
+                try ui.prompt.show(gpa, .debug_condition, panel.breakpoints[i].condition);
+            },
+            .ask_log => |i| {
+                ui.debug_edit = i;
+                try ui.prompt.show(gpa, .debug_log, panel.breakpoints[i].log_message);
+            },
         }
     }
 
@@ -622,6 +632,15 @@ pub const Ui = struct {
                         };
                         try rt.run(.{ .debug_inspect = what });
                     }
+                },
+                .debug_condition, .debug_log => {
+                    // an empty text clears the condition or the message
+                    const kind = pr.kind;
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    const at: editor.BreakpointText = .{ .index = ui.debug_edit, .text = text };
+                    try rt.run(.{ .debug_inspect = if (kind == .debug_condition) .{ .breakpoint_condition = at } else .{ .breakpoint_log = at } });
                 },
                 .workspace_symbols => {
                     const text = try gpa.dupe(u8, pr.text());

@@ -39,6 +39,10 @@ pub const Prompt = struct {
         debug_watch,
         /// An expression to evaluate in the debug console (`debug_inspect` `eval`).
         debug_eval,
+        /// The condition of a breakpoint (`debug_inspect` `breakpoint_condition`; empty clears it).
+        debug_condition,
+        /// The log message of a breakpoint, which makes it a logpoint (`breakpoint_log`; empty clears it).
+        debug_log,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -57,6 +61,8 @@ pub const Prompt = struct {
             .workspace_symbols => "Symbols in the project",
             .debug_watch => "Watch expression",
             .debug_eval => "Evaluate",
+            .debug_condition => "Breakpoint condition (empty clears)",
+            .debug_log => "Log message (empty clears)",
         };
     }
 

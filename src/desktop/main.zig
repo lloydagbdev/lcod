@@ -877,8 +877,24 @@ fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palet
     if (snap_row.breakpoint) {
         if (snap_row.breakpoint_unverified) {
             canvas.rect(mark, .{ .stroke = pal.breakpoint, .radius = side / 2, .stroke_width = 1 });
-        } else {
-            canvas.rect(mark, .{ .fill = pal.breakpoint });
+        } else switch (snap_row.breakpoint_kind) {
+            .plain => canvas.rect(mark, .{ .fill = pal.breakpoint }),
+            // a diamond: filled for a conditional breakpoint, an outline for a logpoint
+            .conditional, .log => {
+                var buf: [512]u8 align(8) = undefined;
+                var fixed = std.heap.FixedBufferAllocator.init(&buf);
+                const alloc = fixed.allocator();
+                var path: gris.Path = .{};
+                defer path.deinit(alloc);
+                const cx = mark.x + mark.w / 2;
+                const cy = mark.y + mark.h / 2;
+                path.moveTo(alloc, cx, mark.y) catch return;
+                path.lineTo(alloc, mark.x + mark.w, cy) catch return;
+                path.lineTo(alloc, cx, mark.y + mark.h) catch return;
+                path.lineTo(alloc, mark.x, cy) catch return;
+                path.close(alloc) catch return;
+                if (snap_row.breakpoint_kind == .conditional) canvas.fillPath(&path, pal.breakpoint) else canvas.strokePath(&path, 1.5, pal.breakpoint);
+            },
         }
     }
     if (snap_row.execution) canvas.rect(mark, .{ .fill = pal.execution_mark });

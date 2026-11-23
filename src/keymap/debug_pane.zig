@@ -45,8 +45,8 @@ pub const Line = struct {
     cursor: bool,
 };
 
-/// A key the pane understands: the host maps its own keys (the arrows, Tab, Enter, Delete, `a` and `e`) to these.
-pub const Key = enum { up, down, left, right, page_up, page_down, home, end, next_section, prev_section, enter, delete, add_watch, evaluate };
+/// A key the pane understands: the host maps its own keys (the arrows, Tab, Enter, Delete, `a`, `e`, `c` and `l`) to these.
+pub const Key = enum { up, down, left, right, page_up, page_down, home, end, next_section, prev_section, enter, delete, add_watch, evaluate, condition, log_message };
 
 /// What the host does after a key.
 pub const Effect = union(enum) {
@@ -57,6 +57,10 @@ pub const Effect = union(enum) {
     ask_watch,
     /// Open the prompt for an expression to evaluate in the console (the host then runs `.eval`).
     ask_eval,
+    /// Open the prompt for the condition of breakpoint `index` of the list (prefilled with the one it has; the host then runs `.breakpoint_condition`, an empty text clears).
+    ask_condition: usize,
+    /// Open the prompt for the log message of breakpoint `index` (prefilled; the host then runs `.breakpoint_log`).
+    ask_log: usize,
 };
 
 pub const View = struct {
@@ -155,6 +159,12 @@ pub const Pane = struct {
             .evaluate => {
                 if (panel.active) effect = .ask_eval;
             },
+            .condition => {
+                if (p.section == .breakpoints and p.cursor < panel.breakpoints.len) effect = .{ .ask_condition = p.cursor };
+            },
+            .log_message => {
+                if (p.section == .breakpoints and p.cursor < panel.breakpoints.len) effect = .{ .ask_log = p.cursor };
+            },
             .next_section, .prev_section => unreachable,
         }
         p.follow(rows);
@@ -203,8 +213,13 @@ pub const Pane = struct {
                 },
                 .breakpoints => blk: {
                     const row = panel.breakpoints[index];
+                    const mark: []const u8 = if (!row.verified) "\u{25cb}" else if (row.log_message.len != 0) "\u{25c7}" else if (row.condition.len != 0) "\u{25c6}" else "\u{25cf}";
+                    var text: std.ArrayList(u8) = .empty;
+                    try text.print(frame, "{s} {s}", .{ mark, row.text });
+                    if (row.condition.len != 0) try text.print(frame, "  if {s}", .{row.condition});
+                    if (row.log_message.len != 0) try text.print(frame, "  log {s}", .{row.log_message});
                     break :blk .{
-                        .text = try std.fmt.allocPrint(frame, "{s} {s}", .{ if (row.verified) "\u{25cf}" else "\u{25cb}", row.text }),
+                        .text = text.items,
                         .tone = if (row.verified) .normal else .dim,
                         .cursor = index == p.cursor,
                     };
@@ -361,11 +376,13 @@ fn outputLineAt(panel: *const editor.DebugPanel, index: usize) []const u8 {
     return "";
 }
 
-/// The key a typed letter is in the pane: `a` adds a watch, `e` evaluates. Null for any other character.
+/// The key a typed letter is in the pane: `a` adds a watch, `e` evaluates, `c` sets a breakpoint's condition, `l` its log message. Null for any other character.
 pub fn charKey(cp: u21) ?Key {
     return switch (cp) {
         'a' => .add_watch,
         'e' => .evaluate,
+        'c' => .condition,
+        'l' => .log_message,
         else => null,
     };
 }

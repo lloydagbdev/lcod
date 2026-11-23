@@ -175,7 +175,11 @@ fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
     const mark: vaxis.Segment = if (snap_row.execution)
         .{ .text = "▶", .style = .{ .fg = .{ .index = 3 }, .bold = true } }
     else if (snap_row.breakpoint)
-        .{ .text = if (snap_row.breakpoint_unverified) "○" else "●", .style = .{ .fg = .{ .index = 1 } } }
+        .{ .text = if (snap_row.breakpoint_unverified) "○" else switch (snap_row.breakpoint_kind) {
+            .plain => "●",
+            .conditional => "◆",
+            .log => "◇",
+        }, .style = .{ .fg = .{ .index = 1 } } }
     else if (keymap.status.strongestDiagnostic(snap_row.decorations)) |kind| switch (kind) {
         // a diagnostic on the line, when the debugger has no mark there: the same colours as its underline
         .diagnostic_error => .{ .text = "!", .style = .{ .fg = .{ .index = 1 }, .bold = true } },
@@ -1298,6 +1302,8 @@ fn debugKeyOf(key: vaxis.Key) ?keymap.debug_pane.Key {
     if (key.matches(vaxis.Key.delete, none)) return .delete;
     if (key.matches('a', none)) return .add_watch;
     if (key.matches('e', none)) return .evaluate;
+    if (key.matches('c', none)) return .condition;
+    if (key.matches('l', none)) return .log_message;
     return null;
 }
 

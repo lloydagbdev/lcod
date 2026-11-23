@@ -310,7 +310,7 @@ test "the session ends: the dock the pane opened closes; one the user opened sta
         try fx.waitState(.off);
         try fx.turn();
         try testing.expect(fx.ui.dockOpen(.bottom));
-        try testing.expect(!fx.ui.debugDockShown()); // an empty dock again
+        try testing.expect(fx.ui.debugDockShown()); // the open bottom dock shows the pane, with no session too (its breakpoint list is the user's)
     }
     {
         var fx: Fx = undefined;
@@ -342,4 +342,43 @@ test "a hidden pane asks the adapter for nothing beyond the top frame, and a sho
     try fx.ui.paneAction(gpa, &fx.rt, .{ .dock_toggle = .bottom }); // closed
     try fx.turn();
     try testing.expect(!fx.ui.debug_told);
+}
+
+test "Breakpoints tab, with no session: `c` asks for the condition (prefilled), Enter sets it, an empty text clears it; `l` does the same for the log message" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.breakpoint(3);
+    try fx.ui.paneAction(gpa, &fx.rt, .{ .dock_toggle = .bottom }); // opened by the user, with the focus
+    try fx.ui.debugSync(gpa, &fx.rt);
+    try testing.expect(fx.ui.debugOwnsKeys());
+    fx.ui.debug_pane.section = .breakpoints;
+    try fx.ui.debugKey(gpa, &fx.rt, keymap.debug_pane.charKey('c').?, 20);
+    try testing.expectEqual(keymap.Prompt.Kind.debug_condition, fx.ui.prompt.kind);
+    try testing.expectEqualStrings("", fx.ui.prompt.text());
+    try fx.type_("x > 3");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try testing.expect(!fx.ui.prompt.open);
+    try fx.ui.debugSync(gpa, &fx.rt);
+    try testing.expectEqualStrings("x > 3", fx.ui.debug_panel.?.breakpoints[0].condition);
+    // asked again, the prompt holds what is there; an empty text clears it
+    try fx.ui.debugKey(gpa, &fx.rt, .condition, 20);
+    try testing.expectEqualStrings("x > 3", fx.ui.prompt.text());
+    fx.ui.prompt.clear();
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try fx.ui.debugSync(gpa, &fx.rt);
+    try testing.expectEqualStrings("", fx.ui.debug_panel.?.breakpoints[0].condition);
+    // the log message
+    try fx.ui.debugKey(gpa, &fx.rt, keymap.debug_pane.charKey('l').?, 20);
+    try testing.expectEqual(keymap.Prompt.Kind.debug_log, fx.ui.prompt.kind);
+    try fx.type_("hit {x}");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try fx.ui.debugSync(gpa, &fx.rt);
+    try testing.expectEqualStrings("hit {x}", fx.ui.debug_panel.?.breakpoints[0].log_message);
+    // Esc cancels
+    try fx.ui.debugKey(gpa, &fx.rt, .condition, 20);
+    try fx.type_("zzz");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .escape);
+    try fx.ui.debugSync(gpa, &fx.rt);
+    try testing.expectEqualStrings("", fx.ui.debug_panel.?.breakpoints[0].condition);
 }

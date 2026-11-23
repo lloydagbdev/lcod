@@ -30,7 +30,7 @@ const console = [_]editor.DebugConsoleRow{
     .{ .input = false, .text = "val(x)" },
 };
 const breakpoints = [_]editor.DebugBreakpointRow{
-    .{ .text = "a.zig:3", .path = "/p/a.zig", .line = 3, .verified = true },
+    .{ .text = "a.zig:3", .path = "/p/a.zig", .line = 3, .verified = true, .condition = "x > 3" },
     .{ .text = "a.zig:8", .path = "/p/a.zig", .line = 8, .verified = false },
 };
 const output = [_][]const u8{ "hello\n", "world\n" };
@@ -308,7 +308,7 @@ test "breakpoints: a filled mark for a placed one, a hollow one (dim) for one th
     defer arena.deinit();
     const v = try pane.view(arena.allocator(), &p, 10);
     try testing.expectEqual(@as(usize, 2), v.lines.len);
-    try testing.expectEqualStrings("\u{25cf} a.zig:3", v.lines[0].text);
+    try testing.expectEqualStrings("\u{25c6} a.zig:3  if x > 3", v.lines[0].text);
     try testing.expectEqual(dp.Tone.normal, v.lines[0].tone);
     try testing.expectEqualStrings("\u{25cb} a.zig:8", v.lines[1].text);
     try testing.expectEqual(dp.Tone.dim, v.lines[1].tone);
@@ -342,4 +342,47 @@ test "no breakpoints: the note says how to set one" {
     defer arena.deinit();
     try testing.expectEqualStrings("no breakpoints (F9 toggles one)", (try pane.view(arena.allocator(), &p, 10)).note);
     try testing.expectEqual(dp.Effect.none, pane.key(&p, .enter, 10));
+}
+
+test "breakpoints: `c` asks for the condition and `l` for the log message of the row under the cursor, only in this section" {
+    var p = panel(true);
+    defer p.deinit();
+    var pane: Pane = .{ .section = .breakpoints };
+    try testing.expectEqual(@as(usize, 0), pane.key(&p, .condition, 10).ask_condition);
+    _ = pane.key(&p, .down, 10);
+    try testing.expectEqual(@as(usize, 1), pane.key(&p, .condition, 10).ask_condition);
+    try testing.expectEqual(@as(usize, 1), pane.key(&p, .log_message, 10).ask_log);
+    // no breakpoints, or another section: nothing
+    pane.section = .watch;
+    try testing.expectEqual(dp.Effect.none, pane.key(&p, .condition, 10));
+    try testing.expectEqual(dp.Effect.none, pane.key(&p, .log_message, 10));
+    pane.section = .breakpoints;
+    p.breakpoints = &.{};
+    try testing.expectEqual(dp.Effect.none, pane.key(&p, .condition, 10));
+}
+
+test "breakpoints: a conditional one shows its condition, a logpoint its message, and the kind of mark" {
+    var p = panel(true);
+    defer p.deinit();
+    const bps = [_]editor.DebugBreakpointRow{
+        .{ .text = "a.zig:3", .path = "/p/a.zig", .line = 3, .verified = true, .condition = "x > 3" },
+        .{ .text = "a.zig:5", .path = "/p/a.zig", .line = 5, .verified = true, .log_message = "hit {x}" },
+        .{ .text = "a.zig:8", .path = "/p/a.zig", .line = 8, .verified = true, .condition = "y", .log_message = "both" },
+        .{ .text = "a.zig:9", .path = "/p/a.zig", .line = 9, .verified = false, .condition = "z" },
+    };
+    p.breakpoints = &bps;
+    var pane: Pane = .{ .section = .breakpoints };
+    try expectRows(&pane, &p, 10, &.{
+        "\u{25c6} a.zig:3  if x > 3",
+        "\u{25c7} a.zig:5  log hit {x}",
+        "\u{25c7} a.zig:8  if y  log both",
+        "\u{25cb} a.zig:9  if z",
+    });
+}
+
+test "the letters: `c` is the condition and `l` the log message" {
+    try testing.expectEqual(@as(?dp.Key, .condition), dp.charKey('c'));
+    try testing.expectEqual(@as(?dp.Key, .log_message), dp.charKey('l'));
+    try testing.expectEqual(@as(?dp.Key, .add_watch), dp.charKey('a'));
+    try testing.expectEqual(@as(?dp.Key, null), dp.charKey('x'));
 }

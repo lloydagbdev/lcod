@@ -2041,6 +2041,31 @@ test "a breakpoint shows in the gutter when the file has more than 999 lines" {
     try std.testing.expect(found);
 }
 
+test "the breakpoint list in the bottom dock, with no session: c sets a condition (the mark becomes a diamond), l a log message" {
+    var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\nthree\nfour\nfive\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.down ++ key.down); // line 3
+    try s.send(key.f9);
+    try s.send(key.alt_3); // the bottom dock, with the focus
+    try s.waitForText("Breakpoints");
+    try s.send(key.tab ++ key.tab ++ key.tab); // Stack, Variables, Watch, Breakpoints
+    try s.waitForText("a.zig:3");
+    try s.send("c");
+    try s.waitForText("Breakpoint condition");
+    try s.send("x > 3\r");
+    try s.waitForText("if x > 3");
+    try expectRow(&s, 2, "\u{25c6}"); // the gutter's diamond
+    try s.send("l");
+    try s.waitForText("Log message");
+    try s.send("hit\r");
+    try s.waitForText("log hit");
+    try expectRow(&s, 2, "\u{25c7}");
+    try s.send(key.delete); // the breakpoint is gone
+    try s.waitForText("no breakpoints");
+}
+
 test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
     defer d.deinit();
@@ -2770,11 +2795,11 @@ test "Alt+2 and Alt+3 show the right and bottom docks; Alt+Shift+1 sends the foc
     try s.send(key.alt_2);
     try s.waitForTextGone(" right");
     try s.send(key.alt_3);
-    try s.waitForText(" bottom");
+    try s.waitForText("Breakpoints");
     // Alt+Shift+1 (a US layout's Alt+!): the bottom dock's contents go to the left dock, which opens; the bottom one closes
     try s.send(key.alt_shift_1);
     try s.waitForText(" left");
-    try s.waitForTextGone(" bottom");
+    try s.waitForTextGone("Breakpoints");
     try std.testing.expect(try s.screenHas("empty"));
 }
 

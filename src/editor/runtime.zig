@@ -790,7 +790,7 @@ pub const Runtime = struct {
             .definition => try rt.requestDefinition(),
             .definition_back => try rt.jumpBack(),
             .auto_complete => try rt.toggleAutoComplete(),
-            .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
+            .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
             else => try rt.ws.run(cmd),
         }
     }
@@ -822,7 +822,7 @@ pub const Runtime = struct {
             .code_action => |i| return rt.codeActionAvailable(i),
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete => return true,
-            .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
+            .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
             else => return rt.ws.available(cmd),
         }
     }
@@ -1472,6 +1472,10 @@ pub const Runtime = struct {
     const toggleAutoComplete = runtime_lsp.toggleAutoComplete;
     const autoCompleteAfter = runtime_lsp.autoCompleteAfter;
     const debugStatus = runtime_dap.debugStatus;
+    /// A number that changes whenever what `fillDebugPanel` would give changes (the session learned something, the user toggled a row): a host refills its panel only then.
+    pub const debugPanelVersion = runtime_dap.debugPanelVersion;
+    /// Fills `panel` (after `panel.reset()`) with what the debug pane shows now.
+    pub const fillDebugPanel = runtime_dap.fillDebugPanel;
     const debugAvailable = runtime_dap.debugAvailable;
     const runDebug = runtime_dap.runDebug;
     const serviceDap = runtime_dap.serviceDap;

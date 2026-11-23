@@ -28,6 +28,13 @@ pub const State = struct {
     last_launch: ?usize = null,
     last_launch_name: []u8 = &.{},
     last_launch_program: []u8 = &.{},
+    /// A host shows the debug pane (`Command.debug_inspect.panel`): stops are inspected while it is true.
+    panel_wanted: bool = false,
+    /// The variable rows the user toggled at this stop, by reference: a scope that is not expensive is shown unless it is in here, anything else is hidden unless it is
+    /// (cleared at each new stop, because an adapter's references mean nothing across stops).
+    toggled: std.ArrayList(i64) = .empty,
+    /// Bumped by everything that changes the panel's rows (`debugPanelVersion`).
+    panel_version: u64 = 0,
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         if (self.client) |c| c.deinit();
@@ -35,6 +42,7 @@ pub const State = struct {
         gpa.free(self.last_launch_name);
         gpa.free(self.last_launch_program);
         self.synced.deinit(gpa);
+        self.toggled.deinit(gpa);
     }
 };
 
@@ -56,6 +64,11 @@ pub fn debugStatus(rt: *const Runtime) @import("snapshot.zig").Debug {
 /// session; continue and the steps need a session stopped; stop needs a session.
 pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
     return switch (cmd) {
+        // the panel switch is always allowed; the others need a stopped program
+        .debug_inspect => |what| switch (what) {
+            .panel => true,
+            else => if (rt.dap.client) |c| c.session.state == .stopped else false,
+        },
         .debug_breakpoint => true,
         .debug_start, .debug_start_with, .debug_start_builtin => rt.dap.enabled and rt.dap.client == null,
         .debug_create_launch => true,
@@ -83,6 +96,10 @@ pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
 /// Every message goes to `dap.message` (`setDebugMessage`), and `redraw` is set when state or message changes.
 pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
     switch (cmd) {
+        .debug_inspect => |what| {
+            _ = what;
+            @panic("TODO");
+        },
         .debug_breakpoint => {
             _ = try rt.ws.current().toggleBreakpoint();
             try syncBreakpoints(rt, rt.ws.currentId());
@@ -556,4 +573,14 @@ fn setDebugMessage(rt: *Runtime, comptime fmt: []const u8, args: anytype) Runtim
     rt.gpa.free(rt.dap.message);
     rt.dap.message = message;
     rt.redraw = true;
+}
+
+pub fn debugPanelVersion(rt: *const Runtime) u64 {
+    _ = rt;
+    @panic("TODO");
+}
+
+pub fn fillDebugPanel(rt: *Runtime, panel: *core.DebugPanel) Runtime.Error!void {
+    _ = .{ rt, panel };
+    @panic("TODO");
 }

@@ -35,6 +35,30 @@ pub const LanguageHealth = @import("health.zig").LanguageHealth;
 pub const LaunchEntry = @import("launch_info.zig").LaunchEntry;
 pub const LaunchList = @import("launch_info.zig").LaunchList;
 pub const LaunchPlan = @import("launch_info.zig").LaunchPlan;
+/// What the debug pane shows (`Runtime.fillDebugPanel`, see `debug_panel.zig`) and the actions on it (`Command.debug_inspect`).
+pub const DebugPanel = @import("debug_panel.zig").Panel;
+pub const DebugFrameRow = @import("debug_panel.zig").FrameRow;
+pub const DebugThreadRow = @import("debug_panel.zig").ThreadRow;
+pub const DebugVariableRow = @import("debug_panel.zig").VariableRow;
+pub const DebugWatchRow = @import("debug_panel.zig").WatchRow;
+pub const DebugConsoleRow = @import("debug_panel.zig").ConsoleRow;
+
+/// What a host asks of the debug session besides moving the program (`Command.debug_inspect`). Strings are borrowed: the runtime copies what it keeps.
+pub const DebugInspect = union(enum) {
+    /// The host shows the debug pane (true) or stopped showing it: while it does, every stop is inspected (frames, threads, variables, watches), and when it
+    /// does not nothing beyond the stop's top frame is asked of the adapter.
+    panel: bool,
+    /// Looks at frame `index` of the stack: the execution mark and the caret go to it, and the variables are its.
+    select_frame: usize,
+    /// Makes this thread the one stepping and the stack are about.
+    select_thread: i64,
+    /// Shows or hides the children of a scope or a variable (by the reference of its row); showing asks for them when they are not known.
+    toggle_variable: i64,
+    watch_add: []const u8,
+    watch_remove: usize,
+    /// Evaluates an expression for the debug console.
+    eval: []const u8,
+};
 pub const ToolHealth = @import("health.zig").ToolHealth;
 pub const ServerState = @import("health.zig").ServerState;
 pub const ServerFeatures = @import("health.zig").Features;
@@ -485,6 +509,8 @@ pub const Command = union(enum) {
     debug_step_in,
     debug_step_out,
     debug_stop,
+    /// Looking at a stop: the debug pane's actions (`DebugInspect`).
+    debug_inspect: DebugInspect,
 
     undo,
     redo,
@@ -880,7 +906,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -1029,7 +1055,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -2316,6 +2342,7 @@ test {
     _ = @import("runtime_inject_test.zig");
     _ = @import("runtime_health_test.zig");
     _ = @import("runtime_launch_test.zig");
+    _ = @import("runtime_debug_panel_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");
     _ = @import("runtime_why_test.zig");

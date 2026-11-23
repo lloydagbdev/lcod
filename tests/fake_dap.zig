@@ -5,7 +5,7 @@
 //! lowest line of the file it heard of first) with `stopped` (`breakpoint`); `continue` runs to the next breakpoint of that file, or when
 //! there is none ends the program (`exited` with code 0, then `terminated`). `next`, `stepIn` and `stepOut` stop at the following line
 //! with reason `step` (the frame is `main`, `callee` after a step in); each is answered, then `continued`, then `stopped`. `stackTrace`
-//! answers one frame at the current place; `disconnect` is answered and ends the adapter. With no breakpoints at all the program
+//! answers one frame at the current place (asked for more than one level: that frame and `outer`, line 2, of the same file); `threads` lists `main` (1) and `worker` (2); `scopes` are `Locals` (11) and `Registers` (12, expensive); `variables` 11 are `x` and `p` (21, a struct of `a` and `b`), 12 is `rax`; `evaluate` answers `val(<expression>)`, and `bad` is refused with "cannot evaluate"; `disconnect` is answered and ends the adapter. With no breakpoints at all the program
 //! ends at once. With `--fail-launch` the `launch` answer is a failure ("cannot launch the program"). Anything else is answered with an
 //! empty success. Requests from the adapter, such as `runInTerminal`, are never sent.
 const std = @import("std");
@@ -101,8 +101,36 @@ pub fn main(init: std.process.Init) !void {
                 }
                 running = true;
                 try stopAtNext(gpa, out, &seq, sources.items, &at_path, &at_line, &running, true);
+            } else if (std.mem.eql(u8, command, "threads")) {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .threads = &[_]struct { id: i64, name: []const u8 }{ .{ .id = 1, .name = "main" }, .{ .id = 2, .name = "worker" } } } });
+            } else if (std.mem.eql(u8, command, "scopes")) {
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .scopes = &[_]struct { name: []const u8, variablesReference: i64, expensive: bool }{ .{ .name = "Locals", .variablesReference = 11, .expensive = false }, .{ .name = "Registers", .variablesReference = 12, .expensive = true } } } });
+            } else if (std.mem.eql(u8, command, "variables")) {
+                const Var = struct { name: []const u8, value: []const u8, type: []const u8, variablesReference: i64 };
+                const ref = rpc.json.getInt(arguments, "variablesReference") orelse 0;
+                const list: []const Var = switch (ref) {
+                    11 => &.{ .{ .name = "x", .value = "5", .type = "i32", .variablesReference = 0 }, .{ .name = "p", .value = "{...}", .type = "Point", .variablesReference = 21 } },
+                    21 => &.{ .{ .name = "a", .value = "1", .type = "i32", .variablesReference = 0 }, .{ .name = "b", .value = "2", .type = "i32", .variablesReference = 0 } },
+                    12 => &.{.{ .name = "rax", .value = "0", .type = "u64", .variablesReference = 0 }},
+                    else => &.{},
+                };
+                try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .variables = list } });
+            } else if (std.mem.eql(u8, command, "evaluate")) {
+                const expression = rpc.json.getString(arguments, "expression") orelse "";
+                if (std.mem.eql(u8, expression, "bad")) {
+                    try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = false, .command = command, .message = "cannot evaluate" });
+                } else {
+                    const result = try std.fmt.allocPrint(gpa, "val({s})", .{expression});
+                    defer gpa.free(result);
+                    try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .result = result, .type = "i32", .variablesReference = @as(i64, 0) } });
+                }
             } else if (std.mem.eql(u8, command, "stackTrace")) {
-                if (running or at_path.len == 0) {
+                if (!running and at_path.len > 0 and (rpc.json.getInt(arguments, "levels") orelse 1) > 1) {
+                    try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .stackFrames = &[_]struct { id: i64, name: []const u8, line: u32, column: u32, source: struct { path: []const u8 } }{
+                        .{ .id = 1, .name = at_name, .line = at_line, .column = 1, .source = .{ .path = at_path } },
+                        .{ .id = 2, .name = "outer", .line = 2, .column = 1, .source = .{ .path = at_path } },
+                    }, .totalFrames = 2 } });
+                } else if (running or at_path.len == 0) {
                     try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .stackFrames = &[_]u8{}, .totalFrames = 0 } });
                 } else {
                     try emit(gpa, out, .{ .seq = nextSeq(&seq), .type = "response", .request_seq = request_seq, .success = true, .command = command, .body = .{ .stackFrames = &[_]struct { id: i64, name: []const u8, line: u32, column: u32, source: struct { path: []const u8 } }{

@@ -1,6 +1,7 @@
-//! Version control in the runtime: the repository the root is in, the branch, and for each open file the committed text and the marks of how the
-//! buffer differs from it (`vcs` module, `docs/design-vcs.md`). Off unless the host turns it on (`FUGON_NO_VCS=1` keeps it off, like the language
-//! servers' `FUGON_NO_LSP`); with it off the runtime starts no process and reads no `.git`. Part of `Runtime`; the aliases are in `runtime.zig`.
+//! Version control in the runtime: the repository the root is in, the branch, for each open file the committed text and the marks of how the
+//! buffer differs from it, the revert of the changed stretch under the caret, and the changed files `git status` reports (`vcs` module,
+//! `docs/design-vcs.md`). Off unless the host turns it on (`FUGON_NO_VCS=1` keeps it off, like the language servers' `FUGON_NO_LSP`); with it
+//! off the runtime starts no process and reads no `.git`. Part of `Runtime`; the aliases are in `runtime.zig`.
 const std = @import("std");
 const core = @import("root.zig");
 const vcs = @import("vcs");
@@ -37,12 +38,17 @@ pub const State = struct {
     checked_root: ?[]u8 = null,
     /// How often `git status` is asked for the changed files (every `poll` when 0): the list is a look at the disk, not live.
     changed_poll_ms: u32 = 3000,
+    /// What `git status` said last (paths owned by the state), and when it was asked: a failing git leaves the last one.
+    changed: std.ArrayList(vcs.git.ChangedFile) = .empty,
+    last_changed_check: ?i96 = null,
     /// What the status bar shows for `head`: the branch, or `@` and the short commit (owned).
     label: std.ArrayList(u8) = .empty,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         for (s.entries.items) |*e| e.base.deinit(gpa);
         s.entries.deinit(gpa);
+        for (s.changed.items) |f| gpa.free(f.path);
+        s.changed.deinit(gpa);
         if (s.repo) |*r| r.deinit(gpa);
         if (s.head) |*h| h.deinit(gpa);
         if (s.checked_root) |root| gpa.free(root);
@@ -60,7 +66,7 @@ pub fn vcsBranch(rt: *const Runtime) []const u8 {
 /// again then), checks the stamp of `HEAD` and the ref files every `head_poll_ms` and, when it changed (a different branch or commit, or a
 /// commit on the current branch), re-reads `HEAD` and loads the committed text of every entry again and makes its marks; for each open file
 /// with an entry, when the buffer's text changed since the marks were made and has been quiet for `quiet_ms`, makes the marks again; and gives
-/// the buffer the marks (`Buffer.setChangeMarks`).
+/// the buffer the marks (`Buffer.setChangeMarks`). Also asks `git status` for the changed files when `changed_poll_ms` says it is due.
 pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
     if (!rt.vcs.enabled) return;
     _ = try syncRepo(rt);
@@ -105,6 +111,35 @@ pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
         e.changed_at = since;
         if (now - since >= quiet_ns) try markEntry(rt, e);
     }
+    try serviceChanged(rt);
+}
+
+/// Asks `git status` for the changed files when it is due (`changed_poll_ms`, every poll when 0) and keeps the answer. Off the key
+/// path, like every other process here: a failure leaves the last list and is never shown.
+fn serviceChanged(rt: *Runtime) Runtime.Error!void {
+    const repo = rt.vcs.repo orelse {
+        clearChanged(rt);
+        return;
+    };
+    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+    const due = if (rt.vcs.changed_poll_ms == 0)
+        true
+    else if (rt.vcs.last_changed_check) |last|
+        now - last >= @as(i96, rt.vcs.changed_poll_ms) * std.time.ns_per_ms
+    else
+        true;
+    if (!due) return;
+    rt.vcs.last_changed_check = now;
+    const files = (try vcs.git.status(rt.gpa, rt.io, repo, rt.root)) orelse return;
+    clearChanged(rt);
+    rt.vcs.changed = .fromOwnedSlice(files);
+}
+
+/// Forgets the changed-files list and the memory of it (`git status` will be asked again).
+fn clearChanged(rt: *Runtime) void {
+    for (rt.vcs.changed.items) |f| rt.gpa.free(f.path);
+    rt.vcs.changed.deinit(rt.gpa);
+    rt.vcs.changed = .empty;
 }
 
 /// A file was opened, saved, reloaded or renamed (`save_as`): loads its committed text (`git show HEAD:<path>`; only for a file inside the repository)
@@ -139,6 +174,8 @@ fn syncRepo(rt: *Runtime) Runtime.Error!bool {
         try clearMarks(rt, e.id);
     }
     rt.vcs.entries.clearRetainingCapacity();
+    clearChanged(rt);
+    rt.vcs.last_changed_check = null;
     if (rt.vcs.repo) |*r| r.deinit(rt.gpa);
     rt.vcs.repo = null;
     clearHead(rt);
@@ -209,6 +246,14 @@ fn relativeTo(rt: *Runtime, path: []const u8) Runtime.Error!?[]u8 {
         if (c.* == '\\') c.* = '/';
     }
     return rel;
+}
+
+/// The entry of a buffer, if it has one.
+fn entryOf(rt: *const Runtime, id: core.BufferId) ?*const Entry {
+    for (rt.vcs.entries.items) |*e| {
+        if (e.id == id) return e;
+    }
+    return null;
 }
 
 fn entryFor(rt: *Runtime, id: core.BufferId) Runtime.Error!*Entry {
@@ -319,29 +364,125 @@ fn markEntry(rt: *Runtime, e: *Entry) Runtime.Error!void {
 }
 
 /// How a file differs from the last commit (staged and unstaged changes are not told apart: the editor does not stage).
-pub const ChangeStatus = enum { modified, added, deleted, renamed, untracked, conflicted };
+pub const ChangeStatus = vcs.git.Status;
 
 pub const ChangedFile = struct {
-    /// Relative to the repository's root, `/` separated (the repository's root is the project's root, or an ancestor of it: then the path is relative to the project's root).
+    /// Relative to the project's root, `/` separated (the repository's root is the project's root or an ancestor of it; an entry outside
+    /// the project is left out).
     path: []const u8,
     status: ChangeStatus,
 };
 
-/// Whether `vcs_revert_hunk` would do something: version control is on, the current buffer has marks, and the caret is in a changed stretch.
+/// Whether `vcs_revert_hunk` would do something: version control is on, the current buffer has an entry with committed text (not
+/// untracked, not unavailable), and the caret is on a line the buffer's current change marks say changed. Cheap on purpose: no diff and no
+/// process at query time; the marks may be a little behind the text, and the command compares again.
 pub fn revertHunkAvailable(rt: *const Runtime) bool {
-    _ = rt;
-    return false; // skeleton: a stub that answers, so the catalog and palette tests keep running; the tests say what it must be
+    if (!rt.vcs.enabled) return false;
+    const id = rt.ws.currentId();
+    const ed = rt.ws.bufferOf(id) orelse return false;
+    const e = entryOf(rt, id) orelse return false;
+    switch (e.base) {
+        .text => {},
+        .untracked, .unavailable => return false,
+    }
+    const marks = ed.changeMarks();
+    if (marks.len == 0) return false;
+    const caret_line = ed.text().lineOf(ed.selections()[ed.primary].head);
+    if (caret_line >= marks.len) return false;
+    return marks[caret_line] != .none;
 }
 
-/// `vcs_revert_hunk`: see the command.
+/// `vcs_revert_hunk`: the committed lines go back over the changed stretch (hunk) the primary caret is in, through the buffer's one
+/// text-change path, so the revert is one undo step; an added stretch is removed, a modified one gets its old lines, a removed one is
+/// inserted again. The hunks are made now from the buffer's current text and the entry's base (the marks may be stale). The caret goes to
+/// the start of the first restored line. No stretch under the caret (or no committed text): the note "no change here", nothing else.
 pub fn revertHunk(rt: *Runtime) Runtime.Error!void {
-    _ = rt;
-    @panic("TODO");
+    if (!rt.vcs.enabled) return rt.setNote("no change here", .{});
+    const id = rt.ws.currentId();
+    const ed = rt.ws.bufferOf(id) orelse return rt.setNote("no change here", .{});
+    const e = entryOf(rt, id) orelse return rt.setNote("no change here", .{});
+    const base: []const u8 = switch (e.base) {
+        .text => |t| t,
+        .untracked, .unavailable => return rt.setNote("no change here", .{}),
+    };
+
+    var arena: std.heap.ArenaAllocator = .init(rt.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = try ed.text().toOwned(a);
+    const hunks = (try vcs.diff.diffLines(a, base, text)) orelse {
+        return rt.setNote("the file is too large to compare", .{});
+    };
+    const caret_line = ed.text().lineOf(ed.selections()[ed.primary].head);
+    const h = hunkAt(hunks, caret_line, vcs.diff.lineCount(text)) orelse {
+        return rt.setNote("no change here", .{});
+    };
+
+    const start_byte = lineStartOf(text, h.new_start);
+    const end_byte = lineStartOf(text, h.new_start + h.new_len);
+    // The base lines as they are: each with its newline, except the last one when the base has no final newline.
+    const raw_base = base[lineStartOf(base, h.base_start)..lineStartOf(base, h.base_start + h.base_len)];
+
+    var replacement: std.ArrayList(u8) = .empty;
+    // An insertion at the end of a line without a newline needs one before the first restored line.
+    if (h.new_len == 0 and start_byte > 0 and text[start_byte - 1] != '\n') try replacement.append(a, '\n');
+    // What ends the replaced region decides the last newline: the newline that follows it, or the buffer's own final newline
+    // (an empty buffer has none: the base's own end is the sensible answer).
+    const trailing = if (end_byte < text.len)
+        true
+    else if (text.len > 0)
+        text[text.len - 1] == '\n'
+    else
+        base.len > 0 and base[base.len - 1] == '\n';
+    if (raw_base.len > 0) {
+        const ends_with_newline = raw_base[raw_base.len - 1] == '\n';
+        if (trailing and !ends_with_newline) {
+            try replacement.appendSlice(a, raw_base);
+            try replacement.append(a, '\n');
+        } else if (!trailing and ends_with_newline) {
+            try replacement.appendSlice(a, raw_base[0 .. raw_base.len - 1]);
+        } else {
+            try replacement.appendSlice(a, raw_base);
+        }
+    }
+
+    try ed.transact(&.{.{ .start = start_byte, .end = end_byte, .text = replacement.items }}, .keep);
+    try ed.setSelections(&.{.{ .anchor = start_byte, .head = start_byte }}, 0);
+    rt.redraw = true;
+}
+
+/// The hunk the caret's line is in: one with new lines covers those lines; a pure removal is at its `new_start` (the line the removal
+/// mark is drawn on; at the end of the text, the last line). Hunks are apart, so there is at most one.
+fn hunkAt(hunks: []const vcs.diff.Hunk, caret_line: usize, new_line_count: usize) ?vcs.diff.Hunk {
+    for (hunks) |h| {
+        if (h.new_len > 0) {
+            if (caret_line >= h.new_start and caret_line < h.new_start + h.new_len) return h;
+            continue;
+        }
+        const at = if (new_line_count == 0) 0 else @min(h.new_start, new_line_count - 1);
+        if (caret_line == at) return h;
+    }
+    return null;
+}
+
+/// The offset of the first byte of line `n` (0-based) in `text`, or its end past the last line.
+fn lineStartOf(text: []const u8, n: usize) usize {
+    var at: usize = 0;
+    var passed: usize = 0;
+    while (passed < n) : (passed += 1) {
+        at = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse return text.len;
+        at += 1;
+    }
+    return at;
 }
 
 /// The files that differ from the last commit, by path: `git status` is asked at most every `changed_poll_ms` from `poll` (it never blocks a key), and
 /// this returns what it said last, copied into `arena`. Empty without a repository, with version control off, or before the first answer.
 pub fn changedFiles(rt: *Runtime, arena: std.mem.Allocator) Runtime.Error![]const ChangedFile {
-    _ = .{ rt, arena };
-    @panic("TODO");
+    if (!rt.vcs.enabled or rt.vcs.repo == null) return &.{};
+    const out = try arena.alloc(ChangedFile, rt.vcs.changed.items.len);
+    for (rt.vcs.changed.items, out) |f, *o| {
+        o.* = .{ .path = try arena.dupe(u8, f.path), .status = f.status };
+    }
+    return out;
 }

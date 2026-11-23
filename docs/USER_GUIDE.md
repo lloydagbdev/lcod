@@ -754,9 +754,13 @@ In the terminal the bar is in the last column of the gutter, between the line nu
 
 **Walking the changes.** `Alt+K h n` goes to the next changed stretch of lines and `Alt+K h p` to the previous one; past the last one it wraps to the first. A stretch is a run of lines with the same mark. The palette has them as "Next change" and "Previous change". With no changes they do nothing.
 
-**Turning it off.** `FUGON_NO_VCS` set to any value turns all of this off: no marks, no branch, and `git` is never started.
+**Reverting a change.** The palette has "Revert change": the committed lines go back over the stretch the caret is in, as one undo step, so `Alt+K e u` brings the change back. An added stretch is removed, a changed one gets its old lines, a removed one is inserted again. With the caret outside every changed stretch nothing is edited and the status bar says "no change here". It compares the buffer as it is now with the last commit, so a stretch the text has moved is still reverted where it is now. There is no chord for it yet: use the palette (`Alt+K p`) until the hosts give it keys.
 
-Not in this version: staging or committing (use your terminal for that), blame, a diff view, and marks for a file that is new.
+**The changed files.** The core keeps the list `git status` gives for the project (every modified, added, deleted, renamed, untracked or conflicted path, sorted, relative to the root, ignored files left out), asked at most every three seconds and never on a keypress. The picker that shows it is not in this version yet; see "Not yet".
+
+**Turning it off.** `FUGON_NO_VCS` set to any value turns all of this off: no marks, no branch, no changed-files list, and `git` is never started.
+
+Not in this version: staging or committing (use your terminal for that), blame, a diff view, marks for a file that is new, a key for "Revert change" and the picker for the changed files.
 
 ## 11. Search in files, quick open, the file picker and the root
 
@@ -885,7 +889,7 @@ These are known gaps in 0.0.2a, and nothing in this guide should be read as prom
 - Window themes beyond choosing one in `settings.zon`: the switcher and applying the chosen theme are next (sections 5 and 12). Each host's colours are otherwise fixed.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels beyond the pane: the thread list (when there is more than one) and a file tree in the docks. The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
-- Git staging and committing, blame, and a diff view (section 10 describes what is there).
+- Git staging and committing, blame, and a diff view (section 10 describes what is there). "Revert change" has no chord yet, and the changed-files list has no picker yet: both are in the core.
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
 - A language server for JSON, SQL, Makefile, PowerShell or GLSL (none has one by default).
 - Files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.

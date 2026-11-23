@@ -57,6 +57,126 @@ pub fn headBase(gpa: std.mem.Allocator, io: std.Io, repo: gitdir.Repo, relpath: 
     }
 }
 
+/// How a file differs from the last commit (`status`). Staged and unstaged changes are not told apart: the editor does not stage.
+pub const Status = enum { modified, added, deleted, renamed, untracked, conflicted };
+
+/// One entry of `status`: a path relative to the project's root, `/` separated (owned), and what changed about it.
+pub const ChangedFile = struct {
+    path: []u8,
+    status: Status,
+};
+
+/// The most of `git status --porcelain=v1 -z` to read. A tree with more changed paths than this is a checkout in trouble,
+/// not something a picker can use: the last list stays rather than the editor eating memory for it.
+pub const max_status_bytes = 8 * 1024 * 1024;
+
+/// Calls `freeChangedFiles`.
+pub fn freeChangedFiles(gpa: std.mem.Allocator, files: []ChangedFile) void {
+    for (files) |f| gpa.free(f.path);
+    gpa.free(files);
+}
+
+/// The working tree's changed files, `git status --porcelain=v1 -z -uall` run in the repository (the same short process as `headBase`,
+/// with the same environment: nothing may wait for a password). Ignored files never appear; untracked files inside an untracked directory
+/// appear one by one (`-uall`); a rename is the new path; `-z` leaves names with spaces, quotes or accents as they are. Paths are relative
+/// to `project_root` (which is the repository or a directory inside it) and `/` separated; that is what a picker of the project's files wants.
+/// Null when git cannot run or fails (not an error the user sees), and the caller keeps what it had. The caller frees the entries with
+/// `freeChangedFiles`.
+pub fn status(gpa: std.mem.Allocator, io: std.Io, repo: gitdir.Repo, project_root: []const u8) !?[]ChangedFile {
+    var env = try childEnvironment(gpa);
+    defer if (env) |*map| map.deinit();
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "git", "-C", repo.root, "status", "--porcelain=v1", "-z", "-uall" },
+        .stdout_limit = .limited(max_status_bytes),
+        .stderr_limit = .limited(max_stderr_bytes),
+        .environ_map = if (env) |*map| map else null,
+    }) catch return null;
+    defer gpa.free(res.stderr);
+    switch (res.term) {
+        .exited => |code| {
+            if (code != 0) {
+                gpa.free(res.stdout);
+                return null;
+            }
+        },
+        else => {
+            gpa.free(res.stdout);
+            return null;
+        },
+    }
+    defer gpa.free(res.stdout);
+    return try parseStatus(gpa, res.stdout, repo.root, project_root);
+}
+
+/// Reads the `-z` records of `git status --porcelain=v1`: `XY <path>\0`, and for a rename or a copy, the new path and then the
+/// old one, both NUL terminated. Keeps the entries under `project_root` (relative to it, with `/`), and sorts them by path's bytes.
+fn parseStatus(gpa: std.mem.Allocator, data: []const u8, repo_root: []const u8, project_root: []const u8) ![]ChangedFile {
+    const prefix = try projectPrefix(gpa, repo_root, project_root);
+    defer if (prefix) |p| gpa.free(p);
+
+    var out: std.ArrayList(ChangedFile) = .empty;
+    errdefer {
+        for (out.items) |f| gpa.free(f.path);
+        out.deinit(gpa);
+    }
+    var i: usize = 0;
+    while (i < data.len) {
+        const nul = std.mem.indexOfScalarPos(u8, data, i, 0) orelse data.len;
+        const rec = data[i..nul];
+        i = if (nul < data.len) nul + 1 else data.len;
+        if (rec.len < 4) continue; // `XY <path>`: a shorter record is not one git writes
+        const x = rec[0];
+        const y = rec[1];
+        const path = rec[3..];
+        // A rename or a copy names its old path in the next record, which is not an entry of its own.
+        if (x == 'R' or y == 'R' or x == 'C' or y == 'C') {
+            if (i < data.len) {
+                const old_nul = std.mem.indexOfScalarPos(u8, data, i, 0) orelse data.len;
+                i = if (old_nul < data.len) old_nul + 1 else data.len;
+            }
+        }
+        const rel = if (prefix) |p| blk: {
+            if (!std.mem.startsWith(u8, path, p)) continue;
+            break :blk path[p.len..];
+        } else path;
+        if (rel.len == 0) continue;
+        const copy = try gpa.dupe(u8, rel);
+        errdefer gpa.free(copy);
+        try out.append(gpa, .{ .path = copy, .status = statusOf(x, y) });
+    }
+    std.mem.sort(ChangedFile, out.items, {}, lessThanPath);
+    return try out.toOwnedSlice(gpa);
+}
+
+/// `project_root` relative to the repository root, with `/` and a trailing `/`; null when they are the same (no prefix to strip) or,
+/// as `gitdir.find` never gives, when the project is not inside the repository.
+fn projectPrefix(gpa: std.mem.Allocator, repo_root: []const u8, project_root: []const u8) !?[]u8 {
+    if (std.mem.eql(u8, repo_root, project_root)) return null;
+    if (!std.mem.startsWith(u8, project_root, repo_root)) return null;
+    if (project_root.len <= repo_root.len or !std.fs.path.isSep(project_root[repo_root.len])) return null;
+    const rel = project_root[repo_root.len + 1 ..];
+    if (rel.len == 0) return null;
+    const p = try gpa.alloc(u8, rel.len + 1);
+    for (rel, 0..) |c, j| p[j] = if (c == '\\') '/' else c;
+    p[rel.len] = '/';
+    return p;
+}
+
+/// The two columns of `-z` status for one path. An unmerged path is `U` in either column, or `AA`/`DD` (both added, both deleted);
+/// a copy (`C`) is a new path like an addition; anything not named here is a modification.
+fn statusOf(x: u8, y: u8) Status {
+    if (x == '?' and y == '?') return .untracked;
+    if (x == 'U' or y == 'U' or (x == 'A' and y == 'A') or (x == 'D' and y == 'D')) return .conflicted;
+    if (x == 'R' or y == 'R') return .renamed;
+    if (x == 'D' or y == 'D') return .deleted;
+    if (x == 'A' or x == 'C' or y == 'A') return .added;
+    return .modified;
+}
+
+fn lessThanPath(_: void, a: ChangedFile, b: ChangedFile) bool {
+    return std.mem.lessThan(u8, a.path, b.path);
+}
+
 /// The most of git's error output to look at; a message about a path is one short line.
 const max_stderr_bytes = 8 * 1024;
 
@@ -169,6 +289,55 @@ test "headBase: the committed text, not the working file; new files are untracke
         var b = try headBase(testing.allocator, testing.io, repo, "no/such/file.txt");
         defer b.deinit(testing.allocator);
         try testing.expect(b == .untracked);
+    }
+}
+
+test "parseStatus: sorted, the new path of a rename, spaces and accents kept, and a project inside the repository" {
+    const gpa = testing.allocator;
+    // XY <path>, NUL separated; a rename is the new path and then the old one
+    const raw = " M a.txt\x00 D b.txt\x00?? sub dir/c d\u{e9}.txt\x00R  z.txt\x00a.txt\x00";
+    {
+        const list = try parseStatus(gpa, raw, "/repo", "/repo");
+        defer freeChangedFiles(gpa, list);
+        try testing.expectEqual(@as(usize, 4), list.len);
+        try testing.expectEqualStrings("a.txt", list[0].path);
+        try testing.expectEqual(Status.modified, list[0].status);
+        try testing.expectEqualStrings("b.txt", list[1].path);
+        try testing.expectEqual(Status.deleted, list[1].status);
+        try testing.expectEqualStrings("sub dir/c d\u{e9}.txt", list[2].path);
+        try testing.expectEqual(Status.untracked, list[2].status);
+        try testing.expectEqualStrings("z.txt", list[3].path);
+        try testing.expectEqual(Status.renamed, list[3].status);
+    }
+    {
+        // the project is `src`, inside the repository: only its files, relative to it
+        const list = try parseStatus(gpa, " M src/x.zig\x00 M other.zig\x00?? src/new.zig\x00", "/repo", "/repo/src");
+        defer freeChangedFiles(gpa, list);
+        try testing.expectEqual(@as(usize, 2), list.len);
+        try testing.expectEqualStrings("new.zig", list[0].path);
+        try testing.expectEqual(Status.untracked, list[0].status);
+        try testing.expectEqualStrings("x.zig", list[1].path);
+        try testing.expectEqual(Status.modified, list[1].status);
+    }
+}
+
+test "parseStatus: staged additions, conflicts, copies and worktree-only changes" {
+    const gpa = testing.allocator;
+    const raw = "A  n.txt\x00UU u.txt\x00AA both.txt\x00C  c.txt\x00orig.txt\x00 m m.txt\x00 M w.txt\x00";
+    const list = try parseStatus(gpa, raw, "/r", "/r");
+    defer freeChangedFiles(gpa, list);
+    try testing.expectEqual(@as(usize, 6), list.len);
+    const want = [_]struct { path: []const u8, status: Status }{
+        .{ .path = "both.txt", .status = .conflicted },
+        .{ .path = "c.txt", .status = .added },
+        .{ .path = "m.txt", .status = .modified },
+        .{ .path = "n.txt", .status = .added },
+        .{ .path = "u.txt", .status = .conflicted },
+        .{ .path = "w.txt", .status = .modified },
+    };
+    for (list, want) |got, w| {
+        try testing.expectEqualStrings(w.path, got.path);
+        try testing.expectEqual(w.status, got.status);
     }
 }
 

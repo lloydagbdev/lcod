@@ -46,6 +46,17 @@ pub const WatchRow = struct {
     failed: bool,
 };
 
+/// One breakpoint of an open file, in the order of the files as they were opened and then by line (the list's order; `goto_breakpoint` and `remove_breakpoint` take its index).
+pub const BreakpointRow = struct {
+    /// "a.zig:8": the file's base name and the 1-based line.
+    text: []const u8,
+    /// The file, as the runtime knows it (a buffer with no file has no row: the adapter cannot be told of it).
+    path: []const u8,
+    line: u32,
+    /// The adapter did not say it could not place it (`Session.breakpointVerified`); true with no session.
+    verified: bool,
+};
+
 /// A line of the debug console: what was typed, or the answer.
 pub const ConsoleRow = struct { input: bool, text: []const u8 };
 
@@ -62,6 +73,8 @@ pub const Panel = struct {
     threads: []const ThreadRow = &.{},
     variables: []const VariableRow = &.{},
     watches: []const WatchRow = &.{},
+    /// Every breakpoint of the open files, with or without a session (the list is the user's, not the session's).
+    breakpoints: []const BreakpointRow = &.{},
     console: []const ConsoleRow = &.{},
     /// What the debugged program printed, as the session keeps it (the last pieces).
     output: []const []const u8 = &.{},

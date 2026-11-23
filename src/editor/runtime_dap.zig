@@ -74,7 +74,7 @@ pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
     return switch (cmd) {
         // the panel switch is always allowed; the others need a stopped program a host would be shown (with its place known)
         .debug_inspect => |what| switch (what) {
-            .panel => true,
+            .panel, .goto_breakpoint, .remove_breakpoint => true,
             else => debugStatus(rt).state == .stopped,
         },
         .debug_breakpoint => true,
@@ -120,6 +120,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                     }
                     rt.redraw = true;
                 },
+                .goto_breakpoint, .remove_breakpoint => @panic("TODO"),
                 .select_frame => |index| {
                     const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
                     if (c.session.state != .stopped) return setDebugMessage(rt, "not stopped", .{});

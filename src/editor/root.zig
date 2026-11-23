@@ -42,6 +42,7 @@ pub const DebugThreadRow = @import("debug_panel.zig").ThreadRow;
 pub const DebugVariableRow = @import("debug_panel.zig").VariableRow;
 pub const DebugWatchRow = @import("debug_panel.zig").WatchRow;
 pub const DebugConsoleRow = @import("debug_panel.zig").ConsoleRow;
+pub const DebugBreakpointRow = @import("debug_panel.zig").BreakpointRow;
 
 /// What a host asks of the debug session besides moving the program (`Command.debug_inspect`). Strings are borrowed: the runtime copies what it keeps.
 pub const DebugInspect = union(enum) {
@@ -58,6 +59,10 @@ pub const DebugInspect = union(enum) {
     watch_remove: usize,
     /// Evaluates an expression for the debug console.
     eval: []const u8,
+    /// Opens breakpoint `index` of the panel's list (`DebugPanel.breakpoints`) and puts the caret on its line. Needs no session.
+    goto_breakpoint: usize,
+    /// Removes breakpoint `index` of the list (the adapter is told when there is a session). Needs no session.
+    remove_breakpoint: usize,
 };
 pub const ToolHealth = @import("health.zig").ToolHealth;
 pub const ServerState = @import("health.zig").ServerState;
@@ -2344,6 +2349,7 @@ test {
     _ = @import("runtime_launch_test.zig");
     _ = @import("runtime_debug_panel_test.zig");
     _ = @import("runtime_unverified_test.zig");
+    _ = @import("runtime_breakpoint_rows_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");
     _ = @import("runtime_why_test.zig");

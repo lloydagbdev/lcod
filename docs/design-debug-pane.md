@@ -1,7 +1,26 @@
 # The debug pane: looking at a stop
 
-**Status: the session half is built** (`src/dap/session.zig`, specified by `session_inspect_test.zig`). The pane itself, and the core data and
-actions that carry it to an interface, are still ahead. This note fixes the rules the rest builds on.
+**Status: the session half and the core half are built** (`src/dap/session.zig`, specified by `session_inspect_test.zig`; `src/editor/runtime_dap.zig` and
+`src/editor/debug_panel.zig`, specified by `runtime_debug_panel_test.zig`). The pane itself is still ahead. This note fixes the rules the rest builds on.
+
+## The core: rows and actions (done 2026-11-23)
+
+The runtime keeps the stop's data as the plain rows a host paints (`src/editor/debug_panel.zig`: `DebugPanel`, with frames, threads, variables,
+watches, console and output; no layout, colours or keys). `Runtime.fillDebugPanel` fills them from the session, copying every string into the
+panel's arena; `Runtime.debugPanelVersion` moves whenever what that fill would give changes (a frame, a scope or a variable arrived, the user
+toggled a row or added a watch, a stop began or ended), so a host refills only then.
+
+`Command.debug_inspect` is the one action for the pane: `panel` says the pane is shown (every stop is inspected while it is true; a stop with
+the pane off asks nothing beyond its top frame), `select_frame`, `select_thread`, `toggle_variable`, `watch_add`, `watch_remove` and `eval`. A
+watch typed before there is a session is kept in the runtime and handed to the session when it starts, because a session does not exist before
+a start.
+
+**Expansion.** A scope the adapter did not call `expensive` starts shown, everything else (the expensive scopes and every variable) starts
+hidden; `toggle_variable` flips the reference in a per-stop list, so it is `default XOR toggled`. Showing a row asks the session for its children
+when they are not known; hiding it keeps them cached. The list is cleared at each new stop (an adapter's references mean nothing across stops),
+not when the selected frame or thread changes. A row shows `loading` while its children were asked and have not arrived. The variable tree is
+bounded by `max_variable_depth` (16): it is indented per level, so deeper is not readable, and a bound keeps a self-containing adapter answer
+from recursing without end.
 
 ## What the session gives
 
@@ -45,15 +64,16 @@ cleared when the generation moves; the watch expressions and the console are not
 | `max_console` | 200 lines | the console is a scrollback of the current session, not a log file |
 | `max_variable_sets` | 64 (private) | a user expands one node at a time; 64 sets of at most 200 variables bounds the cache. Past it `expand` returns false (the answer is freed, not kept) |
 | `max_output` | 100 pieces | unchanged: the debuggee's stdout/stderr, separate from the console |
+| `max_variable_depth` | 16 (the core's rows) | a variable tree is indented per level: deeper is not readable, and the bound stops a self-containing answer from recursing without end |
 
 Strings from the adapter are copied, and anything missing or of the wrong JSON type becomes an empty string, 0, or no entry: an adapter's odd
 answer leaves what cannot be given empty rather than panicking.
 
 ## Next
 
-1. **The core**: put the frames, threads, scopes, variables, watches and console into the editor's data (through `Runtime`, as `Snapshot`
-   data; rule 2: no layout in the core) and add the actions that call the session (`inspect`, `selectFrame`, `selectThread`, `expand`,
-   `addWatch`, `evaluateRepl`, stepping). Both editors then see the same stop.
+1. **The core** (done 2026-11-23): the frames, threads, scopes, variables, watches and console are the editor's rows (`Runtime.fillDebugPanel`,
+   `src/editor/debug_panel.zig`) and `Command.debug_inspect` drives the session; the rows and the actions are tested by `runtime_debug_panel_test.zig`.
+   Both editors read the same stop.
 2. **The pane**: the shared debug pane in `src/keymap` for the bottom dock, in both interfaces (rule 6): call stack, variables, watch,
    breakpoints, console, and the thread list when there is more than one.
 3. **Conditional breakpoints and logpoints**, once the breakpoint list is in the pane.

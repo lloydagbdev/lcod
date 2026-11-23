@@ -194,6 +194,9 @@ pub const Session = struct {
     watches: std.ArrayList(Watch) = .empty,
     /// The debug console, oldest first, at most `max_console` lines.
     console: std.ArrayList(ConsoleLine) = .empty,
+    /// Bumped whenever something the inspection shows changes (an answer was applied, the stop was cleared, a watch added or removed):
+    /// a host compares it to know when to rebuild its panel. It never moves for an answer from an earlier stop.
+    changes: u64 = 0,
 
     /// The most `output` pieces that are kept (the oldest are dropped).
     const max_output = 100;
@@ -483,6 +486,7 @@ pub const Session = struct {
             .variablesReference = reference,
             .count = max_variables,
         }, reference, 0);
+        s.changed(); // the row now says it is loading
         return true;
     }
 
@@ -669,6 +673,7 @@ pub const Session = struct {
 
     /// The top frame of a `stackTrace` answer: where the program stopped.
     fn receiveStackTrace(s: *Session, body: std.json.Value) !void {
+        s.changed();
         const frames = get(body, "stackFrames") orelse {
             s.clearLocation();
             return;
@@ -689,6 +694,7 @@ pub const Session = struct {
 
     /// All the frames of a `stackTrace` answer (`levels: max_frames`), and then the scopes of the selected one and the watches.
     fn receiveFrames(s: *Session, body: std.json.Value) !void {
+        s.changed();
         s.freeFrames();
         s.freeScopes();
         s.freeVariableSets();
@@ -740,6 +746,7 @@ pub const Session = struct {
     }
 
     fn receiveThreads(s: *Session, body: std.json.Value) !void {
+        s.changed();
         s.freeThreads();
         const raw = get(body, "threads");
         if (raw == null or raw.? != .array) return;
@@ -766,6 +773,7 @@ pub const Session = struct {
 
     /// A frame's scopes: kept, and the variables of every one that is not `expensive` are asked (the costly ones only on `expand`).
     fn receiveScopes(s: *Session, body: std.json.Value) !void {
+        s.changed();
         s.freeScopes();
         s.freeVariableSets();
         const raw = get(body, "scopes");
@@ -803,6 +811,7 @@ pub const Session = struct {
     fn receiveVariables(s: *Session, reference: i64, body: std.json.Value) !void {
         const raw = get(body, "variables");
         if (raw == null or raw.? != .array) return;
+        s.changed();
         const items = raw.?.array.items;
         const take = @min(items.len, max_variables);
         var n: usize = 0;
@@ -844,6 +853,7 @@ pub const Session = struct {
 
     fn receiveWatch(s: *Session, index: usize, success: bool, message: []const u8, body: ?std.json.Value) !void {
         if (index >= s.watches.items.len) return; // it was removed while the request was out
+        s.changed();
         const w = &s.watches.items[index];
         if (w.value) |v| s.gpa.free(v);
         s.gpa.free(w.type_name);
@@ -872,6 +882,7 @@ pub const Session = struct {
             if (body) |b| text = getString(b, "result") orelse "" else text = "";
         }
         try s.addConsole(false, text);
+        s.changed();
     }
 
     fn receiveEvent(s: *Session, msg: std.json.Value) !void {
@@ -889,6 +900,7 @@ pub const Session = struct {
         if (std.mem.eql(u8, name, "stopped")) {
             s.gen += 1;
             s.clearStop();
+            s.changed();
             s.clearLocation();
             s.state = .stopped;
             s.thread_id = getInt(body, "threadId") orelse 0;
@@ -902,6 +914,7 @@ pub const Session = struct {
         if (std.mem.eql(u8, name, "continued")) {
             s.gen += 1;
             s.clearStop();
+            s.changed();
             s.state = .running;
             s.clearLocation();
             return;
@@ -909,6 +922,7 @@ pub const Session = struct {
         if (std.mem.eql(u8, name, "terminated")) {
             s.gen += 1;
             s.clearStop();
+            s.changed();
             s.clearLocation();
             // the client already said disconnect when it ended it itself: not twice
             const said = s.state == .ended;
@@ -924,6 +938,7 @@ pub const Session = struct {
             const category = getString(body, "category") orelse return; // the console's own chatter
             if (!std.mem.eql(u8, category, "stdout") and !std.mem.eql(u8, category, "stderr")) return;
             try s.keepOutput(getString(body, "output") orelse "");
+            s.changed();
             return;
         }
     }
@@ -946,6 +961,11 @@ pub const Session = struct {
         s.next_seq = seq + 1;
     }
 
+    /// Marks that what the inspection shows changed (see `changes`).
+    fn changed(s: *Session) void {
+        s.changes +%= 1;
+    }
+
     // ---- moving the program ----
 
     /// Queues one of the thread's movement requests, when there is a stopped thread to move. False when there is not.
@@ -954,6 +974,7 @@ pub const Session = struct {
         // the stop is over: a late answer is not about what comes next
         s.gen += 1;
         s.clearStop();
+        s.changed();
         try s.sendRequest(kind, command, .{ .threadId = s.thread_id });
         return true;
     }
@@ -987,6 +1008,7 @@ pub const Session = struct {
         s.clearLocation();
         try s.sendRequest(.disconnect, "disconnect", .{ .terminateDebuggee = true });
         s.state = .ended;
+        s.changed();
     }
 
     // ---- looking at a stop (the debug pane's data). All of it is lazy: nothing is sent until `inspect`. ----
@@ -1017,6 +1039,7 @@ pub const Session = struct {
         s.clearWatchValues();
         try s.setLocationFromSelection();
         s.stops += 1;
+        s.changed();
         try s.requestScopes();
         try s.evaluateWatches();
         return true;
@@ -1040,6 +1063,7 @@ pub const Session = struct {
         s.clearWatchValues();
         s.selected_frame = 0;
         s.clearLocation();
+        s.changed();
         try s.sendRequest(.frames, "stackTrace", .{
             .threadId = id,
             .levels = max_frames,
@@ -1070,6 +1094,7 @@ pub const Session = struct {
         const copy = try s.gpa.dupe(u8, trimmed);
         errdefer s.gpa.free(copy);
         try s.watches.append(s.gpa, .{ .expression = copy });
+        s.changed();
         if (s.frames.len > 0 and s.selected_frame < s.frames.len) try s.evaluateWatch(s.watches.items.len - 1);
     }
 
@@ -1089,6 +1114,7 @@ pub const Session = struct {
             i += 1;
         }
         freeWatch(s.gpa, s.watches.orderedRemove(index));
+        s.changed();
         return true;
     }
 
@@ -1100,6 +1126,7 @@ pub const Session = struct {
         if (trimmed.len == 0) return error.EmptyExpression;
         if (trimmed.len > max_expression) return error.ExpressionTooLong;
         try s.addConsole(true, trimmed);
+        s.changed();
         try s.sendRequest(.evaluate_repl, "evaluate", .{
             .expression = trimmed,
             .frameId = s.frames[s.selected_frame].id,

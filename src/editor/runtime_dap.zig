@@ -33,8 +33,14 @@ pub const State = struct {
     /// The variable rows the user toggled at this stop, by reference: a scope that is not expensive is shown unless it is in here, anything else is hidden unless it is
     /// (cleared at each new stop, because an adapter's references mean nothing across stops).
     toggled: std.ArrayList(i64) = .empty,
+    /// The watches, by expression: they outlive a session, so they are kept here, handed to a session when one starts and kept in step with it after (owned).
+    watches: std.ArrayList([]u8) = .empty,
     /// Bumped by everything that changes the panel's rows (`debugPanelVersion`).
     panel_version: u64 = 0,
+    /// `Session.changes` last seen: when it moved, the panel's rows changed.
+    seen_changes: u64 = 0,
+    /// The last change of `stops` was `select_frame`, not a new stop: the status line names the frame then, not the stop's reason.
+    frame_selected: bool = false,
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         if (self.client) |c| c.deinit();
@@ -43,6 +49,8 @@ pub const State = struct {
         gpa.free(self.last_launch_program);
         self.synced.deinit(gpa);
         self.toggled.deinit(gpa);
+        for (self.watches.items) |w| gpa.free(w);
+        self.watches.deinit(gpa);
     }
 };
 
@@ -64,10 +72,10 @@ pub fn debugStatus(rt: *const Runtime) @import("snapshot.zig").Debug {
 /// session; continue and the steps need a session stopped; stop needs a session.
 pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
     return switch (cmd) {
-        // the panel switch is always allowed; the others need a stopped program
+        // the panel switch is always allowed; the others need a stopped program a host would be shown (with its place known)
         .debug_inspect => |what| switch (what) {
             .panel => true,
-            else => if (rt.dap.client) |c| c.session.state == .stopped else false,
+            else => debugStatus(rt).state == .stopped,
         },
         .debug_breakpoint => true,
         .debug_start, .debug_start_with, .debug_start_builtin => rt.dap.enabled and rt.dap.client == null,
@@ -97,8 +105,93 @@ pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
 pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
     switch (cmd) {
         .debug_inspect => |what| {
-            _ = what;
-            @panic("TODO");
+            switch (what) {
+                .panel => |on| {
+                    rt.dap.panel_wanted = on;
+                    // The pane was switched on while the program is stopped: ask about the stop now rather than at the next one.
+                    if (on) {
+                        if (rt.dap.client) |c| {
+                            if (c.session.state == .stopped) {
+                                // The stop was not inspected yet: it is a new one, and what was toggled at an earlier stop means nothing here.
+                                if (!c.session.inspected) rt.dap.toggled.clearRetainingCapacity();
+                                _ = try c.session.inspect();
+                            }
+                        }
+                    }
+                    rt.redraw = true;
+                },
+                .select_frame => |index| {
+                    const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
+                    if (c.session.state != .stopped) return setDebugMessage(rt, "not stopped", .{});
+                    if (!try c.session.selectFrame(index)) return setDebugMessage(rt, "no such frame", .{});
+                    rt.dap.frame_selected = true;
+                    bumpPanel(rt);
+                },
+                .select_thread => |id| {
+                    const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
+                    if (c.session.state != .stopped) return setDebugMessage(rt, "not stopped", .{});
+                    if (!try c.session.selectThread(id)) return setDebugMessage(rt, "no such thread", .{});
+                    rt.dap.frame_selected = false;
+                    bumpPanel(rt);
+                },
+                .toggle_variable => |reference| {
+                    const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
+                    if (c.session.state != .stopped) return setDebugMessage(rt, "not stopped", .{});
+                    // Flip it: a scope that is not expensive starts shown, everything else starts hidden.
+                    var was = false;
+                    for (rt.dap.toggled.items, 0..) |ref, i| {
+                        if (ref == reference) {
+                            was = true;
+                            _ = rt.dap.toggled.orderedRemove(i);
+                            break;
+                        }
+                    }
+                    if (!was) try rt.dap.toggled.append(rt.gpa, reference);
+                    const shown_by_default = scopeShownByDefault(&c.session, reference);
+                    if (shown_by_default == was) _ = try c.session.expand(reference);
+                    bumpPanel(rt);
+                },
+                .watch_add => |expression| {
+                    const trimmed = std.mem.trim(u8, expression, " \t\r\n");
+                    if (trimmed.len == 0) return setDebugMessage(rt, "empty expression", .{});
+                    if (trimmed.len > dap.Session.max_expression) return setDebugMessage(rt, "expression too long", .{});
+                    if (rt.dap.watches.items.len >= dap.Session.max_watches) return setDebugMessage(rt, "too many watches", .{});
+                    for (rt.dap.watches.items) |w| {
+                        if (std.mem.eql(u8, w, trimmed)) return; // already watched: silent
+                    }
+                    if (rt.dap.client) |c| {
+                        c.session.addWatch(trimmed) catch |err| switch (err) {
+                            error.EmptyExpression => return setDebugMessage(rt, "empty expression", .{}),
+                            error.ExpressionTooLong => return setDebugMessage(rt, "expression too long", .{}),
+                            error.TooManyWatches => return setDebugMessage(rt, "too many watches", .{}),
+                            else => return error.OutOfMemory,
+                        };
+                    }
+                    const copy = try rt.gpa.dupe(u8, trimmed);
+                    errdefer rt.gpa.free(copy);
+                    try rt.dap.watches.append(rt.gpa, copy);
+                    bumpPanel(rt);
+                },
+                .watch_remove => |index| {
+                    var removed = false;
+                    if (rt.dap.client) |c| removed = c.session.removeWatch(index);
+                    if (index < rt.dap.watches.items.len) {
+                        rt.gpa.free(rt.dap.watches.orderedRemove(index));
+                        removed = true;
+                    }
+                    if (removed) bumpPanel(rt);
+                },
+                .eval => |expression| {
+                    const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
+                    const sent = c.session.evaluateRepl(expression) catch |err| switch (err) {
+                        error.EmptyExpression => return setDebugMessage(rt, "empty expression", .{}),
+                        error.ExpressionTooLong => return setDebugMessage(rt, "expression too long", .{}),
+                        else => return error.OutOfMemory,
+                    };
+                    if (!sent) return setDebugMessage(rt, "not stopped", .{});
+                    bumpPanel(rt);
+                },
+            }
         },
         .debug_breakpoint => {
             _ = try rt.ws.current().toggleBreakpoint();
@@ -142,6 +235,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                 else => unreachable,
             };
             if (!moved) return setDebugMessage(rt, "not stopped", .{});
+            rt.dap.frame_selected = false;
             c.push();
             rt.redraw = true;
         },
@@ -150,10 +244,12 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
             try c.session.terminate();
             rt.dap.client = null;
             rt.dap.stops = 0;
+            rt.dap.frame_selected = false;
             c.deinit();
             rt.dap.synced.clearRetainingCapacity();
             clearExecution(rt);
             try setDebugMessage(rt, "stopped debugging", .{});
+            bumpPanel(rt);
         },
         else => {},
     }
@@ -370,11 +466,20 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
         try rt.dap.synced.append(rt.gpa, info.id);
     }
     try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd });
+    // The watches the user added before there was a session now belong to it.
+    for (rt.dap.watches.items) |expression| {
+        client.session.addWatch(expression) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {},
+        };
+    }
 
     try setDebugMessage(rt, "starting debugger", .{});
     rt.dap.client = client;
     rt.dap.stops = 0;
+    rt.dap.seen_changes = client.session.changes;
     client.push();
+    bumpPanel(rt);
 }
 
 /// The configurations of `.fugon/launch.zon` for the launch picker (`launch_info.zig`): the current buffer's language first, the others
@@ -512,8 +617,8 @@ fn clearExecution(rt: *Runtime) void {
     rt.redraw = true;
 }
 
-/// Shows a stop: opens the file when the frame has one that exists, marks the line, puts the caret there, and says where it is.
-fn showStop(rt: *Runtime, loc: dap.Location, reason: []const u8) Runtime.Error!void {
+/// Opens the file a place is in and marks it, with the caret on its line (the view follows). False when the place has no file that exists.
+fn placeExecution(rt: *Runtime, loc: dap.Location) Runtime.Error!bool {
     const exists = if (rt.statOf(loc.path)) |_| true else |_| false;
     if (loc.path.len > 0 and exists) {
         if (try rt.openFile(loc.path)) |id| {
@@ -523,10 +628,27 @@ fn showStop(rt: *Runtime, loc: dap.Location, reason: []const u8) Runtime.Error!v
             if (loc.line > 0) {
                 try rt.ws.run(.{ .move = .{ .to_line_cell = .{ .line = loc.line - 1, .cell = 0 } } });
             }
-            return setDebugMessage(rt, "stopped at {s} in {s} ({s}:{d})", .{ reason, loc.name, std.fs.path.basename(loc.path), loc.line });
+            return true;
         }
     }
+    return false;
+}
+
+/// Shows a stop: opens the file when the frame has one that exists, marks the line, puts the caret there, and says where it is.
+fn showStop(rt: *Runtime, loc: dap.Location, reason: []const u8) Runtime.Error!void {
+    if (try placeExecution(rt, loc)) {
+        return setDebugMessage(rt, "stopped at {s} in {s} ({s}:{d})", .{ reason, loc.name, std.fs.path.basename(loc.path), loc.line });
+    }
     try setDebugMessage(rt, "stopped at {s} in {s}", .{ reason, loc.name });
+}
+
+/// Shows the frame the user selected: the execution mark and the caret go to its place, and the status line says which frame it is (not the stop's
+/// reason, which is not what changed).
+fn showFrame(rt: *Runtime, loc: dap.Location, number: usize, total: usize) Runtime.Error!void {
+    if (try placeExecution(rt, loc)) {
+        return setDebugMessage(rt, "frame {d} of {d} in {s} ({s}:{d})", .{ number, total, loc.name, std.fs.path.basename(loc.path), loc.line });
+    }
+    try setDebugMessage(rt, "frame {d} of {d} in {s}", .{ number, total, loc.name });
 }
 
 /// One round with the adapter, from `poll`: `Client.update`; a new stop (the session's `stops` counter) opens the stop's file (when it
@@ -537,6 +659,12 @@ fn showStop(rt: *Runtime, loc: dap.Location, reason: []const u8) Runtime.Error!v
 pub fn serviceDap(rt: *Runtime) Runtime.Error!void {
     const c = rt.dap.client orelse return; // nothing to do without a session
     c.update();
+
+    // What the session learned (frames, scopes, variables, watches, the console, output) changes the panel's rows.
+    if (c.session.changes != rt.dap.seen_changes) {
+        rt.dap.seen_changes = c.session.changes;
+        bumpPanel(rt);
+    }
 
     if (c.gone or c.session.state == .ended) {
         clearExecution(rt);
@@ -549,22 +677,39 @@ pub fn serviceDap(rt: *Runtime) Runtime.Error!void {
         }
         rt.dap.client = null;
         rt.dap.stops = 0;
+        rt.dap.frame_selected = false;
         c.deinit();
         rt.dap.synced.clearRetainingCapacity();
         rt.redraw = true;
+        bumpPanel(rt);
         return;
     }
 
-    if (c.session.state == .running) clearExecution(rt);
+    if (c.session.state == .running) {
+        clearExecution(rt);
+        rt.dap.frame_selected = false;
+    }
 
     if (c.session.stops != rt.dap.stops) {
         if (c.session.location) |loc| {
-            try showStop(rt, loc, c.session.reason);
+            if (rt.dap.frame_selected) {
+                try showFrame(rt, loc, c.session.selected_frame + 1, c.session.frames.len);
+            } else {
+                try showStop(rt, loc, c.session.reason);
+            }
         } else {
             try setDebugMessage(rt, "stopped at {s}", .{c.session.reason});
         }
         rt.dap.stops = c.session.stops;
+        rt.dap.frame_selected = false;
         rt.redraw = true;
+    }
+
+    // A host that shows the pane asks about each stop; a stopped program with the pane off is left alone.
+    if (rt.dap.panel_wanted and c.session.state == .stopped) {
+        // A new stop's references mean nothing at the one before: what was toggled there is forgotten (a frame or thread selection keeps it).
+        if (!c.session.inspected) rt.dap.toggled.clearRetainingCapacity();
+        _ = try c.session.inspect();
     }
 }
 
@@ -576,11 +721,177 @@ fn setDebugMessage(rt: *Runtime, comptime fmt: []const u8, args: anytype) Runtim
 }
 
 pub fn debugPanelVersion(rt: *const Runtime) u64 {
-    _ = rt;
-    @panic("TODO");
+    return rt.dap.panel_version;
+}
+
+/// The deepest variable row shown: each level is indented, so further than this a tree is not readable anyway, and a bound keeps a
+/// pathological adapter (a list that contains itself) from recursing without end.
+const max_variable_depth: u8 = 16;
+
+fn bumpPanel(rt: *Runtime) void {
+    rt.dap.panel_version +%= 1;
+    rt.redraw = true;
+}
+
+fn isToggled(rt: *const Runtime, reference: i64) bool {
+    for (rt.dap.toggled.items) |ref| {
+        if (ref == reference) return true;
+    }
+    return false;
+}
+
+/// Whether a reference is a scope that is shown without being toggled (every scope the adapter did not call `expensive`).
+fn scopeShownByDefault(s: *const dap.Session, reference: i64) bool {
+    for (s.scopes) |scope| {
+        if (scope.reference == reference) return !scope.expensive;
+    }
+    return false;
+}
+
+/// Whether the variables under `reference` were asked and have not arrived: the row shows that it is loading.
+fn variablesPending(s: *const dap.Session, reference: i64) bool {
+    for (s.pending.items) |p| {
+        switch (p.kind) {
+            .variables => if (p.reference == reference and p.gen == s.gen) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Appends one variable and, when it is expanded and its children are known, its children (bounded by `max_variable_depth`).
+fn appendVariableRows(
+    rt: *const Runtime,
+    s: *const dap.Session,
+    a: std.mem.Allocator,
+    rows: *std.ArrayList(core.DebugVariableRow),
+    variables: anytype,
+    depth: u8,
+) Runtime.Error!void {
+    for (variables) |v| {
+        const expandable = v.reference != 0;
+        const expanded = expandable and isToggled(rt, v.reference);
+        const known = s.variablesOf(v.reference) != null;
+        try rows.append(a, .{
+            .kind = .variable,
+            .depth = depth,
+            .reference = v.reference,
+            .name = try a.dupe(u8, v.name),
+            .value = try a.dupe(u8, v.value),
+            .type_name = try a.dupe(u8, v.type_name),
+            .expandable = expandable,
+            .expanded = expanded,
+            .loading = expanded and !known and variablesPending(s, v.reference),
+        });
+        if (expanded and depth < max_variable_depth) {
+            if (s.variablesOf(v.reference)) |children| try appendVariableRows(rt, s, a, rows, children, depth + 1);
+        }
+    }
+}
+
+fn buildVariables(rt: *const Runtime, s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]const core.DebugVariableRow {
+    var rows: std.ArrayList(core.DebugVariableRow) = .empty;
+    for (s.scopes) |scope| {
+        const expanded = scopeShownByDefault(s, scope.reference) != isToggled(rt, scope.reference);
+        const known = s.variablesOf(scope.reference) != null;
+        try rows.append(a, .{
+            .kind = .scope,
+            .depth = 0,
+            .reference = scope.reference,
+            .name = try a.dupe(u8, scope.name),
+            .value = "",
+            .type_name = "",
+            .expandable = true,
+            .expanded = expanded,
+            .loading = expanded and !known and variablesPending(s, scope.reference),
+        });
+        if (expanded) {
+            if (s.variablesOf(scope.reference)) |variables| try appendVariableRows(rt, s, a, &rows, variables, 1);
+        }
+    }
+    return rows.toOwnedSlice(a);
+}
+
+fn buildWatches(s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]const core.DebugWatchRow {
+    const rows = try a.alloc(core.DebugWatchRow, s.watches.items.len);
+    for (rows, s.watches.items) |*row, w| {
+        row.* = .{
+            .expression = try a.dupe(u8, w.expression),
+            .value = if (w.value) |value| try a.dupe(u8, value) else "",
+            .type_name = try a.dupe(u8, w.type_name),
+            .failed = w.failed,
+        };
+    }
+    return rows;
+}
+
+fn buildStateWatches(rt: *const Runtime, a: std.mem.Allocator) Runtime.Error![]const core.DebugWatchRow {
+    const rows = try a.alloc(core.DebugWatchRow, rt.dap.watches.items.len);
+    for (rows, rt.dap.watches.items) |*row, expression| {
+        row.* = .{ .expression = try a.dupe(u8, expression), .value = "", .type_name = "", .failed = false };
+    }
+    return rows;
+}
+
+fn buildConsole(s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]const core.DebugConsoleRow {
+    const rows = try a.alloc(core.DebugConsoleRow, s.console.items.len);
+    for (rows, s.console.items) |*row, line| {
+        row.* = .{ .input = line.input, .text = try a.dupe(u8, line.text) };
+    }
+    return rows;
+}
+
+fn buildOutput(s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]const []const u8 {
+    const rows = try a.alloc([]const u8, s.output.items.len);
+    for (rows, s.output.items) |*row, piece| row.* = try a.dupe(u8, piece);
+    return rows;
+}
+
+fn buildFrames(s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]const core.DebugFrameRow {
+    const rows = try a.alloc(core.DebugFrameRow, s.frames.len);
+    for (rows, s.frames, 0..) |*row, frame, i| {
+        const text = if (frame.path.len == 0)
+            try a.dupe(u8, frame.name)
+        else
+            try std.fmt.allocPrint(a, "{s}  {s}:{d}", .{ frame.name, std.fs.path.basename(frame.path), frame.line });
+        row.* = .{ .text = text, .selected = i == s.selected_frame };
+    }
+    return rows;
+}
+
+fn buildThreads(s: *const dap.Session, a: std.mem.Allocator) Runtime.Error![]const core.DebugThreadRow {
+    const rows = try a.alloc(core.DebugThreadRow, s.threads.len);
+    for (rows, s.threads) |*row, thread| {
+        row.* = .{
+            .text = try std.fmt.allocPrint(a, "{s} ({d})", .{ thread.name, thread.id }),
+            .id = thread.id,
+            .selected = thread.id == s.thread_id,
+        };
+    }
+    return rows;
 }
 
 pub fn fillDebugPanel(rt: *Runtime, panel: *core.DebugPanel) Runtime.Error!void {
-    _ = .{ rt, panel };
-    @panic("TODO");
+    const a = panel.arena.allocator();
+    const c = rt.dap.client;
+
+    panel.active = if (c) |cl| cl.session.state != .idle and cl.session.state != .ended else false;
+    panel.stopped = if (c) |cl| cl.session.state == .stopped else false;
+
+    if (c) |cl| {
+        const s = &cl.session;
+        if (panel.stopped) {
+            panel.frames = try buildFrames(s, a);
+            panel.frames_truncated = s.frames_truncated;
+            if (s.threads.len > 1) panel.threads = try buildThreads(s, a);
+            panel.variables = try buildVariables(rt, s, a);
+            panel.output = try buildOutput(s, a);
+        }
+        // The watches and the console are not a stop's: they stay while the program runs and between stops.
+        panel.watches = try buildWatches(s, a);
+        panel.console = try buildConsole(s, a);
+    } else {
+        // No session yet (or any more): the watches the user typed are kept here, with no value until a stop evaluates them.
+        panel.watches = try buildStateWatches(rt, a);
+    }
 }

@@ -76,7 +76,7 @@ pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
     return switch (cmd) {
         // the panel switch is always allowed; the others need a stopped program a host would be shown (with its place known)
         .debug_inspect => |what| switch (what) {
-            .panel, .goto_breakpoint, .remove_breakpoint => true,
+            .panel, .goto_breakpoint, .remove_breakpoint, .breakpoint_condition, .breakpoint_log => true,
             else => debugStatus(rt).state == .stopped,
         },
         .debug_breakpoint => true,
@@ -127,6 +127,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                     }
                     rt.redraw = true;
                 },
+                .breakpoint_condition, .breakpoint_log => @panic("TODO"),
                 .goto_breakpoint => |index| try gotoBreakpoint(rt, index),
                 .remove_breakpoint => |index| try removeBreakpoint(rt, index),
                 .select_frame => |index| {

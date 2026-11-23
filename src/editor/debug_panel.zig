@@ -55,6 +55,10 @@ pub const BreakpointRow = struct {
     line: u32,
     /// The adapter did not say it could not place it (`Session.breakpointVerified`); true with no session.
     verified: bool,
+    /// The breakpoint's condition, "" when it has none (a conditional breakpoint stops only when it is true).
+    condition: []const u8 = "",
+    /// The breakpoint's log message, "" when it has none (a logpoint prints it to the console and does not stop).
+    log_message: []const u8 = "",
 };
 
 /// A line of the debug console: what was typed, or the answer.

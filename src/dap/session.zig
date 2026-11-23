@@ -158,6 +158,14 @@ pub const Unverified = struct { path: []const u8, line: u32 };
 
 const BreakpointArgument = struct { line: u32 };
 
+/// One breakpoint as the user set it: a line, and optionally a condition (the adapter stops only when it is true) or a log message (a logpoint: the adapter
+/// prints it, with `{expression}` pieces evaluated, and does not stop). Empty means none. Borrowed: the session copies what it keeps.
+pub const BreakpointSpec = struct {
+    line: u32,
+    condition: []const u8 = "",
+    log_message: []const u8 = "",
+};
+
 pub const Session = struct {
     gpa: std.mem.Allocator,
     state: State = .idle,
@@ -635,6 +643,15 @@ pub const Session = struct {
 
         // Once the adapter said `initialized` it wants the breakpoints as they are set; before that they wait.
         if (s.configured) try s.sendBreakpoints(found orelse s.breakpoints.items.len - 1);
+    }
+
+    /// Like `setBreakpoints`, with a condition or a log message on some of them: they go out as `condition` and `logMessage` of that breakpoint in the
+    /// `setBreakpoints` request (a field only when it is not empty; the order of the fields is `line`, `condition`, `logMessage`), are remembered with the
+    /// lines and sent again whenever the file's list is. A condition or a message longer than `max_expression` is `error.ExpressionTooLong` and changes nothing.
+    /// `setBreakpoints` is this with no details: it removes the ones that had.
+    pub fn setBreakpointSpecs(s: *Session, path: []const u8, specs: []const BreakpointSpec) !void {
+        _ = .{ s, path, specs };
+        @panic("TODO");
     }
 
     /// Forgets what the adapter said about every breakpoint (a new session starts knowing nothing).
@@ -1291,4 +1308,5 @@ test {
     _ = @import("session_test.zig");
     _ = @import("session_inspect_test.zig");
     _ = @import("session_verified_test.zig");
+    _ = @import("session_condition_test.zig");
 }

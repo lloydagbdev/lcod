@@ -20,6 +20,8 @@
 const std = @import("std");
 const core = @import("root.zig");
 
+pub const BreakpointKind = enum { plain, conditional, log };
+
 /// One visible line.
 pub const Row = struct {
     /// 0-based line number in the whole text.
@@ -40,6 +42,8 @@ pub const Row = struct {
     breakpoint: bool = false,
     /// The line has a breakpoint the debug adapter said it could not place (no code there): drawn differently from a placed one. Only while a session exists and has said so.
     breakpoint_unverified: bool = false,
+    /// What kind of breakpoint is on the line (when `breakpoint`): a plain one, one with a condition, or a logpoint (it has a log message, whatever else it has).
+    breakpoint_kind: BreakpointKind = .plain,
     execution: bool = false,
     /// How this line differs from the committed text: the gutter's change bar (`Snapshot.setLineChanges`, set by the runtime).
     change: core.ChangeMark = .none,

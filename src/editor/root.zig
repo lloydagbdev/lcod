@@ -44,6 +44,9 @@ pub const DebugWatchRow = @import("debug_panel.zig").WatchRow;
 pub const DebugConsoleRow = @import("debug_panel.zig").ConsoleRow;
 pub const DebugBreakpointRow = @import("debug_panel.zig").BreakpointRow;
 
+/// An index into the debug pane's breakpoint list and the text to give it (borrowed: the runtime copies what it keeps).
+pub const BreakpointText = struct { index: usize, text: []const u8 };
+
 /// What a host asks of the debug session besides moving the program (`Command.debug_inspect`). Strings are borrowed: the runtime copies what it keeps.
 pub const DebugInspect = union(enum) {
     /// The host shows the debug pane (true) or stopped showing it: while it does, every stop is inspected (frames, threads, variables, watches), and when it
@@ -63,6 +66,10 @@ pub const DebugInspect = union(enum) {
     goto_breakpoint: usize,
     /// Removes breakpoint `index` of the list (the adapter is told when there is a session). Needs no session.
     remove_breakpoint: usize,
+    /// Sets (or, with empty text, clears) the condition of breakpoint `index` of the list; the adapter is told when there is a session. Needs no session.
+    breakpoint_condition: BreakpointText,
+    /// Sets (or clears) the log message of breakpoint `index`: it becomes a logpoint. Needs no session.
+    breakpoint_log: BreakpointText,
 };
 pub const ToolHealth = @import("health.zig").ToolHealth;
 pub const ServerState = @import("health.zig").ServerState;
@@ -86,6 +93,8 @@ pub const actions = @import("actions.zig");
 /// Everything a host needs to paint one frame, in one reusable value that owns what is in it.
 pub const Snapshot = @import("snapshot.zig").Snapshot;
 pub const Row = @import("snapshot.zig").Row;
+/// What kind of breakpoint a row has: plain, conditional or a logpoint (`Row.breakpoint_kind`).
+pub const BreakpointKind = @import("snapshot.zig").BreakpointKind;
 pub const CompletionRow = @import("snapshot.zig").CompletionRow;
 pub const DebugState = @import("snapshot.zig").DebugState;
 pub const Segment = @import("snapshot.zig").Segment;
@@ -2352,6 +2361,7 @@ test {
     _ = @import("runtime_debug_panel_test.zig");
     _ = @import("runtime_unverified_test.zig");
     _ = @import("runtime_breakpoint_rows_test.zig");
+    _ = @import("runtime_breakpoint_details_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");
     _ = @import("runtime_why_test.zig");

@@ -834,6 +834,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     const text_h: u16 = win.height - 2;
     ui.setPaneArea(.{ .x = 0, .y = 0, .w = win.width, .h = text_h }, 1);
     try ui.syncPanes(snaps.gpa, rt);
+    try ui.debugSync(snaps.gpa, rt); // may open or close the bottom dock: the docks below are placed after it
 
     // The list, when one is open, is drawn over the bottom of the panes' area (not over their bars): the focused pane is snapshotted with the
     // rows above it, so the core keeps the caret (and the line it opened) off the rows the list covers.
@@ -879,7 +880,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     }
 
     drawSeams(win, placed, docks, focused_pane.rect, look);
-    for (docks) |dock| drawDock(win, dock, look);
+    for (docks) |dock| try drawDock(win, ui, frame, dock, look);
 
     // What has the pane to itself: its completion list, its hover box and its caret, all counted from its own cells.
     const pane_win = win.child(.{
@@ -1227,7 +1228,7 @@ fn drawBar(
 
 /// One open dock, in its place: a band of the terminal's own status colour when it says its colours (never reverse video), the dock's name as its
 /// title on the first row (dim when the dock does not have the focus, as a pane's bar is), and `empty`, dim, below it. A dock holds nothing yet.
-fn drawDock(win: vaxis.Window, dock: keymap.Ui.PlacedDock, look: chrome.Look) void {
+fn drawDock(win: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, dock: keymap.Ui.PlacedDock, look: chrome.Look) !void {
     const r = dock.rect;
     if (r.w == 0 or r.h == 0) return;
     const box = win.child(.{
@@ -1240,6 +1241,10 @@ fn drawDock(win: vaxis.Window, dock: keymap.Ui.PlacedDock, look: chrome.Look) vo
     if (!look.mono) if (look.tints) |t| box.fill(.{ .style = .{ .bg = rgbOf(t.status) } });
     var title = globalToneStyle(.name, look); // the pane bar's name colour, no background of its own
     if (!dock.focused) title.dim = true;
+    if (dock.dock == .bottom and ui.debugDockShown()) {
+        try drawDebugPane(box, ui, frame, dock.focused, look);
+        return;
+    }
     _ = box.child(.{ .height = 1 }).print(&.{.{ .text = switch (dock.dock) {
         .left => " left",
         .right => " right",
@@ -1249,6 +1254,57 @@ fn drawDock(win: vaxis.Window, dock: keymap.Ui.PlacedDock, look: chrome.Look) vo
         const note = box.child(.{ .y_off = 1, .height = 1 });
         _ = note.print(&.{.{ .text = " empty", .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
     }
+}
+
+/// The debug pane in the bottom dock: a row of tabs (the shown section bold, the others dim), then the section's rows below it; the cursor's row is marked
+/// (reverse video) only while the dock has the focus. What there is to show (`keymap.debug_pane`) is the shared model's; this is only the painting.
+fn drawDebugPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look) !void {
+    const rows: usize = if (box.height > 1) box.height - 1 else 0;
+    const v = (try ui.debugView(frame, rows)) orelse return;
+    var tabs: std.ArrayList(vaxis.Segment) = .empty;
+    inline for (@typeInfo(keymap.debug_pane.Section).@"enum".field_names) |name| {
+        const sec = @field(keymap.debug_pane.Section, name);
+        const style = if (sec == v.current) globalToneStyle(.name, look) else globalToneStyle(.dim, look);
+        try tabs.append(frame, .{ .text = try std.fmt.allocPrint(frame, " {s}", .{sec.label()}), .style = style });
+    }
+    _ = box.child(.{ .height = 1 }).print(tabs.items, .{ .wrap = .none });
+    if (rows == 0) return;
+    if (v.lines.len == 0) {
+        _ = box.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{v.note}), .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
+        return;
+    }
+    for (v.lines, 0..) |line, i| {
+        var style: vaxis.Style = switch (line.tone) {
+            .normal => .{},
+            .selected => globalToneStyle(.name, look),
+            .dim => globalToneStyle(.dim, look),
+            .failed => globalToneStyle(.bad, look),
+            .input => globalToneStyle(.info, look),
+        };
+        if (line.cursor and focused) style.reverse = true;
+        const row = box.child(.{ .y_off = @intCast(i + 1), .height = 1 });
+        _ = row.print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{line.text}), .style = style }}, .{ .wrap = .none });
+    }
+}
+
+/// The pane's key for a terminal key, or null: the arrows, Home/End, Page keys, Tab and Shift+Tab, Enter, Delete and the letters `a` and `e`.
+fn debugKeyOf(key: vaxis.Key) ?keymap.debug_pane.Key {
+    const none: vaxis.Key.Modifiers = .{};
+    if (key.matches(vaxis.Key.up, none)) return .up;
+    if (key.matches(vaxis.Key.down, none)) return .down;
+    if (key.matches(vaxis.Key.left, none)) return .left;
+    if (key.matches(vaxis.Key.right, none)) return .right;
+    if (key.matches(vaxis.Key.page_up, none)) return .page_up;
+    if (key.matches(vaxis.Key.page_down, none)) return .page_down;
+    if (key.matches(vaxis.Key.home, none)) return .home;
+    if (key.matches(vaxis.Key.end, none)) return .end;
+    if (key.matches(vaxis.Key.tab, none)) return .next_section;
+    if (key.matches(vaxis.Key.tab, .{ .shift = true })) return .prev_section;
+    if (key.matches(vaxis.Key.enter, none)) return .enter;
+    if (key.matches(vaxis.Key.delete, none)) return .delete;
+    if (key.matches('a', none)) return .add_watch;
+    if (key.matches('e', none)) return .evaluate;
+    return null;
 }
 
 /// One bar per pane, on the row under its rectangle, as wide as the pane: for a pane at the bottom that is the row under the panes' area,
@@ -1703,6 +1759,9 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         if (rt.available(.search_previous)) try rt.run(.search_previous);
     } else if (key.matches(vaxis.Key.escape, .{}) and try ui.escape(gpa, rt)) {
         // Esc left a dock, dismissed a hover box or ended the search; the carets are left alone
+    } else if (ui.debugOwnsKeys()) {
+        // The debug pane is in the focused dock: its keys are the pane's, the rest goes nowhere (as in an empty dock)
+        if (debugKeyOf(key)) |k| try ui.debugKey(gpa, rt, k, ui.dockRows(.bottom));
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and a dock is empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
         // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).

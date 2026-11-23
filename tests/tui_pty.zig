@@ -60,6 +60,7 @@ const key = struct {
     const alt_backspace = "\x1b\x7f";
     const ctrl_delete = "\x1b[3;5~";
     const shift_tab = "\x1b[Z";
+    const tab = "\t";
     const shift_down = "\x1b[1;2B";
     const alt_shift_down = "\x1b[1;4B";
     const alt_shift_up = "\x1b[1;4A";
@@ -1940,6 +1941,41 @@ test "debugging in the terminal: F9 puts a dot in the gutter, F5 runs to it and 
     try s.send(key.f5); // no breakpoint after line 3: the program ends
     try s.waitForText("exited with code 0");
     try std.testing.expect(!try s.screenHas("\u{25b6}"));
+}
+
+test "the debug pane: a stop opens the bottom dock with the stack; Alt+Down focuses it, Tab shows the variables, a adds a watch, Shift+F5 closes it" {
+    var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\nthree\nfour\nfive\n" }});
+    defer d.deinit();
+    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
+    try d.write(".fugon/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
+    const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
+    defer std.testing.allocator.free(cwd);
+    const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
+    defer std.testing.allocator.free(fake);
+    const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
+    defer std.testing.allocator.free(fake_z);
+    _ = setenv("FUGON_DAP", fake_z, 1);
+    defer _ = unsetenv("FUGON_DAP");
+
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.down ++ key.down);
+    try s.send(key.f9);
+    try s.send(key.f5);
+    try s.waitForText("Variables"); // the tabs of the pane, in the dock the session opened
+    try s.waitForText("main  a.zig:3");
+    try s.waitForText("outer  a.zig:2");
+    try s.send(key.alt_down); // the focus goes to the dock
+    try s.send(key.tab);
+    try s.waitForText("- Locals");
+    try s.waitForText("x = 5  i32");
+    try s.send("a");
+    try s.waitForText("Watch expression");
+    try s.send("x\r");
+    try s.send(key.tab);
+    try s.waitForText("x = val(x)  i32");
+    try s.send(key.shift_f5);
+    try s.waitForTextGone("Variables"); // the session ended: the dock it opened is closed
 }
 
 test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {

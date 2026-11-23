@@ -1149,6 +1149,13 @@ pub const Ui = struct {
         return out[0..n];
     }
 
+    /// How many rows of a dock's contents there are (its rectangle less the title row); 0 when it is closed. For the page keys of the debug pane.
+    pub fn dockRows(ui: *Ui, d: keymap.panes.Dock) usize {
+        var buf: [3]PlacedDock = undefined;
+        for (ui.placedDocks(&buf)) |p| if (p.dock == d) return if (p.rect.h > 1) p.rect.h - 1 else 0;
+        return 0;
+    }
+
     /// The dock that has the focus (so typing must not reach a buffer: an empty dock takes no text), for either kind of layout.
     pub fn dockFocused(ui: *Ui) ?keymap.panes.Dock {
         const docks = ui.paneBackend().docks orelse return null;

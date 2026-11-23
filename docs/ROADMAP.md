@@ -386,6 +386,17 @@ The terminal editor's chrome follows the terminal's own colours and stays that w
 
 - **To watch: memory and idle CPU (2026-11-23).** Measured on the terminal editor in a pty (the core is shared): ReleaseSafe 6 MB with no file, 9 MB with a 20 KB `.zig`, 22 MB with a 190 KB `.zig` (the syntax tree and its spans cost about 1.2 MB of heap; the rest of the growth is the text, the highlight and the allocator's slack), idle CPU 0.0%; Debug is about 9 MB more. The desktop editor was reported at 25 MB -> 100+ MB (Debug) after opening a `.zig` file: the core cannot account for that, so look at the window side (glyph atlas and texture growth, per-frame arenas, frame retention) with a headless measurement. Idle CPU in the window must be 0%: `Desktop.step` asks `cx.wakeAfter(0.25)` every turn, so the window wakes four times a second to poll; make it sleep until the next real deadline (file watch, language server, git) or an event. The text storage is a placeholder and will be reworked before 0.1.0.
 
+### Next, before the debug pane: docks (decided 2026-11-23)
+
+The tiling area gets **three docks around it, left, right and bottom, empty by default**, in both interfaces. They are the place the debug pane's sections (call stack, variables, watch, breakpoints, output), a file tree later, and any other pane that is not a buffer will live, so each of those is added as content for a dock and not as its own layout work. This is the model of the `fgn` repository's desktop (`desktop/tiling.zig`, `desktop/guide.zig`), taken over here.
+
+- **Keys:** `Alt+1`, `Alt+2` and `Alt+3` show or hide the left, right and bottom dock; `Alt+Shift+1/2/3` send the focused dock's pane to another dock; **`Alt+arrows` move focus to the neighbouring pane, tile or dock, as they do between buffer views** (a dock takes focus like any pane). Each also gets a leader chord and a palette entry, as the guide's keyboard facts require (the digits with Alt may not arrive on every layout or terminal). A dock is resized by its divider (mouse in the window; the same step keys the splits use in the terminal).
+- **Both interfaces or neither (rule 6):** the model is pure and lives where the splits do: `src/tiles` is the window's tree and its pixel layout, so the docks join it there (three optional slots around the tree, a size and a visible flag each, drop rules), with the same ideas for the terminal's own layout in cells; the shared parts (the keys, the chords, which dock holds which content) go in `src/keymap`. The core knows nothing of docks (rule 2); it only offers what a dock shows (the debug sections as snapshot data) when that exists.
+- **What a dock holds:** one pane at first, picked from a list of what suits a dock (nothing yet but a placeholder that says it is empty, then the debug sections, then a file tree). Hidden docks keep their pane and their size; an empty dock shown is an empty area, not an error.
+- **Saved with the layout** if and when the layout is saved (the splits section decides that); until then docks start hidden.
+- **Tests:** the layout with docks shown and hidden (the tiles keep every pixel the docks do not take, nothing overlaps, sizes clamp at a minimum), focus movement with `Alt+arrows` through tiles and docks in every direction, moving a dock's pane, the keys and chords, and the terminal driven through a pty for the same.
+- **Order:** the model and its tests in `src/tiles`, then the window (drawing, dividers, drag), then the terminal, then the keys; then the debug pane becomes the first content.
+
 ### Toward daily use: what is missing (2026-11-23)
 
 Both editors are close to usable every day. This is the list of what is left, ranked by how often it would get in the way. Nothing here is built yet; each item becomes its own section when it starts. Whether the editor stages and commits is **not decided** (see Version control, 3).
@@ -393,7 +404,7 @@ Both editors are close to usable every day. This is the list of what is left, ra
 **Essential**
 
 - **Debugging** (today: gutter marks and a status line).
-  1. A **debug pane at the bottom**, shown only while a session is alive and hidden when it stops: call stack (a click jumps to the frame), variables (scopes, expandable), watch (expressions the user adds), breakpoints (list, enable and disable), the debuggee's output, threads when there are several. Core first: stack, variables and watch as snapshot data through `Runtime` (rule 2: no layout in the core); then the shared pane in `src/keymap` for both interfaces (rule 6).
+  1. A **debug pane in the bottom dock** (see "Next, before the debug pane: docks"), shown only while a session is alive and hidden when it stops: call stack (a click jumps to the frame), variables (scopes, expandable), watch (expressions the user adds), breakpoints (list, enable and disable), the debuggee's output, threads when there are several. Core first: stack, variables and watch as snapshot data through `Runtime` (rule 2: no layout in the core); then the shared pane in `src/keymap` for both interfaces (rule 6).
   2. Step controls (in, over, out, continue) on keys and as leader chords; check which exist next to F5.
   3. An evaluate prompt or debug console, and (good to have) variable values inline at the stopped line.
   4. Conditional breakpoints and logpoints (after the breakpoint list).
@@ -424,7 +435,7 @@ Both editors are close to usable every day. This is the list of what is left, ra
 
 **Housekeeping before calling it a daily driver:** the window's idle wakeups and memory growth (see "To watch: memory and idle CPU"), the desktop crash seen once, and the real text storage (below).
 
-**Suggested order:** (1) the debug pane, core data first; (2) the diff view with the changed-files list; (3) bracket matching, go to symbol and the problems list, small units OpenCode can take in parallel with the first two; (4) the window's idle CPU and memory, alongside.
+**Suggested order:** (0) the docks (section above), which the debug pane and a later file tree sit in; (1) the debug pane, core data first, then its sections as dock content; (2) the diff view with the changed-files list; (3) bracket matching, go to symbol and the problems list, small units OpenCode can take in parallel with the first two; (4) the window's idle CPU and memory, alongside.
 
 ### To watch: a desktop crash, and bars under lists
 

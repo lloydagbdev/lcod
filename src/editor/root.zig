@@ -37,6 +37,10 @@ pub const LaunchList = @import("launch_info.zig").LaunchList;
 pub const LaunchPlan = @import("launch_info.zig").LaunchPlan;
 /// What the debug pane shows (`Runtime.fillDebugPanel`, see `debug_panel.zig`) and the actions on it (`Command.debug_inspect`).
 pub const DebugPanel = @import("debug_panel.zig").Panel;
+pub const DiffView = @import("diff_view.zig").View;
+pub const DiffHunk = @import("diff_view.zig").Hunk;
+pub const DiffLine = @import("diff_view.zig").Line;
+pub const DiffStatus = @import("diff_view.zig").Status;
 pub const DebugFrameRow = @import("debug_panel.zig").FrameRow;
 pub const DebugThreadRow = @import("debug_panel.zig").ThreadRow;
 pub const DebugVariableRow = @import("debug_panel.zig").VariableRow;
@@ -2490,6 +2494,7 @@ test {
     _ = @import("runtime_breakpoint_details_test.zig");
     _ = @import("runtime_session_test.zig");
     _ = @import("runtime_diskchecks_test.zig");
+    _ = @import("runtime_diff_test.zig");
     _ = @import("runtime_vcs_more_test.zig");
     _ = @import("runtime_marks_test.zig");
     _ = @import("runtime_themes_test.zig");

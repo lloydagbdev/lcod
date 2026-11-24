@@ -48,6 +48,7 @@ const runtime_breakpoints = @import("runtime_breakpoints.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_marks = @import("runtime_marks.zig");
 const runtime_session = @import("runtime_session.zig");
+const diff_view = @import("diff_view.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const atomic_write = @import("atomic_write.zig");
@@ -1536,6 +1537,9 @@ pub const Runtime = struct {
     /// Recent files and recent root directories (absolute paths, most recent first, only what exists now), kept between sessions: see `runtime_recent.zig`.
     pub const recentFiles = runtime_recent.recentFiles;
     /// Keeps the open files and carets in `.fugon/session.zon`, and brings them back (`runtime_session.zig`).
+    /// The current file against its committed text, as unified hunks (`diff_view.zig`).
+    pub const diffView = diff_view.diffView;
+    pub const diffVersion = diff_view.diffVersion;
     pub const sessionSave = runtime_session.sessionSave;
     pub const sessionRestore = runtime_session.sessionRestore;
     pub const recentDirs = runtime_recent.recentDirs;

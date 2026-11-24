@@ -185,7 +185,16 @@ test "a host may sleep longer when no server or adapter is running, and wakes at
     try fx.breakpoint(3);
     try fx.rt.run(.debug_start);
     try fx.waitState(.stopped);
-    try testing.expectEqual(@as(f32, 0.25), fx.rt.idleWake());
+    // The adapter's output wakes a host that sleeps on `watchFds`, so only the disk is looked at on a timer; where no descriptor is given (Windows) the quarter second stays.
+    var watch: [core.Runtime.max_watch_fds]i32 = undefined;
+    const n = fx.rt.watchFds(&watch);
+    if (@import("builtin").os.tag == .windows) {
+        try testing.expectEqual(@as(usize, 0), n);
+        try testing.expectEqual(@as(f32, 0.25), fx.rt.idleWake());
+    } else {
+        try testing.expect(n >= 1);
+        try testing.expectEqual(@as(f32, 1.0), fx.rt.idleWake());
+    }
     try fx.rt.run(.debug_stop);
     try fx.waitState(.off);
     try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake());
@@ -196,7 +205,8 @@ test "with a language server running, the wake is a quarter second while the use
     try fx.init();
     defer fx.deinit();
     try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake()); // no server, no adapter: the disk interval
-    try fx.rt.lsp.servers.append(testing.allocator, undefined); // a server entry stands in for a running one: only its presence is looked at
+    const Server = @typeInfo(@TypeOf(fx.rt.lsp.servers.items)).pointer.child;
+    try fx.rt.lsp.servers.append(testing.allocator, @as(Server, .{ .lang = .zig, .client = null })); // an entry whose program is gone has nothing to sleep on: the timer stays
     defer _ = fx.rt.lsp.servers.pop();
     try testing.expectEqual(@as(f32, 1.0), fx.rt.idleWake()); // nothing has run yet: idle
     try fx.rt.run(.{ .move = .left });

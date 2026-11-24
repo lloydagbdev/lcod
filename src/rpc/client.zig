@@ -64,6 +64,12 @@ pub fn Client(comptime Session: type, comptime Hooks: type) type {
             return c.transport.stderrText();
         }
 
+        /// The descriptors to sleep on until the process says something (see `Transport.watchFds`).
+        pub fn watchFds(c: *const @This(), out: *[2]i32) []const i32 {
+            if (c.gone) return out[0..0];
+            return c.transport.watchFds(out);
+        }
+
         /// One round: what the process sent is handled, and what is queued to send goes out. Never blocks.
         pub fn update(c: *@This()) void {
             c.transport.pump();

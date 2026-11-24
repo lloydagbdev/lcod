@@ -1824,6 +1824,8 @@ const Desktop = struct {
     fn step(app: *Desktop, cx: *gris.Context) !void {
         const rt = app.rt;
         const ui = app.ui;
+        var watch: [editor.Runtime.max_watch_fds]i32 = undefined;
+        cx.setWatchFds(watch[0..rt.watchFds(&watch)]); // a server's answer wakes the window: no timer needed for it
         cx.wakeAfter(rt.idleWake()); // the runtime looks at the disk now and then (and listens to its servers), with the window idle
         // the sizes from the settings (once) and any a chord or the palette asked for, before anything measures the faces
         app.applyFonts(cx);

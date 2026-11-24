@@ -1187,12 +1187,49 @@ pub const Runtime = struct {
     /// when none runs (only the disk and the branch are looked at). A host that sleeps for input and nothing else gets the idle CPU down by the ratio.
     pub fn idleWake(rt: *const Runtime) f32 {
         const disk = @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0;
+        var probe: [max_watch_fds]i32 = undefined;
+        // A service has descriptors the host sleeps on (`watchFds`): its answers wake the host, so only the disk is looked at on a timer.
+        if (rt.serviceCount() > 0 and rt.watchFds(&probe) > 0) return @max(disk, 1.0);
         if (rt.dap.client != null) return 0.25; // a debugger answers a step the user waits for
         if (rt.lsp.servers.items.len == 0) return disk;
         const last = rt.last_run orelse return 1.0;
         const now = std.Io.Timestamp.now(rt.io, .awake);
         const idle_ns = last.durationTo(now).nanoseconds;
         return if (idle_ns < busy_window_s * std.time.ns_per_s) 0.25 else @max(disk, 1.0);
+    }
+
+    /// Most descriptors `watchFds` gives: two per running program (its output and its error), for the language servers and the adapter.
+    pub const max_watch_fds = 64;
+
+    /// How many programs the runtime runs now (language servers that are up, the debug adapter).
+    fn serviceCount(rt: *const Runtime) usize {
+        var n: usize = if (rt.dap.client != null) 1 else 0;
+        for (rt.lsp.servers.items) |sv| {
+            if (sv.client != null) n += 1;
+        }
+        return n;
+    }
+
+    /// Fills `out` with the descriptors a host that sleeps may also wake for: the output of every program the runtime runs. Their answers
+    /// wait in a pipe until `poll` reads them, so a host that wakes when one is readable need not wake on a timer to look. Returns how many
+    /// (none on Windows, where a host keeps waking on `idleWake`). A host passes them to its window every frame: the set changes as servers start and end.
+    pub fn watchFds(rt: *const Runtime, out: []i32) usize {
+        var n: usize = 0;
+        var two: [2]i32 = undefined;
+        if (rt.dap.client) |c| for (c.watchFds(&two)) |fd| {
+            if (n == out.len) return n;
+            out[n] = fd;
+            n += 1;
+        };
+        for (rt.lsp.servers.items) |sv| {
+            const c = sv.client orelse continue;
+            for (c.watchFds(&two)) |fd| {
+                if (n == out.len) return n;
+                out[n] = fd;
+                n += 1;
+            }
+        }
+        return n;
     }
 
     /// How long after a command the window still counts as busy (`idleWake`).

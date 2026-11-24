@@ -116,6 +116,23 @@ pub const Transport = struct {
         return self.framer.next();
     }
 
+    /// The descriptors a host may sleep on until the program has something to say: its standard output, and its standard error while
+    /// that is open. Empty on Windows and once the program is gone (a closed pipe stays readable and would keep a host awake).
+    /// `out` holds them; the slice is the used part.
+    pub fn watchFds(self: *const Transport, out: *[2]i32) []const i32 {
+        if (builtin.os.tag == .windows or self.eof) return out[0..0];
+        var n: usize = 0;
+        if (self.child.stdout) |f| {
+            out[n] = f.handle;
+            n += 1;
+        }
+        if (!self.err_eof) if (self.child.stderr) |f| {
+            out[n] = f.handle;
+            n += 1;
+        };
+        return out[0..n];
+    }
+
     /// Whether anything is still queued to go out.
     pub fn sending(self: *const Transport) bool {
         return self.out_off < self.out.items.len;
@@ -383,4 +400,16 @@ test "a program that says nothing on standard error has nothing" {
     defer t.deinit();
     try pumpUntilEof(&t);
     try testing.expectEqualStrings("", t.stderrText());
+}
+
+test "a running program has descriptors to sleep on and a finished one has none" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var t = Transport.start(testing.allocator, testing.io, &.{"cat"}, ".", null) catch return error.SkipZigTest;
+    defer t.deinit();
+    var buf: [2]i32 = undefined;
+    const fds = t.watchFds(&buf);
+    try testing.expect(fds.len >= 1);
+    for (fds) |fd| try testing.expect(fd >= 0);
+    t.eof = true;
+    try testing.expectEqual(@as(usize, 0), t.watchFds(&buf).len);
 }

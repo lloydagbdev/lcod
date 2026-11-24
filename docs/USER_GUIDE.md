@@ -51,6 +51,12 @@ A buffer that changes on disk is watched. If it has no unsaved changes it is rel
 
 `Ctrl+Q` or `Alt+K q` quits. If any buffer has unsaved changes, the editor asks once more: the status bar says how many buffers are modified, and a second quit discards them. Any other key cancels the ask.
 
+### Sessions
+
+The files that are open, each one's caret and which file was current are kept in `.fugon/session.zon` under the root. Unsaved text is never kept, and a buffer with no file is left out; a file that is gone when the session comes back is skipped, and a caret past the end of a shorter file is clamped to the text. At most 64 files are kept, in the order they were opened.
+
+The file is written when you quit, and read at the next start when no file was named on the command line; opening the files goes through the usual recent-files path, and a file that is already open is left as it is. (The wiring of both editors to this, and the layout, is the next step.) See `docs/design-session.md`.
+
 ### Buffers
 
 Every open file is a buffer, and you can have several.

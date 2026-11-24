@@ -47,6 +47,7 @@ const runtime_changes = @import("runtime_changes.zig");
 const runtime_breakpoints = @import("runtime_breakpoints.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_marks = @import("runtime_marks.zig");
+const runtime_session = @import("runtime_session.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const atomic_write = @import("atomic_write.zig");
@@ -1473,6 +1474,9 @@ pub const Runtime = struct {
     const formatThenSave = runtime_lsp.formatThenSave;
     /// Recent files and recent root directories (absolute paths, most recent first, only what exists now), kept between sessions: see `runtime_recent.zig`.
     pub const recentFiles = runtime_recent.recentFiles;
+    /// Keeps the open files and carets in `.fugon/session.zon`, and brings them back (`runtime_session.zig`).
+    pub const sessionSave = runtime_session.sessionSave;
+    pub const sessionRestore = runtime_session.sessionRestore;
     pub const recentDirs = runtime_recent.recentDirs;
     pub const freeRecent = runtime_recent.freeRecent;
     /// The changed hunks of the open files, and the breakpoints, as lists of places: see `runtime_changes.zig` and `runtime_breakpoints.zig`.

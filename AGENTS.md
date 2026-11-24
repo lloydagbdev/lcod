@@ -42,6 +42,7 @@ zig build test-tui --summary none      # the terminal editor in a pseudo-termina
 zig build test-zls / test-dap          # against the real zls / lldb-dap (skipped when not installed)
 zig build test-clangd                  # against the real clangd (skipped when not installed; never seen green yet: clangd was not on the machine it was written on)
 scripts/check.sh                       # fmt, test, check, Windows cross-compile, test-tui: what a change must pass
+scripts/bench.py --bin DIR/bin/fugon     # numbers on the real terminal editor in a pty: start, memory, key latency by file size, idle CPU (build with -Doptimize=ReleaseSafe --prefix DIR)
 ```
 
 - Everything is `zig fmt`-clean, `src/editor/root.zig` included: run `zig fmt` on what you edit; `zig fmt --check src tests build.zig` must pass.

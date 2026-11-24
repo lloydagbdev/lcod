@@ -12,6 +12,8 @@
 //!     .syntax = "rich:1",
 //!     // typing an opening bracket or quote also types the closing one (default: true)
 //!     .auto_close = true,
+//!     // look at the open files on disk now and then and read again the ones that changed; `Alt+K` palette "Toggle disk checks" switches it for the session (default: true)
+//!     .disk_checks = true,
 //!     // a save first asks the language server to format the file (default: false)
 //!     .format_on_save = false,
 //!     // a save takes the spaces and tabs off the end of every line (not in Markdown, where two are a line break) (default: false)
@@ -39,6 +41,9 @@ pub const Settings = struct {
     syntax: []const u8 = "",
     /// Typing an opening bracket or quote types the closing one too (`runtime_autoclose.zig`).
     auto_close: bool = true,
+    /// The runtime looks at the open files' disk copies now and then (`Runtime.check`), and the status bar shows a dot while it does. Off: a file changed by another program is
+    /// noticed at its next save only. `Command.disk_checks` flips it for the session.
+    disk_checks: bool = true,
     /// Saving a file with a language server first formats it (`Command.format`), and writes the file when the formatted text is in (`runtime_lsp.zig`).
     format_on_save: bool = false,
     /// A save first takes the spaces and tabs off the end of every line (`runtime_tidy.zig`); not in Markdown, where two of them are a line break.
@@ -111,6 +116,9 @@ pub const template =
     \\
     \\    // Typing an opening bracket or quote also types the closing one.
     \\    // .auto_close = true,
+    \\
+    \\    // Look at the open files on disk now and then, and read again the ones another program changed (the status bar shows a dot while it is on).
+    \\    // .disk_checks = true,
     \\
     \\    // Saving a file first formats it with the language server (when there is one for the file).
     \\    // .format_on_save = false,
@@ -351,6 +359,14 @@ test "an empty object is the defaults" {
     try testing.expectEqual(@as(u8, 4), p.settings.tab_width);
     try testing.expectEqualStrings("", p.settings.syntax);
     try testing.expect(p.settings.auto_close);
+    try testing.expect(p.settings.disk_checks);
+}
+
+test "disk checks can be switched off in the file" {
+    var p = try expectOk(".{ .disk_checks = false }");
+    defer p.deinit();
+    try testing.expect(!p.settings.disk_checks);
+    try expectBad(".{ .disk_checks = 1 }", "disk_checks");
 }
 
 test "every field, with comments and a trailing comma" {

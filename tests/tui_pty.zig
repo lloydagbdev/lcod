@@ -335,6 +335,8 @@ const Session = struct {
             _ = setenv("FUGON_CONFIG", "/nonexistent/fugon-pty-tests/settings.zon", 1);
             _ = unsetenv("FUGON_SYNTAX");
             _ = setenv("FUGON_NO_LSP", "1", 1);
+            // A child that runs in the repository's own directory must not keep a session there (the next bare start would restore it)
+            if (effective_dir == null) _ = setenv("FUGON_NO_SESSION", "1", 1) else _ = unsetenv("FUGON_NO_SESSION");
             if (vcs) _ = unsetenv("FUGON_NO_VCS") else _ = setenv("FUGON_NO_VCS", "1", 1);
             if (lsp_server) |path| {
                 _ = unsetenv("FUGON_NO_LSP");

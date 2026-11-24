@@ -1949,10 +1949,12 @@ pub fn main(init: std.process.Init) !void {
     for (files) |path| _ = try rt.open(path);
     // Started with no file named: the project's last session comes back, and this one is kept when the editor ends. With files named (`fugon notes.txt`, an `$EDITOR`)
     // the session is left alone: a quick edit must not replace the project's.
-    if (files.len == 0) {
+    // `FUGON_NO_SESSION` (any value) leaves it alone altogether, like the other `FUGON_NO_*` switches.
+    const keep_session = files.len == 0 and init.environ_map.get("FUGON_NO_SESSION") == null;
+    if (keep_session) {
         _ = try rt.sessionRestore();
     }
-    defer if (files.len == 0) rt.sessionSave() catch {};
+    defer if (keep_session) rt.sessionSave() catch {};
     try ui.reportEvents(gpa, &rt);
 
     var app: Desktop = .{ .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };

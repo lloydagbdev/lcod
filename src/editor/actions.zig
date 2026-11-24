@@ -144,6 +144,7 @@ pub const catalog = [_]Action{
     .{ .id = "lsp.implementations", .group = .language, .label = "Find implementations", .description = "List the places that implement the name under the caret, to open one.", .command = .implementations },
     .{ .id = "lsp.references", .group = .language, .label = "Find references", .description = "List every place the name under the caret is used, to open one.", .command = .references },
     .{ .id = "lsp.back", .group = .language, .label = "Go back", .description = "Return to where the last jump to a definition came from.", .command = .definition_back },
+    .{ .id = "file.disk_checks", .group = .file, .label = "Toggle disk checks", .description = "Look at the open files on disk now and then, and read again the ones that changed (on at first; the setting disk_checks says where it starts).", .command = .disk_checks },
     .{ .id = "lsp.auto_complete", .group = .language, .label = "Toggle completion as you type", .description = "Ask for completions while typing (off at first, not remembered).", .command = .auto_complete },
 
     // debugging (the runtime does them: the program, the breakpoints and the adapter are its)

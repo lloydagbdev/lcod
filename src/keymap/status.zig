@@ -154,6 +154,8 @@ pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: [
     if (snap.crlf) try state(frame, &right, .dim, "CRLF");
     if (snap.buffer_count > 1) try state(frame, &right, .dim, try std.fmt.allocPrint(frame, "[{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }));
     if (leader) try state(frame, &right, .badge_leader, "LEADER");
+    // The disk checks: a filled dot while the editor looks at the open files on disk, a hollow one while it does not.
+    try state(frame, &right, .dim, if (snap.disk_checks) "●" else "○");
     try right.append(frame, .{ .text = " ", .tone = .plain });
     return .{ .left = left.items, .right = right.items };
 }
@@ -303,4 +305,18 @@ test "the global bar starts with the root folder, home as ~, then a colon and th
 
     const said = try global(a, &snap, "saved", false, "/home/lloyd"); // a message still replaces the whole left
     try std.testing.expectEqualStrings(" saved", try joined(a, said.left));
+}
+
+test "the global bar ends with a dot: filled while disk checks are on, hollow when off" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    const on = try global(a, &snap, "", false, "");
+    try std.testing.expect(hasTone(on.right, .dim, "●"));
+    snap.disk_checks = false;
+    const off = try global(a, &snap, "", false, "");
+    try std.testing.expect(hasTone(off.right, .dim, "○"));
+    try std.testing.expect(!hasTone(off.right, .dim, "●"));
 }

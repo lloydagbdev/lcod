@@ -486,6 +486,8 @@ pub const Command = union(enum) {
     definition,
     definition_back,
     auto_complete,
+    /// Switches the looking at the open files' disk copies on or off for the session (`settings.disk_checks` is where it starts).
+    disk_checks,
     /// Formats the whole document as the language server says (`textDocument/formatting`): its edits are applied in one undo step when the
     /// answer comes, if the text has not changed since it was asked. The runtime's, like `hover`.
     format,
@@ -985,7 +987,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -1134,7 +1136,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -2487,6 +2489,7 @@ test {
     _ = @import("runtime_breakpoint_rows_test.zig");
     _ = @import("runtime_breakpoint_details_test.zig");
     _ = @import("runtime_session_test.zig");
+    _ = @import("runtime_diskchecks_test.zig");
     _ = @import("runtime_vcs_more_test.zig");
     _ = @import("runtime_marks_test.zig");
     _ = @import("runtime_themes_test.zig");

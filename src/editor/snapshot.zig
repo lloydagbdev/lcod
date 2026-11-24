@@ -207,6 +207,8 @@ pub const Snapshot = struct {
     /// What the language server said about the place under the caret (owned here; empty when nothing is shown); see `setHover`.
     /// The checked-out branch (or `@` and the short commit when detached), "" when the directory is not in a repository (`setBranch`).
     branch: []const u8 = "",
+    /// Whether the runtime looks at the open files on disk (`settings.disk_checks`); the status bar shows a dot for it.
+    disk_checks: bool = true,
     branch_pool: std.ArrayList(u8) = .empty,
     /// The folder the editor works in, absolute, as the runtime has it (`setRoot`); "" until the first `Runtime.snapshot`.
     root: []const u8 = "",

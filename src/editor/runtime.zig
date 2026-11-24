@@ -665,13 +665,15 @@ pub const Runtime = struct {
         });
         const diag_changed = try snap.setDiagnostic(rt.diagnosticAtCaret(id, ed));
         const debug_changed = try snap.setDebug(rt.debugStatus());
+        const checks_changed = snap.disk_checks != rt.settings.disk_checks;
+        snap.disk_checks = rt.settings.disk_checks;
         // Whether a breakpoint's row says the adapter could not place it: the session knows, and it changes without the text changing.
         const unverified_changed = if (rt.dap.client) |c| blk: {
             const path = rt.ws.pathOf(id) orelse break :blk snap.clearUnverified();
             break :blk snap.setUnverified(&c.session, path);
         } else snap.clearUnverified();
         const hover_changed = try snap.setHover(rt.hoverShown());
-        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or root_changed or changes_changed or unverified_changed;
+        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or root_changed or changes_changed or unverified_changed or checks_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.
@@ -812,6 +814,7 @@ pub const Runtime = struct {
             .definition => try rt.requestDefinition(),
             .definition_back => try rt.jumpBack(),
             .auto_complete => try rt.toggleAutoComplete(),
+            .disk_checks => try rt.toggleDiskChecks(),
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
             .vcs_revert_hunk => try rt.revertHunk(),
             .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => try rt.runMarks(cmd),
@@ -845,7 +848,7 @@ pub const Runtime = struct {
             .code_actions => return rt.completionReady(), // the same: the answer may have no action, which is a note
             .code_action => |i| return rt.codeActionAvailable(i),
             .definition_back => return rt.lsp.jumps.items.len > 0,
-            .auto_complete => return true,
+            .auto_complete, .disk_checks => return true,
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
             .vcs_revert_hunk => return rt.revertHunkAvailable(),
             .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => return rt.marksAvailable(cmd),
@@ -1172,7 +1175,7 @@ pub const Runtime = struct {
             if (elapsed_ms < rt.poll_interval_ms) return;
         }
         rt.last_poll = now;
-        try rt.check();
+        if (rt.settings.disk_checks) try rt.check();
     }
 
     /// Whether a service has work it left for later (a parse that did not finish in its slice): a host calls `poll` again
@@ -1186,7 +1189,7 @@ pub const Runtime = struct {
     /// diagnostic should show quickly); one second when such a service runs and the window has been idle (what arrives then is not waited for); `poll_interval_ms`
     /// when none runs (only the disk and the branch are looked at). A host that sleeps for input and nothing else gets the idle CPU down by the ratio.
     pub fn idleWake(rt: *const Runtime) f32 {
-        const disk = @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0;
+        const disk = if (rt.settings.disk_checks) @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0 else disk_off_wake_s;
         var probe: [max_watch_fds]i32 = undefined;
         // A service has descriptors the host sleeps on (`watchFds`): its answers wake the host, so only the disk is looked at on a timer.
         if (rt.serviceCount() > 0 and rt.watchFds(&probe) > 0) return @max(disk, 1.0);
@@ -1230,6 +1233,15 @@ pub const Runtime = struct {
             }
         }
         return n;
+    }
+
+    /// The wake with disk checks off and no service to listen to: only the branch is looked at (`idleWake`).
+    pub const disk_off_wake_s: f32 = 2.0;
+
+    /// `.disk_checks`: flips `settings.disk_checks` for the session and sets the note "disk checks: on" or "disk checks: off".
+    fn toggleDiskChecks(rt: *Runtime) Error!void {
+        rt.settings.disk_checks = !rt.settings.disk_checks;
+        if (rt.settings.disk_checks) try rt.setNote("disk checks: on", .{}) else try rt.setNote("disk checks: off", .{});
     }
 
     /// How long after a command the window still counts as busy (`idleWake`).

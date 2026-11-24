@@ -197,7 +197,12 @@ test "a host may sleep longer when no server or adapter is running, and wakes at
     }
     try fx.rt.run(.debug_stop);
     try fx.waitState(.off);
-    try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake());
+    if (@import("builtin").os.tag == .linux) {
+        // The watcher covered the disk in the polls above: the wake is now its safety net, not the disk timer.
+        try testing.expect(fx.rt.idleWake() >= 10.0);
+    } else {
+        try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake());
+    }
 }
 
 test "with a language server running, the wake is a quarter second while the user is at work and a second when idle" {

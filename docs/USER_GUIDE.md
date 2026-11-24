@@ -45,6 +45,8 @@ A buffer that changes on disk is watched. If it has no unsaved changes it is rel
 
 The looking is the editor's **disk checks**: on at first, and the last dot on the right of the status bar says so (`●` on, `○` off). With `.disk_checks = false` in `settings.zon` (section 12) they start off, and the palette entry *Toggle disk checks* switches them for the session. With them off the editor never looks at a file's disk copy by itself: a change made by another program is noticed when you save (the save refuses, as above), and the window can sleep longer when idle.
 
+On Linux the editor does not poll the disk while idle: it watches the open files' directories, the project root and the repository's git directory with the system's directory watcher (inotify), and sleeps until the system says that something there changed. It then looks at the files it cares about, so an idle window costs no CPU; a directory the system would not let it watch keeps the old timer, and a look every 30 seconds is a safety net for a change the system did not report.
+
 ### Opening
 
 `Ctrl+O` opens the file picker. `Ctrl+P` opens quick open, which lists the files under the root. `Alt+K f p` asks for a path directly. A path that does not exist opens an empty buffer, and saving it creates the file.

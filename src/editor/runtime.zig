@@ -50,6 +50,7 @@ const runtime_marks = @import("runtime_marks.zig");
 const runtime_session = @import("runtime_session.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
+const watcher = @import("watcher.zig");
 const atomic_write = @import("atomic_write.zig");
 const eol = @import("eol.zig");
 
@@ -153,11 +154,17 @@ pub const Runtime = struct {
     note_new: bool = false,
     /// What a service changed (colours arrived), so a host with nothing else to draw still redraws (see `takeRedraw`).
     redraw: bool = false,
-    /// How often `poll` looks at the disk.
+    /// How often `poll` looks at the disk where there is no complete watcher (see `watch`).
     poll_interval_ms: u32 = 500,
     last_poll: ?std.Io.Timestamp = null,
     /// Directory watcher (`watcher.zig`): the runtime looks at the disk when it says something changed, not on a timer. Inert where there is no inotify.
-    watch: @import("watcher.zig").Watcher = .{},
+    watch: watcher.Watcher = .{},
+    /// The signature of the directories the watcher was last given (`watchSignature`), and whether it was given any: a cheap way to notice that an
+    /// open file, the root or the repository changed.
+    watch_sig: u64 = 0,
+    watch_synced: bool = false,
+    /// Whether the watcher said something changed since the last `poll`: the disk check and version control both read it.
+    watch_changed: bool = false,
     /// When the last command ran (`run`): what `idleWake` reads to tell a user at work from an idle window.
     last_run: ?std.Io.Timestamp = null,
 
@@ -175,7 +182,7 @@ pub const Runtime = struct {
         var recent: runtime_recent.State = .{};
         errdefer recent.deinit(gpa);
         try runtime_recent.rememberDir(&recent, gpa, abs);
-        var rt: Runtime = .{ .gpa = gpa, .io = io, .ws = ws, .root = abs, .recent = recent };
+        var rt: Runtime = .{ .gpa = gpa, .io = io, .ws = ws, .root = abs, .recent = recent, .watch = watcher.Watcher.init() };
         // A marks file that cannot be read or parsed is no marks, never a failed start; running out of memory here leaves the
         // project with no marks for this session, and the next change writes the file again.
         runtime_marks.load(&rt) catch {};
@@ -193,6 +200,7 @@ pub const Runtime = struct {
         rt.syn.deinit(rt.gpa);
         rt.expand.deinit(rt.gpa);
         rt.recent.deinit(rt.gpa);
+        rt.watch.deinit();
         rt.ws.deinit();
         rt.gpa.free(rt.root);
         rt.pending.deinit(rt.gpa);
@@ -1165,19 +1173,96 @@ pub const Runtime = struct {
 
     // ---- watching ----
 
-    /// Looks at the open files, at most every `poll_interval_ms`. Cheap to call every frame.
+    /// Looks at the open files when the directory watcher says something changed, and otherwise once at the first poll and every
+    /// `watch_safety_s` (a watch can be missed). Where there is no watcher, or a directory it could not watch, the old `poll_interval_ms`
+    /// timer stays. Cheap to call every frame.
     pub fn poll(rt: *Runtime) Error!void {
         if (rt.syn.busy) try rt.serviceSyntax(); // a parse in slices goes on at every call, not once per interval
         try rt.serviceDap(); // the adapter, if there is one
         try rt.serviceLsp(); // servers are listened to at every call: one poll of a pipe when there is nothing
+        // One read of the watcher per poll: the disk check and version control read the same answer.
+        rt.watch_changed = false;
+        if (rt.watch.active() and (rt.settings.disk_checks or rt.vcs.enabled)) {
+            rt.syncWatch();
+            rt.watch_changed = rt.watch.take();
+        }
         try rt.serviceVcs(); // the branch, and the marks once the text is quiet (nothing at all when it is off)
         const now = std.Io.Timestamp.now(rt.io, .awake);
+        const watched = rt.diskWatched();
         if (rt.last_poll) |last| {
             const elapsed_ms = @divTrunc(last.durationTo(now).nanoseconds, std.time.ns_per_ms);
-            if (elapsed_ms < rt.poll_interval_ms) return;
+            const due = if (watched)
+                rt.watch_changed or elapsed_ms >= watch_safety_ms
+            else
+                elapsed_ms >= rt.poll_interval_ms;
+            if (!due) return;
         }
         rt.last_poll = now;
         if (rt.settings.disk_checks) try rt.check();
+    }
+
+    /// How long a host may go without looking when the disk is covered by a complete watcher: a safety net for a change the system did
+    /// not report (a queue overflow, a directory replaced underneath the watch). The watcher itself wakes the host at once.
+    pub const watch_safety_ms: u32 = 30_000;
+    pub const watch_safety_s: f32 = @as(f32, @floatFromInt(watch_safety_ms)) / 1000.0;
+
+    /// The shortest a host sleeps when version control has an event waiting for its interval to pass (`idleWake`).
+    pub const watch_min_wake_s: f32 = 0.05;
+
+    /// A hash of everything the watcher should be watching: the root, the repository's git directory (when there is one), and the path of
+    /// every open buffer. A different hash means the set changed; the same one means the watcher already has it.
+    fn watchSignature(rt: *const Runtime) u64 {
+        var h = std.hash.Wyhash.init(0);
+        h.update(rt.root);
+        h.update(if (rt.vcs.enabled) "vcs on" else "vcs off");
+        if (rt.vcs.enabled and rt.vcs.repo != null) {
+            h.update("git");
+            h.update(rt.vcs.repo.?.git_dir);
+        } else {
+            h.update("no git");
+        }
+        const count = rt.ws.count();
+        h.update(std.mem.asBytes(&count));
+        var i: usize = 0;
+        while (i < count) : (i += 1) {
+            if (rt.ws.pathOf(rt.ws.idAt(i))) |path| {
+                h.update("path");
+                h.update(path);
+            } else h.update("no path");
+        }
+        return h.final();
+    }
+
+    /// Whether the watcher was given the set that is open now (and every directory in it could be watched).
+    fn watchCovers(rt: *const Runtime) bool {
+        return rt.watch.active() and rt.watch_synced and rt.watch_sig == rt.watchSignature() and rt.watch.complete();
+    }
+
+    /// Whether the disk checks are event-driven now: a complete watcher has the root and every open file's directory.
+    fn diskWatched(rt: *const Runtime) bool {
+        return rt.settings.disk_checks and rt.watchCovers();
+    }
+
+    /// Whether version control can be woken by the watcher: it has the repository's git directory and every directory in the watched set.
+    pub fn gitWatched(rt: *const Runtime) bool {
+        return rt.vcs.enabled and rt.vcs.repo != null and rt.watchCovers();
+    }
+
+    /// Gives the watcher the directories to watch when the set changed: the root, the directory of every open buffer with a path, and the
+    /// repository's git directory. A resync removes the old watches first; the events that leaves behind are not changes.
+    fn syncWatch(rt: *Runtime) void {
+        const sig = rt.watchSignature();
+        if (rt.watch_synced and rt.watch_sig == sig) return;
+        rt.watch.clear(rt.gpa);
+        rt.watch.add(rt.gpa, rt.root);
+        var i: usize = 0;
+        while (i < rt.ws.count()) : (i += 1) {
+            const path = rt.ws.pathOf(rt.ws.idAt(i)) orelse continue;
+            if (std.fs.path.dirname(path)) |dir| rt.watch.add(rt.gpa, dir);
+        }
+        if (rt.vcs.enabled) if (rt.vcs.repo) |*repo| rt.watch.add(rt.gpa, repo.git_dir);
+        rt.watch_sig = sig;
+        rt.watch_synced = true;
     }
 
     /// Whether a service has work it left for later (a parse that did not finish in its slice): a host calls `poll` again
@@ -1188,22 +1273,55 @@ pub const Runtime = struct {
 
     /// How long a host with nothing to do may sleep before it calls `poll` again, in seconds. A quarter of a second while a language server or a debug adapter is running
     /// (their answers wait in a pipe until `poll` reads them) and a command ran in the last `busy_window_s` seconds (the user is at work: a hover, a completion or a
-    /// diagnostic should show quickly); one second when such a service runs and the window has been idle (what arrives then is not waited for); `poll_interval_ms`
-    /// when none runs (only the disk and the branch are looked at). A host that sleeps for input and nothing else gets the idle CPU down by the ratio.
+    /// diagnostic should show quickly); one second when such a service runs and the window has been idle (what arrives then is not waited for); `watch_safety_s`
+    /// when the disk is covered by a complete watcher (the watcher wakes the host, the safety net is not a timer), `poll_interval_ms` when it is not (a directory
+    /// that could not be watched), and the time left when version control waits out its interval after an event. A host that sleeps for input and nothing else gets
+    /// the idle CPU down to nothing.
     pub fn idleWake(rt: *const Runtime) f32 {
-        const disk = if (rt.settings.disk_checks) @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0 else disk_off_wake_s;
+        return rt.vcsIdleWake(rt.baseIdleWake());
+    }
+
+    fn baseIdleWake(rt: *const Runtime) f32 {
+        const timer = @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0;
+        // A service with a descriptor is listened to, not looked for on a timer; with none (Windows) the old timer stays.
+        const service_disk = if (rt.settings.disk_checks) timer else disk_off_wake_s;
         var probe: [max_watch_fds]i32 = undefined;
-        // A service has descriptors the host sleeps on (`watchFds`): its answers wake the host, so only the disk is looked at on a timer.
-        if (rt.serviceCount() > 0 and rt.watchFds(&probe) > 0) return @max(disk, 1.0);
+        if (rt.serviceCount() > 0 and rt.serviceWatchFds(&probe) > 0) return @max(service_disk, 1.0);
         if (rt.dap.client != null) return 0.25; // a debugger answers a step the user waits for
+        const disk = if (!rt.settings.disk_checks)
+            watch_safety_s // not looking at the disk: nothing to poll for
+        else if (rt.diskWatched())
+            watch_safety_s // the watcher wakes the host; this is only a safety net
+        else
+            timer;
         if (rt.lsp.servers.items.len == 0) return disk;
         const last = rt.last_run orelse return 1.0;
         const now = std.Io.Timestamp.now(rt.io, .awake);
         const idle_ns = last.durationTo(now).nanoseconds;
-        return if (idle_ns < busy_window_s * std.time.ns_per_s) 0.25 else @max(disk, 1.0);
+        return if (idle_ns < busy_window_s * std.time.ns_per_s) 0.25 else @max(service_disk, 1.0);
     }
 
-    /// Most descriptors `watchFds` gives: two per running program (its output and its error), for the language servers and the adapter.
+    /// A git check whose event arrived inside its interval waits for the interval to end: the host sleeps the time left (never less than
+    /// `watch_min_wake_s`) so the burst of events is one run, not none.
+    fn vcsIdleWake(rt: *const Runtime, wake: f32) f32 {
+        if (!rt.gitWatched()) return wake;
+        var out = wake;
+        if (rt.vcs.head_dirty) out = @min(out, rt.vcsTimeLeft(rt.vcs.head_poll_ms, rt.vcs.last_head_check));
+        if (rt.vcs.changed_dirty) out = @min(out, rt.vcsTimeLeft(rt.vcs.changed_poll_ms, rt.vcs.last_changed_check));
+        return out;
+    }
+
+    fn vcsTimeLeft(rt: *const Runtime, interval_ms: u32, last: ?i96) f32 {
+        if (interval_ms == 0) return watch_min_wake_s; // due now: let the host look soon
+        const last_ns = last orelse return watch_min_wake_s;
+        const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
+        const left_ns = @as(i96, interval_ms) * std.time.ns_per_ms - (now - last_ns);
+        if (left_ns <= 0) return watch_min_wake_s;
+        return @max(watch_min_wake_s, @as(f32, @floatFromInt(left_ns)) / @as(f32, @floatFromInt(std.time.ns_per_s)));
+    }
+
+    /// Most descriptors `watchFds` gives: two per running program (its output and its error), for the language servers and the adapter, and one
+    /// for the directory watcher.
     pub const max_watch_fds = 64;
 
     /// How many programs the runtime runs now (language servers that are up, the debug adapter).
@@ -1215,10 +1333,9 @@ pub const Runtime = struct {
         return n;
     }
 
-    /// Fills `out` with the descriptors a host that sleeps may also wake for: the output of every program the runtime runs. Their answers
-    /// wait in a pipe until `poll` reads them, so a host that wakes when one is readable need not wake on a timer to look. Returns how many
-    /// (none on Windows, where a host keeps waking on `idleWake`). A host passes them to its window every frame: the set changes as servers start and end.
-    pub fn watchFds(rt: *const Runtime, out: []i32) usize {
+    /// Fills `out` with the descriptors of the programs the runtime runs: their answers wait in a pipe until `poll` reads them, so a host that
+    /// wakes when one is readable need not wake on a timer to look. Returns how many (none on Windows).
+    fn serviceWatchFds(rt: *const Runtime, out: []i32) usize {
         var n: usize = 0;
         var two: [2]i32 = undefined;
         if (rt.dap.client) |c| for (c.watchFds(&two)) |fd| {
@@ -1237,13 +1354,34 @@ pub const Runtime = struct {
         return n;
     }
 
-    /// The wake with disk checks off and no service to listen to: only the branch is looked at (`idleWake`).
+    /// Fills `out` with the descriptors a host that sleeps may also wake for: the output of every program the runtime runs, and the directory
+    /// watcher's when the runtime reads it (for the disk, or for version control's git directory). A host passes them to its window every frame:
+    /// the set changes as servers start and end. Returns how many (none on Windows, where a host keeps waking on `idleWake`).
+    pub fn watchFds(rt: *const Runtime, out: []i32) usize {
+        const n = rt.serviceWatchFds(out);
+        if (n < out.len and rt.watcherInUse()) {
+            out[n] = rt.watch.fd;
+            return n + 1;
+        }
+        return n;
+    }
+
+    /// Whether the watcher's descriptor is one a host should sleep on: it has its watches, and the runtime uses it for the disk or for git.
+    fn watcherInUse(rt: *const Runtime) bool {
+        if (!rt.watch.active() or !rt.watch_synced) return false;
+        return rt.settings.disk_checks or rt.gitWatched();
+    }
+
+    /// The wake with disk checks off and a service that has no descriptor to listen to (`idleWake`).
     pub const disk_off_wake_s: f32 = 2.0;
 
     /// `.disk_checks`: flips `settings.disk_checks` for the session and sets the note "disk checks: on" or "disk checks: off".
     fn toggleDiskChecks(rt: *Runtime) Error!void {
         rt.settings.disk_checks = !rt.settings.disk_checks;
-        if (rt.settings.disk_checks) try rt.setNote("disk checks: on", .{}) else try rt.setNote("disk checks: off", .{});
+        if (rt.settings.disk_checks) {
+            rt.last_poll = null; // one look now: the timer that ran while they were off says nothing
+            try rt.setNote("disk checks: on", .{});
+        } else try rt.setNote("disk checks: off", .{});
     }
 
     /// How long after a command the window still counts as busy (`idleWake`).

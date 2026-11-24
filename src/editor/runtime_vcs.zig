@@ -33,6 +33,8 @@ pub const State = struct {
     /// file and leaves `HEAD` alone, so comparing the text of `HEAD` alone misses it.
     head_stamp: ?u64 = null,
     last_head_check: ?i96 = null,
+    /// The watcher reported a change while the interval since the last head check had not passed: check when it does.
+    head_dirty: bool = false,
     entries: std.ArrayList(Entry) = .empty,
     /// The root `repo` was found from: a `set_root` changes it, and the repository is looked for again.
     checked_root: ?[]u8 = null,
@@ -41,6 +43,8 @@ pub const State = struct {
     /// What `git status` said last (paths owned by the state), and when it was asked: a failing git leaves the last one.
     changed: std.ArrayList(vcs.git.ChangedFile) = .empty,
     last_changed_check: ?i96 = null,
+    /// The watcher reported a change while the interval since the last `git status` had not passed: ask when it does.
+    changed_dirty: bool = false,
     /// What the status bar shows for `head`: the branch, or `@` and the short commit (owned).
     label: std.ArrayList(u8) = .empty,
 
@@ -84,12 +88,17 @@ pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
     }
 
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
-    const due = if (rt.vcs.last_head_check) |last|
-        now - last >= @as(i96, rt.vcs.head_poll_ms) * std.time.ns_per_ms
-    else
-        true;
+    const watched = rt.gitWatched();
+    const due = if (watched) blk: {
+        if (rt.watch_changed) rt.vcs.head_dirty = true;
+        break :blk dirtyDue(rt.vcs.head_poll_ms, rt.vcs.last_head_check, rt.vcs.head_dirty, now);
+    } else blk: {
+        rt.vcs.head_dirty = false;
+        break :blk timerDue(rt.vcs.head_poll_ms, rt.vcs.last_head_check, now);
+    };
     if (due) {
         rt.vcs.last_head_check = now;
+        rt.vcs.head_dirty = false;
         const stamp = vcs.gitdir.headStamp(rt.io, repo);
         // A checkout or a commit from outside: the ref files changed even when `HEAD` still names the same branch.
         if (rt.vcs.head_stamp == null or rt.vcs.head_stamp.? != stamp) {
@@ -122,17 +131,37 @@ fn serviceChanged(rt: *Runtime) Runtime.Error!void {
         return;
     };
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
-    const due = if (rt.vcs.changed_poll_ms == 0)
-        true
-    else if (rt.vcs.last_changed_check) |last|
-        now - last >= @as(i96, rt.vcs.changed_poll_ms) * std.time.ns_per_ms
-    else
-        true;
+    const watched = rt.gitWatched();
+    const due = if (watched) blk: {
+        if (rt.watch_changed) rt.vcs.changed_dirty = true;
+        break :blk dirtyDue(rt.vcs.changed_poll_ms, rt.vcs.last_changed_check, rt.vcs.changed_dirty, now);
+    } else blk: {
+        rt.vcs.changed_dirty = false;
+        break :blk timerDue(rt.vcs.changed_poll_ms, rt.vcs.last_changed_check, now);
+    };
     if (!due) return;
     rt.vcs.last_changed_check = now;
+    rt.vcs.changed_dirty = false;
     const files = (try vcs.git.status(rt.gpa, rt.io, repo, rt.root)) orelse return;
     clearChanged(rt);
     rt.vcs.changed = .fromOwnedSlice(files);
+}
+
+/// Whether a check with the old timer is due: every poll when the interval is 0, the first time, then once per interval.
+fn timerDue(interval_ms: u32, last: ?i96, now: i96) bool {
+    if (interval_ms == 0) return true;
+    const last_ns = last orelse return true;
+    return now - last_ns >= @as(i96, interval_ms) * std.time.ns_per_ms;
+}
+
+/// Whether a check is due when the watcher covers the git directory: an event (the dirty flag) after at least the interval, or the safety
+/// net when no event was seen at all (a watch can be missed). The first check still happens.
+fn dirtyDue(interval_ms: u32, last: ?i96, dirty: bool, now: i96) bool {
+    const last_ns = last orelse return true;
+    if (interval_ms == 0) return true;
+    const elapsed = now - last_ns;
+    if (elapsed >= @as(i96, Runtime.watch_safety_ms) * std.time.ns_per_ms) return true;
+    return dirty and elapsed >= @as(i96, interval_ms) * std.time.ns_per_ms;
 }
 
 /// Forgets the changed-files list and the memory of it (`git status` will be asked again).
@@ -176,6 +205,8 @@ fn syncRepo(rt: *Runtime) Runtime.Error!bool {
     rt.vcs.entries.clearRetainingCapacity();
     clearChanged(rt);
     rt.vcs.last_changed_check = null;
+    rt.vcs.changed_dirty = false;
+    rt.vcs.head_dirty = false;
     if (rt.vcs.repo) |*r| r.deinit(rt.gpa);
     rt.vcs.repo = null;
     clearHead(rt);

@@ -2490,6 +2490,8 @@ test {
     _ = @import("runtime_breakpoint_details_test.zig");
     _ = @import("runtime_session_test.zig");
     _ = @import("runtime_diskchecks_test.zig");
+    _ = @import("watcher_test.zig");
+    _ = @import("runtime_watch_test.zig");
     _ = @import("runtime_vcs_more_test.zig");
     _ = @import("runtime_marks_test.zig");
     _ = @import("runtime_themes_test.zig");

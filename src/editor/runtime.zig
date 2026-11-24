@@ -156,6 +156,8 @@ pub const Runtime = struct {
     /// How often `poll` looks at the disk.
     poll_interval_ms: u32 = 500,
     last_poll: ?std.Io.Timestamp = null,
+    /// Directory watcher (`watcher.zig`): the runtime looks at the disk when it says something changed, not on a timer. Inert where there is no inotify.
+    watch: @import("watcher.zig").Watcher = .{},
     /// When the last command ran (`run`): what `idleWake` reads to tell a user at work from an idle window.
     last_run: ?std.Io.Timestamp = null,
 

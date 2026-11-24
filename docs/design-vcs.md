@@ -1,6 +1,6 @@
 # Version control (git) awareness
 
-**Status: built for 0.0.1a** (the line diff, the git directory and branch, the committed text, the runtime and snapshot, the change bars and the branch in both editors, the two jump actions on `Alt+K h n` / `Alt+K h p`, a commit made outside the editor on the current branch is noticed, revert of the change under the caret, the changed files read from `git status`, and the core of the diff view). Not built: the hosts' keys for revert and picker for the changed files, the diff pane the core's view feeds, and the "Not yet" items under "Order of work". Decisions 1 to 13 below are the ones the code follows. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
+**Status: built for 0.0.1a** (the line diff, the git directory and branch, the committed text, the runtime and snapshot, the change bars and the branch in both editors, the two jump actions on `Alt+K h n` / `Alt+K h p`, a commit made outside the editor on the current branch is noticed, revert of the change under the caret, the changed files read from `git status`, the core of the diff view, and the diff pane's model in `src/keymap/diff_pane.zig`). Not built: the hosts' keys for revert and picker for the changed files, the hosts' drawing of the diff pane, and the "Not yet" items under "Order of work". Decisions 1 to 13 below are the ones the code follows. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
 commit, which branch is checked out, and a way to walk the changes. Git only (it is what the author uses; another system would be another
 module behind the same marks).
 
@@ -45,6 +45,25 @@ src/editor   (the Runtime connects it to buffers)
 hosts          draw the bar in the gutter, the branch in the status bar; chords `Alt+K h n` / `Alt+K h p`; the palette has "Revert change"
 ```
 
+## The diff pane
+
+`src/keymap/diff_pane.zig` is the pane's model, host code shared by both editors: the core knows no pane, it answers `Runtime.diffView` and the
+host draws. The model turns an `editor.DiffView` into rows: one header row per hunk (`@`, the hunk's `header`, tone `header`), then its lines
+(`+` added, `-` removed, ` ` context, each with its old and new numbers), and, when the view is `truncated`, one dim last row "more changes are
+not shown". A view that is not a diff has no rows and says why: "no changes" (unchanged), "not tracked by git" (untracked), "no comparison here"
+(unavailable), "too large to compare" (too large). The texts are borrowed from the view (valid while it is); only the `lines` slice is allocated,
+from the frame's allocator, so a host can draw it and drop it.
+
+`Pane` keeps a cursor row and the first row shown. The cursor is clamped at each use (the diff may have shrunk under it), and `follow(rows)` keeps
+it inside the host's window; `reset` forgets both for another file or another diff.
+
+Keys: Up and Down by one row, PageUp and PageDown by the rows the host can show (at least one), Home and End to the first and last row; `n` and
+`p` for the next and previous hunk (the next header after the cursor, and the last header before it: from a header, `p` goes to the hunk above);
+Enter answers `goto` with the 1-based buffer line (a header's or a removed line's `goto_line`, a context or added line's own `new_line`); `r` (the
+host may also map a Revert key) answers `revert` with the hunk's `goto_line` for any row of a hunk. The cut-short note row has neither effect.
+The host carries an effect out: it moves the caret and runs `vcs.revert_hunk` (one undo step); the pane itself only reads. Drawing the pane
+(inline or side by side), the keys in each host and how it opens and closes are still the hosts' work.
+
 Decisions made so far (change them here before the code gets in the way):
 
 1. **The base is the last commit (`HEAD`)**, not the index. Simpler and what most people expect from the gutter.
@@ -79,8 +98,8 @@ Decisions made so far (change them here before the code gets in the way):
      before (0 at the top); `goto_line` the first changed line of the buffer (for a pure removal, the line that now follows it). The statuses
      are `changed`, `unchanged`, `untracked`, `unavailable` (version control off, no file, no entry, no base) and `too_large`; a view stops at
      `max_view_lines = 5000` lines and says `truncated`. `Runtime.diffVersion()` hashes the buffer id, its `changeSeq` and the base, so a host
-     knows when to ask again without diffing. Everything is allocated from the caller's arena. Left: the hosts' pane (inline or side by side)
-     and its keys.
+     knows when to ask again without diffing. Everything is allocated from the caller's arena. Left: the hosts' drawing of the pane (inline or side by
+     side) and its keys; the pane's model is in `src/keymap/diff_pane.zig` (see "The diff pane").
 
 7. **An untracked file has no marks** (the base is `untracked`). Showing every line as added would paint build output and caches (`zig-out`,
    `.zig-cache`, anything in `.gitignore`) as walls of green, and telling a new file from an ignored one needs a second process

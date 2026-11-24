@@ -1,5 +1,6 @@
 //! The words of the status bar for a line's blame (`Runtime.blameText`): `Ada Lovelace, 3 days ago: first commit`. Pure: the clock is an argument, so the
-//! tests do not depend on today. The runtime that finds the blame and when to ask is `runtime_vcs.zig`.
+//! tests do not depend on today. The runtime that finds the blame and when to ask is `runtime_vcs.zig`. `format` writes only what fits in the buffer it
+//! is given (the bar cuts to its own width) and never allocates.
 const std = @import("std");
 const vcs = @import("vcs");
 
@@ -13,8 +14,59 @@ pub const text_max = 160;
 /// up to 59, `{n} hour(s) ago` up to 23, `{n} day(s) ago` up to 29, `{n} month(s) ago` (30 days each) up to 364 days (12 months), then `{n} year(s) ago` (365 days
 /// each). `1` is singular (`1 day ago`). The result is cut at `out.len` on a codepoint boundary (bytes that are not UTF-8 are cut like any other).
 pub fn format(out: []u8, b: vcs.git.Blame, now: i64) []const u8 {
-    _ = .{ out, b, now };
-    @panic("TODO");
+    if (out.len == 0) return out[0..0];
+    var n: usize = 0;
+    if (!b.committed()) {
+        n = append(out, n, "Not committed yet");
+        return cut(out, n);
+    }
+    n = append(out, n, b.author);
+    n = append(out, n, ", ");
+    var age_buf: [48]u8 = undefined;
+    n = append(out, n, ageText(&age_buf, now, b.time));
+    if (b.summary.len > 0) {
+        n = append(out, n, ": ");
+        n = append(out, n, b.summary);
+    }
+    return cut(out, n);
+}
+
+/// Copies as much of `s` as fits after `at` and returns the new length (never past `out.len`).
+fn append(out: []u8, at: usize, s: []const u8) usize {
+    const n = @min(out.len - at, s.len);
+    @memcpy(out[at..][0..n], s[0..n]);
+    return at + n;
+}
+
+/// `seconds` before `now` in words (`just now`, `3 days ago`), in `buf` (at least 48 bytes).
+fn ageText(buf: []u8, now: i64, time: i64) []const u8 {
+    const delta = now -| time;
+    const ago: u64 = if (delta > 0) @intCast(delta) else 0;
+    if (ago < 60) return "just now";
+    const minutes = ago / 60;
+    if (minutes < 60) return spelled(buf, minutes, "minute");
+    const hours = ago / 3600;
+    if (hours < 24) return spelled(buf, hours, "hour");
+    const days = ago / 86400;
+    if (days < 30) return spelled(buf, days, "day");
+    if (days < 365) return spelled(buf, days / 30, "month");
+    return spelled(buf, days / 365, "year");
+}
+
+fn spelled(buf: []u8, n: u64, unit: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{d} {s}{s} ago", .{ n, unit, if (n == 1) "" else "s" }) catch buf[0..0];
+}
+
+/// `out[0..n]`, without a codepoint that the end of the buffer cut in two (an invalid lead byte is kept: bytes that are not UTF-8 are cut like any other).
+fn cut(out: []u8, n: usize) []const u8 {
+    if (n == 0) return out[0..0];
+    var start = n - 1;
+    var back: usize = 0;
+    while (start > 0 and (out[start] & 0xC0) == 0x80 and back < 3) : (back += 1) start -= 1;
+    const lead = out[start];
+    const need: usize = if (lead < 0x80) 1 else if (lead & 0xE0 == 0xC0) 2 else if (lead & 0xF0 == 0xE0) 3 else if (lead & 0xF8 == 0xF0) 4 else 0;
+    if (need != 0 and start + need > n) return out[0..start];
+    return out[0..n];
 }
 
 const testing = std.testing;

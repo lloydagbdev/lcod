@@ -92,8 +92,48 @@ pub const max_blame_field = 200;
 /// (each cut to `max_blame_field`). Null when the text is not such a record (no hash on the first line, or no `author` header). Any bytes in: no panic.
 /// A missing `summary` is empty and a missing or unreadable `author-time` is 0.
 pub fn parseBlame(gpa: std.mem.Allocator, porcelain: []const u8) !?Blame {
-    _ = .{ gpa, porcelain };
-    @panic("TODO");
+    var lines = std.mem.splitScalar(u8, porcelain, '\n');
+    const head = lines.next() orelse return null;
+    if (head.len < 40) return null;
+    for (head[0..40]) |c| {
+        if (!std.ascii.isHex(c)) return null;
+    }
+    if (head.len > 40 and head[40] != ' ') return null;
+
+    var author: ?[]const u8 = null;
+    var summary: []const u8 = "";
+    var time: i64 = 0;
+    while (lines.next()) |raw| {
+        const line = if (raw.len > 0 and raw[raw.len - 1] == '\r') raw[0 .. raw.len - 1] else raw;
+        if (line.len == 0) continue;
+        if (line[0] == '\t') break; // the line's own text: the headers are done
+        if (std.mem.startsWith(u8, line, "author ")) {
+            author = line["author ".len..];
+        } else if (std.mem.startsWith(u8, line, "author-time ")) {
+            time = std.fmt.parseInt(i64, line["author-time ".len..], 10) catch 0;
+        } else if (std.mem.startsWith(u8, line, "summary ")) {
+            summary = line["summary ".len..];
+        }
+    }
+    const name = author orelse return null;
+
+    const author_copy = try gpa.dupe(u8, cutBlameField(name));
+    errdefer gpa.free(author_copy);
+    const summary_copy = try gpa.dupe(u8, cutBlameField(summary));
+    return .{
+        .commit = head[0..8].*,
+        .author = author_copy,
+        .summary = summary_copy,
+        .time = time,
+    };
+}
+
+/// A blame field cut to `max_blame_field` bytes on a codepoint boundary (bytes that are not UTF-8 are shortened until the rest is).
+fn cutBlameField(s: []const u8) []const u8 {
+    if (s.len <= max_blame_field) return s;
+    var n: usize = max_blame_field;
+    while (n > 0 and !std.unicode.utf8ValidateSlice(s[0..n])) n -= 1;
+    return s[0..n];
 }
 
 /// What `git blame --porcelain -L <line>,<line> -- <relpath>` says of one line of the file on disk, run in `repo.root` (the same short process and
@@ -101,8 +141,32 @@ pub fn parseBlame(gpa: std.mem.Allocator, porcelain: []const u8) !?Blame {
 /// missing or failed, the file is not tracked, the line is past the end of the file. Never an error because of git: only out of memory.
 /// The caller frees the result with `Blame.deinit`.
 pub fn blameLine(gpa: std.mem.Allocator, io: std.Io, repo: gitdir.Repo, relpath: []const u8, line: usize) !?Blame {
-    _ = .{ gpa, io, repo, relpath, line };
-    @panic("TODO");
+    const n = std.math.add(usize, line, 1) catch return null;
+    const range = try std.fmt.allocPrint(gpa, "-L {d},{d}", .{ n, n });
+    defer gpa.free(range);
+    var env = try childEnvironment(gpa);
+    defer if (env) |*map| map.deinit();
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "git", "-C", repo.root, "blame", "--porcelain", range, "--", relpath },
+        .stdout_limit = .limited(max_blame_bytes),
+        .stderr_limit = .limited(max_stderr_bytes),
+        .environ_map = if (env) |*map| map else null,
+    }) catch return null;
+    defer gpa.free(res.stderr);
+    switch (res.term) {
+        .exited => |code| {
+            if (code != 0) {
+                gpa.free(res.stdout);
+                return null;
+            }
+        },
+        else => {
+            gpa.free(res.stdout);
+            return null;
+        },
+    }
+    defer gpa.free(res.stdout);
+    return parseBlame(gpa, res.stdout);
 }
 
 /// How a file differs from the last commit (`status`). Staged and unstaged changes are not told apart: the editor does not stage.

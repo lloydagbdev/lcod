@@ -176,10 +176,11 @@ test "a new commit is noticed: the line's text follows the repository" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
+    // line 4 is changed on disk and not committed when the file is opened; committing it leaves the file as it is, so the buffer is not read again
+    try fx.put("a.txt", "one\ntwo\nTHREE\nFOUR\n");
     _ = try fx.rt.open("a.txt");
     try go(&fx, 4);
-    _ = try fx.waitBlame("first", isFirst);
-    try fx.put("a.txt", "one\ntwo\nTHREE\nFOUR\n");
+    _ = try fx.waitBlame("not committed", isNotCommitted);
     try fx.commit("Bob", "second");
     _ = try fx.waitBlame("second after the commit", isSecond);
 }

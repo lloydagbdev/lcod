@@ -1,6 +1,6 @@
 # Fugon user guide
 
-Fugon 0.0.2a, an alpha.
+Fugon 0.0.3a, an alpha.
 
 ## 1. What fugon is
 
@@ -321,7 +321,7 @@ Several chords moved to make the tree easier to remember: the text tools now liv
 | `Alt+K g f`, `g n`, `g p`, `g r`, `g a`, `g c`, `g s` | `Alt+K s f`, `s n`, `s p`, `s r`, `s a`, `s c`, `s s` | The search menu moved from `g` to `s` |
 | `Alt+K g l` | `Alt+K g` | Go to line is one chord now |
 | `Alt+K u`, `Alt+K y`, `Alt+K a`, `Alt+K x` | `Alt+K e u`, `Alt+K e r`, `Alt+K e a`, `Alt+K e k` | Undo, redo, select all and collapse, under `edit` |
-| `Alt+K f f`, `Alt+K f k`, `Alt+K b l` | `Alt+K f b`, `Alt+K f f`, `Alt+K b b` | The file browser is `f b`, quick open (the file finder) is `f f`, the buffer picker is `b b` (changed after 0.0.2a) |
+| `Alt+K f f`, `Alt+K f k`, `Alt+K b l` | `Alt+K f b`, `Alt+K f f`, `Alt+K b b` | The file browser is `f b`, quick open (the file finder) is `f f`, the buffer picker is `b b` (changed after 0.0.3a) |
 
 Note that `Alt+K s a` used to sort lines ascending and now means replace all; sorting is `Alt+K t s a`.
 
@@ -929,14 +929,14 @@ The window editor does not read `NO_COLOR`; its colours are fixed.
 
 ## 13. Not yet
 
-These are known gaps in 0.0.2a, and nothing in this guide should be read as promising them.
+These are known gaps in 0.0.3a, and nothing in this guide should be read as promising them.
 
 - Editor tabs and a file tree.
 - Soft wrap.
-- Window themes beyond choosing one in `settings.zon`: the switcher and applying the chosen theme are next (sections 5 and 12). Each host's colours are otherwise fixed.
+- Themes beyond the built-in dark and light and `.zon` theme files (the switcher is `Alt+K a t`). The first built-in themes are a first version and will be reworked.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels beyond the pane: the thread list (when there is more than one) and a file tree in the docks. The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
-- Git staging and committing, blame, and a diff view (section 10 describes what is there). "Revert change" has no chord yet, and the changed-files list has no picker yet: both are in the core.
+- Git staging and committing and blame (section 10 describes what is there). The diff view shows unified hunks only: there is no inline or side-by-side mode yet.
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
 - A language server for JSON, SQL, Makefile, PowerShell or GLSL (none has one by default).
 - Files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.

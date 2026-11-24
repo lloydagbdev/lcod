@@ -470,6 +470,8 @@ Both editors are close to usable every day. This is the list of what is left, ra
 
 ### Before 0.1.0: the real text storage
 
+**Status (2026-11-24): the structure has landed.** `Buffer` is `BufferOf(ChunkTreeText)` (`src/editor/text_chunktree.zig`): a B+tree rope of 256..1024-byte leaves with byte, newline and codepoint summaries, so line queries are logarithmic, and `reserve` fills a node freelist so edits cannot fail. It passes `conformance.zig` and the fuzz tests next to `Text` and `GapText`, which stay as the reference storages. Still open from the list below: a 1 GiB file, a 10 MB single line, bounded undo memory, non-ASCII case mapping and saves that cannot lose a file. The rest of this section is the original requirement.
+
 The buffer's storage is a placeholder today: `Text` is a flat array and `GapText` a gap buffer, both behind the same contract (`text.zig`, held by
 `conformance.zig`), chosen so the rest of the editor could be built and tested first. Inside the buffer there are whole-text scans (line queries that
 count, search and the snapshot's rows that walk text), ASCII-only case mapping, in-place saves and polling for changes. None of that is meant to ship.

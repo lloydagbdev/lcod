@@ -451,7 +451,7 @@ Both editors are close to usable every day. This is the list of what is left, ra
 - An integrated terminal pane, or the lighter form: run a command, show its output, jump to the error (a problem matcher).
 - Reloading `settings.zon` without a restart; `theme = "system"`; theme overrides of the other tokens.
 - Rename symbol, code actions and quick fixes (check which are already wired).
-- Restoring a session: open files, layout, carets.
+- Restoring a session: the core keeps the open files, their carets and which one was current in `.fugon/session.zon` (`runtime_session.zig`, done 2026-11-24; `docs/design-session.md`). Left: the hosts calling it at start and quit, and the layout (splits, panes, docks).
 - Search and replace across files (check what exists).
 - Merge-conflict helpers: accept ours, theirs or both from the marker lines.
 - Per-language settings (tab width, formatter).

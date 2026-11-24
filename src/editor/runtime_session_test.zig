@@ -88,7 +88,7 @@ test "the files, the carets and the current buffer come back" {
     defer out.deinit(testing.allocator);
     var current: []const u8 = "";
     try fx.names(&out, &current);
-    try testing.expectEqualStrings("a.zig,b.zig,c.zig", out.items);
+    try testing.expectEqualStrings("a.zig,b.zig,sub/c.zig", out.items);
     try testing.expectEqualStrings("a.zig", current);
     const a = try fx.caret();
     try testing.expectEqual(@as(usize, 3), a.line);

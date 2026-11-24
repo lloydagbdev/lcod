@@ -151,6 +151,7 @@ pub const Shell = enum {
     pane_exchange_up,
     pane_exchange_down,
     /// Docks: show or hide the left, right or bottom dock (`Alt+1`, `Alt+2`, `Alt+3`), and send the focused dock's contents to another dock (`Alt+Shift+1/2/3`).
+    diff_pane,
     dock_left,
     dock_right,
     dock_bottom,
@@ -290,6 +291,7 @@ pub const root: []const Entry = &.{
         .{ .key = 'p', .node = .{ .run = .{ .editor = "vcs.previous_change" } } },
         .{ .key = 'r', .node = .{ .run = .{ .editor = "vcs.revert_hunk" } } },
         .{ .key = 'f', .label = "changed files...", .node = .{ .run = .{ .shell = .changed_files } } },
+        .{ .key = 'd', .label = "diff view", .node = .{ .run = .{ .shell = .diff_pane } } },
         .{ .key = 'h', .label = "changes...", .node = .{ .run = .{ .shell = .changes } } },
     } } },
     .{ .key = 'm', .label = "marks", .node = .{ .menu = &.{
@@ -399,6 +401,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_split_right => "Split pane right",
         .pane_split_up => "Split pane up",
         .pane_split_down => "Split pane down",
+        .diff_pane => "Diff view",
         .dock_left => "Left dock",
         .dock_right => "Right dock",
         .dock_bottom => "Bottom dock",
@@ -466,6 +469,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_split_right => "Show the current buffer in a new pane on the right of this one.",
         .pane_split_up => "Show the current buffer in a new pane on the up of this one.",
         .pane_split_down => "Show the current buffer in a new pane on the down of this one.",
+        .diff_pane => "Show the current file against its last commit in the right dock (hunks with context), or hide it. In it: Up/Down, PageUp/PageDown, n and p for the next and previous hunk, Enter goes to the line, r reverts the hunk.",
         .dock_left => "Show the left dock, or hide it when it is shown. A dock is empty until something is put in it.",
         .dock_right => "Show the right dock, or hide it when it is shown. A dock is empty until something is put in it.",
         .dock_bottom => "Show the bottom dock, or hide it when it is shown. A dock is empty until something is put in it.",
@@ -946,6 +950,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "hp", .runs = "vcs.previous_change" },
     .{ .chord = "hr", .runs = "vcs.revert_hunk" },
     .{ .chord = "hf", .runs = "shell:changed_files" },
+    .{ .chord = "hd", .runs = "shell:diff_pane" },
     .{ .chord = "mt", .runs = "mark.toggle" },
     .{ .chord = "mn", .runs = "mark.next" },
     .{ .chord = "mp", .runs = "mark.previous" },
@@ -1102,4 +1107,5 @@ test {
     _ = @import("changed_test.zig");
     _ = @import("marks_test.zig");
     _ = @import("ui_debug_pane_test.zig");
+    _ = @import("ui_diff_pane_test.zig");
 }

@@ -210,6 +210,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K h p` | Previous change | Go to the previous changed stretch of lines against the last commit. | editor |
 | `Alt+K h r` | Revert change | Put the committed lines back over the changed stretch the caret is in (one undo step; nothing to revert says so). | editor |
 | `Alt+K h f` | Changed files... | List the files that differ from the last commit (`M` modified, `A` added, `D` deleted, `R` renamed, `?` untracked, `U` conflicted), to open one. | both |
+| `Alt+K h d` | Diff view | Show the current file against its last commit in the right dock (the same as `Alt+2`): each changed stretch with three lines of context. | both |
 | `Alt+K h h` | Changes... | List the changed hunks of the open files against the last commit, to open one. | shell |
 | `Alt+K r r` | Start recording | Record the commands that follow. | editor |
 | `Alt+K r s` | Stop recording | Stop recording. | editor |
@@ -797,6 +798,8 @@ In the terminal the bar is in the last column of the gutter, between the line nu
 **Reverting a change.** `Alt+K h r` ("Revert change") puts the committed lines back over the stretch the caret is in: an added stretch is removed, a modified one gets its old lines back, a removed one is inserted again. It is one undo step, so `Ctrl+Z` brings the change back. The editor does not stage or commit; this only edits the buffer.
 
 **Changed files.** `Alt+K h f` lists the files that differ from the last commit, from `git status` (asked every few seconds, never while you type), as `M a.zig`; Enter opens one (a deleted file says it is gone).
+
+**The diff view.** `Alt+K h d` (or `Alt+2`) opens the right dock with the current file's changes against the last commit, as hunks with three lines of context: a header `@@ -2,1 +2,1 @@`, then the lines, `-` for what the commit has and `+` for what the buffer has (red and green). It is made from the text as it is now, not from the gutter marks, and follows what you type and the file you switch to; a file with no changes says "no changes", an untracked one "not tracked by git". In the dock, with the focus: Up/Down, PageUp/PageDown and Home/End move; `n` and `p` go to the next and previous hunk; Enter goes to the line in the buffer and gives the focus back (a removed line goes to where it was removed); `r` puts the committed lines back over the hunk under the cursor (the same revert as `Alt+K h r`, one undo step). A very large diff stops at 5000 lines and says so. The editor shows and reverts changes; it never stages or commits.
 
 **Reverting a change.** The palette has "Revert change": the committed lines go back over the stretch the caret is in, as one undo step, so `Alt+K e u` brings the change back. An added stretch is removed, a changed one gets its old lines, a removed one is inserted again. With the caret outside every changed stretch nothing is edited and the status bar says "no change here". It compares the buffer as it is now with the last commit, so a stretch the text has moved is still reverted where it is now. There is no chord for it yet: use the palette (`Alt+K p`) until the hosts give it keys.
 

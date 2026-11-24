@@ -640,6 +640,9 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
     } else if (ui.debugOwnsKeys()) {
         // The debug pane is in the focused dock: its keys are the pane's (its letters arrive as text, `handleText`), the rest goes nowhere
         if (debugKeyOf(key, mods)) |k| try ui.debugKey(gpa, rt, k, ui.debug_rows);
+    } else if (ui.diffOwnsKeys()) {
+        // The diff pane is in the focused dock (its letters arrive as text, `handleText`)
+        if (diffKeyOf(key, mods)) |k| try ui.diffKey(gpa, rt, k, ui.diff_rows);
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and docks are empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
         // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).
@@ -707,6 +710,21 @@ fn debugKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.debug_pane.Key {
     };
 }
 
+/// The diff pane's key for a window key, or null (its letters, `n`, `p` and `r`, come as text).
+fn diffKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.diff_pane.Key {
+    if (mods.alt or mods.ctrl) return null;
+    return switch (key) {
+        .up => .up,
+        .down => .down,
+        .page_up => .page_up,
+        .page_down => .page_down,
+        .home => .home,
+        .end => .end,
+        .enter => .enter,
+        else => null,
+    };
+}
+
 fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u21) !void {
     if (ui.chord.active()) return;
     var utf8: [4]u8 = undefined;
@@ -715,6 +733,8 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
         _ = try ui.modalKey(gpa, rt, .{ .text = utf8[0..n] });
     } else if (ui.debugOwnsKeys()) {
         if (keymap.debug_pane.charKey(cp)) |k| try ui.debugKey(gpa, rt, k, ui.debug_rows);
+    } else if (ui.diffOwnsKeys()) {
+        if (keymap.diff_pane.charKey(cp)) |k| try ui.diffKey(gpa, rt, k, ui.diff_rows);
     } else if (ui.dockFocused() != null) {
         // A dock takes no text (it holds nothing yet): a printable key or a paste reaches no buffer.
     } else {
@@ -1291,6 +1311,8 @@ fn drawDock(
     drawText(canvas, shell, name, .{ .x = r.x + 8, .y = r.y, .w = @max(0, r.w - 16), .h = title_h }, false, pal.text_bright);
     if (dock == .bottom and ui.debugDockShown()) {
         try drawDebugPane(canvas, shell, ui, frame, pal, r, title_h, focused);
+    } else if (dock == .right and ui.diffDockShown()) {
+        try drawDiffPane(canvas, shell, ui, frame, pal, r, title_h, focused);
     } else if (r.h > title_h) {
         const text = "empty";
         const width = @min(shell.measure(text), r.w);
@@ -1309,6 +1331,42 @@ fn drawDock(
         var veil = pal.window;
         veil.a = @intCast(@as(u32, dim_percent) * 255 / 100);
         canvas.rect(r, .{ .fill = veil, .radius = radius });
+    }
+}
+
+/// The diff pane in the right dock: the title strip says "diff", the rows below it show the numbers dim, the sign and the text (added green, removed red, a hunk header bright),
+/// the cursor's row on a band while the dock has the focus. What there is to show is the shared model's (`keymap.diff_pane`); this paints it.
+fn drawDiffPane(canvas: *gris.Canvas, shell: *gris.Font, ui: *keymap.Ui, frame: std.mem.Allocator, pal: *const theme.Palette, r: gris.Rect, title_h: f32, focused: bool) !void {
+    const m = metrics(shell);
+    const rows: usize = @intFromFloat(@max(0, @floor((r.h - title_h) / m.line_height)));
+    ui.diff_rows = @max(1, rows);
+    const v = (try ui.diffView(frame, rows)) orelse return;
+    if (v.lines.len == 0) {
+        drawText(canvas, shell, v.note, .{ .x = r.x + 8, .y = r.y + title_h, .w = @max(0, r.w - 16), .h = m.line_height }, false, pal.dim);
+        return;
+    }
+    const num_w = shell.measure("0000");
+    for (v.lines, 0..) |line, i| {
+        const row: gris.Rect = .{ .x = r.x + 4, .y = r.y + title_h + @as(f32, @floatFromInt(i)) * m.line_height, .w = @max(0, r.w - 8), .h = m.line_height };
+        if (line.cursor and focused) canvas.rect(row, .{ .fill = pal.current_line });
+        const colour = switch (line.tone) {
+            .normal => pal.text,
+            .header => pal.text_bright,
+            .added => pal.vcs_added,
+            .removed => pal.vcs_removed,
+            .dim => pal.dim,
+        };
+        if (line.sign == '@') {
+            drawText(canvas, shell, line.text, .{ .x = row.x + 4, .y = row.y, .w = @max(0, row.w - 8), .h = row.h }, false, colour);
+            continue;
+        }
+        var buf: [8]u8 = undefined;
+        const n = if (line.new_line != 0) line.new_line else line.old_line;
+        const num = if (line.sign == ' ' and n == 0) "" else std.fmt.bufPrint(&buf, "{d}", .{n}) catch "";
+        drawText(canvas, shell, num, .{ .x = row.x + 4, .y = row.y, .w = num_w, .h = row.h }, false, pal.dim);
+        const sign: [1]u8 = .{line.sign};
+        drawText(canvas, shell, &sign, .{ .x = row.x + 8 + num_w, .y = row.y, .w = shell.measure("+"), .h = row.h }, false, colour);
+        drawText(canvas, shell, line.text, .{ .x = row.x + 16 + num_w + shell.measure("+"), .y = row.y, .w = @max(0, row.w - 24 - num_w - shell.measure("+")), .h = row.h }, false, colour);
     }
 }
 
@@ -1609,6 +1667,7 @@ const Desktop = struct {
         t.state.tuning = app.tuning();
         try app.ui.syncPanes(app.gpa, app.rt);
         try app.ui.debugSync(app.gpa, app.rt); // may open or close the bottom dock
+        try app.ui.diffSync(app.gpa, app.rt);
         t.follow(app.rt.focusedView());
         if (!app.multi()) {
             app.snaps.clear();

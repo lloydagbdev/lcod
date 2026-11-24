@@ -843,6 +843,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     ui.setPaneArea(.{ .x = 0, .y = 0, .w = win.width, .h = text_h }, 1);
     try ui.syncPanes(snaps.gpa, rt);
     try ui.debugSync(snaps.gpa, rt); // may open or close the bottom dock: the docks below are placed after it
+    try ui.diffSync(snaps.gpa, rt); // the diff of the right dock, made again when the text or the commit moved
 
     // The list, when one is open, is drawn over the bottom of the panes' area (not over their bars): the focused pane is snapshotted with the
     // rows above it, so the core keeps the caret (and the line it opened) off the rows the list covers.
@@ -1245,6 +1246,10 @@ fn drawDock(win: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, dock: k
         try drawDebugPane(box, ui, frame, dock.focused, look);
         return;
     }
+    if (dock.dock == .right and ui.diffDockShown()) {
+        try drawDiffPane(box, ui, frame, dock.focused, look);
+        return;
+    }
     _ = box.child(.{ .height = 1 }).print(&.{.{ .text = switch (dock.dock) {
         .left => " left",
         .right => " right",
@@ -1285,6 +1290,54 @@ fn drawDebugPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, fo
         const row = box.child(.{ .y_off = @intCast(i + 1), .height = 1 });
         _ = row.print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{line.text}), .style = style }}, .{ .wrap = .none });
     }
+}
+
+/// The diff pane in the right dock: a title row, then the rows below it, each `old new sign text` (the numbers dim, an added line green, a removed one red, a hunk header in
+/// the name colour); the cursor's row is marked (reverse video) only while the dock has the focus. What there is to show is the shared model's (`keymap.diff_pane`).
+fn drawDiffPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look) !void {
+    const rows: usize = if (box.height > 1) box.height - 1 else 0;
+    ui.diff_rows = @max(1, rows);
+    var title = globalToneStyle(.name, look);
+    if (!focused) title.dim = true;
+    _ = box.child(.{ .height = 1 }).print(&.{.{ .text = " diff", .style = title }}, .{ .wrap = .none });
+    if (rows == 0) return;
+    const v = (try ui.diffView(frame, rows)) orelse return;
+    if (v.lines.len == 0) {
+        _ = box.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{v.note}), .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
+        return;
+    }
+    for (v.lines, 0..) |line, i| {
+        var style: vaxis.Style = switch (line.tone) {
+            .normal => .{},
+            .header => globalToneStyle(.name, look),
+            .added => .{ .fg = .{ .index = 2 } },
+            .removed => .{ .fg = .{ .index = 1 } },
+            .dim => globalToneStyle(.dim, look),
+        };
+        if (line.cursor and focused) style.reverse = true;
+        const row = box.child(.{ .y_off = @intCast(i + 1), .height = 1 });
+        const text = if (line.sign == '@')
+            try std.fmt.allocPrint(frame, " {s}", .{line.text})
+        else
+            try std.fmt.allocPrint(frame, " {c} {s}", .{ line.sign, line.text });
+        _ = row.print(&.{.{ .text = text, .style = style }}, .{ .wrap = .none });
+    }
+}
+
+/// The diff pane's key for a terminal key, or null: the arrows, Home/End, Page keys, Enter and the letters `n`, `p` and `r`.
+fn diffKeyOf(key: vaxis.Key) ?keymap.diff_pane.Key {
+    const none: vaxis.Key.Modifiers = .{};
+    if (key.matches(vaxis.Key.up, none)) return .up;
+    if (key.matches(vaxis.Key.down, none)) return .down;
+    if (key.matches(vaxis.Key.page_up, none)) return .page_up;
+    if (key.matches(vaxis.Key.page_down, none)) return .page_down;
+    if (key.matches(vaxis.Key.home, none)) return .home;
+    if (key.matches(vaxis.Key.end, none)) return .end;
+    if (key.matches(vaxis.Key.enter, none)) return .enter;
+    if (key.matches('n', none)) return .next_hunk;
+    if (key.matches('p', none)) return .prev_hunk;
+    if (key.matches('r', none)) return .revert;
+    return null;
 }
 
 /// The pane's key for a terminal key, or null: the arrows, Home/End, Page keys, Tab and Shift+Tab, Enter, Delete and the letters `a` and `e`.
@@ -1764,6 +1817,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
     } else if (ui.debugOwnsKeys()) {
         // The debug pane is in the focused dock: its keys are the pane's, the rest goes nowhere (as in an empty dock)
         if (debugKeyOf(key)) |k| try ui.debugKey(gpa, rt, k, ui.dockRows(.bottom));
+    } else if (ui.diffOwnsKeys()) {
+        if (diffKeyOf(key)) |k| try ui.diffKey(gpa, rt, k, ui.dockRows(.right));
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and a dock is empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
         // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).

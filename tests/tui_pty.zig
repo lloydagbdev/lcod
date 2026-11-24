@@ -2556,6 +2556,26 @@ test "version control: the branch is in the status, a changed line a bar in the 
     try waitForRow(&s, global_row, "main");
 }
 
+test "the diff pane: Alt+K h d shows the changed hunk in the right dock, r reverts it, and the pane says there is nothing left" {
+    var d = try Dir.init(&.{.{ "a.txt", "one\ntwo\nthree\n" }});
+    defer d.deinit();
+    try gitRepo(&d);
+    var s = try Session.startInVcs(std.testing.allocator, 24, 100, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try waitForRow(&s, global_row, "main");
+    try s.send(key.down);
+    try s.send("X"); // "Xtwo"
+    try s.waitForText("Xtwo");
+    try s.send(key.leader ++ "hd");
+    try s.waitForText("@@ -1,3 +1,3 @@");
+    try s.waitForText("- two");
+    try s.waitForText("+ Xtwo");
+    // r: the hunk goes back to the committed text; the pane then says so
+    try s.send("r");
+    try s.waitForText("no changes");
+    try s.waitForTextGone("Xtwo");
+}
+
 test "with version control off there is no branch in the status and no change bar in the gutter" {
     var d = try Dir.init(&.{.{ "a.txt", "one\ntwo\nthree\n" }});
     defer d.deinit();
@@ -2851,9 +2871,9 @@ test "Alt+2 and Alt+3 show the right and bottom docks; Alt+Shift+1 sends the foc
     defer s.deinit();
     try s.waitForText("1 alpha");
     try s.send(key.alt_2);
-    try s.waitForText(" right");
+    try s.waitForText(" diff"); // the right dock holds the diff pane (its title)
     try s.send(key.alt_2);
-    try s.waitForTextGone(" right");
+    try s.waitForTextGone(" diff");
     try s.send(key.alt_3);
     try s.waitForText("Breakpoints");
     // Alt+Shift+1 (a US layout's Alt+!): the bottom dock's contents go to the left dock, which opens; the bottom one closes

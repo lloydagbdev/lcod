@@ -104,6 +104,11 @@ pub const Ui = struct {
     debug_pane: keymap.debug_pane.Pane = .{},
     debug_panel: ?editor.DebugPanel = null,
     debug_seen: u64 = std.math.maxInt(u64),
+    /// The diff pane in the right dock: its cursor, the diff it shows (made in `diff_arena`, again when the core's `diffVersion` moves) and the version it was made for.
+    diff_pane: keymap.diff_pane.Pane = .{},
+    diff_arena: ?std.heap.ArenaAllocator = null,
+    diff_shown: ?editor.DiffView = null,
+    diff_seen: u64 = std.math.maxInt(u64),
     /// The core was told the pane is shown (`Command.debug_inspect` `panel`).
     debug_told: bool = false,
     /// The bottom dock was opened by `debugSync` when a session began (it is closed when the session ends, unless the user closed it first or it was open before).
@@ -114,6 +119,8 @@ pub const Ui = struct {
     /// How many rows the pane has in the dock (the host sets it when it lays the dock out): what the page keys move by. A host that lays out its own docks
     /// (the window) sets it; the terminal's `dockRows` is the same number.
     debug_rows: usize = 10,
+    /// How many rows the right dock's diff pane shows (set by the host that draws it, for its page keys).
+    diff_rows: usize = 10,
     /// Which side of the focused pane the next new pane goes on: set by the `Alt+W` mode and the split actions, `.right` for a split that came from
     /// the core's own command (the palette's "Split view").
     pane_split_dir: keymap.panes.Dir = .right,
@@ -265,7 +272,70 @@ pub const Ui = struct {
         }
     }
 
+    // ---- the diff pane in the right dock ----
+
+    /// Called each frame after `syncPanes`. While the right dock is open it makes the diff again when the core's `diffVersion` moved (another buffer, other text, another commit);
+    /// while it is closed it keeps nothing (the diff is made from the text on demand, so a hidden pane costs no work and no memory).
+    pub fn diffSync(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (!ui.dockOpen(.right)) {
+            if (ui.diff_arena) |*a| a.deinit();
+            ui.diff_arena = null;
+            ui.diff_shown = null;
+            ui.diff_seen = std.math.maxInt(u64);
+            ui.diff_pane.reset();
+            return;
+        }
+        const version = rt.diffVersion();
+        if (ui.diff_shown != null and version == ui.diff_seen) return;
+        var fresh: std.heap.ArenaAllocator = .init(gpa);
+        errdefer fresh.deinit();
+        const made = try rt.diffView(fresh.allocator());
+        if (ui.diff_arena) |*a| a.deinit();
+        ui.diff_arena = fresh;
+        ui.diff_shown = made;
+        ui.diff_seen = version;
+    }
+
+    /// The right dock is open: it shows the diff pane.
+    pub fn diffDockShown(ui: *Ui) bool {
+        return ui.dockOpen(.right);
+    }
+
+    /// The pane's rows for a dock `rows` tall, in `frame`'s memory; null when `diffDockShown` is false or the diff is not made yet.
+    pub fn diffView(ui: *Ui, frame: std.mem.Allocator, rows: usize) !?keymap.diff_pane.View {
+        if (!ui.diffDockShown()) return null;
+        const v = ui.diff_shown orelse return null;
+        return try ui.diff_pane.view(frame, v, rows);
+    }
+
+    /// The right dock has the focus and shows the pane: the host sends its keys to `diffKey` (and the letters `diff_pane.charKey` knows) instead of swallowing them.
+    pub fn diffOwnsKeys(ui: *Ui) bool {
+        if (!ui.diffDockShown()) return false;
+        const d = ui.dockFocused() orelse return false;
+        return d == .right;
+    }
+
+    /// A key for the pane: moves the cursor, or goes to the line (the caret moves and the focus goes back to the panes), or reverts the hunk there (one undo step, the focus stays in the
+    /// pane so the next hunk is one key away). A no-op unless `diffOwnsKeys`.
+    pub fn diffKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, k: keymap.diff_pane.Key, rows: usize) !void {
+        _ = gpa;
+        if (!ui.diffOwnsKeys()) return;
+        const v = ui.diff_shown orelse return;
+        switch (ui.diff_pane.key(v, k, rows)) {
+            .none => {},
+            .goto => |line| {
+                try rt.run(.{ .move = .{ .to_line_cell = .{ .line = line - 1, .cell = 0 } } });
+                _ = ui.leaveDock(rt);
+            },
+            .revert => |line| {
+                try rt.run(.{ .move = .{ .to_line_cell = .{ .line = line - 1, .cell = 0 } } });
+                try rt.run(.vcs_revert_hunk);
+            },
+        }
+    }
+
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
+        if (ui.diff_arena) |*a| a.deinit();
         if (ui.panes) |*p| p.deinit();
         if (ui.debug_panel) |*p| p.deinit();
         if (ui.keys_arena) |*a| a.deinit();
@@ -1025,6 +1095,7 @@ pub const Ui = struct {
                 .pane_exchange_right => try ui.paneAction(gpa, rt, .{ .exchange = .right }),
                 .pane_exchange_up => try ui.paneAction(gpa, rt, .{ .exchange = .up }),
                 .pane_exchange_down => try ui.paneAction(gpa, rt, .{ .exchange = .down }),
+                .diff_pane => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
                 .dock_left => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
                 .dock_right => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
                 .dock_bottom => try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom }),

@@ -55,7 +55,7 @@ A buffer that changes on disk is watched. If it has no unsaved changes it is rel
 
 The files that are open, each one's caret and which file was current are kept in `.fugon/session.zon` under the root. Unsaved text is never kept, and a buffer with no file is left out; a file that is gone when the session comes back is skipped, and a caret past the end of a shorter file is clamped to the text. At most 64 files are kept, in the order they were opened.
 
-The file is written when you quit, and read at the next start when no file was named on the command line; opening the files goes through the usual recent-files path, and a file that is already open is left as it is. (The wiring of both editors to this, and the layout, is the next step.) See `docs/design-session.md`.
+In both editors the session is read at the start and written at quit **only when no file was named on the command line**: `fugon` alone brings the project's last session back, while `fugon notes.txt` (or an `$EDITOR` call) opens just that file and leaves the session alone. Opening the files goes through the usual recent-files path. The panes' layout is not kept yet. See `docs/design-session.md`.
 
 ### Buffers
 

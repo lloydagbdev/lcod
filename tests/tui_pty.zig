@@ -2090,6 +2090,40 @@ test "marks: Alt+K m t puts a blue mark in the gutter, m e writes its note, m l 
     try std.testing.expect(!std.mem.startsWith(u8, row, "\u{25aa}"));
 }
 
+test "sessions: with no file named the last session comes back and is kept at quit; with files named it is left alone" {
+    var d = try Dir.init(&.{ .{ "a.zig", "const a = 1;\nconst a2 = 2;\n" }, .{ "b.zig", "const bee = 1;\n" } });
+    defer d.deinit();
+    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
+    try d.write(".fugon/session.zon", ".{ .current = \"b.zig\", .files = .{ .{ .path = \"a.zig\", .line = 1, .col = 0 }, .{ .path = \"b.zig\", .line = 0, .col = 6 } } }");
+    {
+        // no file named: the session's files are open, b.zig is the current one with the caret where it was
+        var s = try Session.startFull(std.testing.allocator, 24, 80, d.path, &.{}, "const bee", null, false, null, false);
+        defer s.deinit();
+        try s.waitForText("const bee = 1;");
+        try s.waitForText("1:7");
+        try s.send(key.leader ++ "bn"); // the next buffer: a.zig, with its caret on line 2
+        try s.waitForText("const a2 = 2;");
+        try s.waitForText("2:1");
+        try s.send(key.leader ++ "q");
+        try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
+    }
+    const kept = try d.read(".fugon/session.zon");
+    defer std.testing.allocator.free(kept);
+    try std.testing.expect(std.mem.indexOf(u8, kept, "a.zig") != null and std.mem.indexOf(u8, kept, "b.zig") != null);
+    try d.write(".fugon/session.zon", ".{ .current = \"b.zig\", .files = .{ .{ .path = \"b.zig\", .line = 0, .col = 0 } } }");
+    {
+        // a file named: that file only, and the session file is not touched
+        var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+        defer s.deinit();
+        try s.waitForText("const a = 1;");
+        try s.send(key.leader ++ "q");
+        try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
+    }
+    const same = try d.read(".fugon/session.zon");
+    defer std.testing.allocator.free(same);
+    try std.testing.expect(std.mem.indexOf(u8, same, "a.zig") == null);
+}
+
 test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
     defer d.deinit();

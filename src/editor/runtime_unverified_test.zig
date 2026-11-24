@@ -193,7 +193,9 @@ test "a host may sleep longer when no server or adapter is running, and wakes at
         try testing.expectEqual(@as(f32, 0.25), fx.rt.idleWake());
     } else {
         try testing.expect(n >= 1);
-        try testing.expectEqual(@as(f32, 1.0), fx.rt.idleWake());
+        // The adapter's descriptor and the disk watcher wake the host: with the watcher covering the disk (Linux) only the safety net is left,
+        // otherwise (macOS, a directory that could not be watched) the disk's own timer, a second at least.
+        if (@import("builtin").os.tag == .linux) try testing.expect(fx.rt.idleWake() >= 10.0) else try testing.expect(fx.rt.idleWake() >= 1.0);
     }
     try fx.rt.run(.debug_stop);
     try fx.waitState(.off);

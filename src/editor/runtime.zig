@@ -1286,7 +1286,11 @@ pub const Runtime = struct {
         // A service with a descriptor is listened to, not looked for on a timer; with none (Windows) the old timer stays.
         const service_disk = if (rt.settings.disk_checks) timer else disk_off_wake_s;
         var probe: [max_watch_fds]i32 = undefined;
-        if (rt.serviceCount() > 0 and rt.serviceWatchFds(&probe) > 0) return @max(service_disk, 1.0);
+        if (rt.serviceCount() > 0 and rt.serviceWatchFds(&probe) > 0) {
+            // The servers' answers wake the host: what is left for a timer is the disk, and a complete watcher covers that too.
+            const covered = !rt.settings.disk_checks or rt.diskWatched();
+            return if (covered) watch_safety_s else @max(service_disk, 1.0);
+        }
         if (rt.dap.client != null) return 0.25; // a debugger answers a step the user waits for
         const disk = if (!rt.settings.disk_checks)
             watch_safety_s // not looking at the disk: nothing to poll for

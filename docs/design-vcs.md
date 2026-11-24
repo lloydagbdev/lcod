@@ -1,6 +1,6 @@
 # Version control (git) awareness
 
-**Status: built for 0.0.1a** (the line diff, the git directory and branch, the committed text, the runtime and snapshot, the change bars and the branch in both editors, the two jump actions on `Alt+K h n` / `Alt+K h p`, a commit made outside the editor on the current branch is noticed, revert of the change under the caret, the changed files read from `git status`, the core of the diff view, and the diff pane's model in `src/keymap/diff_pane.zig`). Not built: the hosts' keys for revert and picker for the changed files, the hosts' drawing of the diff pane, and the "Not yet" items under "Order of work". Decisions 1 to 13 below are the ones the code follows. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
+**Status: built for 0.0.1a** (the line diff, the git directory and branch, the committed text, the runtime and snapshot, the change bars and the branch in both editors, the two jump actions on `Alt+K h n` / `Alt+K h p`, a commit made outside the editor on the current branch is noticed, revert of the change under the caret, the changed files read from `git status`, blame of the caret's line in the status bar, the core of the diff view, and the diff pane's model in `src/keymap/diff_pane.zig`). Not built: the hosts' keys for revert and picker for the changed files, the hosts' drawing of the diff pane, and the "Not yet" items under "Order of work". Decisions 1 to 13 below are the ones the code follows. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
 commit, which branch is checked out, and a way to walk the changes. Git only (it is what the author uses; another system would be another
 module behind the same marks).
 
@@ -17,10 +17,14 @@ module behind the same marks).
   until the hosts give it keys (they draw the note and the redraw it causes).
 - **The changed files of the project** (`Runtime.changedFiles`): the list `git status` gave at its last look, paths relative to the
   project root and sorted. The picker that shows it (and the keys around it) is the hosts' next unit; the core's list is ready.
+- **Blame of the caret's line** in the status bar: `Ada, 3 days ago: first commit`, from `git blame --porcelain -L n,n -- <path>`
+  (`vcs.git.parseBlame`, `blame.zig` for the words). Git is asked from `poll`, never while typing, once the caret has stayed on a line of
+  a clean buffer for `blame_quiet_ms`; a dirty buffer is not asked (a line whose change mark is not `none` says `Not committed yet`,
+  the others say nothing), since git reads the file on disk. A commit or checkout asks again.
 - **The diff of the current file** (`Runtime.diffView`): the buffer's text now against its committed text, as unified hunks with three lines of
   context (see "Order of work"). The core answers the whole view in one call; the pane that shows it is the hosts' next unit. `Runtime.diffVersion()`
   is the cheap number a host keeps, so it asks again only when the view would differ.
-- Later (see "Order of work"): stage a hunk, blame for the line, the hosts' diff pane.
+- Later (see "Order of work"): stage a hunk, the hosts' diff pane.
 
 ## How it fits
 
@@ -90,7 +94,12 @@ Decisions made so far (change them here before the code gets in the way):
      path, merged and sorted, relative to the project root. The picker in quick open and the file picker, and the keys that open it, are
      the hosts' next unit.
    - **Stage hunk**: needs `git apply --cached` (a process that writes): a decision about whether the editor writes to the index at all.
-   - **Blame** of the caret's line in the status bar (`git blame --porcelain`, polled).
+   - **Blame** of the caret's line in the status bar: done (2026-11-24). `git blame --porcelain -L n,n -- <path>` is asked from `poll`
+     (`vcs.git.blameLine`), at most once after the caret has stayed on one line of a clean buffer for `blame_quiet_ms` (300 ms), and again
+     when the line, the text's `changeSeq`, the dirty flag or the `HEAD` stamp changes. A dirty buffer is never asked, because git reads the
+     file on disk and its line numbers are the buffer's only while nothing was edited: a line whose change mark is not `none` says
+     `Not committed yet`, every other line says nothing. `blame.format` is pure (the age takes the wall clock from the caller); an untracked
+     file, or a git that fails, says nothing.
    - **A diff view**: done in the core (2026-11-24). `Runtime.diffView(arena)` diffs the buffer's text now against the entry's base
      (`vcs.diff.diffLines`, no process and no waiting for the marks) and answers the unified hunks: `context_lines = 3` round every stretch,
      stretches whose contexts touch or overlap joined into one; each line with its 1-based old and new number (0 on the side where it does not

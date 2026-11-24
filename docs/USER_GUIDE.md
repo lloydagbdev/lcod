@@ -793,6 +793,8 @@ In the terminal the bar is in the last column of the gutter, between the line nu
 
 **The branch.** The window's status bar shows the checked-out branch after the root folder, separated by a colon: `~/code/fugon:dev`. With a detached head it shows `(@` and the first seven characters of the commit`)`. Outside a repository only the folder is shown. A checkout, or a commit made from another tool, is noticed within about half a second and the marks are made again against the new commit.
 
+**Blame.** The status bar says who last changed the line the caret is on, as `Ada Lovelace, 3 days ago: first commit`: the author, how long ago the commit was made and the first line of its message (`{author}, {age}` when the message is empty). It is asked of `git blame` only after the caret has stayed on one line of a saved buffer for about 300 milliseconds; moving through a file starts no git process. A buffer with unsaved changes is not asked, because git reads the file on disk and its line numbers are the buffer's only while nothing was edited: a line you changed or added says `Not committed yet`, and the other lines say nothing. A new commit, a checkout or a save is asked again; a file that is not tracked, and a failing git, show nothing at all.
+
 **Walking the changes.** `Alt+K h n` goes to the next changed stretch of lines and `Alt+K h p` to the previous one; past the last one it wraps to the first. A stretch is a run of lines with the same mark. The palette has them as "Next change" and "Previous change". With no changes they do nothing.
 
 **Reverting a change.** `Alt+K h r` ("Revert change") puts the committed lines back over the stretch the caret is in: an added stretch is removed, a modified one gets its old lines back, a removed one is inserted again. It is one undo step, so `Ctrl+Z` brings the change back. The editor does not stage or commit; this only edits the buffer.
@@ -807,7 +809,7 @@ In the terminal the bar is in the last column of the gutter, between the line nu
 
 **Turning it off.** `FUGON_NO_VCS` set to any value turns all of this off: no marks, no branch, no changed-files list, and `git` is never started.
 
-Not in this version: staging or committing (use your terminal for that), blame, a diff view, marks for a file that is new, a key for "Revert change" and the picker for the changed files.
+Not in this version: staging or committing (use your terminal for that), a diff view, marks for a file that is new, a key for "Revert change" and the picker for the changed files.
 
 ## 11. Search in files, quick open, the file picker and the root
 
@@ -936,7 +938,7 @@ These are known gaps in 0.0.3a, and nothing in this guide should be read as prom
 - Themes beyond the built-in dark and light and `.zon` theme files (the switcher is `Alt+K a t`). The first built-in themes are a first version and will be reworked.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
 - Debug panels beyond the pane: the thread list (when there is more than one) and a file tree in the docks. The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
-- Git staging and committing and blame (section 10 describes what is there). The diff view shows unified hunks only: there is no inline or side-by-side mode yet.
+- Git staging and committing (section 10 describes what is there). The diff view shows unified hunks only: there is no inline or side-by-side mode yet.
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
 - A language server for JSON, SQL, Makefile, PowerShell or GLSL (none has one by default).
 - Files with invalid bytes. A file that is not UTF-8 text is refused, and a pasted `\r\n` becomes `\n`.

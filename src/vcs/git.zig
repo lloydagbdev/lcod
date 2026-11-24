@@ -57,6 +57,118 @@ pub fn headBase(gpa: std.mem.Allocator, io: std.Io, repo: gitdir.Repo, relpath: 
     }
 }
 
+/// Who last changed a line, from `git blame --porcelain` (`parseBlame`, `blameLine`).
+pub const Blame = struct {
+    /// The first 8 hex digits of the commit; `not_committed` when the line is not in any commit (the file on disk has it, `HEAD` does not).
+    commit: [8]u8,
+    /// The author's name and the first line of the commit's message (owned). For a line not committed the author is git's own
+    /// `Not Committed Yet`.
+    author: []u8,
+    summary: []u8,
+    /// When the author made the commit: seconds since the Unix epoch (0 when the output had none).
+    time: i64,
+
+    pub const not_committed: [8]u8 = "00000000".*;
+
+    pub fn committed(b: Blame) bool {
+        return !std.mem.eql(u8, &b.commit, &not_committed);
+    }
+
+    pub fn deinit(b: *Blame, gpa: std.mem.Allocator) void {
+        gpa.free(b.author);
+        gpa.free(b.summary);
+        b.* = undefined;
+    }
+};
+
+/// The most of `git blame --porcelain -L n,n` to read: one line's record is a few hundred bytes; a message of many kilobytes is not a summary.
+pub const max_blame_bytes = 64 * 1024;
+
+/// The longest author name or summary kept (bytes); a longer one is cut on a codepoint boundary.
+pub const max_blame_field = 200;
+
+/// Reads the record `git blame --porcelain` gives for one line: the first line is `<40 hex> <orig line> <final line> <count>`, then headers (`author X`,
+/// `author-time N`, `summary S`, ...), then the line's text after a tab. Takes the commit's first 8 hex digits, `author`, `author-time` and `summary`
+/// (each cut to `max_blame_field`). Null when the text is not such a record (no hash on the first line, or no `author` header). Any bytes in: no panic.
+/// A missing `summary` is empty and a missing or unreadable `author-time` is 0.
+pub fn parseBlame(gpa: std.mem.Allocator, porcelain: []const u8) !?Blame {
+    var lines = std.mem.splitScalar(u8, porcelain, '\n');
+    const head = lines.next() orelse return null;
+    if (head.len < 40) return null;
+    for (head[0..40]) |c| {
+        if (!std.ascii.isHex(c)) return null;
+    }
+    if (head.len > 40 and head[40] != ' ') return null;
+
+    var author: ?[]const u8 = null;
+    var summary: []const u8 = "";
+    var time: i64 = 0;
+    while (lines.next()) |raw| {
+        const line = if (raw.len > 0 and raw[raw.len - 1] == '\r') raw[0 .. raw.len - 1] else raw;
+        if (line.len == 0) continue;
+        if (line[0] == '\t') break; // the line's own text: the headers are done
+        if (std.mem.startsWith(u8, line, "author ")) {
+            author = line["author ".len..];
+        } else if (std.mem.startsWith(u8, line, "author-time ")) {
+            time = std.fmt.parseInt(i64, line["author-time ".len..], 10) catch 0;
+        } else if (std.mem.startsWith(u8, line, "summary ")) {
+            summary = line["summary ".len..];
+        }
+    }
+    const name = author orelse return null;
+
+    const author_copy = try gpa.dupe(u8, cutBlameField(name));
+    errdefer gpa.free(author_copy);
+    const summary_copy = try gpa.dupe(u8, cutBlameField(summary));
+    return .{
+        .commit = head[0..8].*,
+        .author = author_copy,
+        .summary = summary_copy,
+        .time = time,
+    };
+}
+
+/// A blame field cut to `max_blame_field` bytes on a codepoint boundary (bytes that are not UTF-8 are shortened until the rest is).
+fn cutBlameField(s: []const u8) []const u8 {
+    if (s.len <= max_blame_field) return s;
+    var n: usize = max_blame_field;
+    while (n > 0 and !std.unicode.utf8ValidateSlice(s[0..n])) n -= 1;
+    return s[0..n];
+}
+
+/// What `git blame --porcelain -L <line>,<line> -- <relpath>` says of one line of the file on disk, run in `repo.root` (the same short process and
+/// environment as `headBase`). `line` is 0-based; `relpath` is relative to `repo.root`, written with `/`. Null when there is no answer: git is
+/// missing or failed, the file is not tracked, the line is past the end of the file. Never an error because of git: only out of memory.
+/// The caller frees the result with `Blame.deinit`.
+pub fn blameLine(gpa: std.mem.Allocator, io: std.Io, repo: gitdir.Repo, relpath: []const u8, line: usize) !?Blame {
+    const n = std.math.add(usize, line, 1) catch return null;
+    const range = try std.fmt.allocPrint(gpa, "-L {d},{d}", .{ n, n });
+    defer gpa.free(range);
+    var env = try childEnvironment(gpa);
+    defer if (env) |*map| map.deinit();
+    const res = std.process.run(gpa, io, .{
+        .argv = &.{ "git", "-C", repo.root, "blame", "--porcelain", range, "--", relpath },
+        .stdout_limit = .limited(max_blame_bytes),
+        .stderr_limit = .limited(max_stderr_bytes),
+        .environ_map = if (env) |*map| map else null,
+    }) catch return null;
+    defer gpa.free(res.stderr);
+    switch (res.term) {
+        .exited => |code| {
+            if (code != 0) {
+                gpa.free(res.stdout);
+                return null;
+            }
+        },
+        else => {
+            gpa.free(res.stdout);
+            return null;
+        },
+    }
+    defer gpa.free(res.stdout);
+    return parseBlame(gpa, res.stdout);
+}
+
 /// How a file differs from the last commit (`status`). Staged and unstaged changes are not told apart: the editor does not stage.
 pub const Status = enum { modified, added, deleted, renamed, untracked, conflicted };
 
@@ -365,4 +477,117 @@ test "headBase: a committed file over the limit is unavailable, and so is a repo
     var c = try headBase(testing.allocator, testing.io, fake, "a.txt");
     defer c.deinit(testing.allocator);
     try testing.expect(c == .unavailable);
+}
+
+test "parseBlame: the commit, the author, the time and the summary of a committed line" {
+    const raw =
+        "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 1 1 1\n" ++
+        "author Ada Lovelace\nauthor-mail <ada@example.com>\nauthor-time 1700000000\nauthor-tz +0100\n" ++
+        "committer Someone Else\ncommitter-mail <s@example.com>\ncommitter-time 1700000999\ncommitter-tz +0100\n" ++
+        "summary first commit\nprevious 0123456789abcdef0123456789abcdef01234567 a.txt\nfilename a.txt\n\tone\n";
+    var b = (try parseBlame(testing.allocator, raw)).?;
+    defer b.deinit(testing.allocator);
+    try testing.expectEqualStrings("a1b2c3d4", &b.commit);
+    try testing.expect(b.committed());
+    try testing.expectEqualStrings("Ada Lovelace", b.author); // the author, not the committer
+    try testing.expectEqualStrings("first commit", b.summary);
+    try testing.expectEqual(@as(i64, 1700000000), b.time); // author-time, not committer-time
+}
+
+test "parseBlame: a line not committed yet, and a record with no summary or time" {
+    const gpa = testing.allocator;
+    const zeros = "0000000000000000000000000000000000000000 2 2 1\nauthor Not Committed Yet\nauthor-time 1700000000\nsummary Version of a.txt from a.txt\nfilename a.txt\n\ttwoX\n";
+    {
+        var b = (try parseBlame(gpa, zeros)).?;
+        defer b.deinit(gpa);
+        try testing.expect(!b.committed());
+        try testing.expectEqualStrings("Not Committed Yet", b.author);
+    }
+    {
+        var b = (try parseBlame(gpa, "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 1 1 1\nauthor X\nauthor-time soon\nfilename a.txt\n\tone\n")).?;
+        defer b.deinit(gpa);
+        try testing.expectEqualStrings("X", b.author);
+        try testing.expectEqualStrings("", b.summary);
+        try testing.expectEqual(@as(i64, 0), b.time);
+    }
+}
+
+test "parseBlame: not a record is null; hostile bytes and long fields do not panic or overflow" {
+    const gpa = testing.allocator;
+    try testing.expect((try parseBlame(gpa, "")) == null);
+    try testing.expect((try parseBlame(gpa, "fatal: no such path a.txt in HEAD\n")) == null);
+    try testing.expect((try parseBlame(gpa, "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 1 1 1\nfilename a.txt\n\tone\n")) == null); // no author
+    try testing.expect((try parseBlame(gpa, "\x00\xff\xfe\n\n\n")) == null);
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(gpa);
+    try long.appendSlice(gpa, "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 1 1 1\nauthor ");
+    for (0..300) |_| try long.appendSlice(gpa, "\u{e9}");
+    try long.appendSlice(gpa, "\nauthor-time 5\nsummary ");
+    try long.appendNTimes(gpa, 's', 5000);
+    try long.appendSlice(gpa, "\n\tx\n");
+    var b = (try parseBlame(gpa, long.items)).?;
+    defer b.deinit(gpa);
+    try testing.expect(b.author.len <= max_blame_field and std.unicode.utf8ValidateSlice(b.author)); // cut on a codepoint boundary
+    try testing.expectEqual(@as(usize, max_blame_field), b.summary.len);
+    // an invalid name is kept as bytes, not refused
+    var raw: [96]u8 = undefined;
+    const text = std.fmt.bufPrint(&raw, "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 1 1 1\nauthor \xff\xfe\nsummary s\n", .{}) catch unreachable;
+    var c = (try parseBlame(gpa, text)).?;
+    defer c.deinit(gpa);
+    try testing.expectEqualStrings("\xff\xfe", c.author);
+}
+
+test "blameLine: the commit that last changed the line, in a real repository (skipped when git cannot run)" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(root);
+    const run = struct {
+        fn git(dir: []const u8, argv: []const []const u8) !void {
+            var full: [16][]const u8 = undefined;
+            full[0] = "git";
+            @memcpy(full[1 .. 1 + argv.len], argv);
+            const res = std.process.run(testing.allocator, testing.io, .{ .argv = full[0 .. 1 + argv.len], .cwd = .{ .path = dir } }) catch return error.SkipZigTest;
+            defer testing.allocator.free(res.stdout);
+            defer testing.allocator.free(res.stderr);
+            switch (res.term) {
+                .exited => |c| if (c != 0) return error.SkipZigTest,
+                else => return error.SkipZigTest,
+            }
+        }
+    }.git;
+    const ident = [_][]const u8{ "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false" };
+    try run(root, &.{ "init", "-q" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "one\ntwo\nthree\n" });
+    try run(root, &.{ "add", "." });
+    try run(root, &(ident ++ [_][]const u8{ "commit", "-q", "-m", "first" }));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "one\nTWO\nthree\n" });
+    try run(root, &.{ "add", "." });
+    try run(root, &(ident ++ [_][]const u8{ "commit", "-q", "-m", "second" }));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "one\nTWO\nthree\nfour\n" }); // line 4 is not committed
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "new.txt", .data = "x\n" }); // not tracked
+
+    var repo = (try gitdir.find(gpa, testing.io, root)) orelse return error.SkipZigTest;
+    defer repo.deinit(gpa);
+    {
+        var b = (try blameLine(gpa, testing.io, repo, "a.txt", 0)).?;
+        defer b.deinit(gpa);
+        try testing.expectEqualStrings("first", b.summary);
+        try testing.expectEqualStrings("Ada", b.author);
+        try testing.expect(b.committed() and b.time > 1_600_000_000);
+    }
+    {
+        var b = (try blameLine(gpa, testing.io, repo, "a.txt", 1)).?;
+        defer b.deinit(gpa);
+        try testing.expectEqualStrings("second", b.summary);
+    }
+    {
+        var b = (try blameLine(gpa, testing.io, repo, "a.txt", 3)).?;
+        defer b.deinit(gpa);
+        try testing.expect(!b.committed());
+    }
+    try testing.expect((try blameLine(gpa, testing.io, repo, "a.txt", 99)) == null); // past the end
+    try testing.expect((try blameLine(gpa, testing.io, repo, "new.txt", 0)) == null); // not tracked
+    try testing.expect((try blameLine(gpa, testing.io, repo, "no/such.txt", 0)) == null);
 }

@@ -157,6 +157,7 @@ pub const shownAt = width.shownAt;
 /// For tests, here and in the hosts: the text equals this, with a readable diff when it does not.
 pub const expectText = text_mod.expectEqual;
 pub const GapText = @import("text_gap.zig").GapText;
+pub const ChunkTreeText = @import("text_chunktree.zig").ChunkTreeText;
 
 // Sections of BufferOf moved out to their own files; each is generic in the buffer type.
 const MarksOf = @import("buffer_marks.zig").MarksOf;
@@ -1993,7 +1994,7 @@ pub fn BufferOf(comptime Store: type) type {
     };
 }
 
-pub const Buffer = BufferOf(Text);
+pub const Buffer = BufferOf(ChunkTreeText);
 
 fn freeTransaction(gpa: std.mem.Allocator, t: Transaction) void {
     for (t.edits) |r| {

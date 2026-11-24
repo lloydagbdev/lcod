@@ -100,7 +100,7 @@ fn severityOf(kind: core.DecorationKind) ?Severity {
 
 /// The 0-based codepoint column of the byte `at` in `text`, never assuming valid UTF-8. A `\r` before the line ending is not counted, as in
 /// `runtime_lsp.referenceHit`.
-fn columnOf(text: *const core.Text, at: usize) usize {
+fn columnOf(text: anytype, at: usize) usize {
     const start = text.lineStart(text.lineOf(at));
     var l = text.line(text.lineOf(at));
     if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1];

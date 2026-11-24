@@ -63,7 +63,9 @@ fn compare(t: anytype, m: *const Model) !void {
     }
     try testing.expectEqual(want.len, t.lineStart(m.lineCount() + 3)); // past the last line: the end
     var at: usize = 0;
-    while (at <= want.len) : (at += 1) {
+    // every offset on small texts; on big ones a stride (plus the ends), or this is quadratic
+    const stride: usize = if (want.len <= 2000) 1 else want.len / 1500 + 1;
+    while (at <= want.len) : (at = if (at == want.len) want.len + 1 else @min(want.len, at + stride)) {
         if (at < want.len) try testing.expectEqual(want[at], t.byteAt(at));
         const n = std.mem.count(u8, want[0..at], "\n");
         try testing.expectEqual(n, t.lineOf(at));
@@ -145,6 +147,268 @@ pub fn textSuite(comptime T: type) !void {
     m.bytes.clearRetainingCapacity();
     try m.bytes.appendSlice(testing.allocator, "one\ntwo");
     try compare(&t, &m);
+}
+
+/// Big edits: pieces up to 3000 bytes with many newlines, spans up to 2000, so a chunked storage splits and merges
+/// chunks, empties them and crosses their boundaries. Slower than `textSuite`, so it compares every 25 edits.
+pub fn textSuiteBig(comptime T: type) !void {
+    comptime checkContract(T);
+    var t: T = .{ .gpa = testing.allocator };
+    defer t.deinit();
+    var m: Model = .{};
+    defer m.deinit();
+    var prng = std.Random.DefaultPrng.init(0xb16);
+    const r = prng.random();
+    var piece: std.ArrayList(u8) = .empty;
+    defer piece.deinit(testing.allocator);
+
+    // start from a text of a few thousand bytes so the first edits already land inside the structure
+    try makePiece(&piece, r, 6000);
+    try t.setAll(piece.items);
+    try m.bytes.appendSlice(testing.allocator, piece.items);
+    try compare(&t, &m);
+
+    for (0..300) |i| {
+        var start = r.uintAtMost(usize, m.bytes.items.len);
+        while (!isBoundary(m.bytes.items, start)) start -= 1;
+        var end = @min(m.bytes.items.len, start + r.uintAtMost(usize, if (i % 7 == 0) 2000 else 6));
+        while (!isBoundary(m.bytes.items, end)) end += 1;
+        // keep the text under ~20 KB so `compare` stays cheap
+        const room: usize = if (m.bytes.items.len > 20_000) 0 else 3000;
+        try makePiece(&piece, r, if (r.uintLessThan(u8, 3) == 0) 0 else r.uintAtMost(usize, room));
+        if (piece.items.len > end - start) try t.reserve(piece.items.len - (end - start));
+        try t.replace(start, end, piece.items);
+        try m.bytes.replaceRange(testing.allocator, start, end - start, piece.items);
+        if (i % 25 == 24) try compare(&t, &m);
+    }
+    try compare(&t, &m);
+
+    // delete everything in steps, then grow again from empty
+    while (m.bytes.items.len > 0) {
+        var end = @min(m.bytes.items.len, 1500);
+        while (!isBoundary(m.bytes.items, end)) end += 1;
+        t.remove(0, end);
+        m.bytes.replaceRangeAssumeCapacity(0, end, &.{});
+        if (m.bytes.items.len < 2000) try compare(&t, &m);
+    }
+    try compare(&t, &m);
+}
+
+/// Valid UTF-8 of about `len` bytes (it stops after the character that reaches it): short lines, blank lines, indentation, and multi-byte characters.
+fn makePiece(out: *std.ArrayList(u8), r: std.Random, len: usize) !void {
+    out.clearRetainingCapacity();
+    while (out.items.len < len) {
+        switch (r.uintLessThan(u8, 12)) {
+            0 => try out.append(testing.allocator, '\n'),
+            1 => try out.appendSlice(testing.allocator, "日本語"),
+            2 => try out.appendSlice(testing.allocator, "é\n"),
+            3 => try out.appendSlice(testing.allocator, "    "),
+            4 => try out.appendSlice(testing.allocator, "😀"),
+            else => try out.append(testing.allocator, 'a' + r.uintLessThan(u8, 26)),
+        }
+    }
+}
+
+// ---- the promises the editor leans on beyond the model check ----
+
+/// `reserve(growth)` is the promise `Buffer.transact` relies on: after it, ANY number of edits applied in descending
+/// order whose net growth `sum(max(0, inserted - removed))` is at most `growth` cannot fail, deletes included (a pure
+/// delete is `reserve(0)`). The allocator is made to fail every allocation and resize after the reserve, so a storage that
+/// allocates inside an edit (a node for a split piece, a chunk, a line record, an index slot) fails here. Many edits are
+/// applied (up to 300), because a multi-caret edit is exactly that.
+pub fn reserveSuite(comptime T: type) !void {
+    comptime checkContract(T);
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{});
+    var t: T = .{ .gpa = failing.allocator() };
+    defer t.deinit();
+    var m: Model = .{};
+    defer m.deinit();
+    var prng = std.Random.DefaultPrng.init(0x4e5e12e);
+    const r = prng.random();
+    var piece: std.ArrayList(u8) = .empty;
+    defer piece.deinit(testing.allocator);
+
+    try makePiece(&piece, r, 8000);
+    try t.setAll(piece.items);
+    try m.bytes.appendSlice(testing.allocator, piece.items);
+
+    const Plan = struct { start: usize, end: usize, text: []const u8 };
+    var plan: std.ArrayList(Plan) = .empty;
+    defer plan.deinit(testing.allocator);
+    const texts = [_][]const u8{ "", "x", "\n", "é", "ab\ncd", "日本", "" };
+
+    for (0..40) |round| {
+        // `mode`: 0 mixed, 1 only deletes (reserve(0)), 2 only inserts, 3 many tiny inserts into one place
+        const mode = round % 4;
+        plan.clearRetainingCapacity();
+        const count: usize = 1 + r.uintLessThan(usize, 300);
+        var growth: usize = 0;
+        var at: usize = 0;
+        var k: usize = 0;
+        while (k < count) : (k += 1) {
+            const room = m.bytes.items.len - at;
+            if (room == 0) break;
+            const gap = if (mode == 3) 0 else r.uintLessThan(usize, @max(1, @min(room, 2 * m.bytes.items.len / count + 1)));
+            var s = at + gap;
+            while (s < m.bytes.items.len and !isBoundary(m.bytes.items, s)) s += 1;
+            const del: usize = if (mode == 2 or mode == 3) 0 else r.uintLessThan(usize, 6);
+            var e = @min(m.bytes.items.len, s + del);
+            while (e < m.bytes.items.len and !isBoundary(m.bytes.items, e)) e += 1;
+            const text: []const u8 = if (mode == 1) "" else if (mode == 3) "z" else texts[r.uintLessThan(usize, texts.len)];
+            try plan.append(testing.allocator, .{ .start = s, .end = e, .text = text });
+            growth += text.len -| (e - s);
+            at = e;
+        }
+        try t.reserve(growth);
+        // from here no allocation may succeed
+        failing.fail_index = failing.alloc_index;
+        failing.resize_fail_index = failing.resize_index;
+        var i = plan.items.len;
+        while (i > 0) {
+            i -= 1;
+            const p = plan.items[i];
+            try t.replace(p.start, p.end, p.text);
+            try m.bytes.replaceRange(testing.allocator, p.start, p.end - p.start, p.text);
+        }
+        failing.fail_index = std.math.maxInt(usize);
+        failing.resize_fail_index = std.math.maxInt(usize);
+        try compare(&t, &m);
+        // keep the text from shrinking to nothing or growing without bound
+        if (m.bytes.items.len < 3000 or m.bytes.items.len > 40_000) {
+            try makePiece(&piece, r, 8000);
+            try t.reserve(piece.items.len);
+            try t.setAll(piece.items);
+            m.bytes.clearRetainingCapacity();
+            try m.bytes.appendSlice(testing.allocator, piece.items);
+        }
+    }
+}
+
+/// Any bytes in, no panic out. The text here is NOT valid UTF-8 (lone continuation bytes, truncated sequences, NUL, 0xFF),
+/// or has CRLF, no final newline, only newlines, or one huge line. Offsets of edits are on `isBoundary` of the bytes (a byte
+/// that is not a continuation byte), as the editor passes them. Checked against the plain array: the structure of the text
+/// (length, bytes, lines, `lineOf`, chunks, copies) and `prev`/`next`; `column` and `offsetAt` only have to stay in range
+/// (what a column is inside invalid bytes is not specified).
+pub fn hostileSuite(comptime T: type) !void {
+    comptime checkContract(T);
+    const texts = [_][]const u8{
+        "",
+        "\n",
+        "\n\n\n\n\n",
+        "no final newline",
+        "one\r\ntwo\r\nthree\r\n",
+        "mixed\r\nends\nand\rlone cr\n",
+        "\x80\x80\x80 continuation first \xbf\n",
+        "truncated \xe6\x97 and \xf0\x9f\x98 and \xc3\n",
+        "nul \x00 inside\n\x00\x00\n",
+        "\xff\xfe\xfd all high \xf8\xf9\xfa\n",
+        "ok é 日本 😀 ok\n\xc0\xaf overlong\n\xed\xa0\x80 surrogate\n",
+    };
+    for (texts) |text| {
+        var t: T = .{ .gpa = testing.allocator };
+        defer t.deinit();
+        var m: Model = .{};
+        defer m.deinit();
+        try t.setAll(text);
+        try m.bytes.appendSlice(testing.allocator, text);
+        try compareStructure(&t, &m);
+        // every byte value once, then edits of random bytes at boundaries
+        var prng = std.Random.DefaultPrng.init(text.len +% 11);
+        const r = prng.random();
+        for (0..120) |_| {
+            var start = r.uintAtMost(usize, m.bytes.items.len);
+            while (start < m.bytes.items.len and !isBoundary(m.bytes.items, start)) start += 1;
+            var end = @min(m.bytes.items.len, start + r.uintAtMost(usize, 4));
+            while (end < m.bytes.items.len and !isBoundary(m.bytes.items, end)) end += 1;
+            var junk: [9]u8 = undefined;
+            const n = r.uintAtMost(usize, junk.len);
+            for (junk[0..n]) |*b| b.* = switch (r.uintLessThan(u8, 5)) {
+                0 => '\n',
+                1 => '\r',
+                2 => 0x80 + r.uintLessThan(u8, 0x40), // a lone continuation byte
+                3 => 0xc0 + r.uintLessThan(u8, 0x40), // a lead byte with nothing after it
+                else => r.int(u8),
+            };
+            if (n > end - start) try t.reserve(n - (end - start));
+            try t.replace(start, end, junk[0..n]);
+            try m.bytes.replaceRange(testing.allocator, start, end - start, junk[0..n]);
+            // a replace may leave `start` inside a sequence it made; the next pick walks to a boundary again
+        }
+        try compareStructure(&t, &m);
+    }
+
+    // one huge line (a minified file), edited in the middle and at the ends; and a text of only newlines
+    {
+        var t: T = .{ .gpa = testing.allocator };
+        defer t.deinit();
+        var m: Model = .{};
+        defer m.deinit();
+        try m.bytes.appendNTimes(testing.allocator, 'x', 300_000);
+        try t.setAll(m.bytes.items);
+        try t.replace(150_000, 150_000, "\n");
+        try m.bytes.insertSlice(testing.allocator, 150_000, "\n");
+        try t.replace(0, 0, "é");
+        try m.bytes.insertSlice(testing.allocator, 0, "é");
+        try testing.expectEqual(m.bytes.items.len, t.len());
+        try testing.expectEqual(@as(usize, 2), t.lineCount());
+        try testing.expectEqual(m.lineStart(1), t.lineStart(1));
+        try testing.expectEqualStrings(m.line(0), t.line(0));
+        try testing.expectEqualStrings(m.line(1), t.line(1));
+        try testing.expectEqual(@as(usize, 1), t.lineOf(m.bytes.items.len));
+        try testing.expect(t.column(m.bytes.items.len) <= m.bytes.items.len - m.lineStart(1));
+        try testing.expectEqual(@as(usize, 0), t.offsetAt(0, 0));
+    }
+    {
+        var t: T = .{ .gpa = testing.allocator };
+        defer t.deinit();
+        var m: Model = .{};
+        defer m.deinit();
+        try m.bytes.appendNTimes(testing.allocator, '\n', 5000);
+        try t.setAll(m.bytes.items);
+        try compareStructure(&t, &m);
+        try t.replace(2500, 2500, "x");
+        try m.bytes.insertSlice(testing.allocator, 2500, "x");
+        t.remove(0, 1000);
+        m.bytes.replaceRangeAssumeCapacity(0, 1000, &.{});
+        try compareStructure(&t, &m);
+    }
+}
+
+/// What must hold for any bytes: everything but the meaning of a column inside invalid UTF-8.
+fn compareStructure(t: anytype, m: *const Model) !void {
+    const want = m.bytes.items;
+    try testing.expectEqual(want.len, t.len());
+    try text_mod.expectEqual(t, want);
+    try testing.expectEqual(m.lineCount(), t.lineCount());
+    for (0..m.lineCount()) |n| {
+        try testing.expectEqual(m.lineStart(n), t.lineStart(n));
+        try testing.expectEqualStrings(m.line(n), t.line(n));
+    }
+    try testing.expectEqual(want.len, t.lineStart(m.lineCount() + 3));
+    const stride: usize = if (want.len <= 2000) 1 else want.len / 1500 + 1;
+    var at: usize = 0;
+    while (at <= want.len) : (at = if (at == want.len) want.len + 1 else @min(want.len, at + stride)) {
+        if (at < want.len) try testing.expectEqual(want[at], t.byteAt(at));
+        const n = std.mem.count(u8, want[0..at], "\n");
+        try testing.expectEqual(n, t.lineOf(at));
+        if (!isBoundary(want, at)) continue;
+        // in range, whatever it means: a column never exceeds the bytes before it, and offsetAt stays inside its line
+        try testing.expect(t.column(at) <= at - m.lineStart(n));
+        const back = t.offsetAt(n, t.column(at));
+        try testing.expect(back >= m.lineStart(n) and back <= m.lineStart(n) + m.line(n).len);
+        var p = at;
+        if (p > 0) {
+            p -= 1;
+            while (p > 0 and !isBoundary(want, p)) p -= 1; // the text may start with continuation bytes
+        }
+        try testing.expectEqual(p, t.prev(at));
+        var q = at;
+        if (q < want.len) {
+            q += 1;
+            while (q < want.len and !isBoundary(want, q)) q += 1;
+        }
+        try testing.expectEqual(q, t.next(at));
+    }
 }
 
 // ---- the editor on any storage ----
@@ -506,6 +770,7 @@ pub fn bufferSuite(comptime B: type) !void {
 test "the contract is checked for every storage" {
     comptime checkContract(core.Text);
     comptime checkContract(core.GapText);
+    comptime checkContract(core.ChunkTreeText);
 }
 
 test "text conformance: flat" {
@@ -522,4 +787,20 @@ test "buffer conformance: on the flat storage" {
 
 test "buffer conformance: on the gap buffer" {
     try bufferSuite(core.BufferOf(core.GapText));
+}
+
+test "text conformance: chunk tree" {
+    try textSuite(core.ChunkTreeText);
+}
+
+test "buffer conformance: on the chunk tree" {
+    try bufferSuite(core.BufferOf(core.ChunkTreeText));
+}
+
+test "big edits, the reserve promise and hostile bytes: every storage" {
+    inline for (.{ core.Text, core.GapText, core.ChunkTreeText }) |T| {
+        try textSuiteBig(T);
+        try reserveSuite(T);
+        try hostileSuite(T);
+    }
 }

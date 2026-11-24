@@ -280,7 +280,7 @@ fn relativeTo(rt: *Runtime, path: []const u8) Runtime.Error!?[]u8 {
 }
 
 /// The entry of a buffer, if it has one.
-fn entryOf(rt: *const Runtime, id: core.BufferId) ?*const Entry {
+pub fn entryOf(rt: *const Runtime, id: core.BufferId) ?*const Entry {
     for (rt.vcs.entries.items) |*e| {
         if (e.id == id) return e;
     }

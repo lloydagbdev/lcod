@@ -1,6 +1,6 @@
 # Version control (git) awareness
 
-**Status: built for 0.0.1a** (the line diff, the git directory and branch, the committed text, the runtime and snapshot, the change bars and the branch in both editors, the two jump actions on `Alt+K h n` / `Alt+K h p`, a commit made outside the editor on the current branch is noticed, revert of the change under the caret, and the changed files read from `git status`). Not built: the hosts' keys for revert and picker for the changed files, and the "Not yet" items under "Order of work". Decisions 1 to 13 below are the ones the code follows. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
+**Status: built for 0.0.1a** (the line diff, the git directory and branch, the committed text, the runtime and snapshot, the change bars and the branch in both editors, the two jump actions on `Alt+K h n` / `Alt+K h p`, a commit made outside the editor on the current branch is noticed, revert of the change under the caret, the changed files read from `git status`, and the core of the diff view). Not built: the hosts' keys for revert and picker for the changed files, the diff pane the core's view feeds, and the "Not yet" items under "Order of work". Decisions 1 to 13 below are the ones the code follows. What an editor in daily use is expected to show without being asked: which lines of the file changed since the last
 commit, which branch is checked out, and a way to walk the changes. Git only (it is what the author uses; another system would be another
 module behind the same marks).
 
@@ -17,7 +17,10 @@ module behind the same marks).
   until the hosts give it keys (they draw the note and the redraw it causes).
 - **The changed files of the project** (`Runtime.changedFiles`): the list `git status` gave at its last look, paths relative to the
   project root and sorted. The picker that shows it (and the keys around it) is the hosts' next unit; the core's list is ready.
-- Later (see "Order of work"): stage a hunk, blame for the line, a diff view.
+- **The diff of the current file** (`Runtime.diffView`): the buffer's text now against its committed text, as unified hunks with three lines of
+  context (see "Order of work"). The core answers the whole view in one call; the pane that shows it is the hosts' next unit. `Runtime.diffVersion()`
+  is the cheap number a host keeps, so it asks again only when the view would differ.
+- Later (see "Order of work"): stage a hunk, blame for the line, the hosts' diff pane.
 
 ## How it fits
 
@@ -35,6 +38,8 @@ src/editor   (the Runtime connects it to buffers)
                      and the marks, recomputed in `poll` once the text has been quiet for 150 ms (the same debounce idea as language-server sync).
                      Also the last `git status` answer (polled, `changed_poll_ms`) and the revert of the hunk under the caret.
    snapshot     `Row.change` (a `vcs.Mark`) beside `breakpoint` and `execution`, `Snapshot.branch`
+   diff_view.zig `Runtime.diffView(arena)` and `Runtime.diffVersion()`: the buffer's text against the entry's base as unified hunks (context,
+                 old/new line numbers, git's headers) with a line cap; pure but for the entry it reads, no process, no interface
    actions      `vcs.next_change`, `vcs.previous_change`, `vcs.revert_hunk` (catalog entries, group `.vcs`), run by the buffer from the marks it
                 is given (the revert is the runtime's: it holds the committed text)
 hosts          draw the bar in the gutter, the branch in the status bar; chords `Alt+K h n` / `Alt+K h p`; the palette has "Revert change"
@@ -67,7 +72,15 @@ Decisions made so far (change them here before the code gets in the way):
      the hosts' next unit.
    - **Stage hunk**: needs `git apply --cached` (a process that writes): a decision about whether the editor writes to the index at all.
    - **Blame** of the caret's line in the status bar (`git blame --porcelain`, polled).
-   - **A diff view** (a UX decision: split or inline).
+   - **A diff view**: done in the core (2026-11-24). `Runtime.diffView(arena)` diffs the buffer's text now against the entry's base
+     (`vcs.diff.diffLines`, no process and no waiting for the marks) and answers the unified hunks: `context_lines = 3` round every stretch,
+     stretches whose contexts touch or overlap joined into one; each line with its 1-based old and new number (0 on the side where it does not
+     exist) and its text without the line break (`\r` dropped too); git's `@@ -a,b +c,d @@` header, with an empty side starting at the line
+     before (0 at the top); `goto_line` the first changed line of the buffer (for a pure removal, the line that now follows it). The statuses
+     are `changed`, `unchanged`, `untracked`, `unavailable` (version control off, no file, no entry, no base) and `too_large`; a view stops at
+     `max_view_lines = 5000` lines and says `truncated`. `Runtime.diffVersion()` hashes the buffer id, its `changeSeq` and the base, so a host
+     knows when to ask again without diffing. Everything is allocated from the caller's arena. Left: the hosts' pane (inline or side by side)
+     and its keys.
 
 7. **An untracked file has no marks** (the base is `untracked`). Showing every line as added would paint build output and caches (`zig-out`,
    `.zig-cache`, anything in `.gitignore`) as walls of green, and telling a new file from an ignored one needs a second process

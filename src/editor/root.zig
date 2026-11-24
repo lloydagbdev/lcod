@@ -122,8 +122,8 @@ pub const ViewInfo = @import("workspace.zig").ViewInfo;
 
 // ---- text ----
 
-/// The text and nothing else: the storage seam. `text.zig` has the contract and the flat implementation; `text_gap.zig`
-/// is a second one, and `conformance.zig` is what both must pass.
+/// The text and nothing else: the storage seam. `text.zig` has the contract and the flat implementation; `text_chunktree.zig`
+/// is the one `Buffer` uses, and `conformance.zig` is what both must pass.
 pub const Text = @import("text.zig").Text;
 /// The user's settings file: the fields, the parser, where the file is (`Runtime.loadSettings` reads it).
 pub const settings = @import("settings.zig");
@@ -156,7 +156,6 @@ pub const dropCells = width.dropCells;
 pub const shownAt = width.shownAt;
 /// For tests, here and in the hosts: the text equals this, with a readable diff when it does not.
 pub const expectText = text_mod.expectEqual;
-pub const GapText = @import("text_gap.zig").GapText;
 pub const ChunkTreeText = @import("text_chunktree.zig").ChunkTreeText;
 
 // Sections of BufferOf moved out to their own files; each is generic in the buffer type.
@@ -617,7 +616,7 @@ pub const Position = struct {
     byte_in_line: usize,
 };
 
-/// An editor buffer over any storage that meets the contract in `text.zig` (`Text`, `GapText`). `Buffer` is the one the
+/// An editor buffer over any storage that meets the contract in `text.zig` (`Text`, `ChunkTreeText`). `Buffer` is the one the
 /// editor uses; the others exist to prove the seam (`conformance.zig`).
 /// A place in the text as a parser wants it: a line and the byte offset into it (not a display cell or a character).
 pub const Point = struct { row: usize, col: usize };

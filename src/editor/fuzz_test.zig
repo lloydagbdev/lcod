@@ -16,9 +16,8 @@ const replay_seed: ?u64 = null;
 const seed_count: u64 = 240;
 
 const Flat = core.BufferOf(core.Text);
-const Gap = core.BufferOf(core.GapText);
 const Tree = core.BufferOf(core.ChunkTreeText);
-const labels = [_][]const u8{ "Text", "GapText", "ChunkTreeText" };
+const labels = [_][]const u8{ "Text", "ChunkTreeText" };
 
 /// Valid UTF-8, incomplete UTF-8, a lone continuation byte and an impossible leading byte all live in the same alphabet:
 /// the editor treats every byte as data.
@@ -275,22 +274,22 @@ fn checkSnapshot(ed: anytype, a: Allocator, ctx: Ctx) !void {
     _ = snap.position;
 }
 
-fn expectSame(flat: anytype, gap: anytype, ctx: Ctx) !void {
+fn expectSame(flat: anytype, other: anytype, ctx: Ctx) !void {
     const tf = try textCopy(flat, testing.allocator);
     defer testing.allocator.free(tf);
-    const tg = try textCopy(gap, testing.allocator);
+    const tg = try textCopy(other, testing.allocator);
     defer testing.allocator.free(tg);
     if (!std.mem.eql(u8, tf, tg)) return problem(ctx, "the two storages hold different bytes", .{});
 
     const sf = flat.selections();
-    const sg = gap.selections();
-    if (sf.len != sg.len) return problem(ctx, "selection count: Text {d}, GapText {d}", .{ sf.len, sg.len });
+    const sg = other.selections();
+    if (sf.len != sg.len) return problem(ctx, "selection count: Text {d}, ChunkTreeText {d}", .{ sf.len, sg.len });
     for (sf, sg, 0..) |a, b, i| {
         if (a.anchor != b.anchor or a.head != b.head or a.goal_col != b.goal_col) {
-            return problem(ctx, "selection {d}: Text {d}/{d}/{d}, GapText {d}/{d}/{d}", .{ i, a.anchor, a.head, a.goal_col, b.anchor, b.head, b.goal_col });
+            return problem(ctx, "selection {d}: Text {d}/{d}/{d}, ChunkTreeText {d}/{d}/{d}", .{ i, a.anchor, a.head, a.goal_col, b.anchor, b.head, b.goal_col });
         }
     }
-    if (flat.primary != gap.primary) return problem(ctx, "primary: Text {d}, GapText {d}", .{ flat.primary, gap.primary });
+    if (flat.primary != other.primary) return problem(ctx, "primary: Text {d}, ChunkTreeText {d}", .{ flat.primary, other.primary });
 }
 
 // ---- 1. no crash, invariants hold after every command --------------------------------------------------------------
@@ -299,7 +298,7 @@ fn invariantsSeed(seed: u64) !void {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const seq = try makeSequence(seed, arena.allocator(), true);
-    inline for (.{ Flat, Gap, Tree }, 0..) |B, bi| {
+    inline for (.{ Flat, Tree }, 0..) |B, bi| {
         var ed = try make(B, seq.text);
         defer ed.deinit();
         const label = labels[bi];
@@ -331,7 +330,7 @@ fn undoSeed(seed: u64) !void {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const seq = try makeSequence(seed, arena.allocator(), true);
-    inline for (.{ Flat, Gap, Tree }, 0..) |B, bi| {
+    inline for (.{ Flat, Tree }, 0..) |B, bi| {
         var ed = try make(B, seq.text);
         defer ed.deinit();
         const label = labels[bi];
@@ -389,14 +388,11 @@ fn agreeSeed(seed: u64) !void {
     const seq = try makeSequence(seed, arena.allocator(), true);
     var flat = try make(Flat, seq.text);
     defer flat.deinit();
-    var gap = try make(Gap, seq.text);
-    defer gap.deinit();
     var tree = try make(Tree, seq.text);
     defer tree.deinit();
     for (seq.cmds, 0..) |cmd, i| {
-        const ctx = Ctx{ .seed = seed, .storage = "Text/GapText/ChunkTreeText", .phase = "agree", .step = i, .cmd = cmd, .cmds = seq.cmds };
+        const ctx = Ctx{ .seed = seed, .storage = "Text/ChunkTreeText", .phase = "agree", .step = i, .cmd = cmd, .cmds = seq.cmds };
         try flat.run(cmd);
-        try gap.run(cmd);
         try tree.run(cmd);
         var tctx = ctx;
         tctx.storage = "ChunkTreeText";
@@ -404,14 +400,10 @@ fn agreeSeed(seed: u64) !void {
         try expectSame(&flat, &tree, tctx);
         // Check after each storage separately: a bad selection here would make the next command panic instead of fail.
         try checkInvariants(&flat, ctx);
-        var gctx = ctx;
-        gctx.storage = "GapText";
-        try checkInvariants(&gap, gctx);
-        try expectSame(&flat, &gap, ctx);
     }
 }
 
-test "fuzz: Text and GapText agree after every command" {
+test "fuzz: Text and ChunkTreeText agree after every command" {
     var fails: Fails = .{};
     defer fails.items.deinit(testing.allocator);
     const p = plan();
@@ -430,7 +422,7 @@ fn macroSeed(seed: u64) !void {
     defer arena.deinit();
     // Macro control commands are excluded: starting/stopping a recording mid-sequence is not part of the recording.
     const seq = try makeSequence(seed, arena.allocator(), false);
-    inline for (.{ Flat, Gap, Tree }, 0..) |B, bi| {
+    inline for (.{ Flat, Tree }, 0..) |B, bi| {
         const label = labels[bi];
         // The first run, to know what the replay has to produce.
         var first = try make(B, seq.text);
@@ -496,7 +488,7 @@ fn wordsSeed(seed: u64) !void {
     defer arena.deinit();
     var prng = std.Random.DefaultPrng.init(seed +% 0x9e3779b97f4a7c15);
     const text = try randomBytes(prng.random(), arena.allocator(), 160);
-    inline for (.{ core.Text, core.GapText, core.ChunkTreeText }, 0..) |Store, bi| {
+    inline for (.{ core.Text, core.ChunkTreeText }, 0..) |Store, bi| {
         var store: Store = .{ .gpa = testing.allocator };
         defer store.deinit();
         try store.setAll(text);
@@ -575,7 +567,7 @@ fn OomRunner(comptime B: type) type {
             for (cmds, 0..) |cmd, i| {
                 var ctx = Ctx{
                     .seed = case_index,
-                    .storage = if (store_index == 0) "Text" else "GapText",
+                    .storage = if (store_index == 0) "Text" else "ChunkTreeText",
                     .phase = "oom",
                     .step = i,
                     .cmd = cmd,
@@ -598,7 +590,7 @@ fn OomRunner(comptime B: type) type {
 
 test "fuzz: out of memory at every allocation leaves a usable buffer and leaks nothing" {
     for (oom_cases, 0..) |case, ci| {
-        inline for (.{ Flat, Gap, Tree }, 0..) |B, bi| {
+        inline for (.{ Flat, Tree }, 0..) |B, bi| {
             try testing.checkAllAllocationFailures(testing.allocator, OomRunner(B).run, .{ case.text, case.cmds, ci, bi });
         }
     }

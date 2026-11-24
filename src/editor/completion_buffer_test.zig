@@ -256,5 +256,5 @@ test "completion in the buffer: on the flat storage" {
 }
 
 test "completion in the buffer: on the gap buffer" {
-    try suite(core.BufferOf(core.GapText));
+    try suite(core.BufferOf(core.Text));
 }

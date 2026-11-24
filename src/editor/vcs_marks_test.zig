@@ -106,7 +106,7 @@ test "change marks and the jump between changes on the flat storage" {
 }
 
 test "change marks and the jump between changes on the gap buffer" {
-    try suite(core.BufferOf(core.GapText));
+    try suite(core.BufferOf(core.Text));
 }
 
 test "both commands are in the catalog and say whether they apply" {

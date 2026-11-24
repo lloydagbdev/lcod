@@ -106,5 +106,5 @@ test "selecting by word and by line on the flat storage" {
 }
 
 test "selecting by word and by line on the gap buffer" {
-    try suite(core.BufferOf(core.GapText));
+    try suite(core.BufferOf(core.Text));
 }

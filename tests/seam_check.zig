@@ -20,7 +20,6 @@ const forbidden = [_][]const u8{
     "editor.BufferOf",
     "editor.Workspace",
     "editor.Text",
-    "editor.GapText",
     "rt.ws",
     ".ws.",
     "current()",

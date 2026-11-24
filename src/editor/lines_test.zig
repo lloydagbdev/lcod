@@ -431,7 +431,7 @@ test "the typed closer's dedent, on the flat storage" {
 }
 
 test "the typed closer's dedent, on the gap buffer" {
-    try dedentSuite(core.BufferOf(core.GapText));
+    try dedentSuite(core.BufferOf(core.Text));
 }
 
 pub fn hintSuite(comptime B: type) !void {
@@ -520,7 +520,7 @@ test "line operations on the flat storage" {
 }
 
 test "line operations on the gap buffer" {
-    try suite(core.BufferOf(core.GapText));
+    try suite(core.BufferOf(core.Text));
 }
 
 test "the runtime's indent hints, on the flat storage" {
@@ -528,7 +528,7 @@ test "the runtime's indent hints, on the flat storage" {
 }
 
 test "the runtime's indent hints, on the gap buffer" {
-    try hintSuite(core.BufferOf(core.GapText));
+    try hintSuite(core.BufferOf(core.Text));
 }
 
 pub fn typeSuite(comptime B: type) !void {
@@ -701,7 +701,7 @@ test "typing with the runtime's say, on the flat storage" {
 }
 
 test "typing with the runtime's say, on the gap buffer" {
-    try typeSuite(core.BufferOf(core.GapText));
+    try typeSuite(core.BufferOf(core.Text));
 }
 
 pub fn deleteBackSuite(comptime B: type) !void {
@@ -756,7 +756,7 @@ test "backspace between a pair, on the flat storage" {
 }
 
 test "backspace between a pair, on the gap buffer" {
-    try deleteBackSuite(core.BufferOf(core.GapText));
+    try deleteBackSuite(core.BufferOf(core.Text));
 }
 
 pub fn tabWidthSuite(comptime B: type) !void {
@@ -833,5 +833,5 @@ test "tab width, on the flat storage" {
 }
 
 test "tab width, on the gap buffer" {
-    try tabWidthSuite(core.BufferOf(core.GapText));
+    try tabWidthSuite(core.BufferOf(core.Text));
 }

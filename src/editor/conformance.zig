@@ -1,5 +1,5 @@
 //! What every storage behind the seam must pass, and what the editor must do on any of them. Two suites, each run for
-//! each implementation (`Text`, the flat one, and `GapText`, a gap buffer), so a new storage is correct when it joins
+//! each implementation (`Text`, the flat one, and `ChunkTreeText`, the one `Buffer` uses), so a new storage is correct when it joins
 //! the list at the bottom and these pass:
 //!
 //!   - `textSuite(T)`: the contract in `text.zig`, checked against a plain byte array that is trivially right: a long,
@@ -769,7 +769,6 @@ pub fn bufferSuite(comptime B: type) !void {
 
 test "the contract is checked for every storage" {
     comptime checkContract(core.Text);
-    comptime checkContract(core.GapText);
     comptime checkContract(core.ChunkTreeText);
 }
 
@@ -777,16 +776,8 @@ test "text conformance: flat" {
     try textSuite(core.Text);
 }
 
-test "text conformance: gap buffer" {
-    try textSuite(core.GapText);
-}
-
 test "buffer conformance: on the flat storage" {
     try bufferSuite(core.BufferOf(core.Text));
-}
-
-test "buffer conformance: on the gap buffer" {
-    try bufferSuite(core.BufferOf(core.GapText));
 }
 
 test "text conformance: chunk tree" {
@@ -798,7 +789,7 @@ test "buffer conformance: on the chunk tree" {
 }
 
 test "big edits, the reserve promise and hostile bytes: every storage" {
-    inline for (.{ core.Text, core.GapText, core.ChunkTreeText }) |T| {
+    inline for (.{ core.Text, core.ChunkTreeText }) |T| {
         try textSuiteBig(T);
         try reserveSuite(T);
         try hostileSuite(T);

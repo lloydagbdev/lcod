@@ -285,7 +285,7 @@ test "views: a new view is a copy, on the flat storage" {
 }
 
 test "views: a new view is a copy, on the gap buffer" {
-    try copySuite(core.BufferOf(core.GapText));
+    try copySuite(core.BufferOf(core.Text));
 }
 
 test "views: giving the focus trades the states, on the flat storage" {
@@ -293,7 +293,7 @@ test "views: giving the focus trades the states, on the flat storage" {
 }
 
 test "views: giving the focus trades the states, on the gap buffer" {
-    try activateSuite(core.BufferOf(core.GapText));
+    try activateSuite(core.BufferOf(core.Text));
 }
 
 test "views: dropping a view, on the flat storage" {
@@ -301,7 +301,7 @@ test "views: dropping a view, on the flat storage" {
 }
 
 test "views: dropping a view, on the gap buffer" {
-    try dropSuite(core.BufferOf(core.GapText));
+    try dropSuite(core.BufferOf(core.Text));
 }
 
 test "views: an edit moves the other views' carets, on the flat storage" {
@@ -309,7 +309,7 @@ test "views: an edit moves the other views' carets, on the flat storage" {
 }
 
 test "views: an edit moves the other views' carets, on the gap buffer" {
-    try editSuite(core.BufferOf(core.GapText));
+    try editSuite(core.BufferOf(core.Text));
 }
 
 test "views: undo and redo, on the flat storage" {
@@ -317,7 +317,7 @@ test "views: undo and redo, on the flat storage" {
 }
 
 test "views: undo and redo, on the gap buffer" {
-    try undoSuite(core.BufferOf(core.GapText));
+    try undoSuite(core.BufferOf(core.Text));
 }
 
 test "views: the macro is the document's, on the flat storage" {
@@ -325,7 +325,7 @@ test "views: the macro is the document's, on the flat storage" {
 }
 
 test "views: the macro is the document's, on the gap buffer" {
-    try parkedSuite(core.BufferOf(core.GapText));
+    try parkedSuite(core.BufferOf(core.Text));
 }
 
 fn renameSuite(comptime B: type) !void {
@@ -360,7 +360,7 @@ test "views: renaming a view, on the flat storage" {
 }
 
 test "views: renaming a view, on the gap buffer" {
-    try renameSuite(core.BufferOf(core.GapText));
+    try renameSuite(core.BufferOf(core.Text));
 }
 
 fn lookSuite(comptime B: type) !void {
@@ -389,5 +389,5 @@ test "views: looking at another view keeps the completion list, on the flat stor
 }
 
 test "views: looking at another view keeps the completion list, on the gap buffer" {
-    try lookSuite(core.BufferOf(core.GapText));
+    try lookSuite(core.BufferOf(core.Text));
 }

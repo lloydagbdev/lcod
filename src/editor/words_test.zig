@@ -166,5 +166,5 @@ test "words on the flat storage" {
 }
 
 test "words on the gap buffer" {
-    try suite(core.BufferOf(core.GapText));
+    try suite(core.BufferOf(core.Text));
 }

@@ -875,7 +875,8 @@ test "arrows and Enter walk the leader's menus, and run an action as its letter 
     try s.send("\r"); // the first row of text is case
     try s.waitForText("Upper case");
     try s.send("\r"); // its first row: upper case, on the selected text
-    try expectRow(&s, 0, "1 CONST STD");
+    // (the leader's list is as tall as the top menu is long, so the text may have scrolled to keep the caret above it: look for the text, not for its first row)
+    try s.waitForText("PUB FN MAIN");
     try std.testing.expect(!try s.screenHas("LEADER"));
 }
 
@@ -2065,6 +2066,28 @@ test "the breakpoint list in the bottom dock, with no session: c sets a conditio
     try expectRow(&s, 2, "\u{25c7}");
     try s.send(key.delete); // the breakpoint is gone
     try s.waitForText("no breakpoints");
+}
+
+test "marks: Alt+K m t puts a blue mark in the gutter, m e writes its note, m l lists it and Enter goes there, m t again removes it" {
+    var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\nthree\nfour\nfive\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
+    defer s.deinit();
+    try s.send(key.down ++ key.down); // line 3
+    try s.send(key.leader ++ "mt");
+    try expectRow(&s, 2, "\u{25aa}");
+    try s.send(key.leader ++ "me");
+    try s.waitForText("Mark note");
+    try s.send("look here\r");
+    try s.send(key.up ++ key.up); // line 1
+    try s.send(key.leader ++ "ml");
+    try s.waitForText("a.zig:3  look here  | three");
+    try s.send("\r");
+    try s.waitForTextGone("look here  |");
+    try s.send(key.leader ++ "mt"); // off again
+    const row = try s.rowText(2);
+    defer s.gpa.free(row);
+    try std.testing.expect(!std.mem.startsWith(u8, row, "\u{25aa}"));
 }
 
 test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {

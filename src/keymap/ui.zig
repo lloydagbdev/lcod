@@ -153,7 +153,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, changed_files, languages, language_report, launch, themes };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, changed_files, marks, languages, language_report, launch, themes };
 
     /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
     /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
@@ -634,6 +634,13 @@ pub const Ui = struct {
                         try rt.run(.{ .debug_inspect = what });
                     }
                 },
+                .mark_note => {
+                    // the note of the mark on the caret's line (the mark is made when there is none); an empty note leaves the mark with none
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    try rt.run(.{ .mark_note = text });
+                },
                 .debug_condition, .debug_log => {
                     // an empty text clears the condition or the message
                     const kind = pr.kind;
@@ -949,6 +956,8 @@ pub const Ui = struct {
                 .file_open => try ui.openFilePicker(gpa, rt),
                 .recent_files => try recent.show(ui, gpa, rt, .files),
                 .changed_files => try changed.show(ui, gpa, rt),
+                .marks_list => try keymap.marks.show(ui, gpa, rt),
+                .mark_note_prompt => try ui.prompt.show(gpa, .mark_note, ""),
                 .recent_dirs => try recent.show(ui, gpa, rt, .dirs),
                 .diagnostics => try ui.showDiagnostics(gpa, rt),
                 .last_places => try ui.reopenPlaces(gpa),
@@ -2101,6 +2110,7 @@ pub const Ui = struct {
                     },
                     .recent_files => try recent.choose(ui, gpa, rt, .files, item.value),
                     .changed_files => try changed.choose(ui, gpa, rt, item.value),
+                    .marks => try keymap.marks.choose(ui, gpa, rt, item.value),
                     .recent_dirs => try recent.choose(ui, gpa, rt, .dirs, item.value),
                     .syntax_style => {
                         const style = keymap.syntax_choices[item.value];

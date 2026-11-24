@@ -744,8 +744,15 @@ A marker is a line you mark for yourself, with an optional short note: a place t
 to the project, not to the file: the marks are kept in `.fugon/marks.zon` under the root, and a mark moves with its line when the
 text above it changes, as a breakpoint does. Marks survive closing the file and the editor. A mark on a line that is deleted goes
 with it. A file outside the root is kept by its absolute path; a mark of a file that is gone is kept, because the file may come
-back. The gutter glyph and the picker come with the hosts unit; the core (the commands below, the list, the file, and marks that
-move with the text) is done.
+back. A mark is a small blue `▪` in the terminal's first gutter column, a small blue triangle in the window's (below the debugger's marks in priority: a breakpoint or the stopped line wins the column).
+
+| Chord | What it does |
+|---|---|
+| `Alt+K m t` | Toggle a mark on the caret's line. |
+| `Alt+K m n` / `m p` | Go to the next / previous mark of the project (across files; wraps). |
+| `Alt+K m l` | List the marks (`a.zig:12  note  \| the line`); Enter goes to one. |
+| `Alt+K m e` | Write the note of the mark on the caret's line (the mark is made when there is none). |
+| `Alt+K m c` | Take off every mark of this file. |
 
 The commands are in the command palette under the mark group:
 

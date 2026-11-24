@@ -32,6 +32,8 @@ pub const hover = @import("hover.zig");
 pub const panes = @import("panes.zig");
 /// The debug pane's model: sections, rows, the cursor and what a key does (pure; both editors draw it).
 pub const debug_pane = @import("debug_pane.zig");
+/// The user's markers, as a list to choose from.
+pub const marks = @import("marks.zig");
 /// The changed files (git), as a list to choose from.
 pub const changed = @import("changed.zig");
 pub const Mouse = @import("mouse.zig").Mouse;
@@ -118,6 +120,9 @@ pub const Shell = enum {
     recent_dirs,
     /// The files that differ from the last commit (git), to open one.
     changed_files,
+    /// The user's marks, to go to one; and a prompt for the note of the mark on the caret's line.
+    marks_list,
+    mark_note_prompt,
     /// A prompt for the new name of the name under the caret (it starts with the old one); Enter asks the language server to rename it.
     rename,
     /// Syntax colours of the terminal editor: the next density (quiet, rich, none) and the next variant (the hues). The window editor has none.
@@ -286,6 +291,14 @@ pub const root: []const Entry = &.{
         .{ .key = 'f', .label = "changed files...", .node = .{ .run = .{ .shell = .changed_files } } },
         .{ .key = 'h', .label = "changes...", .node = .{ .run = .{ .shell = .changes } } },
     } } },
+    .{ .key = 'm', .label = "marks", .node = .{ .menu = &.{
+        .{ .key = 't', .node = .{ .run = .{ .editor = "mark.toggle" } } },
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "mark.next" } } },
+        .{ .key = 'p', .node = .{ .run = .{ .editor = "mark.previous" } } },
+        .{ .key = 'l', .label = "marks...", .node = .{ .run = .{ .shell = .marks_list } } },
+        .{ .key = 'e', .label = "note...", .node = .{ .run = .{ .shell = .mark_note_prompt } } },
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "mark.clear_file" } } },
+    } } },
     .{ .key = 'r', .label = "recording", .node = .{ .menu = &.{
         .{ .key = 'r', .node = .{ .run = .{ .editor = "macro.record" } } },
         .{ .key = 's', .node = .{ .run = .{ .editor = "macro.stop" } } },
@@ -371,6 +384,8 @@ pub fn shellLabel(s: Shell) []const u8 {
         .breakpoints => "Breakpoints...",
         .recent_files => "Recent files...",
         .changed_files => "Changed files...",
+        .marks_list => "Marks...",
+        .mark_note_prompt => "Mark note...",
         .recent_dirs => "Recent directories...",
         .project_replace => "Replace in files...",
         .syntax_next_density => "Syntax colours: next density",
@@ -436,6 +451,8 @@ pub fn shellDescription(s: Shell) []const u8 {
         .diagnostics => "List the language server's errors, warnings and hints of every open file, errors first, to open one.",
         .recent_files => "List the files opened recently, most recent first, to open one.",
         .changed_files => "List the files that differ from the last commit (git status), to open one.",
+        .marks_list => "List the marks of the project, to go to one.",
+        .mark_note_prompt => "Write the note of the mark on the caret's line (the mark is made when there is none).",
         .recent_dirs => "List the root directories used recently, most recent first, to make one the root.",
         .rename => "Ask for a new name for the name under the caret and rename it everywhere, as the language server does.",
         .syntax_next_density => "Cycle how much the terminal editor colours: quiet, rich, none.",
@@ -928,6 +945,12 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "hp", .runs = "vcs.previous_change" },
     .{ .chord = "hr", .runs = "vcs.revert_hunk" },
     .{ .chord = "hf", .runs = "shell:changed_files" },
+    .{ .chord = "mt", .runs = "mark.toggle" },
+    .{ .chord = "mn", .runs = "mark.next" },
+    .{ .chord = "mp", .runs = "mark.previous" },
+    .{ .chord = "ml", .runs = "shell:marks_list" },
+    .{ .chord = "me", .runs = "shell:mark_note_prompt" },
+    .{ .chord = "mc", .runs = "mark.clear_file" },
     .{ .chord = "rr", .runs = "macro.record" },
     .{ .chord = "rs", .runs = "macro.stop" },
     .{ .chord = "rp", .runs = "macro.replay" },
@@ -1005,7 +1028,7 @@ test "the leader tree is exactly the golden chord map, in both directions" {
 test "the top menu is in this order, and its menus are named" {
     var keys: [32]u8 = undefined;
     for (root, 0..) |e, i| keys[i] = e.key;
-    try std.testing.expectEqualStrings("fbetsglcdhrwavpq", keys[0..root.len]); // `a` is the window's appearance menu (text size now, themes later)
+    try std.testing.expectEqualStrings("fbetsglcdhmrwavpq", keys[0..root.len]); // `a` is the window's appearance menu (text size now, themes later)
     const names = [_]struct { key: u8, label: []const u8 }{
         .{ .key = 'f', .label = "files" },
         .{ .key = 'b', .label = "buffers" },
@@ -1075,5 +1098,6 @@ test {
     _ = @import("docks_extra_test.zig");
     _ = @import("debug_pane_test.zig");
     _ = @import("changed_test.zig");
+    _ = @import("marks_test.zig");
     _ = @import("ui_debug_pane_test.zig");
 }

@@ -43,6 +43,8 @@ pub const Prompt = struct {
         debug_condition,
         /// The log message of a breakpoint, which makes it a logpoint (`breakpoint_log`; empty clears it).
         debug_log,
+        /// The note of the mark on the caret's line (`mark_note`; empty leaves the mark with no note).
+        mark_note,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -63,6 +65,7 @@ pub const Prompt = struct {
             .debug_eval => "Evaluate",
             .debug_condition => "Breakpoint condition (empty clears)",
             .debug_log => "Log message (empty clears)",
+            .mark_note => "Mark note",
         };
     }
 

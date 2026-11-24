@@ -856,6 +856,23 @@ fn markSide(font: *gris.Font, r: gris.Rect, divisor: f32) f32 {
 /// (`snap_row.execution`) gets the same square in `palette.execution_mark`, over the breakpoint's if it has one. A line with a diagnostic and
 /// no debugger mark gets a smaller square (`r.h / 3`) in the diagnostic's colour, in the same place. Nothing for other rows.
 fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, r: gris.Rect, snap_row: editor.Row) void {
+    if (!snap_row.breakpoint and !snap_row.execution and snap_row.user_mark) {
+        // a user mark: a small flag (a triangle pointing right) in the first cell, in the information colour
+        var buf: [512]u8 align(8) = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&buf);
+        const alloc = fixed.allocator();
+        var path: gris.Path = .{};
+        defer path.deinit(alloc);
+        const side = markSide(font, r, 2);
+        const x = metrics(font).cell_width / 2 - side / 2;
+        const y = r.y + r.h / 2 - side / 2;
+        path.moveTo(alloc, x, y) catch return;
+        path.lineTo(alloc, x + side, y + side / 2) catch return;
+        path.lineTo(alloc, x, y + side) catch return;
+        path.close(alloc) catch return;
+        canvas.fillPath(&path, pal.diag_info);
+        return;
+    }
     if (!snap_row.breakpoint and !snap_row.execution) {
         const kind = keymap.status.strongestDiagnostic(snap_row.decorations) orelse return;
         const side = markSide(font, r, 3);

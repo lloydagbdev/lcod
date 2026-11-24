@@ -180,6 +180,8 @@ fn drawLineMarks(win: vaxis.Window, row: i17, snap_row: editor.Row) void {
             .conditional => "◆",
             .log => "◇",
         }, .style = .{ .fg = .{ .index = 1 } } }
+    else if (snap_row.user_mark)
+        .{ .text = "▪", .style = .{ .fg = .{ .index = 4 }, .bold = true } }
     else if (keymap.status.strongestDiagnostic(snap_row.decorations)) |kind| switch (kind) {
         // a diagnostic on the line, when the debugger has no mark there: the same colours as its underline
         .diagnostic_error => .{ .text = "!", .style = .{ .fg = .{ .index = 1 }, .bold = true } },

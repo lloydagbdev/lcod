@@ -284,7 +284,7 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
         if (class == .comment) style.italic = true;
     }
     if (seg.mark) |kind| switch (kind) {
-        .syntax, .breakpoint, .execution => {},
+        .syntax, .breakpoint, .execution, .user_mark => {},
         .pair => {
             // The bracket pair next to the caret: attributes only, so the text keeps its syntax colour (the colour story is closed).
             style.bold = true;

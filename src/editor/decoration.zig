@@ -13,7 +13,7 @@
 const std = @import("std");
 
 /// Who set a group of decorations. Setting a group replaces what that owner set before.
-pub const Owner = enum { syntax, diagnostics, search, debug, pair };
+pub const Owner = enum { syntax, diagnostics, search, debug, pair, mark };
 
 pub const Kind = enum {
     /// Coloring from the grammar: see `Class`.
@@ -32,6 +32,10 @@ pub const Kind = enum {
     /// `Row.execution`) instead of putting them in `Row.decorations`.
     breakpoint,
     execution,
+    /// A user's mark on a line (`runtime_marks.zig`): the same kind of line mark as a breakpoint, but its own owner (`mark`), so a
+    /// breakpoint and a mark on one line are two things. Like them it covers the first byte of its line and the snapshot turns it
+    /// into `Row.user_mark` instead of putting it in `Row.decorations`.
+    user_mark,
 };
 
 /// What a `.syntax` decoration says a range is. A fixed small set the themes know; a grammar maps its captures onto it.

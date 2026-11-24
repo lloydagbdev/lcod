@@ -42,6 +42,8 @@ pub const Row = struct {
     breakpoint: bool = false,
     /// The line has a breakpoint the debug adapter said it could not place (no code there): drawn differently from a placed one. Only while a session exists and has said so.
     breakpoint_unverified: bool = false,
+    /// The line has a user mark (`Command.mark_toggle`): drawn in the gutter's first column, below the debugger's marks in priority.
+    user_mark: bool = false,
     /// What kind of breakpoint is on the line (when `breakpoint`): a plain one, one with a condition, or a logpoint (it has a log message, whatever else it has).
     breakpoint_kind: BreakpointKind = .plain,
     execution: bool = false,
@@ -90,7 +92,7 @@ fn markRank(k: core.DecorationKind) u8 {
         .diagnostic_info => 5,
         .diagnostic_warning => 6,
         .diagnostic_error => 7,
-        .breakpoint, .execution => 0, // line marks, never in a row's decorations
+        .breakpoint, .execution, .user_mark => 0, // line marks, never in a row's decorations
     };
 }
 
@@ -246,7 +248,7 @@ pub const Snapshot = struct {
     /// Per row, where its pieces start in the pools, while the rows are being built.
     drafts: std.ArrayList(Draft) = .empty,
 
-    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, bp_kind: core.BreakpointKind, ex: bool };
+    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, bp_kind: core.BreakpointKind, ex: bool, um: bool };
 
     pub fn init(gpa: std.mem.Allocator) Snapshot {
         return .{ .gpa = gpa };
@@ -343,6 +345,13 @@ pub const Snapshot = struct {
                 }
                 if (d.kind == .execution) ex = true;
             }
+            // the user's line marks: the same first byte of the line, from their own owner and kind
+            var um = false;
+            for (ed.decos.get(.mark).items) |d| {
+                if (d.start < ls) continue;
+                if (d.start > ls + text_len) break;
+                if (d.kind == .user_mark) um = true;
+            }
             s.drafts.appendAssumeCapacity(.{
                 .line = line,
                 .t0 = t0,
@@ -357,6 +366,7 @@ pub const Snapshot = struct {
                 .bp = bp,
                 .bp_kind = bp_kind,
                 .ex = ex,
+                .um = um,
             });
             ls += text_len + 1;
         }
@@ -378,6 +388,7 @@ pub const Snapshot = struct {
             .breakpoint = d.bp,
             .breakpoint_kind = d.bp_kind,
             .execution = d.ex,
+            .user_mark = d.um,
             .change = if (d.line < s.line_changes.items.len) s.line_changes.items[d.line] else .none,
             .tab_width = s.tab_width,
             .left = s.left,

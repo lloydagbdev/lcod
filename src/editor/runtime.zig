@@ -156,6 +156,8 @@ pub const Runtime = struct {
     /// How often `poll` looks at the disk.
     poll_interval_ms: u32 = 500,
     last_poll: ?std.Io.Timestamp = null,
+    /// When the last command ran (`run`): what `idleWake` reads to tell a user at work from an idle window.
+    last_run: ?std.Io.Timestamp = null,
 
     pub const Error = error{OutOfMemory};
 
@@ -761,6 +763,7 @@ pub const Runtime = struct {
 
     /// Runs a command: the file commands here, everything else on the workspace.
     pub fn run(rt: *Runtime, cmd: core.Command) Error!void {
+        rt.last_run = std.Io.Timestamp.now(rt.io, .awake);
         try rt.runCommand(cmd);
         rt.syncBuffers(); // a file opened or saved under another name has another kind of comment
         try rt.serviceSyntax(); // the text may have changed
@@ -1178,13 +1181,22 @@ pub const Runtime = struct {
         return rt.syn.busy;
     }
 
-    /// How long a host with nothing to do may sleep before it calls `poll` again, in seconds: a quarter of a second while a language server or a debug adapter is running
-    /// (their answers wait in a pipe until `poll` reads them), `poll_interval_ms` otherwise (only the disk and the branch are looked at then). A host that sleeps for
-    /// input and nothing else gets the idle CPU down by the ratio.
+    /// How long a host with nothing to do may sleep before it calls `poll` again, in seconds. A quarter of a second while a language server or a debug adapter is running
+    /// (their answers wait in a pipe until `poll` reads them) and a command ran in the last `busy_window_s` seconds (the user is at work: a hover, a completion or a
+    /// diagnostic should show quickly); one second when such a service runs and the window has been idle (what arrives then is not waited for); `poll_interval_ms`
+    /// when none runs (only the disk and the branch are looked at). A host that sleeps for input and nothing else gets the idle CPU down by the ratio.
     pub fn idleWake(rt: *const Runtime) f32 {
-        if (rt.dap.client != null or rt.lsp.servers.items.len > 0) return 0.25;
-        return @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0;
+        const disk = @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0;
+        if (rt.dap.client != null) return 0.25; // a debugger answers a step the user waits for
+        if (rt.lsp.servers.items.len == 0) return disk;
+        const last = rt.last_run orelse return 1.0;
+        const now = std.Io.Timestamp.now(rt.io, .awake);
+        const idle_ns = last.durationTo(now).nanoseconds;
+        return if (idle_ns < busy_window_s * std.time.ns_per_s) 0.25 else @max(disk, 1.0);
     }
+
+    /// How long after a command the window still counts as busy (`idleWake`).
+    pub const busy_window_s = 3;
 
     /// Whether something changed that a host should draw (colours arrived) since the last call. Clears it.
     pub fn takeRedraw(rt: *Runtime) bool {

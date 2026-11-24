@@ -190,3 +190,18 @@ test "a host may sleep longer when no server or adapter is running, and wakes at
     try fx.waitState(.off);
     try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake());
 }
+
+test "with a language server running, the wake is a quarter second while the user is at work and a second when idle" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake()); // no server, no adapter: the disk interval
+    try fx.rt.lsp.servers.append(testing.allocator, undefined); // a server entry stands in for a running one: only its presence is looked at
+    defer _ = fx.rt.lsp.servers.pop();
+    try testing.expectEqual(@as(f32, 1.0), fx.rt.idleWake()); // nothing has run yet: idle
+    try fx.rt.run(.{ .move = .left });
+    try testing.expectEqual(@as(f32, 0.25), fx.rt.idleWake()); // a command just ran
+    const now = std.Io.Timestamp.now(testing.io, .awake);
+    fx.rt.last_run = .{ .nanoseconds = now.nanoseconds - 10 * std.time.ns_per_s };
+    try testing.expectEqual(@as(f32, 1.0), fx.rt.idleWake());
+}

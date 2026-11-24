@@ -207,6 +207,9 @@ pub const Snapshot = struct {
     /// What the language server said about the place under the caret (owned here; empty when nothing is shown); see `setHover`.
     /// The checked-out branch (or `@` and the short commit when detached), "" when the directory is not in a repository (`setBranch`).
     branch: []const u8 = "",
+    /// Who last changed the line the caret is on, `Ada, 3 days ago: first commit` (`Runtime.blameText`), "" for none (`setBlame`).
+    blame: []const u8 = "",
+    blame_pool: std.ArrayList(u8) = .empty,
     /// Whether the runtime looks at the open files on disk (`settings.disk_checks`); the status bar shows a dot for it.
     disk_checks: bool = true,
     branch_pool: std.ArrayList(u8) = .empty,
@@ -267,6 +270,7 @@ pub const Snapshot = struct {
         s.debug_pool.deinit(s.gpa);
         s.hover_pool.deinit(s.gpa);
         s.branch_pool.deinit(s.gpa);
+        s.blame_pool.deinit(s.gpa);
         s.root_pool.deinit(s.gpa);
         s.line_changes.deinit(s.gpa);
         s.completion_pool.deinit(s.gpa);
@@ -478,6 +482,18 @@ pub const Snapshot = struct {
         s.branch_pool.deinit(s.gpa);
         s.branch_pool = fresh;
         s.branch = s.branch_pool.items;
+        return true;
+    }
+
+    /// Sets the blame text of the caret's line ("" for none). True if it changed.
+    pub fn setBlame(s: *Snapshot, text: []const u8) !bool {
+        if (std.mem.eql(u8, text, s.blame)) return false;
+        var fresh: std.ArrayList(u8) = .empty;
+        errdefer fresh.deinit(s.gpa);
+        try fresh.appendSlice(s.gpa, text);
+        s.blame_pool.deinit(s.gpa);
+        s.blame_pool = fresh;
+        s.blame = s.blame_pool.items;
         return true;
     }
 

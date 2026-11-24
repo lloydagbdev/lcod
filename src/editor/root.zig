@@ -2499,6 +2499,8 @@ test {
     _ = @import("runtime_watch_vcs_test.zig");
     _ = @import("runtime_diff_test.zig");
     _ = @import("runtime_vcs_more_test.zig");
+    _ = @import("runtime_blame_test.zig");
+    _ = @import("blame.zig");
     _ = @import("runtime_marks_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");

@@ -114,7 +114,8 @@ fn isSep(c: u8) bool {
 
 /// The one bar of the window, for the focused pane's state and the editor as a whole: no name and no place (the pane's bar has them).
 /// Left: the editor's own `message` when there is one, else the root folder with `home` as `~` and the branch after a colon (`~/code/fugon:dev`; the
-/// folder alone when there is no branch, nothing when the snapshot has no root yet), the diagnostic under the caret (`error: ...`) and the debugger's line, each after four spaces.
+/// folder alone when there is no branch, nothing when the snapshot has no root yet), the diagnostic under the caret (`error: ...`), the debugger's line and who last changed
+/// the caret's line (`snap.blame`, dim), each after four spaces.
 /// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `CRLF`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
 /// progress. Allocated from `frame`.
 pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool, home: []const u8) !Bar {
@@ -144,6 +145,10 @@ pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: [
         if (snap.debug_message.len > 0) {
             if (left.items.len > 1) try left.append(frame, .{ .text = "    ", .tone = .plain });
             try left.append(frame, .{ .text = firstLine(snap.debug_message), .tone = .plain });
+        }
+        if (snap.blame.len > 0) {
+            if (left.items.len > 1) try left.append(frame, .{ .text = "    ", .tone = .plain });
+            try left.append(frame, .{ .text = firstLine(snap.blame), .tone = .dim });
         }
     }
     var right: std.ArrayList(Part) = .empty;
@@ -241,6 +246,14 @@ test "the global bar: the branch, the diagnostic and the debugger on the left; t
     const left = try global(a, &snap, "", false, "");
     try std.testing.expectEqualStrings(" dev    warning: unused    stopped at main", try joined(a, left.left));
     try std.testing.expect(hasTone(left.left, .dim, "dev") and hasTone(left.left, .warn, "warning: unused"));
+
+    snap.blame = "Ada, 3 days ago: first\nmore";
+    const blamed = try global(a, &snap, "", false, "");
+    try std.testing.expectEqualStrings(" dev    warning: unused    stopped at main    Ada, 3 days ago: first", try joined(a, blamed.left)); // last, first line only
+    try std.testing.expect(hasTone(blamed.left, .dim, "Ada, 3 days ago: first"));
+    const only = try global(a, &snap, "saved", false, "");
+    try std.testing.expectEqualStrings(" saved", try joined(a, only.left)); // a message replaces it like the rest
+    snap.blame = "";
 
     snap.selection_count = 3;
     snap.selecting = true;

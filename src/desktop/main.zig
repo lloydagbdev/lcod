@@ -266,6 +266,32 @@ fn cellX(font: *gris.Font, r: gris.Rect, cell: usize) f32 {
     return r.x + @as(f32, @floatFromInt(cell)) * metrics(font).cell_width;
 }
 
+/// `s` drawn on the cell grid of a row whose text area starts at `r.x`, from cell `first`: one glyph to a cell (two for a wide
+/// one, none for a mark, which rides on the glyph before it), each at `origin + cell * cell_width` with the origin moved to a
+/// whole device pixel once per row. A piece of a row (a syntax class, a match, the caret's bracket) therefore puts its glyphs
+/// exactly where the same glyphs would be in a single run: drawing each piece with `textAt` from its own fractional start
+/// let the rounding differ between pieces, so letters hopped a pixel when the caret entered the line or a pane was resized.
+fn drawCells(canvas: *gris.Canvas, font: *gris.Font, s: []const u8, r: gris.Rect, first: usize, color: gris.Color) void {
+    if (!std.unicode.utf8ValidateSlice(s)) return;
+    const m = metrics(font);
+    const origin = canvas.snapX(r.x);
+    const baseline = r.y + (r.h - (m.ascent + m.descent)) / 2 + m.ascent;
+    var cell = first;
+    var last_x = origin + @as(f32, @floatFromInt(first)) * m.cell_width;
+    var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+    while (it.nextCodepointSlice()) |glyph| {
+        const cp = std.unicode.utf8Decode(glyph) catch glyph[0];
+        const w = editor.cellWidth(cp);
+        if (w == 0) {
+            canvas.textAt(font, glyph, last_x, baseline, color);
+            continue;
+        }
+        last_x = origin + @as(f32, @floatFromInt(cell)) * m.cell_width;
+        if (last_x - origin < r.w and glyph[0] != ' ') canvas.textAt(font, glyph, last_x, baseline, color);
+        cell += w;
+    }
+}
+
 /// A row's text, in the pieces where a syntax class or a mark starts or ends: colored by class, with a background for a
 /// search match and an underline for a diagnostic, each piece at its cell with the tabs drawn as spaces. A piece that starts
 /// left of the view loses its hidden cells (`editor.dropCells`) and starts at the text area's edge. (The selection is drawn
@@ -280,8 +306,7 @@ fn drawRowText(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette
         var shown: std.ArrayList(u8) = .empty;
         const start = editor.dropCells(row.text, 0, row.left, row.tab_width, fixed.allocator(), &shown) catch return;
         if (shown.items.len == 0) return;
-        const x0 = cellX(font, r, start -| row.left);
-        drawText(canvas, font, shown.items, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, pal.text);
+        drawCells(canvas, font, shown.items, r, start -| row.left, pal.text);
         return;
     };
     if (segs.items.len == 0) return;
@@ -301,7 +326,7 @@ fn drawRowText(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette
             else => {},
         };
         const color = if (seg.syntax) |class| pal.syntax(class) else pal.text;
-        drawText(canvas, font, shown.items, .{ .x = x0, .y = r.y, .w = r.w, .h = r.h }, false, color);
+        drawCells(canvas, font, shown.items, r, begin -| row.left, color);
         if (seg.mark) |kind| switch (kind) {
             .diagnostic_error, .diagnostic_warning, .diagnostic_info, .diagnostic_hint => {
                 const c = switch (kind) {

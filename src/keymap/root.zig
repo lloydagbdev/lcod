@@ -32,6 +32,7 @@ pub const hover = @import("hover.zig");
 pub const panes = @import("panes.zig");
 /// The debug pane's model: sections, rows, the cursor and what a key does (pure; both editors draw it).
 pub const debug_pane = @import("debug_pane.zig");
+pub const diff_pane = @import("diff_pane.zig");
 /// The user's markers, as a list to choose from.
 pub const marks = @import("marks.zig");
 /// The changed files (git), as a list to choose from.
@@ -1097,6 +1098,7 @@ test {
     _ = @import("ui_docks_test.zig");
     _ = @import("docks_extra_test.zig");
     _ = @import("debug_pane_test.zig");
+    _ = @import("diff_pane_test.zig");
     _ = @import("changed_test.zig");
     _ = @import("marks_test.zig");
     _ = @import("ui_debug_pane_test.zig");

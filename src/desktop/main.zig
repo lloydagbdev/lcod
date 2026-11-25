@@ -750,8 +750,25 @@ fn diffKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.diff_pane.Key {
     };
 }
 
+/// A platform may report text for keys that are not typing: Delete as DEL (0x7f), Backspace as BS, Escape as ESC. Those keys are
+/// handled as keys; as text they would insert the control character (drawn as a replacement glyph). Tab, LF and CR stay text.
+fn isControlText(cp: u21) bool {
+    if (cp == '\t' or cp == '\n' or cp == '\r') return false;
+    return cp < 0x20 or (cp >= 0x7f and cp < 0xa0);
+}
+
+test "control codepoints reported as text are not typing" {
+    try std.testing.expect(isControlText(0x7f));
+    try std.testing.expect(isControlText(0x08));
+    try std.testing.expect(isControlText(0x1b));
+    try std.testing.expect(!isControlText('a'));
+    try std.testing.expect(!isControlText('\t'));
+    try std.testing.expect(!isControlText(0x00e9));
+}
+
 fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u21) !void {
     if (ui.chord.active()) return;
+    if (isControlText(cp)) return;
     var utf8: [4]u8 = undefined;
     const n = std.unicode.utf8Encode(cp, &utf8) catch return;
     if (ui.modal()) {

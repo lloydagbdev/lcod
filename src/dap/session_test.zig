@@ -81,7 +81,7 @@ test "begin sends initialize, in the shape the adapter expects, and the state is
     var again = Session.init(testing.allocator);
     defer again.deinit();
     try again.begin(app);
-    try expectSent(&again, "\"clientID\":\"fugon\"");
+    try expectSent(&again, "\"clientID\":\"lcod\"");
     var third = Session.init(testing.allocator);
     defer third.deinit();
     try third.begin(app);

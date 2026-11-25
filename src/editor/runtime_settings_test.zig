@@ -28,12 +28,12 @@ const Fixture = struct {
         fx.tmp.cleanup();
     }
 
-    /// Writes `data` as `settings.zon` in the folder and points `FUGON_CONFIG` at it.
+    /// Writes `data` as `settings.zon` in the folder and points `LCOD_CONFIG` at it.
     fn config(fx: *Fixture, data: []const u8) !void {
         try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "settings.zon", .data = data });
         const path = try std.fs.path.join(testing.allocator, &.{ fx.root, "settings.zon" });
         defer testing.allocator.free(path);
-        try fx.env.put("FUGON_CONFIG", path);
+        try fx.env.put("LCOD_CONFIG", path);
     }
 };
 
@@ -42,7 +42,7 @@ test "no environment, or no file: the defaults and no message" {
     try fx.init();
     defer fx.deinit();
     try testing.expect((try fx.rt.loadSettings(&fx.env)) == null); // the environment names no place
-    try fx.env.put("FUGON_CONFIG", "/no/such/folder/for/fugon/settings.zon");
+    try fx.env.put("LCOD_CONFIG", "/no/such/folder/for/lcod/settings.zon");
     try testing.expect((try fx.rt.loadSettings(&fx.env)) == null); // the place has no file
     try testing.expectEqual(@as(u8, 4), fx.rt.settings.tab_width);
     try testing.expect(fx.rt.settings.auto_close);
@@ -79,7 +79,7 @@ test "a settings file that is a folder or too big to be one is a message, not a 
     try fx.tmp.dir.createDir(testing.io, "dir.zon", .default_dir);
     const dir_path = try std.fs.path.join(testing.allocator, &.{ fx.root, "dir.zon" });
     defer testing.allocator.free(dir_path);
-    try fx.env.put("FUGON_CONFIG", dir_path);
+    try fx.env.put("LCOD_CONFIG", dir_path);
     const msg = (try fx.rt.loadSettings(&fx.env)) orelse return error.TestExpectedMessage;
     defer testing.allocator.free(msg);
     try testing.expect(msg.len > 0);
@@ -178,7 +178,7 @@ test "open settings file: no file yet creates it, folder included, from the temp
     defer fx.deinit();
     const path = try std.fs.path.join(testing.allocator, &.{ fx.root, "conf", "deeper", "settings.zon" });
     defer testing.allocator.free(path);
-    try fx.env.put("FUGON_CONFIG", path);
+    try fx.env.put("LCOD_CONFIG", path);
     try testing.expect((try fx.rt.loadSettings(&fx.env)) == null); // no file: the defaults, and the place is remembered
     try fx.rt.run(.{ .file = .open_settings });
     // the file is on disk, with the template
@@ -250,7 +250,7 @@ test "open settings file: a folder in the way is a failure, not a crash" {
     try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "blocker", .data = "a file where a folder should be" });
     const path = try std.fs.path.join(testing.allocator, &.{ fx.root, "blocker", "settings.zon" });
     defer testing.allocator.free(path);
-    try fx.env.put("FUGON_CONFIG", path);
+    try fx.env.put("LCOD_CONFIG", path);
     try testing.expect((try fx.rt.loadSettings(&fx.env)) == null);
     try fx.rt.run(.{ .file = .open_settings });
     const ev = fx.rt.events();

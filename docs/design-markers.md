@@ -27,8 +27,8 @@ The checks are `toggleUserMark`, `removeUserMarkLine`, `setMarkNote`, `markNoteO
 
 ## The file
 
-Marks are kept in **`<root>/.fugon/marks.zon`**, written after every change of the marks (a mark put on or taken off, a note
-changed, a line moved by an edit, a file opened or reloaded). It is a small file, made atomically; `.fugon` is created when it is
+Marks are kept in **`<root>/.lcod/marks.zon`**, written after every change of the marks (a mark put on or taken off, a note
+changed, a line moved by an edit, a file opened or reloaded). It is a small file, made atomically; `.lcod` is created when it is
 not there. A write that fails is **not** an error the user sees (rule 4): the marks in memory stay what the editor works with, and
 the next change writes again.
 

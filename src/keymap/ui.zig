@@ -1474,7 +1474,7 @@ pub const Ui = struct {
         try ui.say(gpa, "syntax colours: {s}", .{ui.syntax_style.format(&buf)});
     }
 
-    /// Opens the list of syntax styles (`keymap.syntax_choices`): each row's label is the style as `FUGON_SYNTAX` writes it, its detail what it
+    /// Opens the list of syntax styles (`keymap.syntax_choices`): each row's label is the style as `LCOD_SYNTAX` writes it, its detail what it
     /// colours (`Style.describe`), and the one in use has `(current)` as its keys. Enter makes the highlighted style the current one and says
     /// `syntax colours: {style}`. A host without syntax styles changes nothing and says `syntax colours are a terminal editor setting`.
     pub fn openSyntaxPicker(ui: *Ui, gpa: std.mem.Allocator) !void {
@@ -1833,9 +1833,9 @@ pub const Ui = struct {
 
     /// The launch picker from data: a fuzzy list (`finder_kind == .launch`, title `Launch`). One row per entry of `list.entries`, in order: the label `{name}  {language or any}  {program}`
     /// (`main  zig  ${workspaceFolder}/prog`), the detail `default` for `list.default_entry`, `last used` for `list.last_entry` (both when they are the same: `default, last used`), the
-    /// row's `value` the index into `entries`. Then, when `list.can_default`: a row `Run the built-in default for {language_title}` and, when the file is not there, a row `Create .fugon/launch.zon
+    /// row's `value` the index into `entries`. Then, when `list.can_default`: a row `Run the built-in default for {language_title}` and, when the file is not there, a row `Create .lcod/launch.zon
     /// for {language_title}` (values past the entries: the Ui knows which is which). The selected row at first is the last-used entry's, else the default's, else the first. With no rows
-    /// at all (no file and no default for the language) nothing opens and the message is `no .fugon/launch.zon, and no default launch configuration for {language_title or this file}`. The Ui keeps its
+    /// at all (no file and no default for the language) nothing opens and the message is `no .lcod/launch.zon, and no default launch configuration for {language_title or this file}`. The Ui keeps its
     /// own copy of the list (strings owned, freed when the list closes, when another list replaces it and in `deinit`). Enter on an entry runs `Command.debug_start_with` with its file `index` and closes the
     /// picker; on the built-in row `debug_start_builtin`, closing it; on the create row `debug_create_launch` and then the picker opens again from the runtime's new list (the file is there now, so
     /// its entry is a row; it needs the runtime: `showLaunchPicker`). Tab on an entry opens its menu (`row_actions.zig`: `Start`, `Copy program path`, `Open launch.zon`). Esc closes. Public so a test can feed it.
@@ -1851,7 +1851,7 @@ pub const Ui = struct {
         const extra: usize = if (!kept.can_default) 0 else if (kept.present) 1 else 2; // the built-in row, and the create row with no file
         if (entries_len + extra == 0) {
             const who = if (kept.language_title.len > 0) kept.language_title else "this file";
-            return ui.say(gpa, "no .fugon/launch.zon, and no default launch configuration for {s}", .{who});
+            return ui.say(gpa, "no .lcod/launch.zon, and no default launch configuration for {s}", .{who});
         }
 
         var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -1888,7 +1888,7 @@ pub const Ui = struct {
                 .value = entries_len,
             });
             if (!kept.present) rows.appendAssumeCapacity(.{
-                .label = try std.fmt.allocPrint(arena, "Create .fugon/launch.zon for {s}", .{kept.language_title}),
+                .label = try std.fmt.allocPrint(arena, "Create .lcod/launch.zon for {s}", .{kept.language_title}),
                 .value = entries_len + 1,
             });
         }
@@ -3948,7 +3948,7 @@ test "the theme picker: the built-ins, then the files; the current one marked an
     defer env.deinit();
     const path = try std.fs.path.join(gpa, &.{ root, "cfg", "settings.zon" });
     defer gpa.free(path);
-    try env.put("FUGON_CONFIG", path);
+    try env.put("LCOD_CONFIG", path);
     if (try rt.loadSettings(&env)) |problem| gpa.free(problem);
 
     var ui: Ui = .{ .theme_supported = true, .theme_builtins = &.{ "dark", "light" } };

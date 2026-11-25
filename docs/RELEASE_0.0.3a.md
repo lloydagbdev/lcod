@@ -1,4 +1,4 @@
-# Fugon 0.0.3a
+# Lcod 0.0.3a
 
 Still an alpha, for **Linux and Windows (x86_64)**, written for its author's daily use; not open source (all rights reserved, see `LICENSE`; the third-party
 components keep their own licenses, `THIRD_PARTY_NOTICES.md`). Everything below is in `docs/USER_GUIDE.md`.
@@ -11,10 +11,10 @@ components keep their own licenses, `THIRD_PARTY_NOTICES.md`). Everything below 
   (the languages list in the palette) that says which language server runs and why one failed. Optional programs and their install commands: `docs/LANGUAGE_SERVERS.md`.
 - **Docks.** Left, right and bottom docks (`Alt+1/2/3`) in both editors.
 - **Debugging.** A debug pane in the bottom dock (stack, threads, variables, watches, breakpoints, console, output), conditional breakpoints and logpoints,
-  hollow marks for breakpoints the adapter could not place, and `.fugon/launch.zon` with a launch picker.
+  hollow marks for breakpoints the adapter could not place, and `.lcod/launch.zon` with a launch picker.
 - **Version control.** The changed-files list, revert a change, a diff view in the right dock (`Alt+K h d`, `r` reverts a hunk). The editor never stages or commits.
-- **User markers.** Line marks with notes (`Alt+K m`), kept in `.fugon/marks.zon`, with a list and gutter marks.
-- **Sessions.** Started with no file, the editor restores the last session and keeps it at quit; `FUGON_NO_SESSION` turns it off.
+- **User markers.** Line marks with notes (`Alt+K m`), kept in `.lcod/marks.zon`, with a list and gutter marks.
+- **Sessions.** Started with no file, the editor restores the last session and keeps it at quit; `LCOD_NO_SESSION` turns it off.
 - **Themes and fonts.** Built-in dark and light themes, theme files, a switcher (`Alt+K a t`); font sizes in the window (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`).
 - **Idle CPU.** The editors sleep on their servers' pipes and on a directory watcher (inotify on Linux): about 0% CPU when idle. Disk checks can be turned off
   (`Alt+K` "Toggle disk checks"; a dot in the status bar shows the state).

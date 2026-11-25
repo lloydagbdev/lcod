@@ -4,7 +4,7 @@
 
 /// What a language's server is doing in this session.
 pub const ServerState = enum {
-    /// Servers are off (`FUGON_NO_LSP`).
+    /// Servers are off (`LCOD_NO_LSP`).
     disabled,
     /// The language has no server command (SQL, Makefile, ...: highlighting only).
     none,
@@ -45,7 +45,7 @@ pub const said_max: usize = 200;
 pub const LanguageHealth = struct {
     /// The name to show (`Python`, `C#`, `TypeScript`).
     title: []const u8,
-    /// The environment variable that replaces the server (`FUGON_LSP_C_SHARP`).
+    /// The environment variable that replaces the server (`LCOD_LSP_C_SHARP`).
     variable: []const u8 = "",
     /// The file extensions and names of the language, as the table has them.
     extensions: []const []const u8 = &.{},
@@ -75,10 +75,10 @@ pub const LanguageHealth = struct {
 
 /// The tools that are not a language's.
 pub const ToolHealth = struct {
-    /// Servers are on (not `FUGON_NO_LSP`).
+    /// Servers are on (not `LCOD_NO_LSP`).
     servers_enabled: bool = true,
     debugger_enabled: bool = true,
-    /// The debug adapter's command in force (`FUGON_DAP` or the default), empty when there is none.
+    /// The debug adapter's command in force (`LCOD_DAP` or the default), empty when there is none.
     debugger_command: []const []const u8 = &.{},
     debugger_found: ?bool = null,
     git_enabled: bool = true,

@@ -250,7 +250,7 @@ const Session = struct {
     }
 
     /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
-    /// The editor started with no file and nothing else: what a user gets from `fugon` alone (the other starts give the tests a sample file to work on).
+    /// The editor started with no file and nothing else: what a user gets from `lcod` alone (the other starts give the tests a sample file to work on).
     fn startBare(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
         return startFull(gpa, rows, cols, null, &.{}, "1:1", null, false, null, false);
     }
@@ -332,15 +332,15 @@ const Session = struct {
             _ = setenv("TERM", "xterm-256color", 1);
             _ = unsetenv("NO_COLOR"); // the build runner may set it, and the editor would then (rightly) send no colours
             // The user's own settings file and syntax choice must not leak into a test: no settings file unless the test names one.
-            _ = setenv("FUGON_CONFIG", "/nonexistent/fugon-pty-tests/settings.zon", 1);
-            _ = unsetenv("FUGON_SYNTAX");
-            _ = setenv("FUGON_NO_LSP", "1", 1);
+            _ = setenv("LCOD_CONFIG", "/nonexistent/lcod-pty-tests/settings.zon", 1);
+            _ = unsetenv("LCOD_SYNTAX");
+            _ = setenv("LCOD_NO_LSP", "1", 1);
             // A child that runs in the repository's own directory must not keep a session there (the next bare start would restore it)
-            if (effective_dir == null) _ = setenv("FUGON_NO_SESSION", "1", 1) else _ = unsetenv("FUGON_NO_SESSION");
-            if (vcs) _ = unsetenv("FUGON_NO_VCS") else _ = setenv("FUGON_NO_VCS", "1", 1);
+            if (effective_dir == null) _ = setenv("LCOD_NO_SESSION", "1", 1) else _ = unsetenv("LCOD_NO_SESSION");
+            if (vcs) _ = unsetenv("LCOD_NO_VCS") else _ = setenv("LCOD_NO_VCS", "1", 1);
             if (lsp_server) |path| {
-                _ = unsetenv("FUGON_NO_LSP");
-                _ = setenv("FUGON_LSP_ZIG", path, 1);
+                _ = unsetenv("LCOD_NO_LSP");
+                _ = setenv("LCOD_LSP_ZIG", path, 1);
             }
             if (env) |pair| _ = setenv(pair[0], pair[1], 1);
             if (effective_dir) |d| if (chdir(d) != 0) std.c._exit(126);
@@ -719,7 +719,7 @@ test "wheel turns sent one at a time each scroll three lines" {
     try waitForRow(&s, 0, "10 L10");
 }
 
-test "FUGON_TUI_TRACE appends numeric fields, one line per loop iteration" {
+test "LCOD_TUI_TRACE appends numeric fields, one line per loop iteration" {
     var d = try Dir.init(&.{.{ "a.txt", "one\ntwo\nthree\n" }});
     defer d.deinit();
     const trace_path = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/trace.txt", .{d.path}, 0);
@@ -732,7 +732,7 @@ test "FUGON_TUI_TRACE appends numeric fields, one line per loop iteration" {
         &.{"a.txt"},
         "1:1",
         null,
-        .{ "FUGON_TUI_TRACE", trace_path },
+        .{ "LCOD_TUI_TRACE", trace_path },
     );
     defer s.deinit();
     try s.send(key.wheel_down(10, 5));
@@ -1366,7 +1366,7 @@ fn waitForOutput(s: *Session, needle: []const u8, ms: usize) !bool {
     return std.mem.indexOf(u8, s.out.items, needle) != null;
 }
 
-test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none sends no hue for the code" {
+test "LCOD_SYNTAX picks the syntax colours; the default is quiet, and none sends no hue for the code" {
     // `const` is a keyword (red in variant 1), the string is green. (A real .zig file: only a named file is parsed for syntax.)
     var d = try Dir.init(&.{.{ "a.zig", "const x = \"s\";\n" }});
     defer d.deinit();
@@ -1376,11 +1376,11 @@ test "FUGON_SYNTAX picks the syntax colours; the default is quiet, and none send
     try std.testing.expect(try waitForOutput(&def, "\x1b[31m", 5000));
     try std.testing.expect(try waitForOutput(&def, "\x1b[32m", 5000));
 
-    var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_SYNTAX", "quiet:2" });
+    var blue = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "LCOD_SYNTAX", "quiet:2" });
     defer blue.deinit(); // variant 2: the keyword is blue
     try std.testing.expect(try waitForOutput(&blue, "\x1b[34m", 5000));
 
-    var none = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_SYNTAX", "none" });
+    var none = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "LCOD_SYNTAX", "none" });
     defer none.deinit();
     _ = try none.pump(1500); // long enough for the parse the other two waited for
     for ([_][]const u8{ "\x1b[31m", "\x1b[35m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[36m" }) |hue| {
@@ -1400,12 +1400,12 @@ test "the settings file sets the syntax colours; a bad one is one message at sta
     const bad = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/bad.zon", .{d.path}, 0);
     defer std.testing.allocator.free(bad);
 
-    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_CONFIG", good });
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "LCOD_CONFIG", good });
     defer s.deinit();
     try std.testing.expect(try waitForOutput(&s, "\x1b[34m", 5000));
     try std.testing.expect(std.mem.indexOf(u8, s.out.items, "settings.zon") == null); // a good file says nothing
 
-    var b = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "FUGON_CONFIG", bad });
+    var b = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.zig"}, "1:1", null, .{ "LCOD_CONFIG", bad });
     defer b.deinit();
     try b.waitForText("tab_witdh"); // the problem is named on the status line
     _ = try b.pump(1500); // long enough for the parse
@@ -1444,7 +1444,7 @@ test "the settings file's bindings add leader chords; a bad one is named on the 
     const mixed = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/mixed.zon", .{d.path}, 0);
     defer std.testing.allocator.free(mixed);
 
-    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "1:1", null, .{ "FUGON_CONFIG", good });
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "1:1", null, .{ "LCOD_CONFIG", good });
     defer s.deinit();
     try s.send(key.ctrl_a);
     try s.send(key.leader);
@@ -1452,7 +1452,7 @@ test "the settings file's bindings add leader chords; a bad one is named on the 
     try s.send("xu");
     try s.waitForText("HELLO");
 
-    var m = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "1:1", null, .{ "FUGON_CONFIG", mixed });
+    var m = try Session.startWithEnv(std.testing.allocator, 24, 80, d.path, &.{"a.txt"}, "1:1", null, .{ "LCOD_CONFIG", mixed });
     defer m.deinit();
     try m.waitForText("no.such.action"); // the problem is named
     try m.send(key.ctrl_a);
@@ -1904,16 +1904,16 @@ test "Ctrl+Space with no language server says so" {
 test "debugging in the terminal: F9 puts a dot in the gutter, F5 runs to it and marks the line, F10 steps, F5 runs on to the end" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\nthree\nfour\nfive\n" }});
     defer d.deinit();
-    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
-    try d.write(".fugon/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
+    try d.tmp.dir.createDir(std.testing.io, ".lcod", .default_dir);
+    try d.write(".lcod/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
     const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
     defer std.testing.allocator.free(cwd);
     const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
     defer std.testing.allocator.free(fake);
     const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
     defer std.testing.allocator.free(fake_z);
-    _ = setenv("FUGON_DAP", fake_z, 1); // the editor starts the fake adapter as `lldb-dap`
-    defer _ = unsetenv("FUGON_DAP");
+    _ = setenv("LCOD_DAP", fake_z, 1); // the editor starts the fake adapter as `lldb-dap`
+    defer _ = unsetenv("LCOD_DAP");
 
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer s.deinit();
@@ -1950,16 +1950,16 @@ test "debugging in the terminal: F9 puts a dot in the gutter, F5 runs to it and 
 test "the debug pane: a stop opens the bottom dock with the stack; Alt+Down focuses it, Tab shows the variables, a adds a watch, Shift+F5 closes it" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\nthree\nfour\nfive\n" }});
     defer d.deinit();
-    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
-    try d.write(".fugon/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
+    try d.tmp.dir.createDir(std.testing.io, ".lcod", .default_dir);
+    try d.write(".lcod/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
     const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
     defer std.testing.allocator.free(cwd);
     const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
     defer std.testing.allocator.free(fake);
     const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
     defer std.testing.allocator.free(fake_z);
-    _ = setenv("FUGON_DAP", fake_z, 1);
-    defer _ = unsetenv("FUGON_DAP");
+    _ = setenv("LCOD_DAP", fake_z, 1);
+    defer _ = unsetenv("LCOD_DAP");
 
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer s.deinit();
@@ -1985,16 +1985,16 @@ test "the debug pane: a stop opens the bottom dock with the stack; Alt+Down focu
 test "a breakpoint on a line without code is a hollow circle in the gutter while debugging, and a program that ends without stopping says why" {
     var d = try Dir.init(&.{.{ "a.zig", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n" }});
     defer d.deinit();
-    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
-    try d.write(".fugon/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
+    try d.tmp.dir.createDir(std.testing.io, ".lcod", .default_dir);
+    try d.write(".lcod/launch.zon", ".{ .configurations = .{ .{ .name = \"run\", .program = \"${workspaceFolder}/prog\" } } }");
     const cwd = try std.process.currentPathAlloc(std.testing.io, std.testing.allocator);
     defer std.testing.allocator.free(cwd);
     const fake = try std.fs.path.resolveAlloc(std.testing.allocator, &.{ cwd, std.mem.span(fake_dap_path) });
     defer std.testing.allocator.free(fake);
     const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
     defer std.testing.allocator.free(fake_z);
-    _ = setenv("FUGON_DAP", fake_z, 1);
-    defer _ = unsetenv("FUGON_DAP");
+    _ = setenv("LCOD_DAP", fake_z, 1);
+    defer _ = unsetenv("LCOD_DAP");
 
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer s.deinit();
@@ -2095,8 +2095,8 @@ test "marks: Alt+K m t puts a blue mark in the gutter, m e writes its note, m l 
 test "sessions: with no file named the last session comes back and is kept at quit; with files named it is left alone" {
     var d = try Dir.init(&.{ .{ "a.zig", "const a = 1;\nconst a2 = 2;\n" }, .{ "b.zig", "const bee = 1;\n" } });
     defer d.deinit();
-    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
-    try d.write(".fugon/session.zon", ".{ .current = \"b.zig\", .files = .{ .{ .path = \"a.zig\", .line = 1, .col = 0 }, .{ .path = \"b.zig\", .line = 0, .col = 6 } } }");
+    try d.tmp.dir.createDir(std.testing.io, ".lcod", .default_dir);
+    try d.write(".lcod/session.zon", ".{ .current = \"b.zig\", .files = .{ .{ .path = \"a.zig\", .line = 1, .col = 0 }, .{ .path = \"b.zig\", .line = 0, .col = 6 } } }");
     {
         // no file named: the session's files are open, b.zig is the current one with the caret where it was
         var s = try Session.startFull(std.testing.allocator, 24, 80, d.path, &.{}, "const bee", null, false, null, false);
@@ -2109,10 +2109,10 @@ test "sessions: with no file named the last session comes back and is kept at qu
         try s.send(key.leader ++ "q");
         try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
     }
-    const kept = try d.read(".fugon/session.zon");
+    const kept = try d.read(".lcod/session.zon");
     defer std.testing.allocator.free(kept);
     try std.testing.expect(std.mem.indexOf(u8, kept, "a.zig") != null and std.mem.indexOf(u8, kept, "b.zig") != null);
-    try d.write(".fugon/session.zon", ".{ .current = \"b.zig\", .files = .{ .{ .path = \"b.zig\", .line = 0, .col = 0 } } }");
+    try d.write(".lcod/session.zon", ".{ .current = \"b.zig\", .files = .{ .{ .path = \"b.zig\", .line = 0, .col = 0 } } }");
     {
         // a file named: that file only, and the session file is not touched
         var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
@@ -2121,7 +2121,7 @@ test "sessions: with no file named the last session comes back and is kept at qu
         try s.send(key.leader ++ "q");
         try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
     }
-    const same = try d.read(".fugon/session.zon");
+    const same = try d.read(".lcod/session.zon");
     defer std.testing.allocator.free(same);
     try std.testing.expect(std.mem.indexOf(u8, same, "a.zig") == null);
 }
@@ -2133,7 +2133,7 @@ test "Shift+F5 stops debugging, and F5 with no launch file opens the launch pick
     defer s.deinit();
     try s.send(key.f5);
     try s.waitForText("Run the built-in default for Zig");
-    try std.testing.expect(try s.screenHas("Create .fugon/launch.zon for Zig"));
+    try std.testing.expect(try s.screenHas("Create .lcod/launch.zon for Zig"));
     try s.send(key.escape);
     try std.testing.expect(!try s.screenHas("Run the built-in default for Zig"));
     try s.send(key.shift_f5);
@@ -2143,8 +2143,8 @@ test "Shift+F5 stops debugging, and F5 with no launch file opens the launch pick
 test "Alt+K d s lists the launch configurations, Enter starts the chosen one, and Esc closes the picker" {
     var d = try Dir.init(&.{.{ "a.zig", "one\ntwo\n" }});
     defer d.deinit();
-    try d.tmp.dir.createDir(std.testing.io, ".fugon", .default_dir);
-    try d.write(".fugon/launch.zon",
+    try d.tmp.dir.createDir(std.testing.io, ".lcod", .default_dir);
+    try d.write(".lcod/launch.zon",
         \\.{ .configurations = .{
         \\    .{ .name = "one", .program = "${workspaceFolder}/one" },
         \\    .{ .name = "second", .program = "${workspaceFolder}/two" },
@@ -2156,8 +2156,8 @@ test "Alt+K d s lists the launch configurations, Enter starts the chosen one, an
     defer std.testing.allocator.free(fake);
     const fake_z = try std.testing.allocator.dupeSentinel(u8, fake, 0);
     defer std.testing.allocator.free(fake_z);
-    _ = setenv("FUGON_DAP", fake_z, 1); // the editor starts the fake adapter as `lldb-dap`
-    defer _ = unsetenv("FUGON_DAP");
+    _ = setenv("LCOD_DAP", fake_z, 1); // the editor starts the fake adapter as `lldb-dap`
+    defer _ = unsetenv("LCOD_DAP");
 
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.zig"});
     defer s.deinit();
@@ -2580,7 +2580,7 @@ test "with version control off there is no branch in the status and no change ba
     var d = try Dir.init(&.{.{ "a.txt", "one\ntwo\nthree\n" }});
     defer d.deinit();
     try gitRepo(&d);
-    // startIn leaves FUGON_NO_VCS set: the repository is there, the editor does not read it
+    // startIn leaves LCOD_NO_VCS set: the repository is there, the editor does not read it
     var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
     defer s.deinit();
     try s.waitForText("a.txt");

@@ -1,4 +1,4 @@
-# The terminal editor (`fugon`)
+# The terminal editor (`lcod`)
 
 What is specific to the terminal editor: what it asks of the terminal, how its look follows the terminal's theme, what degrades when a
 terminal lacks something, and which terminals have been tried. `USER_GUIDE.md` covers what the editors do; this covers where the two differ.
@@ -34,7 +34,7 @@ and leader labels.
    palette, so they follow the theme either way.
 5. `NO_COLOR` (any non-empty value) always wins: no colours are sent, and reverse video marks the selection and the status bar.
 
-Syntax colours use the palette too, in a density (`quiet`, `rich`, `none`) and one of six numbered variants of hues, set with `FUGON_SYNTAX` or the
+Syntax colours use the palette too, in a density (`quiet`, `rich`, `none`) and one of six numbered variants of hues, set with `LCOD_SYNTAX` or the
 command palette; see the user guide, section 8. The default is quiet: keywords, strings, numbers and dim comments only, like vim.
 
 The tints are held to contrast limits by tests against six themes (dark, black, white, solarized light and dark, gruvbox light). A theme
@@ -65,19 +65,19 @@ them is expected from the tests and from Konsole and the tmux run, and has not b
 
 ### Checklist for a terminal
 
-Run `fugon` on a file with a few lines, then:
+Run `lcod` on a file with a few lines, then:
 
 - The status bar, the caret line and the line numbers sit quietly on the background; nothing is a black or white band.
 - Select text (`Shift+Arrows`): the selection is visible and the text stays readable. Search (`Ctrl+F`, type): matches are visible, the current
   one more so.
 - `Alt+K` opens the which-key list; if it does not, set the terminal to send Alt as Escape, or use `Ctrl+K`.
 - Change the terminal's theme while the editor runs: do the colours follow?
-- Start with `NO_COLOR=1 fugon file`: reverse video, no colours.
+- Start with `NO_COLOR=1 lcod file`: reverse video, no colours.
 - Try a low-contrast theme and a high-contrast one.
 - Over `ssh` and inside `tmux`: does the look settle at start, with no flicker from plain to tinted?
 
 ## Debugging
 
-`FUGON_TUI_TRACE=/path/file` appends one line per loop iteration. To see what the editor sent, run it in `tmux` and read the pane with
+`LCOD_TUI_TRACE=/path/file` appends one line per loop iteration. To see what the editor sent, run it in `tmux` and read the pane with
 `tmux capture-pane -e -p`: attribute changes are only emitted when they change, so a reverse video selection can continue across lines.
 The pty tests (`zig build test-tui`) feed the colour replies themselves, with `\x1b]10;rgb:...\x1b\\` and `\x1b]11;rgb:...\x1b\\`.

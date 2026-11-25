@@ -109,7 +109,7 @@ pub const Shell = enum {
     /// The window's theme: a list of the built-in themes and the theme files (`Ui.showThemePicker`), and a reload of the current one from its file. The terminal says themes are the window's.
     theme_pick,
     theme_reload,
-    /// The launch picker (`Alt+K d s`): the configurations of `.fugon/launch.zon`, to start one, or when there is no file what can be made instead (`Ui.showLaunchPicker`).
+    /// The launch picker (`Alt+K d s`): the configurations of `.lcod/launch.zon`, to start one, or when there is no file what can be made instead (`Ui.showLaunchPicker`).
     launch_pick,
     /// Shows again the last list of places that was shown (search in files, references, diagnostics, symbols, changes, breakpoints), as it was.
     last_places,
@@ -448,7 +448,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .font_reset => "Put the text of the buffers back to the font_size setting in the window editor (Ctrl+0).",
         .theme_pick => "List the window's themes (the built-in dark and light, and the files of the themes folder next to the settings file) and switch to one.",
         .theme_reload => "Read the current theme again, from its file when it is one (to see a change of a theme file without restarting).",
-        .launch_pick => "List the launch configurations of .fugon/launch.zon to start one; with no file, offer to create one for this file's language or to run the language's default.",
+        .launch_pick => "List the launch configurations of .lcod/launch.zon to start one; with no file, offer to create one for this file's language or to run the language's default.",
         .last_places => "Show again the last list of places (search in files, references, diagnostics, ...), without searching again.",
         .changes => "List the changed hunks of the open files against the last commit, to open one.",
         .breakpoints => "List the breakpoints of the open files, to open one.",

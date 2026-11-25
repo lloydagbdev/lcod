@@ -51,7 +51,7 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
     return if (embedded) .{ .embed = list } else .{ .run = list };
 }
 
-/// `fugon 0.0.1ab` and, on the next line, the target the binary was built for (`linux x86_64`).
+/// `lcod 0.0.1ab` and, on the next line, the target the binary was built for (`linux x86_64`).
 pub fn writeVersion(w: *std.Io.Writer, program: []const u8, version: []const u8) std.Io.Writer.Error!void {
     try w.print("{s} {s}\n{s} {s}\n", .{
         program,
@@ -90,34 +90,34 @@ pub fn writeUnknown(w: *std.Io.Writer, program: []const u8, option: []const u8) 
 test "the command line: files, help, version, an unknown option, and --" {
     const gpa = std.testing.allocator;
 
-    const files = try parse(gpa, &.{ "fugon", "a.txt", "src/b.zig" });
+    const files = try parse(gpa, &.{ "lcod", "a.txt", "src/b.zig" });
     defer gpa.free(files.run);
     try std.testing.expectEqual(@as(usize, 2), files.run.len);
     try std.testing.expectEqualStrings("a.txt", files.run[0]);
     try std.testing.expectEqualStrings("src/b.zig", files.run[1]);
 
-    try std.testing.expectEqual(std.meta.Tag(Parsed).help, std.meta.activeTag(try parse(gpa, &.{ "fugon", "--help" })));
-    try std.testing.expectEqual(std.meta.Tag(Parsed).help, std.meta.activeTag(try parse(gpa, &.{ "fugon", "a.txt", "-h" })));
-    try std.testing.expectEqual(std.meta.Tag(Parsed).version, std.meta.activeTag(try parse(gpa, &.{ "fugon", "--version" })));
-    try std.testing.expectEqual(std.meta.Tag(Parsed).version, std.meta.activeTag(try parse(gpa, &.{ "fugon", "-V", "a.txt" })));
+    try std.testing.expectEqual(std.meta.Tag(Parsed).help, std.meta.activeTag(try parse(gpa, &.{ "lcod", "--help" })));
+    try std.testing.expectEqual(std.meta.Tag(Parsed).help, std.meta.activeTag(try parse(gpa, &.{ "lcod", "a.txt", "-h" })));
+    try std.testing.expectEqual(std.meta.Tag(Parsed).version, std.meta.activeTag(try parse(gpa, &.{ "lcod", "--version" })));
+    try std.testing.expectEqual(std.meta.Tag(Parsed).version, std.meta.activeTag(try parse(gpa, &.{ "lcod", "-V", "a.txt" })));
 
-    const unknown = try parse(gpa, &.{ "fugon", "a.txt", "-x" });
+    const unknown = try parse(gpa, &.{ "lcod", "a.txt", "-x" });
     try std.testing.expectEqualStrings("-x", unknown.unknown);
 
     // after `--` an option-looking argument is a file, so a file called `-x` is reachable
-    const dashed = try parse(gpa, &.{ "fugon", "--", "-x", "--help" });
+    const dashed = try parse(gpa, &.{ "lcod", "--", "-x", "--help" });
     defer gpa.free(dashed.run);
     try std.testing.expectEqual(@as(usize, 2), dashed.run.len);
     try std.testing.expectEqualStrings("-x", dashed.run[0]);
     try std.testing.expectEqualStrings("--help", dashed.run[1]);
 
     // options may come before or after the files
-    const mixed = try parse(gpa, &.{ "fugon", "a.txt", "--", "-b.txt" });
+    const mixed = try parse(gpa, &.{ "lcod", "a.txt", "--", "-b.txt" });
     defer gpa.free(mixed.run);
     try std.testing.expectEqual(@as(usize, 2), mixed.run.len);
 
     // no argument at all: no files, and the editor starts an empty untitled buffer
-    const none = try parse(gpa, &.{"fugon"});
+    const none = try parse(gpa, &.{"lcod"});
     defer gpa.free(none.run);
     try std.testing.expectEqual(@as(usize, 0), none.run.len);
 }
@@ -126,49 +126,49 @@ test "the version, usage and unknown-option text" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
-    try writeVersion(&out.writer, "fugon", "0.0.1ab");
-    try std.testing.expect(std.mem.startsWith(u8, out.written(), "fugon 0.0.1ab\n"));
+    try writeVersion(&out.writer, "lcod", "0.0.1ab");
+    try std.testing.expect(std.mem.startsWith(u8, out.written(), "lcod 0.0.1ab\n"));
     // the target line is the platform the test itself runs on
     var target_buf: [64]u8 = undefined;
     const target = try std.fmt.bufPrint(&target_buf, "{s} {s}\n", .{ @tagName(builtin.os.tag), @tagName(builtin.cpu.arch) });
     try std.testing.expect(std.mem.endsWith(u8, out.written(), target));
 
     out.clearRetainingCapacity();
-    try writeUsage(&out.writer, "fugon", &.{ "FUGON_NO_LSP", "FUGON_TUI_TRACE" });
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Usage: fugon [options] [file...]") != null);
+    try writeUsage(&out.writer, "lcod", &.{ "LCOD_NO_LSP", "LCOD_TUI_TRACE" });
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "Usage: lcod [options] [file...]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "--version") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "FUGON_NO_LSP") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "FUGON_TUI_TRACE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "LCOD_NO_LSP") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "LCOD_TUI_TRACE") != null);
 
     out.clearRetainingCapacity();
-    try writeUnknown(&out.writer, "fugon", "-x");
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "fugon: unknown option '-x'") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "fugon --help") != null);
+    try writeUnknown(&out.writer, "lcod", "-x");
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "lcod: unknown option '-x'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "lcod --help") != null);
 }
 
 test "--embed asks for the embedded mode with the files given, anywhere before --, and is listed in the usage" {
     const gpa = std.testing.allocator;
-    const a = try parse(gpa, &.{ "fugon", "--embed", "a.txt" });
+    const a = try parse(gpa, &.{ "lcod", "--embed", "a.txt" });
     defer gpa.free(a.embed);
     try std.testing.expectEqual(@as(usize, 1), a.embed.len);
     try std.testing.expectEqualStrings("a.txt", a.embed[0]);
 
-    const b = try parse(gpa, &.{ "fugon", "a.txt", "b.txt", "--embed" });
+    const b = try parse(gpa, &.{ "lcod", "a.txt", "b.txt", "--embed" });
     defer gpa.free(b.embed);
     try std.testing.expectEqual(@as(usize, 2), b.embed.len);
 
-    const none = try parse(gpa, &.{ "fugon", "--embed" });
+    const none = try parse(gpa, &.{ "lcod", "--embed" });
     defer gpa.free(none.embed);
     try std.testing.expectEqual(@as(usize, 0), none.embed.len);
 
     // after `--` it is a file called --embed; --help still wins
-    const dashed = try parse(gpa, &.{ "fugon", "--", "--embed" });
+    const dashed = try parse(gpa, &.{ "lcod", "--", "--embed" });
     defer gpa.free(dashed.run);
     try std.testing.expectEqualStrings("--embed", dashed.run[0]);
-    try std.testing.expectEqual(std.meta.Tag(Parsed).help, std.meta.activeTag(try parse(gpa, &.{ "fugon", "--embed", "--help" })));
+    try std.testing.expectEqual(std.meta.Tag(Parsed).help, std.meta.activeTag(try parse(gpa, &.{ "lcod", "--embed", "--help" })));
 
     var buf: [1024]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    try writeUsage(&w, "fugon", &.{});
+    try writeUsage(&w, "lcod", &.{});
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "--embed") != null);
 }

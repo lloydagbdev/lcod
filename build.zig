@@ -23,9 +23,9 @@ fn fileExists(b: *std.Build, sub_path: []const u8) bool {
     return true;
 }
 
-/// Installs a document at the repository root (or `docs/`) into `<prefix>/share/doc/fugon/`, keeping its name.
+/// Installs a document at the repository root (or `docs/`) into `<prefix>/share/doc/lcod/`, keeping its name.
 fn installDoc(b: *std.Build, sub_path: []const u8) void {
-    b.installFile(sub_path, b.pathJoin(&.{ "share/doc/fugon", std.fs.path.basename(sub_path) }));
+    b.installFile(sub_path, b.pathJoin(&.{ "share/doc/lcod", std.fs.path.basename(sub_path) }));
 }
 
 /// One file of a language's highlight query: the package it comes from (a grammar often reuses another's query files) and the
@@ -434,9 +434,9 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    // The desktop editor, on gris: `fugon-desktop`, and `zig build run-desktop`.
+    // The desktop editor, on gris: `lcod-desktop`, and `zig build run-desktop`.
     const desktop = b.addExecutable(.{
-        .name = "fugon-desktop",
+        .name = "lcod-desktop",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/desktop/main.zig"),
             .target = target,
@@ -456,9 +456,9 @@ pub fn build(b: *std.Build) void {
     run_desktop.addPassthruArgs();
     b.step("run-desktop", "Run the desktop editor").dependOn(&run_desktop.step);
 
-    // The terminal editor, on libvaxis: `fugon`, and `zig build run`.
+    // The terminal editor, on libvaxis: `lcod`, and `zig build run`.
     const tui = b.addExecutable(.{
-        .name = "fugon",
+        .name = "lcod",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/tui/main.zig"),
             .target = target,
@@ -478,7 +478,7 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run the terminal editor").dependOn(&run_tui.step);
 
     // `zig build install` (or just `zig build`): the programs, a desktop entry, the documents and the version.
-    if (with_desktop and target.result.os.tag != .windows) b.installFile("packaging/linux/fugon-desktop.desktop", "share/applications/fugon-desktop.desktop");
+    if (with_desktop and target.result.os.tag != .windows) b.installFile("packaging/linux/lcod-desktop.desktop", "share/applications/lcod-desktop.desktop");
     installDoc(b, "README.md");
     installDoc(b, "LICENSE");
     installDoc(b, "THIRD_PARTY_NOTICES.md");
@@ -488,7 +488,7 @@ pub fn build(b: *std.Build) void {
     b.dependOnDirectoryMetadata(b.path("docs"));
     if (fileExists(b, "docs/USER_GUIDE.md")) installDoc(b, "docs/USER_GUIDE.md");
     const version_file = b.addWriteFiles().add("VERSION", b.fmt("{s}\n", .{version}));
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(version_file, .prefix, "share/fugon/VERSION").step);
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(version_file, .prefix, "share/lcod/VERSION").step);
 
     // compile both programs without running either (the run steps open windows and terminals)
     const check_step = b.step("check", "Compile the desktop and terminal editors without running them");
@@ -584,16 +584,16 @@ pub fn build(b: *std.Build) void {
     run_seam.has_side_effects = true; // it reads the sources at run time, which the cache cannot see: always run it
     test_step.dependOn(&run_seam.step);
 
-    // `zig build screen -- [files] -- step...`: drives `fugon --embed` over pipes and prints the screen (tests/screen.zig)
+    // `zig build screen -- [files] -- step...`: drives `lcod --embed` over pipes and prints the screen (tests/screen.zig)
     const screen_mod = b.createModule(.{
         .root_source_file = b.path("tests/screen.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "protocol", .module = protocol }},
     });
-    const screen = b.addExecutable(.{ .name = "fugon-screen", .root_module = screen_mod });
+    const screen = b.addExecutable(.{ .name = "lcod-screen", .root_module = screen_mod });
     const run_screen = b.addRunArtifact(screen);
-    run_screen.addArg("--fugon");
+    run_screen.addArg("--lcod");
     run_screen.addArtifactArg(tui);
     run_screen.addPassthruArgs();
     b.step("screen", "Drive the terminal editor with no terminal and print its screen: -- [files] -- step...").dependOn(&run_screen.step);

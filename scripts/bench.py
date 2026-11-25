@@ -2,7 +2,7 @@
 """Numbers for the terminal editor, measured on the real binary in a pseudo-terminal.
 
     zig build -Doptimize=ReleaseSafe --prefix /some/dir        # a build to measure (Debug numbers mean little)
-    scripts/bench.py --bin /some/dir/bin/fugon [--big] [--runs 3] [--keys 40] [--json]
+    scripts/bench.py --bin /some/dir/bin/lcod [--big] [--runs 3] [--keys 40] [--json]
 
 For each file (20 KB, 200 KB, 1 MB, 2 MB and 20 MB of Zig-like text, a 10 MB single line, and with --big a 1 GiB file) it starts the editor, and reports:
   start     milliseconds from exec until the first line of the file is on screen
@@ -48,7 +48,7 @@ class Run:
         self.t0 = time.monotonic()
         pid, fd = pty.fork()
         if pid == 0:
-            os.environ.update(TERM="xterm-256color", FUGON_NO_SESSION="1", FUGON_NO_LSP="1", FUGON_NO_VCS="1", FUGON_CONFIG="/nonexistent/fugon-bench/settings.zon")
+            os.environ.update(TERM="xterm-256color", LCOD_NO_SESSION="1", LCOD_NO_LSP="1", LCOD_NO_VCS="1", LCOD_CONFIG="/nonexistent/lcod-bench/settings.zon")
             os.environ.pop("NO_COLOR", None)
             os.execv(binary, [binary, path])
         self.pid, self.fd = pid, fd
@@ -163,7 +163,7 @@ def best(runs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", default="zig-out/bin/fugon")
+    ap.add_argument("--bin", default="zig-out/bin/lcod")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--keys", type=int, default=40)
     ap.add_argument("--idle", type=float, default=5.0)
@@ -173,7 +173,7 @@ def main():
     binary = os.path.abspath(a.bin)
     if not os.access(binary, os.X_OK):
         sys.exit(f"{binary} is not an executable: build one with `zig build -Doptimize=ReleaseSafe --prefix DIR`")
-    tmp = tempfile.mkdtemp(prefix="fugon-bench-")
+    tmp = tempfile.mkdtemp(prefix="lcod-bench-")
     # the syntax colouring stops above `syntax.max_bytes` (2 MiB): the 2 MB case is the dearest one with colour, the 20 MB one has none
     cases = [("20 KB", "small.zig", 20_000, False), ("200 KB", "mid1.zig", 200_000, False), ("1 MB", "one.zig", 1_000_000, False),
              ("2 MB", "two.zig", 2_000_000, False), ("20 MB", "mid.zig", 20_000_000, False),
@@ -204,7 +204,7 @@ def main():
     if a.json:
         print(json.dumps(results, indent=2))
         return
-    print(f"fugon bench: {binary}, {a.runs} runs (median), {a.keys} keys, terminal 120x40, {time.strftime('%Y-%m-%d')}\n")
+    print(f"lcod bench: {binary}, {a.runs} runs (median), {a.keys} keys, terminal 120x40, {time.strftime('%Y-%m-%d')}\n")
     print("| file | start ms | rss MB | peak MB | key ms (med / p95) | PageDown ms | Ctrl+End ms | idle CPU % |")
     print("|---|---|---|---|---|---|---|---|")
     for label, r in results.items():

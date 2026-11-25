@@ -44,8 +44,8 @@ const Fx = struct {
         fx.rt.dap.command_from_env = true;
         fx.ui = .{};
         fx.snap = editor.Snapshot.init(gpa);
-        try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
-        try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/launch.zon", .data = launch_zon });
+        try fx.tmp.dir.createDir(testing.io, ".lcod", .default_dir);
+        try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/launch.zon", .data = launch_zon });
         try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = eight_lines });
         _ = try fx.rt.open("a.zig");
         fx.ui.setPaneArea(.{ .x = 0, .y = 0, .w = 100, .h = 40 }, 1);

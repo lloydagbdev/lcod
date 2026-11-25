@@ -37,11 +37,11 @@ const Fx = struct {
         try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = sub, .data = data });
     }
 
-    /// Points `FUGON_CONFIG` at `<root>/cfg/settings.zon` and loads the settings (which need not exist).
+    /// Points `LCOD_CONFIG` at `<root>/cfg/settings.zon` and loads the settings (which need not exist).
     fn load(fx: *Fx) !void {
         const path = try std.fs.path.join(testing.allocator, &.{ fx.root, "cfg", "settings.zon" });
         defer testing.allocator.free(path);
-        try fx.env.put("FUGON_CONFIG", path);
+        try fx.env.put("LCOD_CONFIG", path);
         const problem = try fx.rt.loadSettings(&fx.env);
         if (problem) |p| testing.allocator.free(p);
     }

@@ -139,7 +139,7 @@ pub const CompletionRow = struct {
 pub const DebugState = enum { off, starting, running, stopped };
 
 /// What the debugger says: the state and a line of words ("stopped at a breakpoint in main (a.zig:12)", "exited with code 0", "no
-/// .fugon/launch.zon"). Empty when there is nothing to say.
+/// .lcod/launch.zon"). Empty when there is nothing to say.
 pub const Debug = struct { state: DebugState = .off, message: []const u8 = "" };
 
 /// What a language server said about the place under the caret: how serious, and in words.

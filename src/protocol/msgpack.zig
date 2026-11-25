@@ -1,5 +1,5 @@
 //! Taken from the reference branch (`dev-experimental`, `src/protocol/msgpack.zig`), which took it from
-//! fake-fugon `src/msgpack.zig` at 89339d1 (itself ported from nuk `src/tool/msgpack.zig` at a15beae), with
+//! fake-lcod `src/msgpack.zig` at 89339d1 (itself ported from nuk `src/tool/msgpack.zig` at a15beae), with
 //! one fix: `lenOf` took 0 for "no 1-byte form", so the byte 0x00 (a fixint) was read as an array or map
 //! header. Reworked here: the `Writer` is bounded (`limit`, `error.TooLarge`).
 //!

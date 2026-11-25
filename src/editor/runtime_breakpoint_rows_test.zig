@@ -39,8 +39,8 @@ const Fx = struct {
         fx.rt.dap.command_from_env = true;
         fx.snap = core.Snapshot.init(testing.allocator);
         fx.panel = core.DebugPanel.init(testing.allocator);
-        try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
-        try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/launch.zon", .data = launch_zon });
+        try fx.tmp.dir.createDir(testing.io, ".lcod", .default_dir);
+        try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/launch.zon", .data = launch_zon });
         try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = "a1\na2\na3\na4\na5\na6\na7\na8\na9\na10\n" });
         try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "b1\nb2\nb3\nb4\nb5\n" });
         _ = try fx.rt.open("a.zig");

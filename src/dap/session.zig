@@ -609,8 +609,8 @@ pub const Session = struct {
         };
         s.launch = owned;
         try s.sendRequest(.initialize, "initialize", .{
-            .clientID = "fugon",
-            .adapterID = "fugon",
+            .clientID = "lcod",
+            .adapterID = "lcod",
             .linesStartAt1 = true,
             .columnsStartAt1 = true,
             .pathFormat = "path",

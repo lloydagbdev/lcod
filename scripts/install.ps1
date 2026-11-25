@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Builds this source checkout and installs Fugon under a prefix (Windows).
+Builds this source checkout and installs Lcod under a prefix (Windows).
 
 .DESCRIPTION
 Builds with Zig 0.17.1 into a staging directory, then runs the same installer a release
@@ -8,7 +8,7 @@ zip carries (packaging\windows\zip\install.ps1). Run it from anywhere; it finds 
 repository itself.
 
 .PARAMETER Prefix
-Install under this directory (default: %LOCALAPPDATA%\Programs\Fugon). Must be absolute.
+Install under this directory (default: %LOCALAPPDATA%\Programs\Lcod). Must be absolute.
 .PARAMETER Zig
 The Zig 0.17.1 command to use (default: zig on PATH).
 .PARAMETER NoDesktop
@@ -22,7 +22,7 @@ Remove what an install into the prefix made (no build).
 #>
 [CmdletBinding()]
 param(
-    [string]$Prefix = $(Join-Path $env:LOCALAPPDATA 'Programs\Fugon'),
+    [string]$Prefix = $(Join-Path $env:LOCALAPPDATA 'Programs\Lcod'),
     [string]$Zig = 'zig',
     [switch]$NoDesktop,
     [switch]$NoPath,
@@ -52,10 +52,10 @@ if (-not (Get-Command $Zig -ErrorAction SilentlyContinue)) { Die "zig not found 
 $have = (& $Zig version) | Select-Object -First 1
 if ($have -ne '0.17.1') { Die "Zig 0.17.1 is needed, but '$Zig version' printed '$have'" }
 
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) ('fugon-install.' + [guid]::NewGuid().ToString('N'))
+$stage = Join-Path ([System.IO.Path]::GetTempPath()) ('lcod-install.' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
-    Write-Host 'building Fugon with Zig 0.17.1'
+    Write-Host 'building Lcod with Zig 0.17.1'
     Push-Location $repo
     try {
         $zargs = @('build', '-Doptimize=ReleaseSafe', '--prefix', $stage)

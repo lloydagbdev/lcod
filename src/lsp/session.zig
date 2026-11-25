@@ -513,7 +513,7 @@ pub const Session = struct {
         s.next_id += 1;
         try s.queue(try proto.message(s.gpa, s.init_id, "initialize", .{
             .processId = null,
-            .clientInfo = .{ .name = "fugon" },
+            .clientInfo = .{ .name = "lcod" },
             .rootUri = root_uri,
             .workspaceFolders = .{.{ .uri = root_uri, .name = "root" }},
             .capabilities = .{

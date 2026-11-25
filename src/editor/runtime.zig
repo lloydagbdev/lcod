@@ -316,17 +316,17 @@ pub const Runtime = struct {
         return std.fmt.allocPrint(rt.gpa, "{s}: cannot read {s}: {s}", .{ settings_mod.file_name, path, why });
     }
 
-    /// Turns the language servers on, unless the environment says not to (`FUGON_NO_LSP` set), and lets the environment name the
-    /// server to run for any language (`FUGON_LSP_<NAME>`, from the language table: a command line whose words are separated by
+    /// Turns the language servers on, unless the environment says not to (`LCOD_NO_LSP` set), and lets the environment name the
+    /// server to run for any language (`LCOD_LSP_<NAME>`, from the language table: a command line whose words are separated by
     /// spaces, tabs or line breaks; a value with no words keeps the language's default command). The host calls it at startup with
     /// its environment; `arena` keeps the commands for as long as the runtime lives. A second call replaces the `PATH` copy the
     /// health check probes (no `PATH`: unknown again), and remembers which languages the environment named.
     pub fn configureServers(rt: *Runtime, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
-        rt.lsp.enabled = env.get("FUGON_NO_LSP") == null;
-        rt.dap.enabled = env.get("FUGON_NO_DAP") == null;
+        rt.lsp.enabled = env.get("LCOD_NO_LSP") == null;
+        rt.dap.enabled = env.get("LCOD_NO_DAP") == null;
         rt.lsp.path = if (env.get("PATH")) |path| try arena.dupe(u8, path) else null;
         rt.dap.command_from_env = false;
-        if (env.get("FUGON_DAP")) |line| {
+        if (env.get("LCOD_DAP")) |line| {
             var argv: std.ArrayList([]const u8) = .empty;
             var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
             while (words.next()) |w| try argv.append(arena, w);
@@ -385,7 +385,7 @@ pub const Runtime = struct {
         return out;
     }
 
-    /// The configurations of `.fugon/launch.zon` for the launch picker (see `launch_info.zig`); free it with `LaunchList.deinit`. Reads the file; starts nothing.
+    /// The configurations of `.lcod/launch.zon` for the launch picker (see `launch_info.zig`); free it with `LaunchList.deinit`. Reads the file; starts nothing.
     pub fn launchList(rt: *Runtime, gpa: std.mem.Allocator) !core.LaunchList {
         return runtime_dap.launchList(rt, gpa);
     }
@@ -395,7 +395,7 @@ pub const Runtime = struct {
         return runtime_dap.launchPlan(rt, gpa);
     }
 
-    /// The command that starts the debug adapter, by precedence: `FUGON_DAP` (when the host's environment set it), else `config_adapter` when it has words, else the `debugger` command of the
+    /// The command that starts the debug adapter, by precedence: `LCOD_DAP` (when the host's environment set it), else `config_adapter` when it has words, else the `debugger` command of the
     /// table row of `lang` (null for none), else the runtime's default (`dap.command`). Borrowed.
     pub fn debuggerCommand(rt: *const Runtime, config_adapter: []const []const u8, lang: ?syntax.Lang) []const []const u8 {
         if (rt.dap.command_from_env) return rt.dap.command;
@@ -726,7 +726,7 @@ pub const Runtime = struct {
     }
 
     /// The whole text of the current buffer, as bytes (line ends are `\n`). The caller frees it. For a client that wants the document itself
-    /// (`fugon --embed`), not a view of it: a host that paints uses `snapshot`.
+    /// (`lcod --embed`), not a view of it: a host that paints uses `snapshot`.
     pub fn documentText(rt: *const Runtime, gpa: std.mem.Allocator) ![]u8 {
         return rt.ws.current().text().toOwned(gpa);
     }
@@ -1681,7 +1681,7 @@ pub const Runtime = struct {
     const formatThenSave = runtime_lsp.formatThenSave;
     /// Recent files and recent root directories (absolute paths, most recent first, only what exists now), kept between sessions: see `runtime_recent.zig`.
     pub const recentFiles = runtime_recent.recentFiles;
-    /// Keeps the open files and carets in `.fugon/session.zon`, and brings them back (`runtime_session.zig`).
+    /// Keeps the open files and carets in `.lcod/session.zon`, and brings them back (`runtime_session.zig`).
     /// The current file against its committed text, as unified hunks (`diff_view.zig`).
     pub const diffView = diff_view.diffView;
     pub const diffVersion = diff_view.diffVersion;

@@ -7,7 +7,7 @@
 //! .{
 //!     // how wide a tab is, in columns: 1 to 16 (default 4)
 //!     .tab_width = 4,
-//!     // the terminal editor's syntax colours, as `FUGON_SYNTAX` says them: "quiet", "rich:2", "none"... (default: quiet:1); the
+//!     // the terminal editor's syntax colours, as `LCOD_SYNTAX` says them: "quiet", "rich:2", "none"... (default: quiet:1); the
 //!     // environment variable wins over the file
 //!     .syntax = "rich:1",
 //!     // typing an opening bracket or quote also types the closing one (default: true)
@@ -20,15 +20,15 @@
 //!     .trim_trailing_whitespace = false,
 //!     // a save adds the line break a non-empty text lacks at its end (default: false)
 //!     .final_newline = false,
-//!     // what F5 does when there is no .fugon/launch.zon: ask, create, builtin or off (default: ask)
+//!     // what F5 does when there is no .lcod/launch.zon: ask, create, builtin or off (default: ask)
 //!     .launch_default = .ask,
 //!     // leader chords of your own: the letters after Alt+K and what they run (an action id, "shell:<name>", or "none")
 //!     .bindings = .{ .{ .chord = "xu", .action = "text.upper" } },
 //! }
 //! ```
 //!
-//! Where the file is (`pathFrom`): the file `FUGON_CONFIG` names, else `fugon/settings.zon` under `XDG_CONFIG_HOME`, else `~/.config/fugon/settings.zon`
-//! (`HOME`), on Windows `fugon\settings.zon` under `APPDATA`. No variable set: no file.
+//! Where the file is (`pathFrom`): the file `LCOD_CONFIG` names, else `lcod/settings.zon` under `XDG_CONFIG_HOME`, else `~/.config/lcod/settings.zon`
+//! (`HOME`), on Windows `lcod\settings.zon` under `APPDATA`. No variable set: no file.
 const std = @import("std");
 const builtin = @import("builtin");
 const zon_guard = @import("dap").zon_guard;
@@ -67,7 +67,7 @@ pub const Settings = struct {
     /// The window editor's theme: `"dark"`, `"light"` or the name of a file `themes/<name>.zon` next to the settings file (`Runtime.themeNames`). The name is checked here only for its shape (no folders, at most
     /// `theme_name_max` bytes, not empty: it names a file); whether it exists is the window's business (a missing one keeps the previous theme and says so). The terminal editor ignores it.
     theme: []const u8 = "dark",
-    /// What debugging does when `.fugon/launch.zon` is not there: `ask` (a host opens the launch picker, which offers to create one or to run the language's default), `create` (write the default file and
+    /// What debugging does when `.lcod/launch.zon` is not there: `ask` (a host opens the launch picker, which offers to create one or to run the language's default), `create` (write the default file and
     /// start it), `builtin` (run the language's default configuration from memory, writing nothing), `off` (say there is no launch file).
     launch_default: LaunchDefault = .ask,
     /// Leader chords of the user's own (`keymap/user_keys.zig` builds the tree and judges each entry: a bad one is reported and skipped, the rest apply). The strings live in the
@@ -105,13 +105,13 @@ pub const file_name = "settings.zon";
 /// `FileCommand.open_settings` writes it when there is no file. Keep it in step with `Settings` (a test parses it, and parses it with every
 /// example line uncommented).
 pub const template =
-    \\// fugon settings. Uncomment a line to change a setting; the file is read when the editor starts.
+    \\// lcod settings. Uncomment a line to change a setting; the file is read when the editor starts.
     \\.{
     \\    // How wide a tab is, in columns: 1 to 16.
     \\    // .tab_width = 4,
     \\
     \\    // The terminal editor's syntax colours: "quiet", "rich", "none", or a variant: "quiet:1" to "quiet:6", "rich:1" to "rich:6".
-    \\    // The FUGON_SYNTAX environment variable wins over this.
+    \\    // The LCOD_SYNTAX environment variable wins over this.
     \\    // .syntax = "quiet:1",
     \\
     \\    // Typing an opening bracket or quote also types the closing one.
@@ -129,7 +129,7 @@ pub const template =
     \\    // Saving a file adds the line break a non-empty text lacks at its end.
     \\    // .final_newline = false,
     \\
-    \\    // What F5 does when there is no .fugon/launch.zon: .ask (open the launch picker), .create (write the default file and
+    \\    // What F5 does when there is no .lcod/launch.zon: .ask (open the launch picker), .create (write the default file and
     \\    // start it), .builtin (run the language's default from memory) or .off (say there is none).
     \\    // .launch_default = .ask,
     \\
@@ -301,20 +301,20 @@ fn fieldBefore(source: []const u8, line: usize, column: usize) ?[]const u8 {
 /// Where the settings file is, from the environment (see the module comment), or null when the environment says nowhere. Owned: free it with `gpa`.
 pub fn pathFrom(gpa: std.mem.Allocator, env: *const std.process.Environ.Map) error{OutOfMemory}!?[]u8 {
     // An empty variable counts as not set: a shell that exports it with nothing is not pointing anywhere.
-    if (env.get("FUGON_CONFIG")) |path| {
+    if (env.get("LCOD_CONFIG")) |path| {
         if (path.len > 0) return try gpa.dupe(u8, path);
     }
     if (env.get("XDG_CONFIG_HOME")) |dir| {
-        if (dir.len > 0) return try std.fs.path.join(gpa, &.{ dir, "fugon", file_name });
+        if (dir.len > 0) return try std.fs.path.join(gpa, &.{ dir, "lcod", file_name });
     }
     if (builtin.os.tag == .windows) {
         if (env.get("APPDATA")) |dir| {
-            if (dir.len > 0) return try std.fs.path.join(gpa, &.{ dir, "fugon", file_name });
+            if (dir.len > 0) return try std.fs.path.join(gpa, &.{ dir, "lcod", file_name });
         }
         return null;
     }
     if (env.get("HOME")) |home| {
-        if (home.len > 0) return try std.fs.path.join(gpa, &.{ home, ".config", "fugon", file_name });
+        if (home.len > 0) return try std.fs.path.join(gpa, &.{ home, ".config", "lcod", file_name });
     }
     return null;
 }
@@ -450,14 +450,14 @@ fn expectPath(pairs: []const [2][]const u8, want: ?[]const u8) !void {
     } else try testing.expect(got == null);
 }
 
-test "the file is where FUGON_CONFIG says, else under XDG_CONFIG_HOME, else under ~/.config" {
+test "the file is where LCOD_CONFIG says, else under XDG_CONFIG_HOME, else under ~/.config" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
-    try expectPath(&.{ .{ "FUGON_CONFIG", "/x/mine.zon" }, .{ "XDG_CONFIG_HOME", "/xdg" }, .{ "HOME", "/home/u" } }, "/x/mine.zon");
-    try expectPath(&.{ .{ "XDG_CONFIG_HOME", "/xdg" }, .{ "HOME", "/home/u" } }, "/xdg/fugon/settings.zon");
-    try expectPath(&.{.{ "HOME", "/home/u" }}, "/home/u/.config/fugon/settings.zon");
+    try expectPath(&.{ .{ "LCOD_CONFIG", "/x/mine.zon" }, .{ "XDG_CONFIG_HOME", "/xdg" }, .{ "HOME", "/home/u" } }, "/x/mine.zon");
+    try expectPath(&.{ .{ "XDG_CONFIG_HOME", "/xdg" }, .{ "HOME", "/home/u" } }, "/xdg/lcod/settings.zon");
+    try expectPath(&.{.{ "HOME", "/home/u" }}, "/home/u/.config/lcod/settings.zon");
     try expectPath(&.{}, null);
     // empty values count as not set
-    try expectPath(&.{ .{ "FUGON_CONFIG", "" }, .{ "XDG_CONFIG_HOME", "" }, .{ "HOME", "/home/u" } }, "/home/u/.config/fugon/settings.zon");
+    try expectPath(&.{ .{ "LCOD_CONFIG", "" }, .{ "XDG_CONFIG_HOME", "" }, .{ "HOME", "/home/u" } }, "/home/u/.config/lcod/settings.zon");
     try expectPath(&.{ .{ "XDG_CONFIG_HOME", "" }, .{ "HOME", "" } }, null);
 }
 

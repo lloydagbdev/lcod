@@ -1,6 +1,6 @@
 //! Version control in the runtime: the repository the root is in, the branch, for each open file the committed text and the marks of how the
 //! buffer differs from it, the revert of the changed stretch under the caret, and the changed files `git status` reports (`vcs` module,
-//! `docs/design-vcs.md`). Off unless the host turns it on (`FUGON_NO_VCS=1` keeps it off, like the language servers' `FUGON_NO_LSP`); with it
+//! `docs/design-vcs.md`). Off unless the host turns it on (`LCOD_NO_VCS=1` keeps it off, like the language servers' `LCOD_NO_LSP`); with it
 //! off the runtime starts no process and reads no `.git`. Part of `Runtime`; the aliases are in `runtime.zig`.
 const std = @import("std");
 const core = @import("root.zig");

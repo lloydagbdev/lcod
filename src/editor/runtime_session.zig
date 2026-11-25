@@ -1,4 +1,4 @@
-//! Restoring a session: the files that were open, where each one's caret was, and which was current, kept in `<root>/.fugon/session.zon`. Only paths and places are kept,
+//! Restoring a session: the files that were open, where each one's caret was, and which was current, kept in `<root>/.lcod/session.zon`. Only paths and places are kept,
 //! never text (an unsaved change is not a session). The hosts call `sessionSave` when the user quits and `sessionRestore` at the start when no file was named on the
 //! command line. The tests in `runtime_session_test.zig` are the specification.
 const std = @import("std");
@@ -15,7 +15,7 @@ pub const max_files = 64;
 pub const max_file_bytes: usize = 512 * 1024;
 
 /// Where the session file lives, under the root.
-const file_path = ".fugon/session.zon";
+const file_path = ".lcod/session.zon";
 
 /// One file of the session as the file has it: its path relative to the root (absolute when outside it), and its primary caret's line and column (0-based; the column
 /// in bytes of the line, as `Position.byte_in_line` gives it).
@@ -68,7 +68,7 @@ pub fn sessionSave(rt: *Runtime) Runtime.Error!void {
     write(rt, path);
 }
 
-/// Builds the text and replaces the file with it atomically, making `.fugon` when it is not there. Everything that can fail is silent: the editor keeps working, and
+/// Builds the text and replaces the file with it atomically, making `.lcod` when it is not there. Everything that can fail is silent: the editor keeps working, and
 /// the session file is either the old one or the whole new one, never half of it.
 fn write(rt: *Runtime, path: []const u8) void {
     var out: std.Io.Writer.Allocating = .init(rt.gpa);
@@ -96,7 +96,7 @@ fn write(rt: *Runtime, path: []const u8) void {
     }
     emit(w, "    },\n}\n") catch return;
 
-    // The first save of a session may be into a `.fugon` that no launch file ever made.
+    // The first save of a session may be into a `.lcod` that no launch file ever made.
     if (std.fs.path.dirname(path)) |folder| {
         std.Io.Dir.cwd().createDirPath(rt.io, folder) catch return;
     }
@@ -150,7 +150,7 @@ fn offsetOf(ed: *const core.Buffer, line: usize, col: usize) usize {
     return start + at;
 }
 
-/// Reads `<root>/.fugon/session.zon`. A file that is not there is `absent`; one that is too big, not UTF-8, nested too deep or not this shape is `bad`, never an
+/// Reads `<root>/.lcod/session.zon`. A file that is not there is `absent`; one that is too big, not UTF-8, nested too deep or not this shape is `bad`, never an
 /// error (rule 5). Only running out of memory is an error.
 fn readSession(rt: *Runtime, gpa: std.mem.Allocator) Runtime.Error!Read {
     const path = try rt.resolve(file_path);

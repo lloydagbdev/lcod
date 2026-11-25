@@ -1,4 +1,4 @@
-# Fugon
+# Lcod
 
 A code editor aimed at a gap: non-modal, with the useful parts of modal editors behind a leader chord; multiple carets as a first-class feature; the text tools that usually come from plugins built in; comfortable on non-US keyboards; and the same behaviour in a terminal and in a window. It has tree-sitter colours for Zig, C, JSON, Markdown, Python, C#, SQL, JavaScript, TypeScript, TSX, HTML, CSS, YAML, TOML, shell, Rust, Go, C++, Java, Kotlin, Dockerfile, Makefile, XML, Lua, PHP, Ruby, Swift, Haskell, OCaml, Elixir, Protocol Buffers, Nix, PowerShell, GLSL and SCSS files, a terminal chrome (status bar, selection, matches, line numbers) that follows the terminal's own colours and theme, language-server support (diagnostics, completion, hover, go to definition, find references, rename), a debugger, and git awareness (change marks and the branch).
 
@@ -6,17 +6,17 @@ A code editor aimed at a gap: non-modal, with the useful parts of modal editors 
 
 Two programs over one editor core:
 
-- `fugon`: the terminal editor, on [libvaxis](https://github.com/rockorager/libvaxis).
-- `fugon-desktop`: the window editor, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris), the author's own windowing layer.
+- `lcod`: the terminal editor, on [libvaxis](https://github.com/rockorager/libvaxis).
+- `lcod-desktop`: the window editor, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris), the author's own windowing layer.
 
 ## Install
 
-From a release tarball (`fugon-0.0.3a-linux-x86_64.tar.gz`, with `SHA256SUMS`; no compiler needed):
+From a release tarball (`lcod-0.0.3a-linux-x86_64.tar.gz`, with `SHA256SUMS`; no compiler needed):
 
 ```sh
 sha256sum -c SHA256SUMS
-tar xf fugon-0.0.3a-linux-x86_64.tar.gz
-cd fugon-0.0.3a-linux-x86_64
+tar xf lcod-0.0.3a-linux-x86_64.tar.gz
+cd lcod-0.0.3a-linux-x86_64
 ./install.sh                       # into ~/.local; --prefix DIR for another place, --no-desktop to skip the window editor
 ```
 
@@ -29,10 +29,10 @@ scripts/install.sh --uninstall     # removes exactly what it installed
 
 Make sure `~/.local/bin` is on your `PATH`. `scripts/package-linux.sh` builds the tarball into `dist/`.
 
-**Windows** (PowerShell; no administrator needed). From a release zip (`fugon-0.0.3a-windows-x86_64.zip`, with `SHA256SUMS`), or from a checkout:
+**Windows** (PowerShell; no administrator needed). From a release zip (`lcod-0.0.3a-windows-x86_64.zip`, with `SHA256SUMS`), or from a checkout:
 
 ```
-powershell -ExecutionPolicy Bypass -File .\install.ps1     # in the unpacked zip: into %LOCALAPPDATA%\Programs\Fugon, on your user PATH, with a Start Menu shortcut
+powershell -ExecutionPolicy Bypass -File .\install.ps1     # in the unpacked zip: into %LOCALAPPDATA%\Programs\Lcod, on your user PATH, with a Start Menu shortcut
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1   # removes exactly what it installed
 scripts\install.ps1                                        # from a checkout (builds first); -Prefix DIR, -NoDesktop, -NoPath, -NoShortcut, -Zig PATH
 scripts\package-windows.ps1                                # builds the zip into dist\ 
@@ -43,7 +43,7 @@ scripts\package-windows.ps1                                # builds the zip into
 
 ## Using it
 
-`fugon file.zig` or `fugon-desktop file.zig`. Typing is typing; everything else is behind the leader, `Alt+K` (or `Ctrl+K`), followed by plain letters, with a list showing what can follow. `F1` opens the command palette (every action, with its keys), `Ctrl+P` quick open, `Ctrl+G` go to line, `Ctrl+F` find, `Ctrl+S` save, `Ctrl+Q` quit; in the window `Ctrl+=` and `Ctrl+-` change the buffer's text size and `Ctrl+0` returns it to the setting. In both editors `Alt+1`, `Alt+2` and `Alt+3` show or hide the left, right and bottom docks (empty for now; the leader's `Alt+K w d` and `Alt+K w o` work on every layout), and `Alt+arrows` move the focus between panes and docks. Both programs take `--version` and `--help`.
+`lcod file.zig` or `lcod-desktop file.zig`. Typing is typing; everything else is behind the leader, `Alt+K` (or `Ctrl+K`), followed by plain letters, with a list showing what can follow. `F1` opens the command palette (every action, with its keys), `Ctrl+P` quick open, `Ctrl+G` go to line, `Ctrl+F` find, `Ctrl+S` save, `Ctrl+Q` quit; in the window `Ctrl+=` and `Ctrl+-` change the buffer's text size and `Ctrl+0` returns it to the setting. In both editors `Alt+1`, `Alt+2` and `Alt+3` show or hide the left, right and bottom docks (empty for now; the leader's `Alt+K w d` and `Alt+K w o` work on every layout), and `Alt+arrows` move the focus between panes and docks. Both programs take `--version` and `--help`.
 
 The **[user guide](docs/USER_GUIDE.md)** has everything: all the keys and chords, the mouse, search and replace, multiple carets, the language servers, debugging, git, the environment variables, what is not there yet, and troubleshooting. What is specific to the terminal editor (what it asks of the terminal, how its look follows the terminal's theme, which terminals have been tried) is in [docs/TUI.md](docs/TUI.md). The [release notes](docs/RELEASE_0.0.1a.md) say what 0.0.1a contains and what is known to be missing.
 

@@ -18,7 +18,7 @@ pub const Info = struct {
     extensions: []const []const u8 = &.{},
     /// Whole file names (`build.zig.zon`, `Makefile`, `.bashrc`), matched exactly; a name wins over an extension.
     names: []const []const u8 = &.{},
-    /// The command that starts the language's server, or null when it has none. Replaceable with `FUGON_LSP_<NAME>` (`serverEnvName`).
+    /// The command that starts the language's server, or null when it has none. Replaceable with `LCOD_LSP_<NAME>` (`serverEnvName`).
     server: ?[]const []const u8 = null,
     /// How to get the server, one line to copy: a command, or where to read about it (`docs/LANGUAGE_SERVERS.md`); empty for a language with no server.
     hint: []const u8 = "",
@@ -421,15 +421,15 @@ pub fn langFor(path: []const u8, first_line: []const u8) ?Lang {
     return langForShebang(first_line);
 }
 
-/// The environment variable that replaces the server of a language: `FUGON_LSP_` and the language's name in capitals (`FUGON_LSP_ZIG`,
-/// `FUGON_LSP_C_SHARP`). A string known at compile time.
+/// The environment variable that replaces the server of a language: `LCOD_LSP_` and the language's name in capitals (`LCOD_LSP_ZIG`,
+/// `LCOD_LSP_C_SHARP`). A string known at compile time.
 pub fn serverEnvName(comptime lang: Lang) []const u8 {
     const name = comptime blk: {
         var upper: [@tagName(lang).len]u8 = undefined;
         for (@tagName(lang), 0..) |ch, i| upper[i] = std.ascii.toUpper(ch);
         break :blk upper;
     };
-    return std.fmt.comptimePrint("FUGON_LSP_{s}", .{name});
+    return std.fmt.comptimePrint("LCOD_LSP_{s}", .{name});
 }
 
 /// `serverEnvName` of every language, for `--help` and for `Runtime.configureServers`.
@@ -560,10 +560,10 @@ test "an exact name wins over the extension, and a dot file with no extension is
     try std.testing.expect(langForPath("") == null);
 }
 
-test "the server of a language is replaced by FUGON_LSP_ and its name in capitals" {
-    try std.testing.expectEqualStrings("FUGON_LSP_ZIG", serverEnvName(.zig));
-    try std.testing.expectEqualStrings("FUGON_LSP_C", serverEnvName(.c));
-    try std.testing.expectEqualStrings("FUGON_LSP_JSON", serverEnvName(.json));
+test "the server of a language is replaced by LCOD_LSP_ and its name in capitals" {
+    try std.testing.expectEqualStrings("LCOD_LSP_ZIG", serverEnvName(.zig));
+    try std.testing.expectEqualStrings("LCOD_LSP_C", serverEnvName(.c));
+    try std.testing.expectEqualStrings("LCOD_LSP_JSON", serverEnvName(.json));
     try std.testing.expectEqual(table.len, server_env_names.len);
     inline for (std.enums.values(Lang), 0..) |lang, i| {
         if (i < server_env_names.len) try std.testing.expectEqualStrings(serverEnvName(lang), server_env_names[i]);

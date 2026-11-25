@@ -1,4 +1,4 @@
-//! `fugon --embed` driven as a value: a client sends protocol messages to the `Service` and reads the pictures back into a `protocol.screen.Screen`,
+//! `lcod --embed` driven as a value: a client sends protocol messages to the `Service` and reads the pictures back into a `protocol.screen.Screen`,
 //! as a host would. No process, no terminal. These tests are the specification of `embed.zig`.
 const std = @import("std");
 const protocol = @import("protocol");
@@ -70,7 +70,7 @@ const Client = struct {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         const hello = try c.ask(arena.allocator(), .{ .hello = .{ .codecs = &.{.msgpack} } });
-        try testing.expectEqualStrings("fugon", hello.ok.hello.tool);
+        try testing.expectEqualStrings("lcod", hello.ok.hello.tool);
         try testing.expect(hello.ok.hello.caps.grid);
         _ = try c.ask(arena.allocator(), .open);
         const first = try c.ask(arena.allocator(), .{ .attach = .{ .surface = 0, .rows = rows, .cols = cols } });

@@ -89,7 +89,7 @@ test "a directory that could not be watched keeps the timer" {
     try fx.init();
     defer fx.deinit();
     fx.rt.poll_interval_ms = 500;
-    fx.rt.watch.add(testing.allocator, "/nonexistent/fugon-watch-test"); // the watcher the runtime owns
+    fx.rt.watch.add(testing.allocator, "/nonexistent/lcod-watch-test"); // the watcher the runtime owns
     try testing.expectEqual(@as(f32, 0.5), fx.rt.idleWake());
 }
 

@@ -1,4 +1,4 @@
-//! The debugger's launch configurations through the runtime: `.fugon/launch.zon` (several configurations, a default, the one used last), the data the launch picker is built from,
+//! The debugger's launch configurations through the runtime: `.lcod/launch.zon` (several configurations, a default, the one used last), the data the launch picker is built from,
 //! the default configuration of a language (made on demand: written, or run from memory), what `F5` does when there is no file (`launch_default`), and which adapter starts.
 //! Against the fake adapter (`tests/fake_dap.zig`). These tests are the specification.
 const std = @import("std");
@@ -49,7 +49,7 @@ const Fx = struct {
         fx.rt.syn.enabled = false;
         fx.rt.dap.enabled = true;
         fx.rt.dap.command = fakeCommand();
-        fx.rt.dap.command_from_env = true; // the fake adapter stands in for FUGON_DAP: it replaces every adapter, the language's included
+        fx.rt.dap.command_from_env = true; // the fake adapter stands in for LCOD_DAP: it replaces every adapter, the language's included
         fx.snap = core.Snapshot.init(testing.allocator);
     }
 
@@ -128,7 +128,7 @@ test "the launch list: not there, bad, and the configurations with the current l
         try testing.expectEqual(@as(usize, 0), l.entries.len);
         try testing.expectEqual(@as(usize, 0), l.problem.len);
     }
-    try fx.put(".fugon/launch.zon", ".{ not zon");
+    try fx.put(".lcod/launch.zon", ".{ not zon");
     {
         var l = try fx.rt.launchList(testing.allocator);
         defer l.deinit(testing.allocator);
@@ -136,7 +136,7 @@ test "the launch list: not there, bad, and the configurations with the current l
         try testing.expect(std.mem.startsWith(u8, l.problem, "launch.zon:"));
         try testing.expectEqual(@as(usize, 0), l.entries.len);
     }
-    try fx.put(".fugon/launch.zon", two_configs);
+    try fx.put(".lcod/launch.zon", two_configs);
     try fx.open("a.zig");
     {
         var l = try fx.rt.launchList(testing.allocator);
@@ -171,11 +171,11 @@ test "what F5 does: with no file or no choice the picker; the only configuration
     defer fx.deinit();
     try fx.open("a.zig");
     try testing.expectEqual(core.LaunchPlan.pick, try fx.rt.launchPlan(testing.allocator)); // no file
-    try fx.put(".fugon/launch.zon", ".{ .configurations = .{ .{ .program = \"/bin/true\" } } }");
+    try fx.put(".lcod/launch.zon", ".{ .configurations = .{ .{ .program = \"/bin/true\" } } }");
     try testing.expectEqual(core.LaunchPlan.start_default, try fx.rt.launchPlan(testing.allocator)); // the only one
-    try fx.put(".fugon/launch.zon", two_configs);
+    try fx.put(".lcod/launch.zon", two_configs);
     try testing.expectEqual(core.LaunchPlan.pick, try fx.rt.launchPlan(testing.allocator)); // several and none named
-    try fx.put(".fugon/launch.zon", ".{ .default = \"any\", .configurations = .{ .{ .name = \"a\", .program = \"p\" }, .{ .name = \"any\", .program = \"/bin/true\" } } }");
+    try fx.put(".lcod/launch.zon", ".{ .default = \"any\", .configurations = .{ .{ .name = \"a\", .program = \"p\" }, .{ .name = \"any\", .program = \"/bin/true\" } } }");
     try testing.expectEqual(core.LaunchPlan.start_default, try fx.rt.launchPlan(testing.allocator));
     {
         var l = try fx.rt.launchList(testing.allocator);
@@ -195,7 +195,7 @@ test "what F5 does: with no file or no choice the picker; the only configuration
         try testing.expectEqualStrings("a", l.entries[l.last_entry.?].name);
     }
     // a file that went bad: nothing to start
-    try fx.put(".fugon/launch.zon", ".{ not zon");
+    try fx.put(".lcod/launch.zon", ".{ not zon");
     try testing.expectEqual(core.LaunchPlan.pick, try fx.rt.launchPlan(testing.allocator));
 }
 
@@ -203,7 +203,7 @@ test "starting a configuration by index runs it; an index the file does not have
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
-    try fx.put(".fugon/launch.zon", ".{ .default = \"second\", .configurations = .{ .{ .name = \"first\", .program = \"${workspaceFolder}/one\" }, .{ .name = \"second\", .program = \"${workspaceFolder}/two\" } } }");
+    try fx.put(".lcod/launch.zon", ".{ .default = \"second\", .configurations = .{ .{ .name = \"first\", .program = \"${workspaceFolder}/one\" }, .{ .name = \"second\", .program = \"${workspaceFolder}/two\" } } }");
     try fx.open("a.zig");
     try fx.breakpoint(3);
     try fx.rt.run(.{ .debug_start_with = 7 });
@@ -225,8 +225,8 @@ test "creating a launch file for Zig writes the default; it is never written ove
     defer fx.deinit();
     try fx.open("a.zig");
     try fx.rt.run(.debug_create_launch);
-    try fx.expectMessage("created .fugon/launch.zon");
-    const text = try fx.read(".fugon/launch.zon");
+    try fx.expectMessage("created .lcod/launch.zon");
+    const text = try fx.read(".lcod/launch.zon");
     defer testing.allocator.free(text);
     switch (try dap.launch.parseZon(testing.allocator, text)) {
         .ok => |f| {
@@ -244,10 +244,10 @@ test "creating a launch file for Zig writes the default; it is never written ove
             return error.TestUnexpectedResult;
         },
     }
-    try fx.put(".fugon/launch.zon", ".{ .configurations = .{ .{ .program = \"mine\" } } }");
+    try fx.put(".lcod/launch.zon", ".{ .configurations = .{ .{ .program = \"mine\" } } }");
     try fx.rt.run(.debug_create_launch);
     try fx.expectMessage("already");
-    const kept = try fx.read(".fugon/launch.zon");
+    const kept = try fx.read(".lcod/launch.zon");
     defer testing.allocator.free(kept);
     try testing.expectEqualStrings(".{ .configurations = .{ .{ .program = \"mine\" } } }", kept);
 }
@@ -260,29 +260,29 @@ test "the default program is guessed from the project: Cargo.toml for Rust, a.ou
     try fx.open("src/main.rs");
     try fx.rt.run(.debug_create_launch);
     {
-        const text = try fx.read(".fugon/launch.zon");
+        const text = try fx.read(".lcod/launch.zon");
         defer testing.allocator.free(text);
         try testing.expect(std.mem.indexOf(u8, text, "${workspaceFolder}/target/debug/demo") != null);
         try testing.expect(std.mem.indexOf(u8, text, "not this one") == null);
     }
-    try fx.tmp.dir.deleteFile(testing.io, ".fugon/launch.zon");
+    try fx.tmp.dir.deleteFile(testing.io, ".lcod/launch.zon");
     try fx.open("x.c");
     try fx.rt.run(.debug_create_launch);
     {
-        const text = try fx.read(".fugon/launch.zon");
+        const text = try fx.read(".lcod/launch.zon");
         defer testing.allocator.free(text);
         try testing.expect(std.mem.indexOf(u8, text, "${workspaceFolder}/a.out") != null);
         try testing.expect(std.mem.indexOf(u8, text, "\"c\"") != null);
     }
-    try fx.tmp.dir.deleteFile(testing.io, ".fugon/launch.zon");
+    try fx.tmp.dir.deleteFile(testing.io, ".lcod/launch.zon");
     try fx.open("tool.py");
     try fx.rt.run(.debug_create_launch);
     try fx.expectMessage("no default");
-    try testing.expect(!fx.exists(".fugon/launch.zon"));
+    try testing.expect(!fx.exists(".lcod/launch.zon"));
     try fx.rt.run(.{ .buffer = .new }); // a buffer with no file
     try fx.rt.run(.debug_create_launch);
     try fx.expectMessage("no default");
-    try testing.expect(!fx.exists(".fugon/launch.zon"));
+    try testing.expect(!fx.exists(".lcod/launch.zon"));
 }
 
 test "launch_default says what F5 does with no launch file: ask makes nothing, create writes and starts, builtin starts and writes nothing, off says so" {
@@ -295,39 +295,39 @@ test "launch_default says what F5 does with no launch file: ask makes nothing, c
     fx.rt.settings.launch_default = .ask;
     try fx.rt.run(.debug_start);
     try fx.expectMessage("Alt+K d s");
-    try testing.expect(fx.rt.dap.client == null and !fx.exists(".fugon/launch.zon"));
+    try testing.expect(fx.rt.dap.client == null and !fx.exists(".lcod/launch.zon"));
 
     fx.rt.settings.launch_default = .off;
     try fx.rt.run(.debug_start);
-    try fx.expectMessage("no .fugon/launch.zon");
-    try testing.expect(fx.rt.dap.client == null and !fx.exists(".fugon/launch.zon"));
+    try fx.expectMessage("no .lcod/launch.zon");
+    try testing.expect(fx.rt.dap.client == null and !fx.exists(".lcod/launch.zon"));
 
     fx.rt.settings.launch_default = .builtin;
     try fx.rt.run(.debug_start);
     try fx.waitFor(.stopped);
-    try testing.expect(!fx.exists(".fugon/launch.zon")); // from memory
+    try testing.expect(!fx.exists(".lcod/launch.zon")); // from memory
     try fx.rt.run(.debug_stop);
 
     fx.rt.settings.launch_default = .create;
     try fx.rt.run(.debug_start);
     try fx.waitFor(.stopped);
-    try testing.expect(fx.exists(".fugon/launch.zon")); // written, and run
+    try testing.expect(fx.exists(".lcod/launch.zon")); // written, and run
     try fx.rt.run(.debug_stop);
 
     // a language with no default: the setting cannot help, and nothing is made
     try fx.open("b.py");
-    try fx.tmp.dir.deleteFile(testing.io, ".fugon/launch.zon");
+    try fx.tmp.dir.deleteFile(testing.io, ".lcod/launch.zon");
     fx.rt.settings.launch_default = .create;
     try fx.rt.run(.debug_start);
     try fx.expectMessage("no default");
-    try testing.expect(fx.rt.dap.client == null and !fx.exists(".fugon/launch.zon"));
+    try testing.expect(fx.rt.dap.client == null and !fx.exists(".lcod/launch.zon"));
 }
 
-test "the adapter that starts: FUGON_DAP over a configuration's own, over the language's, over the default" {
+test "the adapter that starts: LCOD_DAP over a configuration's own, over the language's, over the default" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
-    fx.rt.dap.command_from_env = false; // the fixture's fake adapter stands in for FUGON_DAP; here the real precedence is under test
+    fx.rt.dap.command_from_env = false; // the fixture's fake adapter stands in for LCOD_DAP; here the real precedence is under test
     fx.rt.dap.command = &.{"the-default"};
     const mine: []const []const u8 = &.{ "my-adapter", "--x" };
     try testing.expectEqualStrings("my-adapter", fx.rt.debuggerCommand(mine, .zig)[0]); // the configuration's
@@ -339,10 +339,10 @@ test "the adapter that starts: FUGON_DAP over a configuration's own, over the la
     defer env.deinit();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try env.put("FUGON_DAP", "env-adapter --y");
+    try env.put("LCOD_DAP", "env-adapter --y");
     try fx.rt.configureServers(arena.allocator(), &env);
     try testing.expect(fx.rt.dap.command_from_env);
-    try testing.expectEqualStrings("env-adapter", fx.rt.debuggerCommand(mine, .zig)[0]); // FUGON_DAP replaces them all
+    try testing.expectEqualStrings("env-adapter", fx.rt.debuggerCommand(mine, .zig)[0]); // LCOD_DAP replaces them all
     try testing.expectEqualStrings("env-adapter", fx.rt.debuggerCommand(&.{}, .rust)[0]);
     try testing.expectEqual(@as(usize, 2), fx.rt.debuggerCommand(&.{}, null).len);
 }

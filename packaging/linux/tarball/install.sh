@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh: install the Fugon files that sit beside this script (a release tarball).
+# install.sh: install the Lcod files that sit beside this script (a release tarball).
 # This is not scripts/install.sh: it needs no compiler and copies only what the tarball holds.
 # POSIX sh only (no bashisms).
 set -eu
@@ -15,7 +15,7 @@ usage() {
     cat <<'EOF'
 Usage: ./install.sh [options]
 
-Install the Fugon release in this directory.
+Install the Lcod release in this directory.
 
 Options:
   --prefix DIR   install under DIR (default: $PREFIX, else $HOME/.local)
@@ -71,8 +71,8 @@ while [ "$prefix" != "/" ] && [ "$prefix" != "${prefix%/}" ]; do
 done
 
 bin_dir=$prefix/bin
-doc_dir=$prefix/share/doc/fugon
-share_dir=$prefix/share/fugon
+doc_dir=$prefix/share/doc/lcod
+share_dir=$prefix/share/lcod
 app_dir=$prefix/share/applications
 
 remove_file() {
@@ -104,9 +104,9 @@ remove_desktop_cache_if_alone() {
 }
 
 uninstall() {
-    remove_file "$bin_dir/fugon"
-    remove_file "$bin_dir/fugon-desktop"
-    remove_file "$app_dir/fugon-desktop.desktop"
+    remove_file "$bin_dir/lcod"
+    remove_file "$bin_dir/lcod-desktop"
+    remove_file "$app_dir/lcod-desktop.desktop"
     remove_desktop_cache_if_alone
     for name in README.md LICENSE THIRD_PARTY_NOTICES.md ROADMAP.md USER_GUIDE.md; do
         remove_file "$doc_dir/$name"
@@ -137,28 +137,28 @@ if [ "$do_uninstall" = yes ]; then
     exit 0
 fi
 
-[ -x "$here/bin/fugon" ] || die "$here does not look like an unpacked Fugon tarball (no bin/fugon)"
-[ -f "$here/share/doc/fugon/LICENSE" ] || die "$here has no share/doc/fugon/LICENSE"
+[ -x "$here/bin/lcod" ] || die "$here does not look like an unpacked Lcod tarball (no bin/lcod)"
+[ -f "$here/share/doc/lcod/LICENSE" ] || die "$here has no share/doc/lcod/LICENSE"
 
 mkdir -p "$bin_dir" "$doc_dir" "$share_dir"
-copy_file "$here/bin/fugon" "$bin_dir/fugon"
-chmod 755 "$bin_dir/fugon"
+copy_file "$here/bin/lcod" "$bin_dir/lcod"
+chmod 755 "$bin_dir/lcod"
 if [ "$with_desktop" = yes ]; then
-    copy_file "$here/bin/fugon-desktop" "$bin_dir/fugon-desktop"
-    chmod 755 "$bin_dir/fugon-desktop"
+    copy_file "$here/bin/lcod-desktop" "$bin_dir/lcod-desktop"
+    chmod 755 "$bin_dir/lcod-desktop"
     mkdir -p "$app_dir"
-    copy_file "$here/share/applications/fugon-desktop.desktop" "$app_dir/fugon-desktop.desktop"
-    chmod 644 "$app_dir/fugon-desktop.desktop"
+    copy_file "$here/share/applications/lcod-desktop.desktop" "$app_dir/lcod-desktop.desktop"
+    chmod 644 "$app_dir/lcod-desktop.desktop"
 fi
-for file in "$here"/share/doc/fugon/*; do
+for file in "$here"/share/doc/lcod/*; do
     [ -f "$file" ] || continue
     copy_file "$file" "$doc_dir/${file##*/}"
 done
-copy_file "$here/share/fugon/VERSION" "$share_dir/VERSION"
+copy_file "$here/share/lcod/VERSION" "$share_dir/VERSION"
 
 version=$(cat "$share_dir/VERSION" 2>/dev/null || echo unknown)
 echo
-echo "installed Fugon $version in $prefix"
+echo "installed Lcod $version in $prefix"
 if [ "$with_desktop" = yes ]; then
     refresh_desktop_database
 fi

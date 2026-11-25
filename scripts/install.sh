@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh: build this source checkout and install Fugon under a prefix.
+# install.sh: build this source checkout and install Lcod under a prefix.
 # POSIX sh only (no bashisms); run it from anywhere, it finds the repository itself.
 set -eu
 
@@ -15,7 +15,7 @@ usage() {
     cat <<'EOF'
 Usage: scripts/install.sh [options]
 
-Build Fugon with Zig 0.17.1 and install it under a prefix.
+Build Lcod with Zig 0.17.1 and install it under a prefix.
 
 Options:
   --prefix DIR   install under DIR (default: $PREFIX, else $HOME/.local)
@@ -81,8 +81,8 @@ while [ "$prefix" != "/" ] && [ "$prefix" != "${prefix%/}" ]; do
 done
 
 bin_dir=$prefix/bin
-doc_dir=$prefix/share/doc/fugon
-share_dir=$prefix/share/fugon
+doc_dir=$prefix/share/doc/lcod
+share_dir=$prefix/share/lcod
 app_dir=$prefix/share/applications
 
 remove_file() {
@@ -114,9 +114,9 @@ remove_desktop_cache_if_alone() {
 }
 
 uninstall() {
-    remove_file "$bin_dir/fugon"
-    remove_file "$bin_dir/fugon-desktop"
-    remove_file "$app_dir/fugon-desktop.desktop"
+    remove_file "$bin_dir/lcod"
+    remove_file "$bin_dir/lcod-desktop"
+    remove_file "$app_dir/lcod-desktop.desktop"
     remove_desktop_cache_if_alone
     for name in README.md LICENSE THIRD_PARTY_NOTICES.md ROADMAP.md USER_GUIDE.md; do
         remove_file "$doc_dir/$name"
@@ -151,7 +151,7 @@ fi
 
 check_zig
 
-echo "building Fugon with Zig 0.17.1 into $prefix"
+echo "building Lcod with Zig 0.17.1 into $prefix"
 cd "$repo"
 if [ "$with_desktop" = yes ]; then
     "$zig" build -Doptimize=ReleaseSafe --prefix "$prefix"
@@ -161,11 +161,11 @@ fi
 
 version=$(cat "$share_dir/VERSION" 2>/dev/null || echo unknown)
 echo
-echo "installed Fugon $version in $prefix"
-echo "  $bin_dir/fugon"
-if [ -e "$bin_dir/fugon-desktop" ]; then
-    echo "  $bin_dir/fugon-desktop"
-    echo "  $app_dir/fugon-desktop.desktop"
+echo "installed Lcod $version in $prefix"
+echo "  $bin_dir/lcod"
+if [ -e "$bin_dir/lcod-desktop" ]; then
+    echo "  $bin_dir/lcod-desktop"
+    echo "  $app_dir/lcod-desktop.desktop"
     refresh_desktop_database
 fi
 echo "  $doc_dir"

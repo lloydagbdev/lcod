@@ -81,7 +81,7 @@ pub const ServerFeatures = @import("health.zig").Features;
 pub const CommandSource = @import("health.zig").CommandSource;
 /// The longest line a server said that the health report keeps.
 pub const said_max = @import("health.zig").said_max;
-/// The environment variables that replace a language server (`FUGON_LSP_ZIG`, ...), for a host's `--help`.
+/// The environment variables that replace a language server (`LCOD_LSP_ZIG`, ...), for a host's `--help`.
 pub const server_env_names = @import("syntax").server_env_names;
 /// What the runtime reports on its own: a file saved, reloaded, changed under unsaved edits, deleted, a command that failed.
 pub const Event = @import("runtime.zig").Event;
@@ -368,7 +368,7 @@ pub const FileCommand = union(enum) {
     set_root: []const u8,
     /// Opens the user's settings file (`settings.zig`) in a buffer. A file that is not there yet is created first, holding `settings.template` (every setting
     /// as a comment with its default), so the user has something to edit. The settings are read at startup: a change applies after a restart. Fails with
-    /// `no_path` when the environment names no place for the file (no `HOME`, `XDG_CONFIG_HOME` or `FUGON_CONFIG`), and when the host did not call
+    /// `no_path` when the environment names no place for the file (no `HOME`, `XDG_CONFIG_HOME` or `LCOD_CONFIG`), and when the host did not call
     /// `Runtime.loadSettings` (`--embed`).
     open_settings,
     /// Writes every buffer that has a file and unsaved changes, as `save` does for the current one (a file that changed on disk is not overwritten: it is
@@ -482,7 +482,7 @@ pub const Command = union(enum) {
     /// buffer alone has no server and ignores it.
     complete,
     /// Debugging, all the runtime's (a buffer alone has no debugger and ignores them): toggle a breakpoint on the caret's line, start
-    /// debugging the program of `.fugon/launch.zon`, run on, step over a line, into a call, out of the function, and stop.
+    /// debugging the program of `.lcod/launch.zon`, run on, step over a line, into a call, out of the function, and stop.
     /// Language-server navigation, the runtime's like `complete`: what the server says about the place under the caret (shown in the
     /// status line until the text or the caret changes), go to where it is defined (opens the file, and remembers where it came from),
     /// go back to the place a jump came from, and switch asking for completions as you type on and off (off at first).
@@ -526,11 +526,11 @@ pub const Command = union(enum) {
     debug_breakpoint,
     /// `F5`: starts the configuration used last in this session, else the one the launch file names as `.default`; with neither (or no file) it says what to do (`Runtime.launchPlan` tells a host which).
     debug_start,
-    /// Starts the configuration of that index of `.fugon/launch.zon` (`Runtime.launchList`'s `LaunchEntry.index`), and remembers it as the last. Takes its index from the moment (the host's picker): not in the catalog.
+    /// Starts the configuration of that index of `.lcod/launch.zon` (`Runtime.launchList`'s `LaunchEntry.index`), and remembers it as the last. Takes its index from the moment (the host's picker): not in the catalog.
     debug_start_with: usize,
     /// Runs the current buffer's language's built-in default configuration from memory, writing nothing.
     debug_start_builtin,
-    /// Writes `.fugon/launch.zon` with the current buffer's language's default configuration; never over a file that is there.
+    /// Writes `.lcod/launch.zon` with the current buffer's language's default configuration; never over a file that is there.
     debug_create_launch,
     debug_continue,
     debug_next,

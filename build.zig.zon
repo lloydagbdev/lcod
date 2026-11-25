@@ -1,7 +1,7 @@
 .{
-    .name = .fugon,
+    .name = .lcod,
     .version = "0.0.3-a",
-    .fingerprint = 0x8946c3ccb883971b,
+    .fingerprint = 0xb29f30f7c4d0ceb4,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .gris = .{

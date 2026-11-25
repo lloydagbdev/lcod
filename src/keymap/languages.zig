@@ -55,15 +55,15 @@ pub fn commandLine(frame: std.mem.Allocator, h: Health) ![]const u8 {
 ///  3. with a command and `found` not null: `{command[0]} is on PATH` (ok) or `{command[0]} is not on PATH` (bad) and, after the bad one and when `hint` is
 ///     not empty, `install: {hint}` (warn)
 ///  3b. when `path` is not empty, right after the on-PATH line: `runs from {path}` (info); and when `also_on_path` is more than 0, after that: `{n} more on PATH behind it (which -a {command[0]})` (warn)
-///  4. the state: `disabled`: `servers are off ({FUGON_NO_LSP})` as `servers are off (FUGON_NO_LSP)` (warn); `not_started`: `server not started: it starts when a
+///  4. the state: `disabled`: `servers are off ({LCOD_NO_LSP})` as `servers are off (LCOD_NO_LSP)` (warn); `not_started`: `server not started: it starts when a
 ///     file of this language is opened` (info); `running`: `server running` (ok); `failed`: `server failed to start` (bad); `ended`: `server stopped` (warn);
 ///     `none`: no line
 ///  4b. when the state is `failed` or `ended` and `said` is not empty, right after the state line: `server said: {said}` (bad)
 ///  5. only when running: `can: {names}` (ok) with the features that are true, comma and space between, in the order of the fields of `Features` and with
 ///     these words: completion, hover, definition, references, rename, formatting, range formatting, code actions, symbols, workspace symbols, implementations,
 ///     type definition; then `cannot: {names}` (warn) with the rest, if any; a server that advertises nothing has only the `cannot:` line, one that advertises everything only `can:`
-///  6. the tools, always, last: the debugger: `debugger: off (FUGON_NO_DAP)` (info) when not enabled; else with a command and `debugger_found` true
-///     `debugger: {command[0]} is on PATH` (ok), false `debugger: {command[0]} is not on PATH` (warn), null or no command: no line. Then git: `git: off (FUGON_NO_VCS)`
+///  6. the tools, always, last: the debugger: `debugger: off (LCOD_NO_DAP)` (info) when not enabled; else with a command and `debugger_found` true
+///     `debugger: {command[0]} is on PATH` (ok), false `debugger: {command[0]} is not on PATH` (warn), null or no command: no line. Then git: `git: off (LCOD_NO_VCS)`
 ///     (info) when not enabled; else `git: git is on PATH` (ok) when found is true, `git: not on PATH, no branch and no change marks` (warn) when false, no line for null.
 /// Allocated from `frame`.
 pub fn report(frame: std.mem.Allocator, h: Health, t: editor.ToolHealth) ![]Line {
@@ -106,7 +106,7 @@ pub fn report(frame: std.mem.Allocator, h: Health, t: editor.ToolHealth) ![]Line
     }
 
     switch (h.state) {
-        .disabled => try add(frame, &lines, .warn, "servers are off (FUGON_NO_LSP)", .{}),
+        .disabled => try add(frame, &lines, .warn, "servers are off (LCOD_NO_LSP)", .{}),
         .none => {},
         .not_started => try add(frame, &lines, .info, "server not started: it starts when a file of this language is opened", .{}),
         .running => try add(frame, &lines, .ok, "server running", .{}),
@@ -135,7 +135,7 @@ pub fn report(frame: std.mem.Allocator, h: Health, t: editor.ToolHealth) ![]Line
     }
 
     if (!t.debugger_enabled) {
-        try add(frame, &lines, .info, "debugger: off (FUGON_NO_DAP)", .{});
+        try add(frame, &lines, .info, "debugger: off (LCOD_NO_DAP)", .{});
     } else if (t.debugger_command.len > 0) {
         if (t.debugger_found) |found| {
             if (found) {
@@ -147,7 +147,7 @@ pub fn report(frame: std.mem.Allocator, h: Health, t: editor.ToolHealth) ![]Line
     }
 
     if (!t.git_enabled) {
-        try add(frame, &lines, .info, "git: off (FUGON_NO_VCS)", .{});
+        try add(frame, &lines, .info, "git: off (LCOD_NO_VCS)", .{});
     } else if (t.git_found) |found| {
         if (found) {
             try add(frame, &lines, .ok, "git: git is on PATH", .{});
@@ -198,7 +198,7 @@ fn add(frame: std.mem.Allocator, lines: *std.ArrayList(Line), tone: Tone, compti
 fn python() Health {
     return .{
         .title = "Python",
-        .variable = "FUGON_LSP_PYTHON",
+        .variable = "LCOD_LSP_PYTHON",
         .command = &.{ "pyright-langserver", "--stdio" },
         .found = true,
         .state = .running,
@@ -239,7 +239,7 @@ test "rowText: the title, what the server is doing, and how many buffers use it"
     try std.testing.expectEqualStrings("Python  pyright-langserver: stopped", try rowText(a, h));
     h.state = .disabled;
     try std.testing.expectEqualStrings("Python  servers off", try rowText(a, h));
-    const sql: Health = .{ .title = "SQL", .variable = "FUGON_LSP_SQL", .state = .none, .open_buffers = 3 };
+    const sql: Health = .{ .title = "SQL", .variable = "LCOD_LSP_SQL", .state = .none, .open_buffers = 3 };
     try std.testing.expectEqualStrings("SQL  highlighting only  3 open", try rowText(a, sql));
 }
 
@@ -281,12 +281,12 @@ test "report: a program that is not installed says so and how to get it; the env
     const lines = try report(a, h, .{ .debugger_enabled = false, .git_enabled = false });
     try std.testing.expectEqualStrings(
         \\ok|syntax: built in
-        \\info|server: pyright-langserver --stdio (from FUGON_LSP_PYTHON)
+        \\info|server: pyright-langserver --stdio (from LCOD_LSP_PYTHON)
         \\bad|pyright-langserver is not on PATH
         \\warn|install: pip install pyright
         \\info|server not started: it starts when a file of this language is opened
-        \\info|debugger: off (FUGON_NO_DAP)
-        \\info|git: off (FUGON_NO_VCS)
+        \\info|debugger: off (LCOD_NO_DAP)
+        \\info|git: off (LCOD_NO_VCS)
         \\
     , try texts(a, lines));
 }
@@ -295,10 +295,10 @@ test "report: a language with no server says highlighting only, not missing; ser
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const sql: Health = .{ .title = "SQL", .variable = "FUGON_LSP_SQL", .state = .none };
+    const sql: Health = .{ .title = "SQL", .variable = "LCOD_LSP_SQL", .state = .none };
     try std.testing.expectEqualStrings(
         \\ok|syntax: built in
-        \\info|server: none, highlighting only; FUGON_LSP_SQL names one
+        \\info|server: none, highlighting only; LCOD_LSP_SQL names one
         \\warn|git: not on PATH, no branch and no change marks
         \\
     , try texts(a, try report(a, sql, .{ .git_found = false })));
@@ -309,7 +309,7 @@ test "report: a language with no server says highlighting only, not missing; ser
     try std.testing.expectEqualStrings(
         \\ok|syntax: built in
         \\info|server: pyright-langserver --stdio (from the language table)
-        \\warn|servers are off (FUGON_NO_LSP)
+        \\warn|servers are off (LCOD_NO_LSP)
         \\
     , try texts(a, try report(a, h, quiet)));
     h.state = .failed;

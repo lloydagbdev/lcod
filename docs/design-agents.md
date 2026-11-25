@@ -2,7 +2,7 @@
 
 **Status: a decision, not a feature.** Nothing of this is a milestone; the point of this file is that the
 two directions below were worked out in experiments (`--listen` with an MCP server, `--embed` per
-[EMBED.md](EMBED.md)) and that the conclusions survive into fugon as decisions, not code. The
+[EMBED.md](EMBED.md)) and that the conclusions survive into lcod as decisions, not code. The
 Agent Client Protocol (ACP) half is written against ACP v1 as published at `agentclientprotocol.com`
 and as shipped by Zed, JetBrains, Neovim (CodeCompanion, avante.nvim, agentic.nvim), Emacs
 (agent-shell) and Eclipse (prototype) in 2025–2026.
@@ -17,12 +17,12 @@ neither is a substitute for the other.
 | Who is the client | the tool or agent (MCP client, script, editor) | the editor |
 | Who owns the session | the editor's running session | a child process (Claude Code, Gemini CLI, …) |
 | What it is for | read live state, drive actions from outside | give an agent a UI, context and a safe way to edit |
-| Standard | fugon's own (`docs/PROTOCOL.md`) | ACP, the settled one |
-| Built so far | `--listen` (experimental, worktree) + fugon-mcp, read-only | nothing; this file is the decision |
+| Standard | lcod's own (`docs/PROTOCOL.md`) | ACP, the settled one |
+| Built so far | `--listen` (experimental, worktree) + lcod-mcp, read-only | nothing; this file is the decision |
 
 Direction A answers *"what is the editor doing, and make it do X"*. Direction B answers *"run this
 agent with my editor's context and my editor's rules"*. A system that only has A bolted an agent to
-the side; a system that only has B is sealed to outside tools. fugon wants both, B first because it
+the side; a system that only has B is sealed to outside tools. lcod wants both, B first because it
 is the one with a proven standard and the one daily use asks for.
 
 ## Direction B: hosting agents over ACP
@@ -41,7 +41,7 @@ session/cancel; the turn ends with a stop reason
 ```
 
 The load-bearing fact is that ACP deliberately leaves the file seam open: the agent never touches
-the disk, it asks the client to. That is where fugon's architecture earns its keep.
+the disk, it asks the client to. That is where lcod's architecture earns its keep.
 
 ### How it fits
 
@@ -58,9 +58,9 @@ hosts         the thread pane (the right dock: its first tenant), the prompt mac
 ```
 
 - **The agent table** (`agent.<name> = <command line>` in the settings, env overrides
-  `FUGON_ACP_<NAME>` like the language servers'): spawned when first used, a missing agent leaves
+  `LCOD_ACP_<NAME>` like the language servers'): spawned when first used, a missing agent leaves
   the editor plain (the same graceful absence as `zls`). Non-native agents ride other people's
-  bridges (`claude-code-acp`, the Codex adapters); fugon speaks ACP once and inherits their work.
+  bridges (`claude-code-acp`, the Codex adapters); lcod speaks ACP once and inherits their work.
 - **The right dock is the thread pane's home**, as the bottom dock is the debug pane's
   (`design-debug-pane.md`): a dock, not a pane kind, so it never rearranges the split tree.
 - **The thread is text and marks**, not a widget tree: message text as rows, tool calls and the plan
@@ -88,8 +88,8 @@ gates the user's own chords.
 
 ## Direction A: `--listen`, and its seam rule
 
-`--listen` is fugon's own seam for the other direction, and the experiment taught its own lesson:
-**a seam with one consumer proves nothing** (the charter's rule, applied to ourselves). fugon-mcp
+`--listen` is lcod's own seam for the other direction, and the experiment taught its own lesson:
+**a seam with one consumer proves nothing** (the charter's rule, applied to ourselves). lcod-mcp
 was the first consumer, and the read surface it shaped is the candidate contract —
 `get_workspace`, `get_diagnostics`, `get_selection`, `get_events(since)` — polled, read-only, in
 the editor's own protocol. What was learned:
@@ -98,8 +98,8 @@ the editor's own protocol. What was learned:
   needs. The *protocol side* (framing, session, reconnect) is still fused with "what MCP needed".
 - Writes, when they come, go through the catalog (`Command` + `Runtime.available`), never as raw
   text edits: that buys permissioning, one-undo-step semantics and recordability for free.
-- Before this seam stabilizes in fugon it needs a **second consumer, dumber and different in
-  kind**: a small stdio client (`fugonctl selection`, `fugonctl wait-event`) that is shell-scriptable,
+- Before this seam stabilizes in lcod it needs a **second consumer, dumber and different in
+  kind**: a small stdio client (`lcodctl selection`, `lcodctl wait-event`) that is shell-scriptable,
   and a coarse one (a statusline: "dirty, buffer name, project" at 1 Hz). If one surface serves the
   demanding tenant (an agent) and the different one, it is right; a second endpoint for the second
   consumer means the first tenant shaped it.
@@ -112,21 +112,21 @@ table (command line, auth method and env, capabilities), the handshake, `session
 `session/update` rendered into a chat buffer, permissions surfaced, fs requests executed via the
 vim API. Three lessons:
 
-1. **The client is small** — about the size of `src/lsp`. fugon does not need adapters of its own;
+1. **The client is small** — about the size of `src/lsp`. lcod does not need adapters of its own;
    the bridges (`claude-code-acp` and friends) are other people's and work for any client.
 2. **Their fs writes bypass the buffer model** (write to disk, let the editor notice). That is the
-   gap fugon's `Runtime` closes, and the reason fugon's version is worth having.
+   gap lcod's `Runtime` closes, and the reason lcod's version is worth having.
 3. **Every one rebuilds thread UI against its host's widgets**, which is where they get fiddly;
-   fugon's text-and-marks thread is one implementation for two interfaces.
+   lcod's text-and-marks thread is one implementation for two interfaces.
 
 ## Decisions
 
 1. **Two directions, both kept.** They answer different questions; neither subsumes the other.
-2. **ACP is the way to host agents.** No private agent protocol; when fugon grows an agent pane it
+2. **ACP is the way to host agents.** No private agent protocol; when lcod grows an agent pane it
    speaks ACP and joins the existing ecosystem (Zed, JetBrains, Neovim, Emacs) rather than
-   competing with it. ACP's own registry is the distribution story if fugon ever wants one.
-3. **`--listen` stays fugon's own seam** for tools reading and driving the editor, MCP being its
-   first consumer and codec, not the seam itself. It is not a fugon feature until it has its second
+   competing with it. ACP's own registry is the distribution story if lcod ever wants one.
+3. **`--listen` stays lcod's own seam** for tools reading and driving the editor, MCP being its
+   first consumer and codec, not the seam itself. It is not a lcod feature until it has its second
    consumer (decision in "Direction A").
 4. **Agent edits go through the buffer.** `fs/write_text_file` is applied by `Runtime` as a buffer
    edit (one undo step per file, reparse, diagnostics reflow, git marks, the conflict rules);
@@ -139,10 +139,10 @@ vim API. Three lessons:
    asks and waits. Anything an agent drives through the catalog is gated by `Runtime.available`
    like the user's own keys.
 8. **The editor is the product (Xi's lesson).** Xi-editor died of a beautiful protocol with no
-   daily driver on top. Protocol work in fugon always balances against the editor itself; ACP and
+   daily driver on top. Protocol work in lcod always balances against the editor itself; ACP and
    `--listen` are load-bearing decisions, not milestones to race through.
 
-## Order of work (if and when fugon takes it)
+## Order of work (if and when lcod takes it)
 
 1. `runtime_agent.zig`: the client, with a **fake agent** in `tests/` (as there is a fake language
    server and debug adapter), one test per op through it.
@@ -160,5 +160,5 @@ vim API. Three lessons:
   everything (pickers, ids, snapshots) and cost a special case in every buffer listing.
 - **Permission granularity**: one prompt per request, remembered per tool class for the session, or
   always asked? ACP allows any of the three.
-- Whether `--listen` grows its write surface in fugon at all, or stays read-only and lets direction
+- Whether `--listen` grows its write surface in lcod at all, or stays read-only and lets direction
   B be the only way software acts on the editor's behalf.

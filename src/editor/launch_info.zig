@@ -1,4 +1,4 @@
-//! What a host builds the launch picker from (`Alt+K d s`): the configurations of `.fugon/launch.zon`, which one `F5` would start, and what can be made when there is no file. Data only; the
+//! What a host builds the launch picker from (`Alt+K d s`): the configurations of `.lcod/launch.zon`, which one `F5` would start, and what can be made when there is no file. Data only; the
 //! core knows no list. `Runtime.launchList` and `Runtime.launchPlan` fill them (`runtime_dap.zig`).
 const std = @import("std");
 const settings = @import("settings.zig");
@@ -26,7 +26,7 @@ pub const LaunchPlan = enum {
 };
 
 pub const LaunchList = struct {
-    /// `.fugon/launch.zon` is there.
+    /// `.lcod/launch.zon` is there.
     present: bool = false,
     /// One line when the file is there and bad (`launch.zon:3:5: ...`); empty otherwise.
     problem: []u8 = &.{},

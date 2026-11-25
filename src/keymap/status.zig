@@ -113,7 +113,7 @@ fn isSep(c: u8) bool {
 }
 
 /// The one bar of the window, for the focused pane's state and the editor as a whole: no name and no place (the pane's bar has them).
-/// Left: the editor's own `message` when there is one, else the root folder with `home` as `~` and the branch after a colon (`~/code/fugon:dev`; the
+/// Left: the editor's own `message` when there is one, else the root folder with `home` as `~` and the branch after a colon (`~/code/lcod:dev`; the
 /// folder alone when there is no branch, nothing when the snapshot has no root yet), the diagnostic under the caret (`error: ...`), the debugger's line and who last changed
 /// the caret's line (`snap.blame`, dim), each after four spaces.
 /// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `CRLF`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
@@ -278,7 +278,7 @@ test "homeRelative: the home folder is ~, only whole parts count, and without a 
     defer arena.deinit();
     const a = arena.allocator();
     try std.testing.expectEqualStrings("~", try homeRelative(a, "/home/lloyd", "/home/lloyd"));
-    try std.testing.expectEqualStrings("~/code/fugon", try homeRelative(a, "/home/lloyd/code/fugon", "/home/lloyd"));
+    try std.testing.expectEqualStrings("~/code/lcod", try homeRelative(a, "/home/lloyd/code/lcod", "/home/lloyd"));
     try std.testing.expectEqualStrings("~/code", try homeRelative(a, "/home/lloyd/code", "/home/lloyd/")); // a home with a trailing separator
     try std.testing.expectEqualStrings("/home/lloydx/code", try homeRelative(a, "/home/lloydx/code", "/home/lloyd")); // not a whole part
     try std.testing.expectEqualStrings("/home/lloyd", try homeRelative(a, "/home", "/home/lloyd")); // above home
@@ -296,25 +296,25 @@ test "the global bar starts with the root folder, home as ~, then a colon and th
     const a = arena.allocator();
     var snap = editor.Snapshot.init(std.testing.allocator);
     defer snap.deinit();
-    _ = try snap.setRoot("/home/lloyd/code/fugon");
+    _ = try snap.setRoot("/home/lloyd/code/lcod");
     _ = try snap.setBranch("dev");
 
     const bar = try global(a, &snap, "", false, "/home/lloyd");
-    try std.testing.expectEqualStrings(" ~/code/fugon:dev", try joined(a, bar.left));
-    try std.testing.expect(hasTone(bar.left, .dim, "~/code/fugon") and hasTone(bar.left, .dim, "dev"));
+    try std.testing.expectEqualStrings(" ~/code/lcod:dev", try joined(a, bar.left));
+    try std.testing.expect(hasTone(bar.left, .dim, "~/code/lcod") and hasTone(bar.left, .dim, "dev"));
 
     const far = try global(a, &snap, "", false, ""); // no home known: the whole path
-    try std.testing.expectEqualStrings(" /home/lloyd/code/fugon:dev", try joined(a, far.left));
+    try std.testing.expectEqualStrings(" /home/lloyd/code/lcod:dev", try joined(a, far.left));
 
     _ = try snap.setBranch(""); // not in a repository: the folder alone, no colon
     const plain = try global(a, &snap, "", false, "/home/lloyd");
-    try std.testing.expectEqualStrings(" ~/code/fugon", try joined(a, plain.left));
+    try std.testing.expectEqualStrings(" ~/code/lcod", try joined(a, plain.left));
 
     _ = try snap.setBranch("dev");
     snap.diagnostic_kind = .diagnostic_error;
     snap.diagnostic_message = "boom";
     const diag = try global(a, &snap, "", false, "/home/lloyd");
-    try std.testing.expectEqualStrings(" ~/code/fugon:dev    error: boom", try joined(a, diag.left));
+    try std.testing.expectEqualStrings(" ~/code/lcod:dev    error: boom", try joined(a, diag.left));
 
     const said = try global(a, &snap, "saved", false, "/home/lloyd"); // a message still replaces the whole left
     try std.testing.expectEqualStrings(" saved", try joined(a, said.left));

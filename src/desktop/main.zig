@@ -4,7 +4,7 @@
 //!
 //! Keys: arrows, Home/End, PageUp/PageDown, Backspace, Delete, Enter, Tab, Ctrl+Q quits. Type to insert
 //! (including non-ASCII). Click to place the cursor, scroll wheel to scroll. Ctrl+S saves, Ctrl+O opens the file picker;
-//! the rest of the file actions are behind the leader (Alt+K f ...). `fugon-desktop [files...]` opens the files given;
+//! the rest of the file actions are behind the leader (Alt+K f ...). `lcod-desktop [files...]` opens the files given;
 //! `--help` and `--version` print and exit before a window is opened.
 //!
 //! Files are the core's, as in the terminal editor: this file only asks (`editor.Runtime`) and shows what comes back. The
@@ -25,8 +25,8 @@ const tiles = @import("tiles");
 /// The environment variables the desktop editor reads, in the order `--help` lists them: the ones of its own, and one per language
 /// that replaces that language's server (the editor core names them).
 const cli_env: []const []const u8 = blk: {
-    const before = [_][]const u8{ "FUGON_CONFIG", "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS" };
-    const after = [_][]const u8{"FUGON_DAP"};
+    const before = [_][]const u8{ "LCOD_CONFIG", "LCOD_NO_LSP", "LCOD_NO_DAP", "LCOD_NO_VCS" };
+    const after = [_][]const u8{"LCOD_DAP"};
     var names: [before.len + editor.server_env_names.len + after.len][]const u8 = undefined;
     @memcpy(names[0..before.len], &before);
     @memcpy(names[before.len .. before.len + editor.server_env_names.len], editor.server_env_names);
@@ -1976,24 +1976,24 @@ pub fn main(init: std.process.Init) !void {
     const files = switch (try keymap.cli.parse(init.arena.allocator(), args)) {
         .version => {
             var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
-            try keymap.cli.writeVersion(&out.interface, "fugon-desktop", build_options.version);
+            try keymap.cli.writeVersion(&out.interface, "lcod-desktop", build_options.version);
             return out.flush();
         },
         .help => {
             var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
-            try keymap.cli.writeUsage(&out.interface, "fugon-desktop", cli_env);
+            try keymap.cli.writeUsage(&out.interface, "lcod-desktop", cli_env);
             return out.flush();
         },
         .unknown => |option| {
             var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
-            try keymap.cli.writeUnknown(&out.interface, "fugon-desktop", option);
+            try keymap.cli.writeUnknown(&out.interface, "lcod-desktop", option);
             try out.flush();
             std.process.exit(2);
         },
         // the embedded mode is the terminal editor's
         .embed => {
             var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
-            try keymap.cli.writeUnknown(&out.interface, "fugon-desktop", "--embed");
+            try keymap.cli.writeUnknown(&out.interface, "lcod-desktop", "--embed");
             try out.flush();
             std.process.exit(2);
         },
@@ -2006,7 +2006,7 @@ pub fn main(init: std.process.Init) !void {
     try rt.configureServers(init.arena.allocator(), init.environ_map);
     const settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
-    rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
+    rt.vcs.enabled = init.environ_map.get("LCOD_NO_VCS") == null;
     var window_clipboard: WindowClipboard = .{ .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     initUi(&ui);
@@ -2031,10 +2031,10 @@ pub fn main(init: std.process.Init) !void {
     defer frame_arena.deinit();
 
     for (files) |path| _ = try rt.open(path);
-    // Started with no file named: the project's last session comes back, and this one is kept when the editor ends. With files named (`fugon notes.txt`, an `$EDITOR`)
+    // Started with no file named: the project's last session comes back, and this one is kept when the editor ends. With files named (`lcod notes.txt`, an `$EDITOR`)
     // the session is left alone: a quick edit must not replace the project's.
-    // `FUGON_NO_SESSION` (any value) leaves it alone altogether, like the other `FUGON_NO_*` switches.
-    const keep_session = files.len == 0 and init.environ_map.get("FUGON_NO_SESSION") == null;
+    // `LCOD_NO_SESSION` (any value) leaves it alone altogether, like the other `LCOD_NO_*` switches.
+    const keep_session = files.len == 0 and init.environ_map.get("LCOD_NO_SESSION") == null;
     if (keep_session) {
         _ = try rt.sessionRestore();
     }
@@ -2045,9 +2045,9 @@ pub fn main(init: std.process.Init) !void {
     defer app.snaps.deinit(gpa);
     defer gpa.free(app.theme_name);
     try gris.run(Desktop, &app, init, .{
-        .title = "fugon",
-        .app_id = "fugon",
-        .env_prefix = "FUGON",
+        .title = "lcod",
+        .app_id = "lcod",
+        .env_prefix = "LCOD",
         .width = 800,
         .height = 520,
         // the buffer's face is the monospace one; the chrome uses the sans face in the monospace family until the themes give it one of its own
@@ -4145,7 +4145,7 @@ fn themeFixture(app: *App, tmp: *std.testing.TmpDir, files: []const [2][]const u
     defer std.testing.allocator.free(path);
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
-    try env.put("FUGON_CONFIG", path);
+    try env.put("LCOD_CONFIG", path);
     if (try app.rt.loadSettings(&env)) |problem| std.testing.allocator.free(problem);
 }
 

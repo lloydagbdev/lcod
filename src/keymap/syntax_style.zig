@@ -39,7 +39,7 @@ pub const Style = struct {
     /// 1 to `variants`. It has no effect with `none`.
     variant: u8 = 1,
 
-    /// The style a setting such as `FUGON_SYNTAX` names: `quiet`, `rich`, `none`, or one of the first two with a variant, `rich:3`. Case does not
+    /// The style a setting such as `LCOD_SYNTAX` names: `quiet`, `rich`, `none`, or one of the first two with a variant, `rich:3`. Case does not
     /// matter. Anything else (null, empty, an unknown word, a variant that is not a number from 1 to `variants`, any bytes at all) is the default,
     /// `quiet:1`. `none` takes no variant: `none:2` is the default too.
     pub fn parse(text: ?[]const u8) Style {

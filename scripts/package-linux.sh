@@ -1,6 +1,6 @@
 #!/bin/sh
 # package-linux.sh: build a release tarball for this Linux machine's architecture.
-# It builds with Zig into a staging directory and writes dist/fugon-<version>-linux-<arch>.tar.gz
+# It builds with Zig into a staging directory and writes dist/lcod-<version>-linux-<arch>.tar.gz
 # and dist/SHA256SUMS (or into $DIST_DIR). POSIX sh only (no bashisms).
 set -eu
 
@@ -18,7 +18,7 @@ directory is dist/ in the repository, or $DIST_DIR when it is set.
 
 The tarball holds bin/ and share/ as installed, install.sh, uninstall.sh,
 README.txt, VERSION, LICENSE and THIRD_PARTY_NOTICES.md under one top
-directory, fugon-<version>-linux-<arch>/.
+directory, lcod-<version>-linux-<arch>/.
 EOF
 }
 
@@ -66,7 +66,7 @@ raw_version=$(manifest_version)
 [ -n "$raw_version" ] || die "no .version in build.zig.zon"
 version=$(display_version "$raw_version")
 arch=$(uname -m)
-name=fugon-$version-linux-$arch
+name=lcod-$version-linux-$arch
 tarball=$dist/$name.tar.gz
 
 command -v zig >/dev/null 2>&1 || die "zig not found on PATH (Zig 0.17.1 is needed to build the tarball)"
@@ -74,7 +74,7 @@ have=$(zig version 2>/dev/null || :)
 [ "$have" = "0.17.1" ] || die "Zig 0.17.1 is needed, but 'zig version' printed '${have:-nothing}'"
 
 # Everything below happens in a directory this script made, and removes only that directory.
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/fugon-package.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/lcod-package.XXXXXX")
 [ -n "$tmp" ] && [ -d "$tmp" ] || die "mktemp did not make a directory"
 
 cleanup() {
@@ -85,7 +85,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-echo "packaging Fugon $version for linux-$arch"
+echo "packaging Lcod $version for linux-$arch"
 stage=$tmp/stage
 top=$stage/$name
 mkdir -p "$stage" "$dist"
@@ -97,7 +97,7 @@ zig build -Doptimize=ReleaseSafe --prefix "$top"
 cp "$tarball_dir/install.sh" "$tarball_dir/uninstall.sh" "$top/"
 chmod 755 "$top/install.sh" "$top/uninstall.sh"
 cp "$repo/LICENSE" "$repo/THIRD_PARTY_NOTICES.md" "$top/"
-cp "$top/share/fugon/VERSION" "$top/VERSION"
+cp "$top/share/lcod/VERSION" "$top/VERSION"
 sed -e "s/@VERSION@/$version/g" -e "s/@ARCH@/$arch/g" "$tarball_dir/README.txt" >"$top/README.txt"
 
 # Reproducible when the tar is GNU tar: sorted names, no owners, one timestamp (SOURCE_DATE_EPOCH, the commit's date, or now).

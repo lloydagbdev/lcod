@@ -1,15 +1,15 @@
-Fugon @VERSION@ for Linux (@ARCH@)
+Lcod @VERSION@ for Linux (@ARCH@)
 =====================================
 
-Fugon is a code editor: non-modal, with a leader key for everything that is
+Lcod is a code editor: non-modal, with a leader key for everything that is
 not typing, multiple carets, text tools built in, a language-server client and
 git awareness. This tarball holds two interfaces over the same editor core:
 
-  bin/fugon          the terminal editor (libvaxis)
-  bin/fugon-desktop  the desktop editor (gris, GL/EGL)
+  bin/lcod          the terminal editor (libvaxis)
+  bin/lcod-desktop  the desktop editor (gris, GL/EGL)
 
-It also holds the manual pages and notes under share/doc/fugon/, a desktop
-entry under share/applications/, the installed version in share/fugon/VERSION,
+It also holds the manual pages and notes under share/doc/lcod/, a desktop
+entry under share/applications/, the installed version in share/lcod/VERSION,
 and the license (LICENSE) and third-party notices (THIRD_PARTY_NOTICES.md) at
 the top of the directory.
 
@@ -18,9 +18,9 @@ Runtime requirements
 
 Both programs are dynamically linked against the system's glibc.
 
-  fugon          needs only the C library (glibc: libc.so.6).
+  lcod          needs only the C library (glibc: libc.so.6).
 
-  fugon-desktop  needs the OpenGL/EGL, X11 or Wayland, keyboard and font stack.
+  lcod-desktop  needs the OpenGL/EGL, X11 or Wayland, keyboard and font stack.
                  The libraries it links to directly:
                    libGL.so.1  libEGL.so.1  libX11.so.6
                    libwayland-client.so.0  libwayland-egl.so.1
@@ -31,7 +31,7 @@ Both programs are dynamically linked against the system's glibc.
                    libxcb.so.1  libXau.so.6  libharfbuzz.so.0
 
 The versions below are what this @ARCH@ build was made against (find yours
-with "ldd bin/fugon" and "ldd bin/fugon-desktop").
+with "ldd bin/lcod" and "ldd bin/lcod-desktop").
 
 Fedora (the package names were checked with "rpm -qf" on the build machine):
 
@@ -54,7 +54,7 @@ a "?" marks one to verify on your release):
 
 The terminal editor also needs a terminal that speaks enough of xterm's
 sequences (almost all do); the desktop editor needs a running X11 or Wayland
-session. Neither is needed for "fugon --version".
+session. Neither is needed for "lcod --version".
 
 Install
 -------
@@ -71,7 +71,7 @@ If DIR/bin is not on your PATH, add it, for example:
 
   export PATH="$HOME/.local/bin:$PATH"
 
-The desktop entry is installed as DIR/share/applications/fugon-desktop.desktop;
+The desktop entry is installed as DIR/share/applications/lcod-desktop.desktop;
 install.sh refreshes the desktop database when update-desktop-database exists.
 
 Uninstall
@@ -81,8 +81,8 @@ Uninstall
   ./uninstall.sh --prefix DIR      remove an install under DIR
   ./install.sh --uninstall ...     the same
 
-Uninstall removes exactly the files this installer wrote (fugon,
-fugon-desktop, the .desktop file, share/doc/fugon/*, share/fugon/VERSION) and
+Uninstall removes exactly the files this installer wrote (lcod,
+lcod-desktop, the .desktop file, share/doc/lcod/*, share/lcod/VERSION) and
 the directories it made if they are empty. It does not remove anything else.
 
 Upgrading is the same as installing: unpack the newer tarball and run

@@ -3,10 +3,10 @@
 Builds a release zip for this Windows machine's architecture.
 
 .DESCRIPTION
-Builds with Zig into a staging directory and writes dist\fugon-<version>-windows-<arch>.zip
+Builds with Zig into a staging directory and writes dist\lcod-<version>-windows-<arch>.zip
 and dist\SHA256SUMS (or into $env:DIST_DIR). The zip holds bin\ and share\ as installed,
 install.ps1, uninstall.ps1, README.txt, VERSION, LICENSE and THIRD_PARTY_NOTICES.md under
-one top directory, fugon-<version>-windows-<arch>\. Debug-symbol files (.pdb) are left out.
+one top directory, lcod-<version>-windows-<arch>\. Debug-symbol files (.pdb) are left out.
 #>
 [CmdletBinding()]
 param(
@@ -36,7 +36,7 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
     'ARM64' { 'aarch64' }
     default { $env:PROCESSOR_ARCHITECTURE.ToLower() }
 }
-$name = "fugon-$version-windows-$arch"
+$name = "lcod-$version-windows-$arch"
 $zip = Join-Path $dist "$name.zip"
 
 if (-not (Get-Command $Zig -ErrorAction SilentlyContinue)) { Die "zig not found ($Zig); Zig 0.17.1 is needed to build the zip" }
@@ -44,10 +44,10 @@ $have = (& $Zig version) | Select-Object -First 1
 if ($have -ne '0.17.1') { Die "Zig 0.17.1 is needed, but '$Zig version' printed '$have'" }
 
 # Everything below happens in a directory this script made, and removes only that directory.
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('fugon-package.' + [guid]::NewGuid().ToString('N'))
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('lcod-package.' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
-    Write-Host "packaging Fugon $version for windows-$arch"
+    Write-Host "packaging Lcod $version for windows-$arch"
     $stage = Join-Path $tmp 'stage'
     $top = Join-Path $stage $name
     New-Item -ItemType Directory -Force -Path $stage, $dist | Out-Null
@@ -63,7 +63,7 @@ try {
     # The zip's own installer, the notices (they must travel with every binary) and the version at the top.
     Copy-Item (Join-Path $zipDir 'install.ps1'), (Join-Path $zipDir 'uninstall.ps1') $top
     Copy-Item (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD_PARTY_NOTICES.md') $top
-    Copy-Item (Join-Path $top 'share\fugon\VERSION') (Join-Path $top 'VERSION')
+    Copy-Item (Join-Path $top 'share\lcod\VERSION') (Join-Path $top 'VERSION')
     (Get-Content -Raw -LiteralPath (Join-Path $zipDir 'README.txt')).Replace('@VERSION@', $version).Replace('@ARCH@', $arch) |
         Set-Content -NoNewline -Encoding ASCII -LiteralPath (Join-Path $top 'README.txt')
 

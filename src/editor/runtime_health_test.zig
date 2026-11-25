@@ -110,9 +110,9 @@ test "found: a program on the PATH the host gave is found, another is not; the e
     try testing.expectEqual(@as(?bool, null), (try fx.health(.python)).found); // `configureServers` has not been told a PATH
 
     try fx.programs(&.{"fakepy"});
-    try fx.env.put("FUGON_LSP_PYTHON", "fakepy --x");
-    try fx.env.put("FUGON_LSP_RUST", "no-such-program-xyz");
-    try fx.env.put("FUGON_LSP_SQL", "fakepy"); // a language with no server by default, given one
+    try fx.env.put("LCOD_LSP_PYTHON", "fakepy --x");
+    try fx.env.put("LCOD_LSP_RUST", "no-such-program-xyz");
+    try fx.env.put("LCOD_LSP_SQL", "fakepy"); // a language with no server by default, given one
     try fx.rt.configureServers(fx.arena.allocator(), &fx.env);
 
     const py = try fx.health(.python);
@@ -145,8 +145,8 @@ test "a program given as a path is checked as it is" {
     try fx.programs(&.{"fakepy"});
     const abs = try std.fmt.allocPrint(testing.allocator, "{s}/bin/fakepy", .{fx.root});
     defer testing.allocator.free(abs);
-    try fx.env.put("FUGON_LSP_PYTHON", abs);
-    try fx.env.put("FUGON_LSP_RUST", "/no/such/dir/rust-analyzer");
+    try fx.env.put("LCOD_LSP_PYTHON", abs);
+    try fx.env.put("LCOD_LSP_RUST", "/no/such/dir/rust-analyzer");
     try fx.rt.configureServers(fx.arena.allocator(), &fx.env);
     try testing.expectEqual(@as(?bool, true), (try fx.health(.python)).found);
     try testing.expectEqual(@as(?bool, false), (try fx.health(.rust)).found);
@@ -192,7 +192,7 @@ test "toolHealth: the switches, the debugger's command and whether it and git ar
     try fx.init();
     defer fx.deinit();
     try fx.programs(&.{ "fakedap", "git" });
-    try fx.env.put("FUGON_DAP", "fakedap --port 1");
+    try fx.env.put("LCOD_DAP", "fakedap --port 1");
     try fx.rt.configureServers(fx.arena.allocator(), &fx.env);
     fx.rt.vcs.enabled = true;
     var t = fx.rt.toolHealth();
@@ -205,14 +205,14 @@ test "toolHealth: the switches, the debugger's command and whether it and git ar
     var env2 = std.process.Environ.Map.init(testing.allocator);
     defer env2.deinit();
     try env2.put("PATH", "/no/such/dir");
-    try env2.put("FUGON_NO_LSP", "1");
-    try env2.put("FUGON_NO_DAP", "1");
+    try env2.put("LCOD_NO_LSP", "1");
+    try env2.put("LCOD_NO_DAP", "1");
     try fx.rt.configureServers(fx.arena.allocator(), &env2);
     fx.rt.vcs.enabled = false;
     t = fx.rt.toolHealth();
     try testing.expect(!t.servers_enabled and !t.debugger_enabled and !t.git_enabled);
 
-    _ = env2.swapRemove("FUGON_NO_DAP");
+    _ = env2.swapRemove("LCOD_NO_DAP");
     try fx.rt.configureServers(fx.arena.allocator(), &env2);
     fx.rt.vcs.enabled = true;
     t = fx.rt.toolHealth();

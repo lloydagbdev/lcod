@@ -1,10 +1,10 @@
-# Fugon user guide
+# Lcod user guide
 
-Fugon 0.0.3a, an alpha.
+Lcod 0.0.3a, an alpha.
 
-## 1. What fugon is
+## 1. What lcod is
 
-Fugon is a code editor with two front ends: `fugon`, which runs in a terminal, and `fugon-desktop`, which runs in a window. Both drive the same editor core, so a file, a selection, a search or a language-server answer behaves the same in either. It is non-modal: typing always inserts text. Everything that is not typing is behind one leader key, `Alt+K`, whose chords are plain letters; a which-key list shows what can follow. Multiple carets are a first-class part of editing, and the text tools that many editors leave to plugins — case changes, sorting, sequences, trimming, recorded command sequences — are built in. It also has a language server (completion, hover, go to definition, format document and selection, diagnostics) and a debugger. Git awareness shows what changed since the last commit and the current branch (section 10). This is an alpha, for Linux only.
+Lcod is a code editor with two front ends: `lcod`, which runs in a terminal, and `lcod-desktop`, which runs in a window. Both drive the same editor core, so a file, a selection, a search or a language-server answer behaves the same in either. It is non-modal: typing always inserts text. Everything that is not typing is behind one leader key, `Alt+K`, whose chords are plain letters; a which-key list shows what can follow. Multiple carets are a first-class part of editing, and the text tools that many editors leave to plugins — case changes, sorting, sequences, trimming, recorded command sequences — are built in. It also has a language server (completion, hover, go to definition, format document and selection, diagnostics) and a debugger. Git awareness shows what changed since the last commit and the current branch (section 10). This is an alpha, for Linux only.
 
 ## 2. Install and run
 
@@ -15,17 +15,17 @@ The release tarball has an `install.sh` (`--prefix DIR`, default `~/.local`; `--
 ### Running
 
 ```
-fugon file.zig
-fugon-desktop file.zig
-fugon
-fugon-desktop
+lcod file.zig
+lcod-desktop file.zig
+lcod
+lcod-desktop
 ```
 
 Each program takes any number of files and opens them as buffers; the first file replaces the empty startup buffer. With no file, the editor starts with an empty buffer named `untitled`.
 
 The root directory is the directory you started the editor in. Relative paths in prompts and pickers are resolved against it, and a file inside it is shown by its path relative to it.
 
-`fugon --version` (or `-V`) prints the version and the platform and exits; `fugon --help` (or `-h`) prints the usage, the options and the environment variables the editor reads, and exits. `fugon-desktop` takes the same options, except `--embed`, which only `fugon` has: it runs the editor with no terminal, speaking a protocol on standard input and output, for tests and for programs that host the editor (`docs/EMBED.md`). An unknown option starting with `-` prints an error and exits with status 2; `--` ends the options, so a file whose name starts with `-` can follow it.
+`lcod --version` (or `-V`) prints the version and the platform and exits; `lcod --help` (or `-h`) prints the usage, the options and the environment variables the editor reads, and exits. `lcod-desktop` takes the same options, except `--embed`, which only `lcod` has: it runs the editor with no terminal, speaking a protocol on standard input and output, for tests and for programs that host the editor (`docs/EMBED.md`). An unknown option starting with `-` prints an error and exits with status 2; `--` ends the options, so a file whose name starts with `-` can follow it.
 
 ## 3. The basics
 
@@ -57,9 +57,9 @@ On Linux the editor does not poll the disk while idle: it watches the open files
 
 ### Sessions
 
-The files that are open, each one's caret and which file was current are kept in `.fugon/session.zon` under the root. Unsaved text is never kept, and a buffer with no file is left out; a file that is gone when the session comes back is skipped, and a caret past the end of a shorter file is clamped to the text. At most 64 files are kept, in the order they were opened. `FUGON_NO_SESSION` set to any value turns sessions off: nothing is restored and nothing is kept.
+The files that are open, each one's caret and which file was current are kept in `.lcod/session.zon` under the root. Unsaved text is never kept, and a buffer with no file is left out; a file that is gone when the session comes back is skipped, and a caret past the end of a shorter file is clamped to the text. At most 64 files are kept, in the order they were opened. `LCOD_NO_SESSION` set to any value turns sessions off: nothing is restored and nothing is kept.
 
-In both editors the session is read at the start and written at quit **only when no file was named on the command line**: `fugon` alone brings the project's last session back, while `fugon notes.txt` (or an `$EDITOR` call) opens just that file and leaves the session alone. Opening the files goes through the usual recent-files path. The panes' layout is not kept yet. See `docs/design-session.md`.
+In both editors the session is read at the start and written at quit **only when no file was named on the command line**: `lcod` alone brings the project's last session back, while `lcod notes.txt` (or an `$EDITOR` call) opens just that file and leaves the session alone. Opening the files goes through the usual recent-files path. The panes' layout is not kept yet. See `docs/design-session.md`.
 
 ### Buffers
 
@@ -92,7 +92,7 @@ In the window, the clipboard is the system clipboard; `Alt+K e s` does the same 
 There are two kinds, and each says only what it is responsible for.
 
 - **A pane's bar** (the row under each pane, a quiet band) says what the pane holds: on the left the file's name, the path relative to the root, with `*` when it has unsaved changes and `[CHANGED ON DISK]` when the file changed on disk while it had unsaved changes; on the right the caret's place and the size, `12:6  59 lines` (line and column, both 1-based; the column counts characters, not display cells).
-- **The window's bar** (the last row) has no background: it sits at the bottom as plain text, in both editors. On the left it says the root folder with the home folder written as `~` and the branch after a colon (`~/code/fugon:dev`; the folder alone when there is no branch), then the language server's diagnostic under the caret (`error: ...`, `warning: ...`, `info: ...` or `hint: ...`) and the debugger's last message (`stopped at ...`); a message of the editor's own (`saved`, `not found`, ...) replaces those until the next key. On the right it says the states that are on, as small coloured words: `3 carets`, `SELECT`, `REC`, `find 2/7` (a search is active; this is the current match), `CRLF`, the buffer's number `[2/3]`, and `LEADER` while a chord is in progress. A prompt takes this row.
+- **The window's bar** (the last row) has no background: it sits at the bottom as plain text, in both editors. On the left it says the root folder with the home folder written as `~` and the branch after a colon (`~/code/lcod:dev`; the folder alone when there is no branch), then the language server's diagnostic under the caret (`error: ...`, `warning: ...`, `info: ...` or `hint: ...`) and the debugger's last message (`stopped at ...`); a message of the editor's own (`saved`, `not found`, ...) replaces those until the next key. On the right it says the states that are on, as small coloured words: `3 carets`, `SELECT`, `REC`, `find 2/7` (a search is active; this is the current match), `CRLF`, the buffer's number `[2/3]`, and `LEADER` while a chord is in progress. A prompt takes this row.
 
 The terminal editor takes its chrome colours — the caret's line, the status bar, the selection, search matches, the line numbers and those small labels — from the terminal's own background and foreground when the terminal says them (most do), so the look follows the terminal's theme, and keeps following it if the theme changes while the editor runs. When the terminal does not answer, or with `NO_COLOR`, the chrome is plain, like vi: reverse video, the palette's own colours and no tint. The window's colours are its own and do not follow the terminal.
 
@@ -198,7 +198,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K c e` | Expand selection | Grow each selection to the next larger piece of the syntax tree. | editor |
 | `Alt+K c r` | Shrink selection | Undo the last expansion of the selection. | editor |
 | `Alt+K d b` | Toggle breakpoint | Set or remove a breakpoint on the caret's line. | editor |
-| `Alt+K d s` | Launch configurations... | List the configurations of `.fugon/launch.zon` to start one; with no file, offer to create one or to run the language's default. | shell |
+| `Alt+K d s` | Launch configurations... | List the configurations of `.lcod/launch.zon` to start one; with no file, offer to create one or to run the language's default. | shell |
 | `Alt+K d r` | Start debugging | Start what `F5` would: the configuration used last, the default one, or the only one. | editor |
 | `Alt+K d c` | Continue | Run on to the next breakpoint. | editor |
 | `Alt+K d n` | Step over | Run to the next line of this function. | editor |
@@ -431,7 +431,7 @@ Typing, `Backspace`, `Delete`, `Enter` and `Tab` act at every caret, and one com
 
 Most keys are the same. These are the differences.
 
-| What | Terminal (`fugon`) | Window (`fugon-desktop`) |
+| What | Terminal (`lcod`) | Window (`lcod-desktop`) |
 |---|---|---|
 | Toggle comment | `Ctrl+/`, or `Alt+K t m` | `Alt+K t m`; the window has no slash key |
 | Delete word backward | `Ctrl+Backspace` only when the terminal reports it, else `Alt+Backspace` | `Ctrl+Backspace` or `Alt+Backspace` |
@@ -553,7 +553,7 @@ In the terminal editor the colours are the terminal's own palette (red, green, y
 
 Variant 1, the default, is arranged to resemble the Ayu themes: the keyword is warm, the function yellow and the type blue. The actual colours are the terminal theme's own.
 
-Under `quiet` only the first three columns apply. Set it with the environment variable `FUGON_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, `Alt+K l s` opens a list of every style (`quiet:1` to `quiet:6`, `rich:1` to `rich:6`, `none`), each with what it colours and the current one marked; Enter picks it. The command palette also has **Syntax colours: next density** and **Syntax colours: next variant**. The status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file, or `.syntax` in `settings.zon` (section 12), to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
+Under `quiet` only the first three columns apply. Set it with the environment variable `LCOD_SYNTAX`, as `quiet`, `rich`, `none`, or a density and a variant, `rich:3` (case does not matter; an unknown value means `quiet:1`; `none` has no variant). While the editor runs, `Alt+K l s` opens a list of every style (`quiet:1` to `quiet:6`, `rich:1` to `rich:6`, `none`), each with what it colours and the current one marked; Enter picks it. The command palette also has **Syntax colours: next density** and **Syntax colours: next variant**. The status bar says what the style is now (`syntax colours: rich:3`); that choice is not remembered, so put the variable in your shell's startup file, or `.syntax` in `settings.zon` (section 12), to keep it. The window editor does not read it: its colours are its own. `NO_COLOR` still turns all colour off.
 
 Extensions are compared without regard to case. A file over 2 MiB is not coloured. A buffer with no file is plain.
 
@@ -582,42 +582,42 @@ A server is started for a language the first time a file of that language is ope
 
 | Language | Server | Variable to replace it |
 |---|---|---|
-| Zig | `zls` | `FUGON_LSP_ZIG` |
-| C | `clangd` | `FUGON_LSP_C` |
-| JSON | none: highlighting only | `FUGON_LSP_JSON` names one |
-| Markdown | `marksman server` | `FUGON_LSP_MARKDOWN` |
-| Python | `pyright-langserver --stdio` | `FUGON_LSP_PYTHON` |
-| C# | `csharp-ls` | `FUGON_LSP_C_SHARP` |
-| SQL | none: highlighting only | `FUGON_LSP_SQL` names one |
-| JavaScript | `typescript-language-server --stdio` | `FUGON_LSP_JAVASCRIPT` |
-| TypeScript | `typescript-language-server --stdio` | `FUGON_LSP_TYPESCRIPT` |
-| TSX | `typescript-language-server --stdio` | `FUGON_LSP_TSX` |
-| HTML | `vscode-html-language-server --stdio` | `FUGON_LSP_HTML` |
-| CSS | `vscode-css-language-server --stdio` | `FUGON_LSP_CSS` |
-| YAML | `yaml-language-server --stdio` | `FUGON_LSP_YAML` |
-| TOML | `taplo lsp stdio` | `FUGON_LSP_TOML` |
-| Shell | `bash-language-server start` | `FUGON_LSP_BASH` |
-| Rust | `rust-analyzer` | `FUGON_LSP_RUST` |
-| Go | `gopls` | `FUGON_LSP_GO` |
-| C++ | `clangd` | `FUGON_LSP_CPP` |
-| Java | `jdtls` | `FUGON_LSP_JAVA` |
-| Kotlin | `kotlin-language-server` | `FUGON_LSP_KOTLIN` |
-| Dockerfile | `docker-langserver --stdio` | `FUGON_LSP_DOCKERFILE` |
-| Makefile | none: highlighting only | `FUGON_LSP_MAKE` names one |
-| XML | `lemminx` | `FUGON_LSP_XML` |
-| Lua | `lua-language-server` | `FUGON_LSP_LUA` |
-| PHP | `intelephense --stdio` | `FUGON_LSP_PHP` |
-| Ruby | `solargraph stdio` | `FUGON_LSP_RUBY` |
-| Swift | `sourcekit-lsp` | `FUGON_LSP_SWIFT` |
-| Haskell | `haskell-language-server-wrapper --lsp` | `FUGON_LSP_HASKELL` |
-| OCaml | `ocamllsp` | `FUGON_LSP_OCAML` |
-| OCaml interface | `ocamllsp` | `FUGON_LSP_OCAML_INTERFACE` |
-| Elixir | `elixir-ls` | `FUGON_LSP_ELIXIR` |
-| Protocol Buffers | `protols` | `FUGON_LSP_PROTO` |
-| Nix | `nil` | `FUGON_LSP_NIX` |
-| PowerShell | none: highlighting only | `FUGON_LSP_POWERSHELL` names one |
-| GLSL | none: highlighting only | `FUGON_LSP_GLSL` names one |
-| SCSS | `some-sass-language-server --stdio` | `FUGON_LSP_SCSS` |
+| Zig | `zls` | `LCOD_LSP_ZIG` |
+| C | `clangd` | `LCOD_LSP_C` |
+| JSON | none: highlighting only | `LCOD_LSP_JSON` names one |
+| Markdown | `marksman server` | `LCOD_LSP_MARKDOWN` |
+| Python | `pyright-langserver --stdio` | `LCOD_LSP_PYTHON` |
+| C# | `csharp-ls` | `LCOD_LSP_C_SHARP` |
+| SQL | none: highlighting only | `LCOD_LSP_SQL` names one |
+| JavaScript | `typescript-language-server --stdio` | `LCOD_LSP_JAVASCRIPT` |
+| TypeScript | `typescript-language-server --stdio` | `LCOD_LSP_TYPESCRIPT` |
+| TSX | `typescript-language-server --stdio` | `LCOD_LSP_TSX` |
+| HTML | `vscode-html-language-server --stdio` | `LCOD_LSP_HTML` |
+| CSS | `vscode-css-language-server --stdio` | `LCOD_LSP_CSS` |
+| YAML | `yaml-language-server --stdio` | `LCOD_LSP_YAML` |
+| TOML | `taplo lsp stdio` | `LCOD_LSP_TOML` |
+| Shell | `bash-language-server start` | `LCOD_LSP_BASH` |
+| Rust | `rust-analyzer` | `LCOD_LSP_RUST` |
+| Go | `gopls` | `LCOD_LSP_GO` |
+| C++ | `clangd` | `LCOD_LSP_CPP` |
+| Java | `jdtls` | `LCOD_LSP_JAVA` |
+| Kotlin | `kotlin-language-server` | `LCOD_LSP_KOTLIN` |
+| Dockerfile | `docker-langserver --stdio` | `LCOD_LSP_DOCKERFILE` |
+| Makefile | none: highlighting only | `LCOD_LSP_MAKE` names one |
+| XML | `lemminx` | `LCOD_LSP_XML` |
+| Lua | `lua-language-server` | `LCOD_LSP_LUA` |
+| PHP | `intelephense --stdio` | `LCOD_LSP_PHP` |
+| Ruby | `solargraph stdio` | `LCOD_LSP_RUBY` |
+| Swift | `sourcekit-lsp` | `LCOD_LSP_SWIFT` |
+| Haskell | `haskell-language-server-wrapper --lsp` | `LCOD_LSP_HASKELL` |
+| OCaml | `ocamllsp` | `LCOD_LSP_OCAML` |
+| OCaml interface | `ocamllsp` | `LCOD_LSP_OCAML_INTERFACE` |
+| Elixir | `elixir-ls` | `LCOD_LSP_ELIXIR` |
+| Protocol Buffers | `protols` | `LCOD_LSP_PROTO` |
+| Nix | `nil` | `LCOD_LSP_NIX` |
+| PowerShell | none: highlighting only | `LCOD_LSP_POWERSHELL` names one |
+| GLSL | none: highlighting only | `LCOD_LSP_GLSL` names one |
+| SCSS | `some-sass-language-server --stdio` | `LCOD_LSP_SCSS` |
 
 JavaScript, TypeScript and TSX share one program, but each language starts its own copy of it: a `.ts` and a `.tsx` file open together run two servers. C and C++ share `clangd` the same way: each language starts its own copy. OCaml and OCaml interface share `ocamllsp` the same way. JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The variable is a command line, split at spaces.
 
@@ -625,11 +625,11 @@ A missing server changes nothing else: the editor keeps working without diagnost
 
 ### The list of languages
 
-`Alt+K l l` (or the palette's **Languages...**) lists every language of the table, one row each, in the table's order: its name, then what its server is doing, and (when open buffers use it) how many. The state is `servers off` when `FUGON_NO_LSP` is set, `highlighting only` for a language with no server (SQL, for instance: this is not an error), and otherwise the server program's name with `not found` (not on `PATH`), `found` (on `PATH`, not started), `running`, `failed to start` or `stopped`. A row therefore reads `Python  pyright-langserver: running  2 open` or `Rust  rust-analyzer: not found`. The list is how the editor says a missing program out loud: a missing server is never an error anywhere else.
+`Alt+K l l` (or the palette's **Languages...**) lists every language of the table, one row each, in the table's order: its name, then what its server is doing, and (when open buffers use it) how many. The state is `servers off` when `LCOD_NO_LSP` is set, `highlighting only` for a language with no server (SQL, for instance: this is not an error), and otherwise the server program's name with `not found` (not on `PATH`), `found` (on `PATH`, not started), `running`, `failed to start` or `stopped`. A row therefore reads `Python  pyright-langserver: running  2 open` or `Rust  rust-analyzer: not found`. The list is how the editor says a missing program out loud: a missing server is never an error anywhere else.
 
 Type to narrow the list, Up and Down to move, `Enter` to see the health check of the selected language, and `Esc` to close the list. `Tab` on a row opens a small menu: **Check health** always; **Copy server command** when the language has one (it puts the command line, as the editor runs it, on the clipboard and says `copied server command`); **Copy install hint** when the table has a hint (it says `copied install hint`). Up and Down move in the menu, `Enter` does the action and goes back to the list, and `Esc` (or Left) goes back without doing anything.
 
-The health check is a list titled `<language>: health`, one row per fact, with `ok`, `warn`, `bad` or `info` after it. It says whether the syntax is in this build; the server command in force and where it came from (the language table or `FUGON_LSP_<NAME>`); whether the program is on `PATH` and, when it is not, the table's install hint. When there is one, `runs from {path}` names the copy the editor would run, and `{n} more on PATH behind it (which -a {program})` warns that other copies of the same name are behind it: a stale copy earlier on `PATH` is how a good one stops working (`which -a` lists them all). The check then says the server's state this session and, for one that failed to start or stopped, the first line it wrote on its standard error (`server said: ModuleNotFoundError: No module named 'pyright'`): that line is usually the reason. While the server runs, the check shows the features it said in its `initialize` answer that it has (`can: ...`) and those it does not (`cannot: ...`), which explains why one command works with one server and does nothing with another. Last come the editor's other tools: the debugger (`FUGON_DAP`) and git, found on `PATH` or not, and `debugger: off (FUGON_NO_DAP)` and `git: off (FUGON_NO_VCS)` when those are switched off. The server's exit status is not shown, and on Windows its standard error is not read yet, so there the report stops at `server failed to start`. `Esc` in the check goes back to the list on the same row; `Enter` does nothing there.
+The health check is a list titled `<language>: health`, one row per fact, with `ok`, `warn`, `bad` or `info` after it. It says whether the syntax is in this build; the server command in force and where it came from (the language table or `LCOD_LSP_<NAME>`); whether the program is on `PATH` and, when it is not, the table's install hint. When there is one, `runs from {path}` names the copy the editor would run, and `{n} more on PATH behind it (which -a {program})` warns that other copies of the same name are behind it: a stale copy earlier on `PATH` is how a good one stops working (`which -a` lists them all). The check then says the server's state this session and, for one that failed to start or stopped, the first line it wrote on its standard error (`server said: ModuleNotFoundError: No module named 'pyright'`): that line is usually the reason. While the server runs, the check shows the features it said in its `initialize` answer that it has (`can: ...`) and those it does not (`cannot: ...`), which explains why one command works with one server and does nothing with another. Last come the editor's other tools: the debugger (`LCOD_DAP`) and git, found on `PATH` or not, and `debugger: off (LCOD_NO_DAP)` and `git: off (LCOD_NO_VCS)` when those are switched off. The server's exit status is not shown, and on Windows its standard error is not read yet, so there the report stops at `server failed to start`. `Esc` in the check goes back to the list on the same row; `Enter` does nothing there.
 
 In the terminal, diagnostics are underlined: errors and warnings with a curly underline, information and hints with a dotted one. In the window, each is a thin coloured bar under the text. A line with a diagnostic has a mark in the gutter's first column (where a breakpoint's dot is, when there is none): red for an error, yellow for a warning, blue for information and hints; it is a `!` or a dot in the terminal and a small square in the window. The message for the most serious diagnostic under the caret is shown in the status bar. A diagnostic is placed only while the text is still the text the server was told about.
 
@@ -651,7 +651,7 @@ Rename is `Alt+K l n`. The prompt (`Rename to`) starts with the name under the c
 
 Code actions are `Alt+K l x`. They ask the server what it can do for the selection, or at the caret when nothing is selected (`textDocument/codeAction`), and list the answers under the title `Code actions`: a row is the action's title, with its kind (`quickfix`, `refactor.extract`, ...) dimmed after it when it has one, and the action the server marks as preferred says `preferred` in the keys column. The rows keep the server's order; type to narrow the list, Up and Down move, `Enter` closes it and applies the selected action, and `Esc` closes it and applies nothing. The action's edits are applied as a rename's are: one undo step per file, and files that were not open are opened and left unsaved. Only actions that carry their own edit are listed: an action that is only a command, or that needs a second round trip (`codeAction/resolve`, which real servers use for many actions), is skipped, so some servers offer fewer actions than their own editor does. A list that arrives while a prompt or another list has the keys is dropped, with `code actions: close the prompt first`, so what you are typing is kept. A server that cannot answer sets `code actions failed: ...` with its message, and a text that changes before the answer comes sets `text changed while asking: no code actions`. Applying an action that was listed for an older text is refused (`text changed since the actions were listed: not applied`).
 
-The language-server variables are `FUGON_NO_LSP` (any value keeps all servers off) and one per language, `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG`, `FUGON_LSP_C`, `FUGON_LSP_C_SHARP` for C#, `FUGON_LSP_JSON`, and so on for every language in the table above. Each is a command line whose words are separated by spaces, tabs or line breaks, to run another server for that language; a value with no words (empty or only blanks) keeps the language's default command. JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The full list is in section 12.
+The language-server variables are `LCOD_NO_LSP` (any value keeps all servers off) and one per language, `LCOD_LSP_<NAME>`, where `<NAME>` is the language's name in capitals: `LCOD_LSP_ZIG`, `LCOD_LSP_C`, `LCOD_LSP_C_SHARP` for C#, `LCOD_LSP_JSON`, and so on for every language in the table above. Each is a command line whose words are separated by spaces, tabs or line breaks, to run another server for that language; a value with no words (empty or only blanks) keeps the language's default command. JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so there is nothing to replace, but their variables name one and switch it on. The full list is in section 12.
 
 ## 9. Debugging
 
@@ -678,15 +678,15 @@ The editor keeps each breakpoint's condition and log message with the breakpoint
 | `Shift+F11`, `Alt+K d o` | Step out: run until this function returns |
 | `Shift+F5`, `Alt+K d x` | Stop debugging |
 
-Start reads `.fugon/launch.zon` under the root. `F5` starts the configuration used last in this session, else the one the file names as `.default`, else its only configuration; with several and none chosen, and with no file when `launch_default` is `ask` (the default), it opens the launch picker, below. A bad file says its line and starts nothing (`launch.zon:LINE:COLUMN: ...`), and a `launch_default` other than `ask` decides what happens with no file (below). `Alt+K d r` starts what `F5` would; `Alt+K d s` always opens the picker. The adapter starts in the root, every open buffer's breakpoints are given to it, and the program runs. Continue and the steps need a program that is stopped.
+Start reads `.lcod/launch.zon` under the root. `F5` starts the configuration used last in this session, else the one the file names as `.default`, else its only configuration; with several and none chosen, and with no file when `launch_default` is `ask` (the default), it opens the launch picker, below. A bad file says its line and starts nothing (`launch.zon:LINE:COLUMN: ...`), and a `launch_default` other than `ask` decides what happens with no file (below). `Alt+K d r` starts what `F5` would; `Alt+K d s` always opens the picker. The adapter starts in the root, every open buffer's breakpoints are given to it, and the program runs. Continue and the steps need a program that is stopped.
 
 ### The launch picker
 
-`Alt+K d s` opens a list of the configurations of `.fugon/launch.zon`, and so does `F5` when it cannot choose one. A row is `name  language  program`, with the program as written (`main  zig  ${workspaceFolder}/prog`): the configurations for the current buffer's language come first, the others after, each group in the file's order, and a configuration with no language shows `any`. The file's default says `default` on its row, the configuration started last in this session `last used` (and `default, last used` when it is both). The last used is selected at first, else the default, else the first row. Typing narrows the rows, Up and Down move, `Enter` starts the selected configuration, and `Esc` closes the picker.
+`Alt+K d s` opens a list of the configurations of `.lcod/launch.zon`, and so does `F5` when it cannot choose one. A row is `name  language  program`, with the program as written (`main  zig  ${workspaceFolder}/prog`): the configurations for the current buffer's language come first, the others after, each group in the file's order, and a configuration with no language shows `any`. The file's default says `default` on its row, the configuration started last in this session `last used` (and `default, last used` when it is both). The last used is selected at first, else the default, else the first row. Typing narrows the rows, Up and Down move, `Enter` starts the selected configuration, and `Esc` closes the picker.
 
-With no file, the picker offers `Run the built-in default for {language}` (from memory, writing nothing) and `Create .fugon/launch.zon for {language}` (writes the language's default, then shows its new row). A language with no built-in default has neither, and with nothing to offer the status bar says `no .fugon/launch.zon, and no default launch configuration for {language}` (or `for this file`).
+With no file, the picker offers `Run the built-in default for {language}` (from memory, writing nothing) and `Create .lcod/launch.zon for {language}` (writes the language's default, then shows its new row). A language with no built-in default has neither, and with nothing to offer the status bar says `no .lcod/launch.zon, and no default launch configuration for {language}` (or `for this file`).
 
-`Tab` on a configuration opens its menu: `Start` (the same as `Enter`), `Copy program path` (the program as written, on the clipboard, saying `copied program path`) and `Open launch.zon` (opens `.fugon/launch.zon` under the root and closes the picker). The built-in and create rows have no menu. The picker closes before the chosen command runs, so a command that opens a prompt or a list of its own has the keys.
+`Tab` on a configuration opens its menu: `Start` (the same as `Enter`), `Copy program path` (the program as written, on the clipboard, saying `copied program path`) and `Open launch.zon` (opens `.lcod/launch.zon` under the root and closes the picker). The built-in and create rows have no menu. The picker closes before the chosen command runs, so a command that opens a prompt or a list of its own has the keys.
 
 ### What is shown
 
@@ -702,7 +702,7 @@ The **Breakpoints** tab is the list of every breakpoint of the open files: the f
 
 The other tabs are the stop's: Stack (Enter selects a frame; the caret and the execution mark go to it), Variables (Left and Right close and open a scope or a value), Watch (`a` adds an expression, Delete removes one), Console (`e` evaluates an expression; the answers stay) and Output (what the debugged program printed).
 
-### `.fugon/launch.zon`
+### `.lcod/launch.zon`
 
 The file is a Zig object literal, as `settings.zon` is: comments and trailing commas are fine, and the keys are the `.zon` form. It holds one or more configurations and, optionally, the name of the one `F5` runs without asking. Only `program` is required; `name`, `language`, `args`, `cwd` and `adapter` are optional.
 
@@ -728,7 +728,7 @@ The file is a Zig object literal, as `settings.zon` is: comments and trailing co
 
 `${workspaceFolder}` is the root folder. `${file}`, `${fileDirname}` and `${fileBasenameNoExtension}` are the current buffer's file: its absolute path, the folder it is in, and its name without the extension. A variable with nothing to stand for (the file's ones when the buffer has no file) and any other `${...}` stay as written; the core reads no environment, so there is no `${env:...}`. `cwd` defaults to the workspace folder and `name` to `launch`.
 
-`language` is the language's tag from the language table (`zig`, `c`, `cpp`, `rust`, `c_sharp`, `javascript`, ...), and it chooses the debug adapter for that configuration; with none, the current buffer's language chooses it. `adapter` is a command line that replaces it (`.adapter = .{ "lldb-dap" }`), and `FUGON_DAP` replaces every adapter. Other keys are accepted and ignored.
+`language` is the language's tag from the language table (`zig`, `c`, `cpp`, `rust`, `c_sharp`, `javascript`, ...), and it chooses the debug adapter for that configuration; with none, the current buffer's language chooses it. `adapter` is a command line that replaces it (`.adapter = .{ "lldb-dap" }`), and `LCOD_DAP` replaces every adapter. Other keys are accepted and ignored.
 
 A malformed file says `launch.zon:LINE:COLUMN: ...` with the first problem, a file with no configurations says `launch.zon: no configurations`, and a `.default` that names no configuration says so. A missing file is what `launch_default` decides about, below.
 
@@ -739,20 +739,20 @@ A malformed file says `launch.zon:LINE:COLUMN: ...` with the first problem, a fi
 | Value | What `F5` does |
 |---|---|
 | `ask` (the default) | opens the launch picker, which offers to create one or to run the language's default |
-| `create` | writes `.fugon/launch.zon` with the language's default and starts it (`created .fugon/launch.zon: check the program`) |
+| `create` | writes `.lcod/launch.zon` with the language's default and starts it (`created .lcod/launch.zon: check the program`) |
 | `builtin` | runs the language's default from memory, writing nothing |
-| `off` | says `no .fugon/launch.zon` |
+| `off` | says `no .lcod/launch.zon` |
 
-The built-in default exists for Zig (`${workspaceFolder}/zig-out/bin/<root folder's name>`), Rust (`${workspaceFolder}/target/debug/<name>`, from the `[package]` table of `Cargo.toml`), C and C++ (`${workspaceFolder}/a.out`). A language without a debugger, and a buffer with no file or language, has none: `F5`, the create action and the built-in run say `no default launch configuration for <language>` (or `for this buffer`) and write nothing. A file is never written over one that is there (`.fugon/launch.zon already exists`). The create action and the built-in run are in the command palette as **Create launch.zon** and **Start debugging with the language's default**, and in the launch picker as its last rows.
+The built-in default exists for Zig (`${workspaceFolder}/zig-out/bin/<root folder's name>`), Rust (`${workspaceFolder}/target/debug/<name>`, from the `[package]` table of `Cargo.toml`), C and C++ (`${workspaceFolder}/a.out`). A language without a debugger, and a buffer with no file or language, has none: `F5`, the create action and the built-in run say `no default launch configuration for <language>` (or `for this buffer`) and write nothing. A file is never written over one that is there (`.lcod/launch.zon already exists`). The create action and the built-in run are in the command palette as **Create launch.zon** and **Start debugging with the language's default**, and in the launch picker as its last rows.
 
 ### The adapter and its variables
 
-The adapter for a configuration is its language's (`lldb-dap` for Zig, C, C++ and Rust), or the configuration's own `.adapter`. `FUGON_DAP` replaces every adapter's command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `FUGON_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
+The adapter for a configuration is its language's (`lldb-dap` for Zig, C, C++ and Rust), or the configuration's own `.adapter`. `LCOD_DAP` replaces every adapter's command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `LCOD_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
 
 ## 9b. Markers
 
 A marker is a line you mark for yourself, with an optional short note: a place to come back to, a reminder, a bookmark. It belongs
-to the project, not to the file: the marks are kept in `.fugon/marks.zon` under the root, and a mark moves with its line when the
+to the project, not to the file: the marks are kept in `.lcod/marks.zon` under the root, and a mark moves with its line when the
 text above it changes, as a breakpoint does. Marks survive closing the file and the editor. A mark on a line that is deleted goes
 with it. A file outside the root is kept by its absolute path; a mark of a file that is gone is kept, because the file may come
 back. A mark is a small blue `▪` in the terminal's first gutter column, a small blue triangle in the window's (below the debugger's marks in priority: a breakpoint or the stopped line wins the column).
@@ -779,7 +779,7 @@ the list, the file, and the marks that move with the text) is done. The palette 
 
 ## 10. Git
 
-Fugon reads git so you can see what you have changed without leaving the editor. It needs the `git` program on your `PATH` and a file inside a repository; with neither, nothing is shown and nothing complains.
+Lcod reads git so you can see what you have changed without leaving the editor. It needs the `git` program on your `PATH` and a file inside a repository; with neither, nothing is shown and nothing complains.
 
 **Change marks.** The gutter shows how the text in the buffer differs from the last commit (`HEAD`), and follows the text as you type (it is recomputed about 150 milliseconds after you stop typing):
 
@@ -791,7 +791,7 @@ Fugon reads git so you can see what you have changed without leaving the editor.
 
 In the terminal the bar is in the last column of the gutter, between the line numbers and the text; in the window it sits at the gutter's right edge. The three marks differ in shape as well as colour. A file that is not in the last commit (a new file, or one that git ignores) shows no marks. A file of more than 20,000 lines, or whose committed version is over 4 MiB, is not compared. A change that rewrites nearly everything is shown as one block.
 
-**The branch.** The window's status bar shows the checked-out branch after the root folder, separated by a colon: `~/code/fugon:dev`. With a detached head it shows `(@` and the first seven characters of the commit`)`. Outside a repository only the folder is shown. A checkout, or a commit made from another tool, is noticed within about half a second and the marks are made again against the new commit.
+**The branch.** The window's status bar shows the checked-out branch after the root folder, separated by a colon: `~/code/lcod:dev`. With a detached head it shows `(@` and the first seven characters of the commit`)`. Outside a repository only the folder is shown. A checkout, or a commit made from another tool, is noticed within about half a second and the marks are made again against the new commit.
 
 **Blame.** The status bar says who last changed the line the caret is on, as `Ada Lovelace, 3 days ago: first commit`: the author, how long ago the commit was made and the first line of its message (`{author}, {age}` when the message is empty). It is asked of `git blame` only after the caret has stayed on one line of a saved buffer for about 300 milliseconds; moving through a file starts no git process. A buffer with unsaved changes is not asked, because git reads the file on disk and its line numbers are the buffer's only while nothing was edited: a line you changed or added says `Not committed yet`, and the other lines say nothing. A new commit, a checkout or a save is asked again; a file that is not tracked, and a failing git, show nothing at all.
 
@@ -807,7 +807,7 @@ In the terminal the bar is in the last column of the gutter, between the line nu
 
 **The changed files.** The core keeps the list `git status` gives for the project (every modified, added, deleted, renamed, untracked or conflicted path, sorted, relative to the root, ignored files left out), asked at most every three seconds and never on a keypress. The picker that shows it is not in this version yet; see "Not yet".
 
-**Turning it off.** `FUGON_NO_VCS` set to any value turns all of this off: no marks, no branch, no changed-files list, and `git` is never started.
+**Turning it off.** `LCOD_NO_VCS` set to any value turns all of this off: no marks, no branch, no changed-files list, and `git` is never started.
 
 Not in this version: staging or committing (use your terminal for that), a diff view, marks for a file that is new, a key for "Revert change" and the picker for the changed files.
 
@@ -871,9 +871,9 @@ The recent lists are kept in `recent.txt` next to `settings.zon` (50 files, 20 d
 
 The editor reads one settings file, `settings.zon`, once at startup; a change takes effect after a restart. A missing file is the defaults and no message. It looks for the file in this order:
 
-1. the path `FUGON_CONFIG` names, when it names one;
-2. `fugon/settings.zon` under `XDG_CONFIG_HOME`;
-3. `~/.config/fugon/settings.zon` (`HOME`), on Windows `fugon\settings.zon` under `APPDATA`.
+1. the path `LCOD_CONFIG` names, when it names one;
+2. `lcod/settings.zon` under `XDG_CONFIG_HOME`;
+3. `~/.config/lcod/settings.zon` (`HOME`), on Windows `lcod\settings.zon` under `APPDATA`.
 
 When none of those variables is set there is no settings file. The file is a Zig object literal that names only what it changes; everything else keeps its default:
 
@@ -881,7 +881,7 @@ When none of those variables is set there is no settings file. The file is a Zig
 .{
     // how wide a tab is, in columns: 1 to 16 (default: 4)
     .tab_width = 4,
-    // the terminal editor's syntax colours, as `FUGON_SYNTAX` says them: quiet, rich, none, or a density and a variant (default: quiet:1)
+    // the terminal editor's syntax colours, as `LCOD_SYNTAX` says them: quiet, rich, none, or a density and a variant (default: quiet:1)
     .syntax = "rich:2",
     // typing an opening bracket or quote also types the closing one (default: true)
     .auto_close = false,
@@ -891,7 +891,7 @@ When none of those variables is set there is no settings file. The file is a Zig
     .trim_trailing_whitespace = false,
     // a save adds the line break a non-empty text lacks at its end (default: false)
     .final_newline = false,
-    // what F5 does when there is no .fugon/launch.zon: ask, create, builtin or off (default: ask)
+    // what F5 does when there is no .lcod/launch.zon: ask, create, builtin or off (default: ask)
     .launch_default = .ask,
     // the window editor's buffer text size, in logical pixels, 8 to 48 (default: 13)
     .font_size = 13,
@@ -904,7 +904,7 @@ When none of those variables is set there is no settings file. The file is a Zig
 }
 ```
 
-The fields are `tab_width`, `syntax`, `auto_close`, `disk_checks`, `format_on_save`, `trim_trailing_whitespace`, `final_newline`, `launch_default`, `font_size`, `shell_font_size`, `theme`, `pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, `pane_dim`, `pane_focus_border` and `bindings`. The `pane_` fields are the window editor's; the first four are in pixels: `pane_gap` (default 6) is the gap between panes and round the window, `pane_radius` (6) the corner radius of a pane, `pane_border` (1) its border's width, and `pane_grab` (14) the height of the bar that shows at a pane's top when the pointer comes near it (to move the pane by it); each has a range (`0` to `32`, `0` to `32`, `0` to `8`, `4` to `40`), and a value outside it is a problem the editor says, as for `tab_width`. `pane_dim` (default 30, `0` to `80`) is how many percent the panes that do not have the focus are dimmed, and `pane_focus_border` (default `false`) highlights the focused pane's border as well. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `FUGON_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `disk_checks` (default `true`) is whether the editor looks at the open files on disk now and then (section 4); the status bar's last dot shows it. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works. `format_on_save = true` makes a save first ask the language server to format the file, and write the formatted text; it is off at first, needs a ready server for the file (section 8), waits for it at most five seconds, and writes the file at once when there is no server, when the server fails, or when it takes too long. Typing while a save waits cancels that save and says so in the status bar. `trim_trailing_whitespace = true` makes a save take the spaces and tabs off the end of every line, the last one included; it does nothing in Markdown (`.md`, `.markdown`), where two trailing spaces are a line break. `final_newline = true` makes a save add one line break when a non-empty text does not end with one; a text that ends in several blank lines is left as it is. Both are one undo step, made before the bytes are written, so `save`, `save all`, `save as` and format on save all tidy, while a save refused because the file changed on disk tidies nothing. `launch_default` picks what `F5` does when there is no `.fugon/launch.zon` (section 9): `ask` (default) opens the launch picker, `create` writes the language's default and starts it, `builtin` runs it from memory without writing, and `off` says there is none. `font_size` and `shell_font_size` are the window editor's two text sizes in logical pixels, `8` to `48`, both `13` at first: the buffer's (the text, gutter, carets, selections and line marks, and the rows and columns the editor lays out) and the chrome's (the pane bars and the window's bar, the lists, the prompts, the hover box and the completion list's text); a value outside the range is a problem the editor says, as for `tab_width`. `Ctrl+=` and `Ctrl+-` change the buffer's for the session (section 5), and the terminal editor reads and ignores both. `theme` is the window editor's theme: `"dark"` (default), `"light"`, or the name of a file `themes/<name>.zon` next to the settings file (section 5); the terminal editor ignores it. The name is checked for its shape (not empty, at most 64 bytes, no folder, no `..`, no leading dot and no `.zon` extension); whether the file is there is the window's business.
+The fields are `tab_width`, `syntax`, `auto_close`, `disk_checks`, `format_on_save`, `trim_trailing_whitespace`, `final_newline`, `launch_default`, `font_size`, `shell_font_size`, `theme`, `pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, `pane_dim`, `pane_focus_border` and `bindings`. The `pane_` fields are the window editor's; the first four are in pixels: `pane_gap` (default 6) is the gap between panes and round the window, `pane_radius` (6) the corner radius of a pane, `pane_border` (1) its border's width, and `pane_grab` (14) the height of the bar that shows at a pane's top when the pointer comes near it (to move the pane by it); each has a range (`0` to `32`, `0` to `32`, `0` to `8`, `4` to `40`), and a value outside it is a problem the editor says, as for `tab_width`. `pane_dim` (default 30, `0` to `80`) is how many percent the panes that do not have the focus are dimmed, and `pane_focus_border` (default `false`) highlights the focused pane's border as well. `tab_width` is a number from `1` to `16` (default `4`): how wide a tab is drawn, and how many spaces `Tab`, `Enter` after an opening bracket and outdent use; it applies at startup, to every open buffer and to files opened later. `syntax` is the terminal editor's style (section 8), and `LCOD_SYNTAX`, when set, wins over the file; the window editor's colours are its theme's. `disk_checks` (default `true`) is whether the editor looks at the open files on disk now and then (section 4); the status bar's last dot shows it. `auto_close = false` makes an opening bracket or quote a plain insert: no closing half, no wrapping a selection and no stepping over a closer, and Backspace between an empty pair deletes one byte. The electric closer (a closer that dedents to its opener) still works. `format_on_save = true` makes a save first ask the language server to format the file, and write the formatted text; it is off at first, needs a ready server for the file (section 8), waits for it at most five seconds, and writes the file at once when there is no server, when the server fails, or when it takes too long. Typing while a save waits cancels that save and says so in the status bar. `trim_trailing_whitespace = true` makes a save take the spaces and tabs off the end of every line, the last one included; it does nothing in Markdown (`.md`, `.markdown`), where two trailing spaces are a line break. `final_newline = true` makes a save add one line break when a non-empty text does not end with one; a text that ends in several blank lines is left as it is. Both are one undo step, made before the bytes are written, so `save`, `save all`, `save as` and format on save all tidy, while a save refused because the file changed on disk tidies nothing. `launch_default` picks what `F5` does when there is no `.lcod/launch.zon` (section 9): `ask` (default) opens the launch picker, `create` writes the language's default and starts it, `builtin` runs it from memory without writing, and `off` says there is none. `font_size` and `shell_font_size` are the window editor's two text sizes in logical pixels, `8` to `48`, both `13` at first: the buffer's (the text, gutter, carets, selections and line marks, and the rows and columns the editor lays out) and the chrome's (the pane bars and the window's bar, the lists, the prompts, the hover box and the completion list's text); a value outside the range is a problem the editor says, as for `tab_width`. `Ctrl+=` and `Ctrl+-` change the buffer's for the session (section 5), and the terminal editor reads and ignores both. `theme` is the window editor's theme: `"dark"` (default), `"light"`, or the name of a file `themes/<name>.zon` next to the settings file (section 5); the terminal editor ignores it. The name is checked for its shape (not empty, at most 64 bytes, no folder, no `..`, no leading dot and no `.zon` extension); whether the file is there is the window's business.
 
 `bindings` is a list of leader chords of your own. A *chord* is the letters pressed after the leader (`Alt+K`), one to four lower case letters `a` to `z`: `"xu"` is `Alt+K`, `x`, `u`. An *action* is a catalog id such as `"text.upper"` or `"edit.toggle_comment"`, a shell action written `"shell:<name>"` such as `"shell:find"`, or `"none"`, which takes a built-in chord away. For example, `.bindings = .{ .{ .chord = "xu", .action = "text.upper" }, .{ .chord = "tm", .action = "none" } }` makes `Alt+K x u` uppercase the selection and removes the built-in `Alt+K t m` (toggle comment). A chord whose letters lead into a built-in menu adds to that menu; a longer chord whose first letter is not there yet starts a new menu, labelled with the letters pressed so far in the which-key list; a later entry for the same chord wins over an earlier one. Taking away a chord that is not there is not a problem.
 
@@ -912,19 +912,19 @@ A bad entry — a chord that is not one to four lower case letters, an action th
 
 `Alt+K f c`, or the palette entry "Open settings file", opens `settings.zon`. When it is not there, the editor creates the folder and the file, holding every setting as a commented example; an existing file is opened as it is, never overwritten. Changes apply after a restart: the file is read once at startup.
 
-The file is applied whole or not at all: a syntax error, an unknown field or a value of the wrong type leaves every setting at its default, and the editor names the first problem in one line as its startup message (`settings.zon:3:5: ...`). The one exception is `bindings`, whose bad entries are skipped and named one by one while the rest apply. `fugon --embed` does not read the file: an embedded host is deterministic and supplies everything itself.
+The file is applied whole or not at all: a syntax error, an unknown field or a value of the wrong type leaves every setting at its default, and the editor names the first problem in one line as its startup message (`settings.zon:3:5: ...`). The one exception is `bindings`, whose bad entries are skipped and named one by one while the rest apply. `lcod --embed` does not read the file: an embedded host is deterministic and supplies everything itself.
 
 The other configuration is the environment variables below.
 
 | Variable | Read by | What it does |
 |---|---|---|
-| `FUGON_CONFIG` | Both editors | The settings file to read, instead of the one under the configuration folder (section 12) |
-| `FUGON_NO_LSP` | Both editors | Any value keeps every language server off |
-| `FUGON_LSP_<NAME>` | Both editors | A command line, split at spaces, tabs and line breaks, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `FUGON_LSP_ZIG` replaces `zls`, `FUGON_LSP_C` replaces `clangd`, `FUGON_LSP_C_SHARP` (C#) replaces `csharp-ls`; a value with no words keeps the default; JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so their variables name one to start (section 8 lists them all) |
-| `FUGON_NO_DAP` | Both editors | Any value turns debugging off |
-| `FUGON_DAP` | Both editors | A command line, split at spaces, tabs and line breaks, to run instead of `lldb-dap`; a value with no words keeps the default |
-| `FUGON_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
-| `FUGON_SYNTAX` | Terminal only | The syntax colours: `quiet`, `rich` or `none`, optionally with a variant, `rich:2` (section 8) |
+| `LCOD_CONFIG` | Both editors | The settings file to read, instead of the one under the configuration folder (section 12) |
+| `LCOD_NO_LSP` | Both editors | Any value keeps every language server off |
+| `LCOD_LSP_<NAME>` | Both editors | A command line, split at spaces, tabs and line breaks, to run instead of the language's own server, where `<NAME>` is the language's name in capitals: `LCOD_LSP_ZIG` replaces `zls`, `LCOD_LSP_C` replaces `clangd`, `LCOD_LSP_C_SHARP` (C#) replaces `csharp-ls`; a value with no words keeps the default; JSON, SQL, Makefile, PowerShell and GLSL have no server by default, so their variables name one to start (section 8 lists them all) |
+| `LCOD_NO_DAP` | Both editors | Any value turns debugging off |
+| `LCOD_DAP` | Both editors | A command line, split at spaces, tabs and line breaks, to run instead of `lldb-dap`; a value with no words keeps the default |
+| `LCOD_TUI_TRACE` | Terminal only | A file path; one line per loop iteration is appended, for diagnosis |
+| `LCOD_SYNTAX` | Terminal only | The syntax colours: `quiet`, `rich` or `none`, optionally with a variant, `rich:2` (section 8) |
 | `NO_COLOR` | Terminal only | A non-empty value makes the terminal editor send no colours |
 
 The window editor does not read `NO_COLOR`; its colours are fixed.
@@ -951,9 +951,9 @@ These are known gaps in 0.0.3a, and nothing in this guide should be read as prom
 
 **There are no colours in the terminal.** If `NO_COLOR` is set to a non-empty value, the terminal editor sends no colours. Unset it and start again. The window does not read `NO_COLOR`.
 
-**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install the server section 8 names for the language, or set its variable (`FUGON_LSP_<NAME>`, such as `FUGON_LSP_ZIG`, `FUGON_LSP_C` or `FUGON_LSP_C_SHARP`) at another server, and start the editor again. JSON, SQL, Makefile, PowerShell and GLSL have no server by default; set `FUGON_LSP_JSON`, `FUGON_LSP_SQL`, `FUGON_LSP_MAKE`, `FUGON_LSP_POWERSHELL` or `FUGON_LSP_GLSL` to one to have it, and start the editor again.
+**A language server is not installed.** Nothing happens, and the editor works normally. There are no diagnostics, completion, hover, definitions or formatting for that language. The server is looked for when the first file of the language is opened and is not tried again during the session; install the server section 8 names for the language, or set its variable (`LCOD_LSP_<NAME>`, such as `LCOD_LSP_ZIG`, `LCOD_LSP_C` or `LCOD_LSP_C_SHARP`) at another server, and start the editor again. JSON, SQL, Makefile, PowerShell and GLSL have no server by default; set `LCOD_LSP_JSON`, `LCOD_LSP_SQL`, `LCOD_LSP_MAKE`, `LCOD_LSP_POWERSHELL` or `LCOD_LSP_GLSL` to one to have it, and start the editor again.
 
-**`zls` or `lldb-dap` is not found.** For a language server, see the previous item. For debugging, starting says `debug adapter not found: lldb-dap`; install `lldb-dap`, or set `FUGON_DAP` to its command line.
+**`zls` or `lldb-dap` is not found.** For a language server, see the previous item. For debugging, starting says `debug adapter not found: lldb-dap`; install `lldb-dap`, or set `LCOD_DAP` to its command line.
 
 **A key does not work in Ghostty or kitty.** Both support the kitty keyboard protocol, and the terminal editor turns it on when the terminal reports it. That is what makes `Ctrl+Backspace` and `Ctrl+Shift` plus a letter distinct. In a terminal without it, use `Alt+Backspace`, and use the leader chord or the command palette instead of a `Ctrl+Shift` key. Ghostty can also report mouse positions in pixels; the editor asks for cell reports and places clicks by cell.
 
@@ -965,7 +965,7 @@ Problems seen but not understood yet. If you meet one, a report with the steps b
 
 **The window editor crashed once (not reproduced).** Seen on 2026-11-22 with a build from the status-bar and path-suggestion work (commit `ed62040`), while using the window editor. What was being done at that moment is not known, and there is no stack trace. It could not be reproduced in a Debug build on X11 (through XWayland) with the path prompts and their Tab completion, the file browser, the palette on `Alt+P`, every list (including their row menus and `Close buffer`), splits and closing panes, mouse clicks and the wheel, and resizing the window down to a few pixels and back. It has not been tried on the native Wayland backend (input cannot be driven there by the test scripts), on a Release build, or with a language server or the debugger running. If it happens again:
 
-- start the window editor from a terminal (`fugon-desktop file`, or `zig-out/bin/fugon-desktop file` from a checkout) and keep the terminal open: a panic prints its message and stack there; a Debug build (`zig build`) prints the most;
+- start the window editor from a terminal (`lcod-desktop file`, or `zig-out/bin/lcod-desktop file` from a checkout) and keep the terminal open: a panic prints its message and stack there; a Debug build (`zig build`) prints the most;
 - note what you did just before (a chord, a list, a click, a resize, a split) and which session it was (Wayland or X11, one pane or several, a language server running);
 - report it with that.
 

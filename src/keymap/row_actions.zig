@@ -11,7 +11,7 @@
 //! - Which path a row means: the buffer's file; the file picker's entry in its directory; quick open's and the recent files' paths (absolute: `Ui.finder_paths`; the recent
 //!   directories' too); a place's file (`Ui.finder_hits`, relative to the root unless absolute).
 //! - A configuration row of the launch picker (`Alt+K d s`) has `Start` (the same as Enter on it), `Copy program path` (the program as written, saying `copied program path`)
-//!   and `Open launch.zon` (opens `.fugon/launch.zon` under the root; the picker closes). The built-in and create rows have no menu.
+//!   and `Open launch.zon` (opens `.lcod/launch.zon` under the root; the picker closes). The built-in and create rows have no menu.
 const std = @import("std");
 const editor = @import("editor");
 const keymap = @import("root.zig");
@@ -192,7 +192,7 @@ pub fn key(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Ui.Nav) !v
                 },
                 .open_launch_file => {
                     ui.hideFinder(gpa);
-                    _ = try rt.open(".fugon/launch.zon");
+                    _ = try rt.open(".lcod/launch.zon");
                 },
             }
         },
@@ -483,7 +483,7 @@ fn heapLanguage(gpa: std.mem.Allocator, title: []const u8, command: []const []co
     for (command, argv) |c, *a| a.* = try gpa.dupe(u8, c);
     return .{
         .title = try gpa.dupe(u8, title),
-        .variable = try gpa.dupe(u8, "FUGON_LSP_X"),
+        .variable = try gpa.dupe(u8, "LCOD_LSP_X"),
         .command = argv,
         .state = state,
         .found = found,
@@ -652,8 +652,8 @@ fn adapterMessage(fx: *Fx, snap: *editor.Snapshot) ![]const u8 {
 }
 
 fn writeLaunch(fx: *Fx, text: []const u8) !void {
-    try fx.tmp.dir.createDirPath(std.testing.io, ".fugon");
-    try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".fugon/launch.zon", .data = text });
+    try fx.tmp.dir.createDirPath(std.testing.io, ".lcod");
+    try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".lcod/launch.zon", .data = text });
 }
 
 const two_adapters =
@@ -706,7 +706,7 @@ test "the launch picker with no file offers to run the language's default or to 
     const items = fx.ui.finder.items.items;
     try std.testing.expectEqual(@as(usize, 2), items.len);
     try std.testing.expectEqualStrings("Run the built-in default for Zig", items[0].label);
-    try std.testing.expectEqualStrings("Create .fugon/launch.zon for Zig", items[1].label);
+    try std.testing.expectEqualStrings("Create .lcod/launch.zon for Zig", items[1].label);
     try std.testing.expectEqual(@as(usize, 0), fx.ui.finder.selected);
 
     try fx.key(.escape);
@@ -717,7 +717,7 @@ test "the launch picker with no file offers to run the language's default or to 
     try fx.ui.showLaunchPickerFrom(gpa, &none);
     none.deinit(gpa);
     try std.testing.expect(!fx.ui.finder.open);
-    try std.testing.expectEqualStrings("no .fugon/launch.zon, and no default launch configuration for Python", fx.ui.message.items);
+    try std.testing.expectEqualStrings("no .lcod/launch.zon, and no default launch configuration for Python", fx.ui.message.items);
 }
 
 test "Enter on a configuration starts that one (the file's index, not the row's) and closes the picker" {
@@ -751,7 +751,7 @@ test "the built-in row runs the default from memory; the create row writes the f
     try fx.init();
     defer fx.deinit();
     fx.rt.dap.enabled = true;
-    fx.rt.dap.command_from_env = true; // stands in for FUGON_DAP: the adapter that is tried is this one, not a real lldb-dap
+    fx.rt.dap.command_from_env = true; // stands in for LCOD_DAP: the adapter that is tried is this one, not a real lldb-dap
     fx.rt.dap.command = &.{"/no/such/adapter"};
     try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.zig", .data = "x\n" });
     _ = try fx.rt.open("a.zig");
@@ -763,13 +763,13 @@ test "the built-in row runs the default from memory; the create row writes the f
     try fx.key(.enter); // the built-in default
     try std.testing.expect(!fx.ui.finder.open);
     try std.testing.expect(std.mem.indexOf(u8, try adapterMessage(&fx, &snap), "/no/such/adapter") != null);
-    fx.tmp.dir.access(std.testing.io, ".fugon/launch.zon", .{}) catch {}; // nothing is written for it
-    try std.testing.expectError(error.FileNotFound, fx.tmp.dir.access(std.testing.io, ".fugon/launch.zon", .{}));
+    fx.tmp.dir.access(std.testing.io, ".lcod/launch.zon", .{}) catch {}; // nothing is written for it
+    try std.testing.expectError(error.FileNotFound, fx.tmp.dir.access(std.testing.io, ".lcod/launch.zon", .{}));
 
     try fx.ui.showLaunchPicker(gpa, &fx.rt);
     try fx.key(.down);
     try fx.key(.enter); // create
-    try fx.tmp.dir.access(std.testing.io, ".fugon/launch.zon", .{}); // the file is there
+    try fx.tmp.dir.access(std.testing.io, ".lcod/launch.zon", .{}); // the file is there
     try std.testing.expect(fx.ui.finder.open); // the picker again, from the runtime's new list
     try std.testing.expectEqual(Ui.FinderKind.launch, fx.ui.finder_kind);
     try std.testing.expect(std.mem.startsWith(u8, fx.ui.finder.items.items[0].label, "Zig (default)  zig  ${workspaceFolder}/zig-out/bin/"));
@@ -842,7 +842,7 @@ test "F5 and Alt+K d s: no file asks (the picker) or says so by the setting; the
     fx.rt.settings.launch_default = .off;
     try fx.ui.debug(gpa, &fx.rt, .run);
     try std.testing.expect(!fx.ui.finder.open);
-    try std.testing.expect(std.mem.indexOf(u8, try adapterMessage(&fx, &snap), "no .fugon/launch.zon") != null);
+    try std.testing.expect(std.mem.indexOf(u8, try adapterMessage(&fx, &snap), "no .lcod/launch.zon") != null);
 
     try writeLaunch(&fx, ".{ .configurations = .{ .{ .name = \"only\", .program = \"p\", .adapter = .{\"/no/such/only\"} } } }");
     try fx.ui.debug(gpa, &fx.rt, .run); // the only configuration: started, no picker

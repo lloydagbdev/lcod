@@ -40,22 +40,22 @@ fn expectHelp(gpa: std.mem.Allocator, bin: []const u8, program: []const u8, env:
 }
 
 test "the terminal editor prints its version and exits without a terminal" {
-    try expectVersion(std.testing.allocator, options.tui_bin, "fugon");
+    try expectVersion(std.testing.allocator, options.tui_bin, "lcod");
 }
 
 test "the terminal editor prints a usage that names the options and its environment" {
-    try expectHelp(std.testing.allocator, options.tui_bin, "fugon", &.{
-        "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_LSP_JSON", "FUGON_LSP_C_SHARP", "FUGON_LSP_TYPESCRIPT", "FUGON_DAP", "FUGON_TUI_TRACE",
+    try expectHelp(std.testing.allocator, options.tui_bin, "lcod", &.{
+        "LCOD_NO_LSP", "LCOD_NO_DAP", "LCOD_NO_VCS", "LCOD_LSP_ZIG", "LCOD_LSP_C", "LCOD_LSP_JSON", "LCOD_LSP_C_SHARP", "LCOD_LSP_TYPESCRIPT", "LCOD_DAP", "LCOD_TUI_TRACE",
     });
 }
 
 test "the desktop editor prints its version and exits without a window" {
-    try expectVersion(std.testing.allocator, options.desktop_bin, "fugon-desktop");
+    try expectVersion(std.testing.allocator, options.desktop_bin, "lcod-desktop");
 }
 
 test "the desktop editor prints a usage that names the options and its environment" {
-    try expectHelp(std.testing.allocator, options.desktop_bin, "fugon-desktop", &.{
-        "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS", "FUGON_LSP_ZIG", "FUGON_LSP_C", "FUGON_LSP_JSON", "FUGON_LSP_C_SHARP", "FUGON_LSP_TYPESCRIPT", "FUGON_DAP",
+    try expectHelp(std.testing.allocator, options.desktop_bin, "lcod-desktop", &.{
+        "LCOD_NO_LSP", "LCOD_NO_DAP", "LCOD_NO_VCS", "LCOD_LSP_ZIG", "LCOD_LSP_C", "LCOD_LSP_JSON", "LCOD_LSP_C_SHARP", "LCOD_LSP_TYPESCRIPT", "LCOD_DAP",
     });
 }
 
@@ -66,6 +66,6 @@ test "an unknown option exits 2 and says so on stderr" {
     defer gpa.free(res.stderr);
     try std.testing.expectEqual(@as(u8, 2), res.term.exited);
     try std.testing.expect(std.mem.indexOf(u8, res.stderr, "unknown option '--no-such-option'") != null);
-    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "fugon --help") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.stderr, "lcod --help") != null);
     try std.testing.expectEqualStrings("", res.stdout);
 }

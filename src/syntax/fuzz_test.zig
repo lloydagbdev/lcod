@@ -1175,14 +1175,14 @@ fn expectKnownDivergence(gpa: Allocator, lang: Lang, seed: u64) !void {
     }
 }
 
-test "known tree-sitter divergence: SQL, seed 6004 (reported, not a fugon bug)" {
+test "known tree-sitter divergence: SQL, seed 6004 (reported, not a lcod bug)" {
     try expectKnownDivergence(testing.allocator, .sql, 6004);
 }
 
-test "known tree-sitter divergence: TypeScript, seed 8001 (reported, not a fugon bug)" {
+test "known tree-sitter divergence: TypeScript, seed 8001 (reported, not a lcod bug)" {
     try expectKnownDivergence(testing.allocator, .typescript, 8001);
 }
 
-test "known tree-sitter divergence: Kotlin, seed 19000 (reported, not a fugon bug)" {
+test "known tree-sitter divergence: Kotlin, seed 19000 (reported, not a lcod bug)" {
     try expectKnownDivergence(testing.allocator, .kotlin, 19000);
 }

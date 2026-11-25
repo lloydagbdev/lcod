@@ -106,7 +106,7 @@ test "unsaved text is not part of a session, and a buffer with no file is left o
     _ = try fx.rt.open("a.zig");
     try fx.rt.run(.{ .insert = "NEW" });
     try fx.rt.sessionSave();
-    const kept = try fx.tmp.dir.readFileAlloc(testing.io, ".fugon/session.zon", testing.allocator, .limited(1 << 16));
+    const kept = try fx.tmp.dir.readFileAlloc(testing.io, ".lcod/session.zon", testing.allocator, .limited(1 << 16));
     defer testing.allocator.free(kept);
     try testing.expect(std.mem.indexOf(u8, kept, "NEW") == null);
     try testing.expect(std.mem.indexOf(u8, kept, "a.zig") != null);
@@ -130,11 +130,11 @@ test "a file that is gone is skipped, a caret past the end of a shorter file is 
     try testing.expect(c.line <= 1);
     try testing.expect(c.col <= 5);
     fx.stop();
-    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/session.zon", .data = "}{ not zon \xff" });
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/session.zon", .data = "}{ not zon \xff" });
     try fx.start();
     try testing.expectEqual(@as(usize, 0), try fx.rt.sessionRestore());
     fx.stop();
-    try fx.tmp.dir.deleteFile(testing.io, ".fugon/session.zon");
+    try fx.tmp.dir.deleteFile(testing.io, ".lcod/session.zon");
     try fx.start();
     try testing.expectEqual(@as(usize, 0), try fx.rt.sessionRestore()); // no file at all
 }
@@ -158,7 +158,7 @@ test "with nothing open the old session file is removed; buffers that are alread
     fx.stop();
     try fx.start();
     try fx.rt.sessionSave();
-    try testing.expectError(error.FileNotFound, fx.tmp.dir.access(testing.io, ".fugon/session.zon", .{}));
+    try testing.expectError(error.FileNotFound, fx.tmp.dir.access(testing.io, ".lcod/session.zon", .{}));
 }
 
 test "a session file with more than max_files entries opens at most max_files" {
@@ -170,7 +170,7 @@ test "a session file with more than max_files entries opens at most max_files" {
     try body.appendSlice(testing.allocator, ".{ .current = \"a.zig\", .files = .{");
     for (0..200) |_| try body.appendSlice(testing.allocator, " .{ .path = \"a.zig\", .line = 0, .col = 0 },");
     try body.appendSlice(testing.allocator, " } }");
-    try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
-    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/session.zon", .data = body.items });
+    try fx.tmp.dir.createDir(testing.io, ".lcod", .default_dir);
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/session.zon", .data = body.items });
     try testing.expect((try fx.rt.sessionRestore()) <= 64);
 }

@@ -118,7 +118,7 @@ YAML, TOML, XML, Markdown, Dockerfile, JSON, SQL and Makefile are in the table.
   runtime (OpenJDK 25 is installed here). There is no Fedora package and no GitHub release asset for it today; get the jar from the Eclipse download
   area, at a versioned URL such as the 0.31.2 one above.
 - Dockerfile's program is `docker-langserver`, from the npm package `dockerfile-language-server-nodejs`.
-- JSON and SQL have a row in the table with no server; SQL highlights only, because dialects differ. Makefile has a row too and no server. JSON can be given a server with `FUGON_LSP_JSON="vscode-json-language-server --stdio"` after installing
+- JSON and SQL have a row in the table with no server; SQL highlights only, because dialects differ. Makefile has a row too and no server. JSON can be given a server with `LCOD_LSP_JSON="vscode-json-language-server --stdio"` after installing
   `vscode-langservers-extracted`.
 - The `lemminx` and `marksman` commands above were checked as URLs and package names, not run to completion.
 
@@ -137,23 +137,23 @@ Shell is in the table; the table command is `bash-language-server start`.
 | Debugging (`F5`, `F9`) | `lldb-dap` | `sudo dnf install lldb` |
 | Version control (branch, change marks) | `git` | `sudo dnf install git` |
 
-- `lldb-dap` ships in the `lldb` package. The editor runs `lldb-dap` from the project root; `FUGON_DAP` replaces the command line and `FUGON_NO_DAP`
+- `lldb-dap` ships in the `lldb` package. The editor runs `lldb-dap` from the project root; `LCOD_DAP` replaces the command line and `LCOD_NO_DAP`
   turns debugging off (`docs/USER_GUIDE.md`, section 9).
 - `git` is needed for the branch in the status bar and the change marks; without it that part of the editor is simply off. Fedora's package is
   `git-core` for the command itself, pulled in by `git`.
 
 ## Pointing the editor at another program
 
-Every language in the table has a variable `FUGON_LSP_<NAME>`, where `<NAME>` is the language's name in capitals. It replaces the program of that
+Every language in the table has a variable `LCOD_LSP_<NAME>`, where `<NAME>` is the language's name in capitals. It replaces the program of that
 language for the session. It is a command line, split at spaces, tabs and line breaks (a value with no words keeps the default), so the program
 and its arguments go in one string:
 
 ```
-FUGON_LSP_PYTHON="pyright-langserver --stdio" fugon file.py
-FUGON_LSP_JSON="vscode-json-language-server --stdio" fugon file.json
+LCOD_LSP_PYTHON="pyright-langserver --stdio" lcod file.py
+LCOD_LSP_JSON="vscode-json-language-server --stdio" lcod file.json
 ```
 
-`FUGON_NO_LSP` (any value) keeps every server off. `fugon --help` lists the variables. The names are `ZIG`, `C`, `JSON`, `MARKDOWN`, `PYTHON`, `C_SHARP`, `SQL`, `JAVASCRIPT`, `TYPESCRIPT`, `TSX`, `HTML`, `CSS`, `YAML`, `TOML`, `BASH`,
+`LCOD_NO_LSP` (any value) keeps every server off. `lcod --help` lists the variables. The names are `ZIG`, `C`, `JSON`, `MARKDOWN`, `PYTHON`, `C_SHARP`, `SQL`, `JAVASCRIPT`, `TYPESCRIPT`, `TSX`, `HTML`, `CSS`, `YAML`, `TOML`, `BASH`,
 `RUST`, `GO`, `CPP`, `JAVA`, `KOTLIN`, `DOCKERFILE`, `MAKE`, `XML`, `LUA`, `PHP`, `RUBY`, `SWIFT`, `HASKELL`, `OCAML`, `OCAML_INTERFACE`, `ELIXIR`, `PROTO`, `NIX`, `POWERSHELL`, `GLSL` and `SCSS`. The rules are in `docs/USER_GUIDE.md`, section 8.
 
 ## Checking that it worked
@@ -161,7 +161,7 @@ FUGON_LSP_JSON="vscode-json-language-server --stdio" fugon file.json
 Open a file of the language. If the program is on the `PATH`, the editor starts it in the project root the first time; if it is not, nothing is said
 and the file opens with colours only. A server that dies is not restarted.
 
-To see which programs the editor would run, read the table in `docs/USER_GUIDE.md` (section 8) or the variables in `fugon --help`. To see whether a
+To see which programs the editor would run, read the table in `docs/USER_GUIDE.md` (section 8) or the variables in `lcod --help`. To see whether a
 program itself is there, `command -v <program>`. `Alt+K l l` lists every language with its server, whether it was found, whether it is running and what it
 can do; `Enter` on a row opens its health check. For the server, the check says which copy on `PATH` the editor runs (`runs from {path}`) and, when
 other copies of the same name are behind it, `{n} more on PATH behind it (which -a {program})`: a stale copy earlier on `PATH` is how a good one stops

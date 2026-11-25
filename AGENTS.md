@@ -6,7 +6,7 @@ design and the reasons, `docs/design-vcs.md` the git awareness, `docs/design-age
 
 ## What this is
 
-Fugon is a code editor written in Zig (0.17.1; `build.zig.zon` pins it) for daily work: non-modal, a leader key (`Alt+K`) for everything that is
+Lcod is a code editor written in Zig (0.17.1; `build.zig.zon` pins it) for daily work: non-modal, a leader key (`Alt+K`) for everything that is
 not typing, multiple carets, built-in text tools, a language-server client, a debug-adapter client, git awareness. One editor core, two
 interfaces that behave the same: a terminal editor (libvaxis) and a desktop editor (gris, the author's own windowing layer). The core is meant
 to become a separate process later, so the seam between the core and the interfaces is kept clean on purpose.
@@ -21,7 +21,7 @@ src/keymap    host code both interfaces share: chords, pickers, the command pale
 src/tui       the terminal editor (libvaxis).        src/desktop   the desktop editor (gris).
 src/tiles     the desktop editor's tiling model: the split tree, its pixel layout, drop rules (pure; imports only `gris.Rect`).
 src/syntax    tree-sitter, for one document.          src/vcs       the line diff, finding a git repository, the committed text.
-src/protocol  the protocol a host speaks with a tool (messages, codecs, pictures, the service loop); `fugon --embed` speaks it. Imports only std. See docs/PROTOCOL.md.
+src/protocol  the protocol a host speaks with a tool (messages, codecs, pictures, the service loop); `lcod --embed` speaks it. Imports only std. See docs/PROTOCOL.md.
 src/rpc       what language servers and debug adapters share: framing, the process on pipes, one generic client.
 src/lsp       the language-server client (protocol as a state machine).     src/dap   the debug-adapter client.
 tests/        fake language server and debug adapter, the terminal driven through a pty, real-zls and real-lldb-dap tests, the seam check.
@@ -42,7 +42,7 @@ zig build test-tui --summary none      # the terminal editor in a pseudo-termina
 zig build test-zls / test-dap          # against the real zls / lldb-dap (skipped when not installed)
 zig build test-clangd                  # against the real clangd (skipped when not installed; never seen green yet: clangd was not on the machine it was written on)
 scripts/check.sh                       # fmt, test, check, Windows cross-compile, test-tui: what a change must pass
-scripts/bench.py --bin DIR/bin/fugon     # numbers on the real terminal editor in a pty: start, memory, key latency by file size, idle CPU (build with -Doptimize=ReleaseSafe --prefix DIR)
+scripts/bench.py --bin DIR/bin/lcod     # numbers on the real terminal editor in a pty: start, memory, key latency by file size, idle CPU (build with -Doptimize=ReleaseSafe --prefix DIR)
 ```
 
 - Everything is `zig fmt`-clean, `src/editor/root.zig` included: run `zig fmt` on what you edit; `zig fmt --check src tests build.zig` must pass.

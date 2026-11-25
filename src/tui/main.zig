@@ -4,13 +4,13 @@
 //!
 //! Keys: arrows, Home/End, PageUp/PageDown, Backspace, Delete, Enter, Tab, Ctrl+Q quits. Type to insert
 //! (including non-ASCII). Click to place the cursor, wheel to scroll. Ctrl+S saves, Ctrl+O opens the file picker; the
-//! rest of the file actions are behind the leader (Alt+K f ...). `fugon [files...]` opens the files given; `--help`
+//! rest of the file actions are behind the leader (Alt+K f ...). `lcod [files...]` opens the files given; `--help`
 //! and `--version` print and exit before the terminal is set up.
 //!
 //! Files are the core's: this file only asks (`editor.Runtime`: open, save, reload, list a directory, watch) and shows
 //! what comes back (the file picker, the prompts, a message in the status bar). It does no file I/O of its own.
 //!
-//! Set `FUGON_TUI_TRACE` to a file path to append one line per loop iteration, for diagnosis: a monotonic millisecond
+//! Set `LCOD_TUI_TRACE` to a file path to append one line per loop iteration, for diagnosis: a monotonic millisecond
 //! timestamp, the events handled in the batch, how many were wheel turns, the lines they summed to, and how long the
 //! draw and render took in microseconds. Without the variable nothing is traced.
 const std = @import("std");
@@ -32,8 +32,8 @@ const embed = @import("embed.zig");
 /// The environment variables the terminal editor reads, in the order `--help` lists them: the ones of its own, and one per language
 /// that replaces that language's server (the editor core names them).
 const cli_env: []const []const u8 = blk: {
-    const before = [_][]const u8{ "FUGON_CONFIG", "FUGON_NO_LSP", "FUGON_NO_DAP", "FUGON_NO_VCS" };
-    const after = [_][]const u8{ "FUGON_DAP", "FUGON_SYNTAX", "FUGON_TUI_TRACE" };
+    const before = [_][]const u8{ "LCOD_CONFIG", "LCOD_NO_LSP", "LCOD_NO_DAP", "LCOD_NO_VCS" };
+    const after = [_][]const u8{ "LCOD_DAP", "LCOD_SYNTAX", "LCOD_TUI_TRACE" };
     var names: [before.len + editor.server_env_names.len + after.len][]const u8 = undefined;
     @memcpy(names[0..before.len], &before);
     @memcpy(names[before.len .. before.len + editor.server_env_names.len], editor.server_env_names);
@@ -2147,7 +2147,7 @@ pub const State = struct {
     }
 };
 
-/// A line per loop iteration when `FUGON_TUI_TRACE` names a file: a monotonic millisecond timestamp, the events in the
+/// A line per loop iteration when `LCOD_TUI_TRACE` names a file: a monotonic millisecond timestamp, the events in the
 /// batch, how many were wheel turns, the lines they summed to, and the draw and render in microseconds. When the file
 /// cannot be opened, nothing is traced.
 const Trace = struct {
@@ -2157,7 +2157,7 @@ const Trace = struct {
     writer: std.Io.File.Writer = undefined,
 
     fn start(t: *Trace, environ: *const std.process.Environ.Map) void {
-        const path = environ.get("FUGON_TUI_TRACE") orelse return;
+        const path = environ.get("LCOD_TUI_TRACE") orelse return;
         const file = std.Io.Dir.cwd().createFile(t.io, path, .{ .truncate = false }) catch return;
         const size = file.stat(t.io) catch {
             file.close(t.io);
@@ -2193,17 +2193,17 @@ pub fn main(init: std.process.Init) !void {
     const files = switch (try keymap.cli.parse(init.arena.allocator(), args)) {
         .version => {
             var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
-            try keymap.cli.writeVersion(&out.interface, "fugon", build_options.version);
+            try keymap.cli.writeVersion(&out.interface, "lcod", build_options.version);
             return out.flush();
         },
         .help => {
             var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
-            try keymap.cli.writeUsage(&out.interface, "fugon", cli_env);
+            try keymap.cli.writeUsage(&out.interface, "lcod", cli_env);
             return out.flush();
         },
         .unknown => |option| {
             var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
-            try keymap.cli.writeUnknown(&out.interface, "fugon", option);
+            try keymap.cli.writeUnknown(&out.interface, "lcod", option);
             try out.flush();
             std.process.exit(2);
         },
@@ -2241,7 +2241,7 @@ pub fn main(init: std.process.Init) !void {
     try rt.configureServers(init.arena.allocator(), init.environ_map);
     var settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
-    rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
+    rt.vcs.enabled = init.environ_map.get("LCOD_NO_VCS") == null;
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();
@@ -2252,10 +2252,10 @@ pub fn main(init: std.process.Init) !void {
         init.environ_map.get("USERPROFILE") orelse ""
     else
         init.environ_map.get("HOME") orelse "");
-    // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `FUGON_SYNTAX` names, else the settings
+    // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `LCOD_SYNTAX` names, else the settings
     // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;
-    ui.syntax_style = keymap.SyntaxStyle.parse(if (init.environ_map.get("FUGON_SYNTAX")) |s|
+    ui.syntax_style = keymap.SyntaxStyle.parse(if (init.environ_map.get("LCOD_SYNTAX")) |s|
         (if (s.len > 0) s else null)
     else if (rt.settings.syntax.len > 0) rt.settings.syntax else null);
     defer ui.deinit(gpa);
@@ -2283,10 +2283,10 @@ pub fn main(init: std.process.Init) !void {
     }
 
     for (files) |path| _ = try rt.open(path);
-    // Started with no file named: the project's last session comes back, and this one is kept when the editor ends. With files named (`fugon notes.txt`, an `$EDITOR`)
+    // Started with no file named: the project's last session comes back, and this one is kept when the editor ends. With files named (`lcod notes.txt`, an `$EDITOR`)
     // the session is left alone: a quick edit must not replace the project's.
-    // `FUGON_NO_SESSION` (any value) leaves it alone altogether, like the other `FUGON_NO_*` switches.
-    const keep_session = files.len == 0 and init.environ_map.get("FUGON_NO_SESSION") == null;
+    // `LCOD_NO_SESSION` (any value) leaves it alone altogether, like the other `LCOD_NO_*` switches.
+    const keep_session = files.len == 0 and init.environ_map.get("LCOD_NO_SESSION") == null;
     if (keep_session) {
         _ = try rt.sessionRestore();
     }

@@ -1,4 +1,4 @@
-//! The core level of `fugon --embed`: what a client that draws the editor itself needs, as `ext` ops of the protocol on the same connection and the
+//! The core level of `lcod --embed`: what a client that draws the editor itself needs, as `ext` ops of the protocol on the same connection and the
 //! same editor as the host level (so a client can mix them: a core `insert`, then a `view`, shows the typing). Every op has a MessagePack map as its
 //! payload and answers with a map; a payload that is not the map an op reads is `error.BadPayload` (the service answers `bad_request`), a key an op
 //! does not know is skipped (a later version may add one), and an op that is not here is not known (`answer` says so with `false`).

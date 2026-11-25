@@ -1,5 +1,5 @@
 //! User markers: places in the code the user marks, with an optional note; listed, gone to, removed, kept with the project (docs/ROADMAP.md, "User markers").
-//! A mark is a line mark of its buffer that moves with the text (`Row.user_mark`), and is kept in `<root>/.fugon/marks.zon` (relative paths, 1-based lines, notes),
+//! A mark is a line mark of its buffer that moves with the text (`Row.user_mark`), and is kept in `<root>/.lcod/marks.zon` (relative paths, 1-based lines, notes),
 //! so it survives closing the file and the editor. The tests in `runtime_marks_test.zig` are the specification.
 const std = @import("std");
 const core = @import("root.zig");
@@ -9,7 +9,7 @@ const zon_guard = @import("dap").zon_guard;
 
 /// One mark as the list shows it.
 pub const MarkInfo = struct {
-    /// The file, relative to the project's root (as `.fugon/marks.zon` has it).
+    /// The file, relative to the project's root (as `.lcod/marks.zon` has it).
     path: []const u8,
     /// 1-based.
     line: u32,
@@ -22,7 +22,7 @@ pub const MarkInfo = struct {
 /// How much of a marked line's text the list keeps: enough to tell two lines apart in a picker.
 pub const text_max = 80;
 
-/// The most `.fugon/marks.zon` may be and still be read: a mark is a short path, a number and a note, so a project's marks are
+/// The most `.lcod/marks.zon` may be and still be read: a mark is a short path, a number and a note, so a project's marks are
 /// far below this; the bound keeps a broken or hostile file from asking for too much (and from reaching the recursive `.zon` parser).
 pub const max_file_bytes: usize = 1024 * 1024;
 
@@ -38,7 +38,7 @@ pub const State = struct {
     /// Every mark written last, including the ones of open buffers (their buffers are the truth while they are open; this is
     /// what a mark of a file that is not open is read from, and what `sync` updates).
     marks: std.ArrayList(StoredMark) = .empty,
-    /// `<root>/.fugon/marks.zon`; owned here. Null only before `load` or after it ran out of memory.
+    /// `<root>/.lcod/marks.zon`; owned here. Null only before `load` or after it ran out of memory.
     path: ?[]u8 = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
@@ -71,7 +71,7 @@ pub fn runMarks(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
     try sync(rt);
 }
 
-/// Every mark of the project (open buffers as they are now, files not open as `.fugon/marks.zon` has them), sorted by path then line, copied into `arena`.
+/// Every mark of the project (open buffers as they are now, files not open as `.lcod/marks.zon` has them), sorted by path then line, copied into `arena`.
 pub fn markList(rt: *Runtime, arena: std.mem.Allocator) Runtime.Error![]const MarkInfo {
     var out: std.ArrayList(MarkInfo) = .empty;
     // Open buffers first: their marks have moved with the text.
@@ -115,11 +115,11 @@ pub fn markList(rt: *Runtime, arena: std.mem.Allocator) Runtime.Error![]const Ma
 
 // ---------------------------------------------------------------- the file
 
-/// Reads `<root>/.fugon/marks.zon` into `rt.marks`. A file that is not there, cannot be read, is not UTF-8, nests too deep or is
+/// Reads `<root>/.lcod/marks.zon` into `rt.marks`. A file that is not there, cannot be read, is not UTF-8, nests too deep or is
 /// not this shape leaves no marks (not an error: the editor works, and the next change writes the file again).
 pub fn load(rt: *Runtime) Runtime.Error!void {
     if (rt.marks.path) |old| rt.gpa.free(old);
-    rt.marks.path = try std.fs.path.join(rt.gpa, &.{ rt.root, ".fugon", "marks.zon" });
+    rt.marks.path = try std.fs.path.join(rt.gpa, &.{ rt.root, ".lcod", "marks.zon" });
     freeList(rt.gpa, &rt.marks.marks);
 
     const bytes = std.Io.Dir.cwd().readFileAlloc(rt.io, rt.marks.path.?, rt.gpa, .limited(max_file_bytes)) catch |err| switch (err) {
@@ -164,7 +164,7 @@ pub fn load(rt: *Runtime) Runtime.Error!void {
     rt.marks.marks = fresh;
 }
 
-/// Writes every mark to `<root>/.fugon/marks.zon`, making `.fugon` when it is not there. A failure is not the user's: the marks in
+/// Writes every mark to `<root>/.lcod/marks.zon`, making `.lcod` when it is not there. A failure is not the user's: the marks in
 /// memory are what the editor works with, and the next change writes again.
 fn writeState(rt: *Runtime) void {
     const path = rt.marks.path orelse return;
@@ -226,7 +226,7 @@ fn emitString(w: *std.Io.Writer, s: []const u8) error{OutOfMemory}!void {
     try emit(w, "\"");
 }
 
-/// What `std.zon` reads `.fugon/marks.zon` into.
+/// What `std.zon` reads `.lcod/marks.zon` into.
 const ZonMark = struct {
     path: []const u8 = "",
     line: u32 = 0,

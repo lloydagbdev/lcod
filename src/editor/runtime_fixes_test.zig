@@ -1,5 +1,5 @@
 //! Fixes found by the review of the syntax layer (2026-11-22): the language server follows a save-as, a parser that cannot load is not retried on every round, and the
-//! `FUGON_LSP_*` values are read sensibly. These tests are the specification.
+//! `LCOD_LSP_*` values are read sensibly. These tests are the specification.
 const std = @import("std");
 const syntax = @import("syntax");
 const core = @import("root.zig");
@@ -101,16 +101,16 @@ test "a parser that cannot be made is tried once, not on every round" {
     try testing.expectEqual(@as(usize, 2), fx.rt.syn.init_attempts);
 }
 
-test "FUGON_LSP_<NAME>: empty or only blanks keeps the default; spaces and tabs separate the words" {
+test "LCOD_LSP_<NAME>: empty or only blanks keeps the default; spaces and tabs separate the words" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
-    try env.put("FUGON_LSP_ZIG", "");
-    try env.put("FUGON_LSP_C", "  \t ");
-    try env.put("FUGON_LSP_PYTHON", "\tmy-pyright\t--stdio  --x");
-    try env.put("FUGON_LSP_RUST", "ra\n");
+    try env.put("LCOD_LSP_ZIG", "");
+    try env.put("LCOD_LSP_C", "  \t ");
+    try env.put("LCOD_LSP_PYTHON", "\tmy-pyright\t--stdio  --x");
+    try env.put("LCOD_LSP_RUST", "ra\n");
     try fx.rt.configureServers(fx.arena.allocator(), &env);
     try testing.expectEqualStrings("zls", fx.rt.lsp.commands.get(.zig).?[0]);
     try testing.expectEqualStrings("clangd", fx.rt.lsp.commands.get(.c).?[0]);

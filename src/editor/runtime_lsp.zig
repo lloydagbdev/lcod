@@ -105,7 +105,7 @@ pub fn languageId(lang: syntax.Lang) []const u8 {
     return syntax.info(lang).id;
 }
 
-/// Language servers: off unless the host turns them on (`FUGON_NO_LSP` in a host's environment keeps them off). The command to
+/// Language servers: off unless the host turns them on (`LCOD_NO_LSP` in a host's environment keeps them off). The command to
 /// start for each language can be replaced (`commands`); a language with none has no server.
 pub const State = struct {
     enabled: bool = false,
@@ -117,7 +117,7 @@ pub const State = struct {
     /// A copy of the host's `PATH` (`configureServers`), owned by the host's arena: the health check looks there. Null when no
     /// PATH was given, and the probe cannot tell.
     path: ?[]const u8 = null,
-    /// The languages whose command `FUGON_LSP_<NAME>` replaced (`configureServers`), for the health check's source.
+    /// The languages whose command `LCOD_LSP_<NAME>` replaced (`configureServers`), for the health check's source.
     from_environment: std.EnumSet(syntax.Lang) = .empty,
     servers: std.ArrayList(LspServer) = .empty,
     /// Where each language's program is, as `languageHealth` last looked on the `PATH` (owned here: the returned health data

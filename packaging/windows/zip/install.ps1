@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Installs the Fugon files that sit beside this script (a release zip), or uninstalls them.
+Installs the Lcod files that sit beside this script (a release zip), or uninstalls them.
 
 .DESCRIPTION
 This is not scripts\install.ps1: it needs no compiler and copies only what the zip holds
@@ -8,7 +8,7 @@ This is not scripts\install.ps1: it needs no compiler and copies only what the z
 how scripts\install.ps1 uses it after building.
 
 .PARAMETER Prefix
-Where to install. Default: %LOCALAPPDATA%\Programs\Fugon. Must be an absolute path.
+Where to install. Default: %LOCALAPPDATA%\Programs\Lcod. Must be an absolute path.
 .PARAMETER Source
 The directory that holds bin\ and share\ (default: the directory of this script).
 .PARAMETER NoDesktop
@@ -22,7 +22,7 @@ Remove what an install into the prefix made (the PATH entry and the shortcut too
 #>
 [CmdletBinding()]
 param(
-    [string]$Prefix = $(Join-Path $env:LOCALAPPDATA 'Programs\Fugon'),
+    [string]$Prefix = $(Join-Path $env:LOCALAPPDATA 'Programs\Lcod'),
     [string]$Source,
     [switch]$NoDesktop,
     [switch]$NoPath,
@@ -42,9 +42,9 @@ if (-not [System.IO.Path]::IsPathRooted($Prefix)) { Die "the prefix must be an a
 $Prefix = [System.IO.Path]::GetFullPath($Prefix).TrimEnd('\')
 
 $binDir = Join-Path $Prefix 'bin'
-$docDir = Join-Path $Prefix 'share\doc\fugon'
-$shareDir = Join-Path $Prefix 'share\fugon'
-$shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Fugon.lnk'
+$docDir = Join-Path $Prefix 'share\doc\lcod'
+$shareDir = Join-Path $Prefix 'share\lcod'
+$shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Lcod.lnk'
 
 function Remove-File([string]$path) {
     if (Test-Path -LiteralPath $path) {
@@ -74,7 +74,7 @@ function Set-UserPath([string]$value) {
     try { $kind = (Get-Item -LiteralPath $envKey).GetValueKind('Path').ToString() } catch { }
     Set-ItemProperty -LiteralPath $envKey -Name 'Path' -Value $value -Type $kind
     # tell running programs (Explorer, new terminals) the environment changed: setting a variable broadcasts it
-    [Environment]::SetEnvironmentVariable('FUGON_ENV_CHANGED', $null, 'User')
+    [Environment]::SetEnvironmentVariable('LCOD_ENV_CHANGED', $null, 'User')
 }
 
 function Test-OnUserPath([string]$dir) {
@@ -105,14 +105,14 @@ function New-Shortcut([string]$lnk, [string]$target, [string]$workDir) {
     $s = $sh.CreateShortcut($lnk)
     $s.TargetPath = $target
     $s.WorkingDirectory = $workDir
-    $s.Description = 'Fugon code editor'
+    $s.Description = 'Lcod code editor'
     $s.Save()
     Write-Host "installed $lnk"
 }
 
-function Uninstall-Fugon {
-    Remove-File (Join-Path $binDir 'fugon.exe')
-    Remove-File (Join-Path $binDir 'fugon-desktop.exe')
+function Uninstall-Lcod {
+    Remove-File (Join-Path $binDir 'lcod.exe')
+    Remove-File (Join-Path $binDir 'lcod-desktop.exe')
     Remove-File $shortcut
     foreach ($name in 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'ROADMAP.md', 'USER_GUIDE.md') {
         Remove-File (Join-Path $docDir $name)
@@ -128,46 +128,46 @@ function Uninstall-Fugon {
 }
 
 if ($Uninstall) {
-    Uninstall-Fugon
+    Uninstall-Lcod
     exit 0
 }
 
 if (-not $Source) { $Source = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $Source = [System.IO.Path]::GetFullPath($Source)
-if (-not (Test-Path -LiteralPath (Join-Path $Source 'bin\fugon.exe'))) {
-    Die "$Source does not look like an unpacked Fugon release (no bin\fugon.exe)"
+if (-not (Test-Path -LiteralPath (Join-Path $Source 'bin\lcod.exe'))) {
+    Die "$Source does not look like an unpacked Lcod release (no bin\lcod.exe)"
 }
-if (-not (Test-Path -LiteralPath (Join-Path $Source 'share\doc\fugon\LICENSE'))) {
-    Die "$Source has no share\doc\fugon\LICENSE"
+if (-not (Test-Path -LiteralPath (Join-Path $Source 'share\doc\lcod\LICENSE'))) {
+    Die "$Source has no share\doc\lcod\LICENSE"
 }
 
 function Copy-Installed([string]$from, [string]$to) {
     # a running editor keeps its .exe locked: say so instead of a bare "access denied"
     try { Copy-Item -LiteralPath $from -Destination $to -Force }
-    catch { Die "could not write $to ($($_.Exception.Message)); is Fugon running? close it and try again" }
+    catch { Die "could not write $to ($($_.Exception.Message)); is Lcod running? close it and try again" }
     Write-Host "installed $to"
 }
 
 New-Item -ItemType Directory -Force -Path $binDir, $docDir, $shareDir | Out-Null
-Copy-Installed (Join-Path $Source 'bin\fugon.exe') (Join-Path $binDir 'fugon.exe')
-$desktop = Join-Path $Source 'bin\fugon-desktop.exe'
+Copy-Installed (Join-Path $Source 'bin\lcod.exe') (Join-Path $binDir 'lcod.exe')
+$desktop = Join-Path $Source 'bin\lcod-desktop.exe'
 $haveDesktop = (-not $NoDesktop) -and (Test-Path -LiteralPath $desktop)
 if ($haveDesktop) {
-    Copy-Installed $desktop (Join-Path $binDir 'fugon-desktop.exe')
+    Copy-Installed $desktop (Join-Path $binDir 'lcod-desktop.exe')
 }
-foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Source 'share\doc\fugon') -File) {
+foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Source 'share\doc\lcod') -File) {
     Copy-Installed $f.FullName (Join-Path $docDir $f.Name)
 }
-Copy-Installed (Join-Path $Source 'share\fugon\VERSION') (Join-Path $shareDir 'VERSION')
+Copy-Installed (Join-Path $Source 'share\lcod\VERSION') (Join-Path $shareDir 'VERSION')
 
 if ($haveDesktop -and -not $NoShortcut) {
-    New-Shortcut $shortcut (Join-Path $binDir 'fugon-desktop.exe') $env:USERPROFILE
+    New-Shortcut $shortcut (Join-Path $binDir 'lcod-desktop.exe') $env:USERPROFILE
 }
 if (-not $NoPath) { Add-ToUserPath $binDir }
 
 $version = (Get-Content -LiteralPath (Join-Path $shareDir 'VERSION') -TotalCount 1)
 Write-Host ''
-Write-Host "installed Fugon $version in $Prefix"
+Write-Host "installed Lcod $version in $Prefix"
 if ($NoPath -and -not (Test-OnUserPath $binDir)) {
     Write-Host ''
     Write-Host "$binDir is not on your PATH; add it for this terminal with:"

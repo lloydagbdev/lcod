@@ -62,7 +62,7 @@ test "a server that dies at once: failed, and its first line of standard error s
     const path = try std.fmt.allocPrint(testing.allocator, "{s}/first:{s}/second", .{ fx.root, fx.root });
     defer testing.allocator.free(path);
     try fx.env.put("PATH", path);
-    try fx.env.put("FUGON_LSP_PYTHON", "badserver --stdio");
+    try fx.env.put("LCOD_LSP_PYTHON", "badserver --stdio");
     try fx.rt.configureServers(fx.arena.allocator(), &fx.env);
 
     // before anything is opened: nothing has been tried, so nothing has been said, but the program is located
@@ -98,7 +98,7 @@ test "what a server said is one line of at most said_max bytes with no control b
     const bin = try std.fmt.allocPrint(testing.allocator, "{s}/bin", .{fx.root});
     defer testing.allocator.free(bin);
     try fx.env.put("PATH", bin);
-    try fx.env.put("FUGON_LSP_PYTHON", "noisy");
+    try fx.env.put("LCOD_LSP_PYTHON", "noisy");
     try fx.rt.configureServers(fx.arena.allocator(), &fx.env);
     try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.py", .data = "x = 1\n" });
     _ = try fx.rt.open("a.py");
@@ -121,7 +121,7 @@ test "a program that is not there says nothing and has no path; one that was nev
     try fx.init();
     defer fx.deinit();
     try fx.env.put("PATH", "/no/such/dir");
-    try fx.env.put("FUGON_LSP_PYTHON", "no-such-server-xyz");
+    try fx.env.put("LCOD_LSP_PYTHON", "no-such-server-xyz");
     try fx.rt.configureServers(fx.arena.allocator(), &fx.env);
     try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.py", .data = "x = 1\n" });
     _ = try fx.rt.open("a.py");

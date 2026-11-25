@@ -1,4 +1,4 @@
-//! `.fugon/launch.zon`: the debugger's launch configurations, as a `.zon` file (`Config`, `File`, `parseZon`, `render`).
+//! `.lcod/launch.zon`: the debugger's launch configurations, as a `.zon` file (`Config`, `File`, `parseZon`, `render`).
 //! Pure: the caller reads the file and starts what `File.resolve` gives it.
 const std = @import("std");
 const rpc = @import("rpc");
@@ -30,7 +30,7 @@ pub const Config = struct {
     args: []const []const u8 = &.{},
     /// The working folder; empty means the workspace folder.
     cwd: []const u8 = "",
-    /// The debug adapter's command, replacing the language's default (`FUGON_DAP` replaces both); empty for none.
+    /// The debug adapter's command, replacing the language's default (`LCOD_DAP` replaces both); empty for none.
     adapter: []const []const u8 = &.{},
 };
 

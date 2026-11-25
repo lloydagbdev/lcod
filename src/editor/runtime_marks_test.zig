@@ -241,7 +241,7 @@ test "clear removes the marks of the current file only" {
     try testing.expectEqualStrings("b.zig", list[0].path);
 }
 
-test "the marks are kept in .fugon/marks.zon: they survive the editor, and show on the rows when the file is opened again" {
+test "the marks are kept in .lcod/marks.zon: they survive the editor, and show on the rows when the file is opened again" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
@@ -249,7 +249,7 @@ test "the marks are kept in .fugon/marks.zon: they survive the editor, and show 
     try fx.rt.run(.{ .mark_note = "keep \"this\"\nline two é" });
     _ = try fx.rt.open("b.zig");
     try fx.mark(2);
-    const kept = try fx.tmp.dir.readFileAlloc(testing.io, ".fugon/marks.zon", testing.allocator, .limited(1 << 16));
+    const kept = try fx.tmp.dir.readFileAlloc(testing.io, ".lcod/marks.zon", testing.allocator, .limited(1 << 16));
     defer testing.allocator.free(kept);
     try testing.expect(std.mem.indexOf(u8, kept, "a.zig") != null);
     try testing.expect(std.mem.indexOf(u8, kept, "b.zig") != null);
@@ -280,8 +280,8 @@ test "a mark past the end of a file that got shorter, an odd file and a file of 
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
-    try fx.tmp.dir.createDir(testing.io, ".fugon", .default_dir);
-    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/marks.zon", .data = ".{ .marks = .{ .{ .path = \"a.zig\", .line = 3, .note = \"ok\" }, .{ .path = \"a.zig\", .line = 400, .note = \"far\" }, .{ .path = \"gone.zig\", .line = 1, .note = \"\" } } }" });
+    try fx.tmp.dir.createDir(testing.io, ".lcod", .default_dir);
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/marks.zon", .data = ".{ .marks = .{ .{ .path = \"a.zig\", .line = 3, .note = \"ok\" }, .{ .path = \"a.zig\", .line = 400, .note = \"far\" }, .{ .path = \"gone.zig\", .line = 1, .note = \"\" } } }" });
     fx.stop();
     try fx.start();
     _ = try fx.rt.open("a.zig");
@@ -298,7 +298,7 @@ test "a mark past the end of a file that got shorter, an odd file and a file of 
     }
     try testing.expect(found3);
     // garbage in the file: no marks, no crash, and the editor still works and rewrites it
-    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/marks.zon", .data = "this is {{ not zon \xff\xfe" });
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/marks.zon", .data = "this is {{ not zon \xff\xfe" });
     fx.stop();
     try fx.start();
     _ = try fx.rt.open("a.zig");

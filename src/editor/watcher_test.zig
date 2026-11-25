@@ -54,7 +54,7 @@ test "watching a directory twice is one watch, a missing one is skipped and says
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "x" });
     try testing.expect(try readable(&w));
     try testing.expect(w.take());
-    w.add(testing.allocator, "/nonexistent/fugon-watch-test");
+    w.add(testing.allocator, "/nonexistent/lcod-watch-test");
     try testing.expect(!w.complete());
     w.clear(testing.allocator);
     try testing.expect(w.complete()); // nothing asked for, nothing missing

@@ -1,12 +1,12 @@
-# Fugon 0.0.1a
+# Lcod 0.0.1a
 
 The first tagged release: an alpha for **Linux (x86_64) only**, made for its author's daily use. It is not open source: all rights reserved (see
 `LICENSE`; the bundled third-party components keep their licenses, in `THIRD_PARTY_NOTICES.md`).
 
 Two programs over one editor core, with the same behaviour in both:
 
-- `fugon`: the terminal editor.
-- `fugon-desktop`: the window editor.
+- `lcod`: the terminal editor.
+- `lcod-desktop`: the window editor.
 
 ## What is in
 
@@ -18,27 +18,27 @@ Two programs over one editor core, with the same behaviour in both:
 - **Languages:** tree-sitter colours for Zig, C and JSON; language servers (`zls` for Zig, `clangd` for C) with diagnostics, completion (optional
   completion as you type), hover in a scrollable box, go to definition and back.
 - **Debugging:** breakpoints, start, continue, step over, in and out through `lldb-dap`, with the stop shown in the gutter and the status line
-  (`.fugon/launch.json` names the program).
+  (`.lcod/launch.json` names the program).
 - **Git:** the gutter shows added, changed and removed lines against the last commit as you type; the branch is in the status bar; `Alt+K h n` and
   `Alt+K h p` walk the changes; a checkout or a commit from another tool is noticed.
-- `--version` and `--help` in both programs. The user guide is `docs/USER_GUIDE.md` (installed as `share/doc/fugon/USER_GUIDE.md`).
+- `--version` and `--help` in both programs. The user guide is `docs/USER_GUIDE.md` (installed as `share/doc/lcod/USER_GUIDE.md`).
 
 ## Requirements
 
-- **x86_64 Linux with glibc.** Nothing else is needed to run `fugon`.
-- **`fugon-desktop`** needs the usual desktop stack at run time: OpenGL and EGL (Mesa), X11 and/or Wayland, xkbcommon, FreeType, Fontconfig and
+- **x86_64 Linux with glibc.** Nothing else is needed to run `lcod`.
+- **`lcod-desktop`** needs the usual desktop stack at run time: OpenGL and EGL (Mesa), X11 and/or Wayland, xkbcommon, FreeType, Fontconfig and
   HarfBuzz. The tarball's `README.txt` has the exact list, checked against the built binary, with package names for Fedora and Debian/Ubuntu.
 - **Optional tools**, found on `PATH`: `zls` (Zig), `clangd` (C), `lldb-dap` (debugging), `git` (version control). Without one, that feature is simply off.
 - **To build from source:** Zig 0.17.1 (`zig version` must say so). Installs are built in ReleaseSafe mode; a plain `zig build` is a Debug build.
 
 ## Install
 
-From the release tarball (`fugon-0.0.1a-linux-x86_64.tar.gz`, with `SHA256SUMS`):
+From the release tarball (`lcod-0.0.1a-linux-x86_64.tar.gz`, with `SHA256SUMS`):
 
 ```sh
 sha256sum -c SHA256SUMS
-tar xf fugon-0.0.1a-linux-x86_64.tar.gz
-cd fugon-0.0.1a-linux-x86_64
+tar xf lcod-0.0.1a-linux-x86_64.tar.gz
+cd lcod-0.0.1a-linux-x86_64
 ./install.sh                       # into ~/.local; --prefix DIR for another place, --no-desktop to skip the window editor
 ```
 

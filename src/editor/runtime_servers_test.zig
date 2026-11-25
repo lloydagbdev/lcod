@@ -1,5 +1,5 @@
 //! Which language server a language gets: the defaults come from the language table (`syntax.table`), the environment replaces them
-//! (`FUGON_LSP_<NAME>` for every language, not only the ones that have a server), and the language id sent with a document is the table's.
+//! (`LCOD_LSP_<NAME>` for every language, not only the ones that have a server), and the language id sent with a document is the table's.
 const std = @import("std");
 const syntax = @import("syntax");
 const core = @import("root.zig");
@@ -35,8 +35,8 @@ test "the environment names a server for any language, including one that has no
     defer arena.deinit();
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
-    try env.put("FUGON_LSP_JSON", "vscode-json-languageserver --stdio");
-    try env.put("FUGON_LSP_ZIG", "my-zls");
+    try env.put("LCOD_LSP_JSON", "vscode-json-languageserver --stdio");
+    try env.put("LCOD_LSP_ZIG", "my-zls");
     try rt.configureServers(arena.allocator(), &env);
     const json = rt.lsp.commands.get(.json).?;
     try testing.expectEqual(@as(usize, 2), json.len);
@@ -49,7 +49,7 @@ test "the environment names a server for any language, including one that has no
 test "a host's --help can list the variables" {
     try testing.expectEqual(syntax.table.len, core.server_env_names.len);
     var found_json = false;
-    for (core.server_env_names) |n| found_json = found_json or std.mem.eql(u8, n, "FUGON_LSP_JSON");
+    for (core.server_env_names) |n| found_json = found_json or std.mem.eql(u8, n, "LCOD_LSP_JSON");
     try testing.expect(found_json);
 }
 
@@ -65,8 +65,8 @@ test "the servers of the common languages" {
     try testing.expectEqualStrings("shellscript", runtime_lsp.languageId(.bash));
 }
 
-test "a language with an underscore in its name has the variable FUGON_LSP_C_SHARP" {
-    try testing.expectEqualStrings("FUGON_LSP_C_SHARP", syntax.serverEnvName(.c_sharp));
+test "a language with an underscore in its name has the variable LCOD_LSP_C_SHARP" {
+    try testing.expectEqualStrings("LCOD_LSP_C_SHARP", syntax.serverEnvName(.c_sharp));
 }
 
 test "the servers of the second group of languages" {

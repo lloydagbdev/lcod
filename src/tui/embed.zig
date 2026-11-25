@@ -1,4 +1,4 @@
-//! `fugon --embed`: the terminal editor with no terminal, speaking the protocol (`docs/PROTOCOL.md`, `docs/EMBED.md`) on stdin and stdout.
+//! `lcod --embed`: the terminal editor with no terminal, speaking the protocol (`docs/PROTOCOL.md`, `docs/EMBED.md`) on stdin and stdout.
 //!
 //! This is the host level: the client sends what the user did (`view` requests with a key, text, click or scroll, and the size) and gets the
 //! screen back as a picture, rows of classed runs. It is the same editor as the terminal's: the events go through `main.State.handle`, the
@@ -186,7 +186,7 @@ pub const Service = struct {
                 }
                 self.codec = protocol.codec.negotiate(h.codecs, &.{.msgpack}) orelse .msgpack;
                 try self.reply(out, req.id, .{ .ok = .{ .hello = .{
-                    .tool = "fugon",
+                    .tool = "lcod",
                     .caps = .{ .grid = true },
                     .codec = self.codec,
                 } } });
@@ -737,15 +737,15 @@ fn keyCodepoint(k: protocol.Key) ?u21 {
     };
 }
 
-/// `fugon --embed [files]`: runs the service on stdin and stdout until the client closes stdin.
+/// `lcod --embed [files]`: runs the service on stdin and stdout until the client closes stdin.
 pub fn run(init: std.process.Init, files: []const []const u8) !void {
     const svc = try Service.create(init.gpa, init.io, ".", files);
     defer svc.destroy();
     // The environment, as `main` reads it: the syntax style, whether the version control marks are on, the servers to run, and `NO_COLOR` (as
     // vaxis reads it for the terminal editor: an empty value is not set, and then no colour is sent).
     svc.setNoColor(if (init.environ_map.get("NO_COLOR")) |v| v.len != 0 else false);
-    svc.ui.syntax_style = keymap.SyntaxStyle.parse(init.environ_map.get("FUGON_SYNTAX"));
-    svc.rt.vcs.enabled = init.environ_map.get("FUGON_NO_VCS") == null;
+    svc.ui.syntax_style = keymap.SyntaxStyle.parse(init.environ_map.get("LCOD_SYNTAX"));
+    svc.rt.vcs.enabled = init.environ_map.get("LCOD_NO_VCS") == null;
     try svc.rt.configureServers(init.arena.allocator(), init.environ_map);
     protocol.service.run(Service, init, svc);
 }

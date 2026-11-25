@@ -1,4 +1,4 @@
-# Fugon 0.0.2a
+# Lcod 0.0.2a
 
 Split views, in both editors. Still an alpha, for **Linux and Windows (x86_64)**, written for its author's daily use; not open source (all rights reserved, see
 `LICENSE`). Everything below is in `docs/USER_GUIDE.md`.

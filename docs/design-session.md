@@ -9,7 +9,7 @@ same work, not to recover changes the user did not save.
 
 ## The file
 
-`<root>/.fugon/session.zon`, next to the project's `launch.zon`. It is written when the user quits and read when the editor starts with no
+`<root>/.lcod/session.zon`, next to the project's `launch.zon`. It is written when the user quits and read when the editor starts with no
 file named on the command line. Its shape:
 
 ```zig
@@ -31,7 +31,7 @@ file named on the command line. Its shape:
 
 ## Rules and limits
 
-- **Atomic enough.** The text goes to a temporary file beside the target and replaces it in one rename (`atomic_write.zig`); `.fugon` is
+- **Atomic enough.** The text goes to a temporary file beside the target and replaces it in one rename (`atomic_write.zig`); `.lcod` is
   made when it is not there. A crash leaves the old session or the whole new one, never half of it.
 - **A failing write is silent** (rule 4): the editor keeps working, and the next quit tries again. With no file-backed buffer the old
   session file is removed instead (and a missing file is not an error).

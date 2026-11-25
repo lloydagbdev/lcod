@@ -8,7 +8,7 @@ const syntax = @import("syntax");
 const runtime_syntax = @import("runtime_syntax.zig");
 const launch_default = @import("launch_default.zig");
 
-/// Debugging: off unless the host turns it on (`FUGON_NO_DAP` keeps it off; `FUGON_DAP` replaces the adapter's command).
+/// Debugging: off unless the host turns it on (`LCOD_NO_DAP` keeps it off; `LCOD_DAP` replaces the adapter's command).
 /// `client` is the adapter while a debug session lasts, null otherwise. `message` is the debugger's last words for the status line
 /// (owned), kept after the session ends so the host can say how it ended. `stops` is the session's stop counter last acted on, and
 /// `exec` the buffer that holds the execution mark. `synced` lists the buffers whose breakpoints the adapter has been given.
@@ -20,7 +20,7 @@ pub const State = struct {
     stops: u64 = 0,
     exec: ?core.BufferId = null,
     synced: std.ArrayList(core.BufferId) = .empty,
-    /// `FUGON_DAP` was set by the host: it replaces every adapter (`Runtime.debuggerCommand`); `configureServers` sets it.
+    /// `LCOD_DAP` was set by the host: it replaces every adapter (`Runtime.debuggerCommand`); `configureServers` sets it.
     command_from_env: bool = false,
     /// The configuration run last in this session (`launch.zon`): its file index, and its name (`launch` when the file gave none) and program as written (owned), null before one was.
     /// It counts only while the file still has that configuration at that index with that name and program: a file that is gone, bad, shorter or rewritten finds no last configuration
@@ -98,13 +98,13 @@ pub fn debugAvailable(rt: *const Runtime, cmd: core.Command) bool {
 ///   tells the adapter when there is a session, and moves the panel's version.
 /// - `debug_breakpoint`: toggles a breakpoint on the current buffer's caret line (`Buffer.toggleBreakpoint`); with a session, the
 ///   adapter is told the file's breakpoints now (`syncBreakpoints`).
-/// - `debug_start` (`F5`): needs `dap.enabled` and no session. Reads `.fugon/launch.zon` under the root; starts the configuration used
+/// - `debug_start` (`F5`): needs `dap.enabled` and no session. Reads `.lcod/launch.zon` under the root; starts the configuration used
 ///   last in this session, or the file's `.default` (or its only one). With no file, `settings.launch_default` decides (`ask`, `off`,
 ///   `builtin`, `create`); with several and none chosen it says `choose a launch configuration: Alt+K d s`. A bad file says the
 ///   parser's line, an adapter that is not installed, or debugging off, leaves a message and no session.
 /// - `debug_start_with`: starts the configuration at that file index (and remembers it as the last), saying `no launch configuration N`.
 /// - `debug_start_builtin`: runs the current language's built-in default from memory, writing nothing.
-/// - `debug_create_launch`: writes `.fugon/launch.zon` with that default, never over a file that is there.
+/// - `debug_create_launch`: writes `.lcod/launch.zon` with that default, never over a file that is there.
 /// Every start goes through `startSession`: the adapter (`Runtime.debuggerCommand`), every open buffer's breakpoints, the launch.
 /// - `debug_continue`, `debug_next`, `debug_step_in`, `debug_step_out`: when the session is stopped, the breakpoints of every buffer
 ///   are synchronised first (lines move with edits), then the session's `resumeRun`, `stepOver`, `stepIn`, `stepOut`; otherwise
@@ -269,16 +269,16 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
     }
 }
 
-/// A `.fugon/launch.zon` as one read gives it: not there, bad (the one line, owned), or parsed.
+/// A `.lcod/launch.zon` as one read gives it: not there, bad (the one line, owned), or parsed.
 const LaunchFile = union(enum) {
     absent,
     bad: []u8,
     ok: dap.launch.File,
 };
 
-/// Reads `.fugon/launch.zon` under the root with the parser's size cap; the caller owns what it returns.
+/// Reads `.lcod/launch.zon` under the root with the parser's size cap; the caller owns what it returns.
 fn readLaunchFile(rt: *Runtime, gpa: std.mem.Allocator) Runtime.Error!LaunchFile {
-    const path = try rt.resolve(".fugon/launch.zon");
+    const path = try rt.resolve(".lcod/launch.zon");
     defer rt.gpa.free(path);
     const bytes = std.Io.Dir.cwd().readFileAlloc(rt.io, path, gpa, .limited(dap.launch.max_file_bytes)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -313,11 +313,11 @@ fn configLanguage(config: dap.launch.Config) ?syntax.Lang {
     return syntax.langForName(config.language);
 }
 
-/// `F5` with no `.fugon/launch.zon`: what `settings.launch_default` says.
+/// `F5` with no `.lcod/launch.zon`: what `settings.launch_default` says.
 fn startWithNoFile(rt: *Runtime) Runtime.Error!void {
     switch (rt.settings.launch_default) {
-        .ask => return setDebugMessage(rt, "no .fugon/launch.zon: Alt+K d s can create one", .{}),
-        .off => return setDebugMessage(rt, "no .fugon/launch.zon", .{}),
+        .ask => return setDebugMessage(rt, "no .lcod/launch.zon: Alt+K d s can create one", .{}),
+        .off => return setDebugMessage(rt, "no .lcod/launch.zon", .{}),
         .builtin => return startBuiltin(rt),
         .create => if (try createLaunchFile(rt)) try startFromFile(rt, 0),
     }
@@ -328,7 +328,7 @@ fn startWithNoFile(rt: *Runtime) Runtime.Error!void {
 fn startFromFile(rt: *Runtime, index: usize) Runtime.Error!void {
     var read = try readLaunchFile(rt, rt.gpa);
     switch (read) {
-        .absent => return setDebugMessage(rt, "no .fugon/launch.zon", .{}),
+        .absent => return setDebugMessage(rt, "no .lcod/launch.zon", .{}),
         .bad => |m| {
             defer rt.gpa.free(m);
             return setDebugMessage(rt, "{s}", .{m});
@@ -392,19 +392,19 @@ fn readProjectFile(ctx: *const anyopaque, gpa: std.mem.Allocator, name: []const 
     };
 }
 
-/// Writes `.fugon/launch.zon` (and `.fugon/`) with the current language's default, never over a file that is there. True when it wrote
+/// Writes `.lcod/launch.zon` (and `.lcod/`) with the current language's default, never over a file that is there. True when it wrote
 /// the file; false with a message otherwise.
 fn createLaunchFile(rt: *Runtime) Runtime.Error!bool {
-    const path = try rt.resolve(".fugon/launch.zon");
+    const path = try rt.resolve(".lcod/launch.zon");
     defer rt.gpa.free(path);
     if (rt.statOf(path)) |_| {
-        try setDebugMessage(rt, ".fugon/launch.zon already exists", .{});
+        try setDebugMessage(rt, ".lcod/launch.zon already exists", .{});
         return false;
     } else |err| switch (err) {
         error.NotFound => {},
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            try setDebugMessage(rt, "cannot write .fugon/launch.zon", .{});
+            try setDebugMessage(rt, "cannot write .lcod/launch.zon", .{});
             return false;
         },
     }
@@ -423,18 +423,18 @@ fn createLaunchFile(rt: *Runtime) Runtime.Error!bool {
         std.Io.Dir.cwd().createDirPath(rt.io, dir) catch |err| {
             const e: anyerror = err;
             if (e == error.OutOfMemory) return error.OutOfMemory;
-            try setDebugMessage(rt, "cannot write .fugon/launch.zon", .{});
+            try setDebugMessage(rt, "cannot write .lcod/launch.zon", .{});
             return false;
         };
     }
     var file = std.Io.Dir.cwd().createFile(rt.io, path, .{ .exclusive = true }) catch |err| {
         const e: anyerror = err;
         if (e == error.PathAlreadyExists) {
-            try setDebugMessage(rt, ".fugon/launch.zon already exists", .{});
+            try setDebugMessage(rt, ".lcod/launch.zon already exists", .{});
             return false;
         }
         if (e == error.OutOfMemory) return error.OutOfMemory;
-        try setDebugMessage(rt, "cannot write .fugon/launch.zon", .{});
+        try setDebugMessage(rt, "cannot write .lcod/launch.zon", .{});
         return false;
     };
     const written = file.writeStreamingAll(rt.io, text);
@@ -443,14 +443,14 @@ fn createLaunchFile(rt: *Runtime) Runtime.Error!bool {
         std.Io.Dir.cwd().deleteFile(rt.io, path) catch {};
         const e: anyerror = err;
         if (e == error.OutOfMemory) return error.OutOfMemory;
-        try setDebugMessage(rt, "cannot write .fugon/launch.zon", .{});
+        try setDebugMessage(rt, "cannot write .lcod/launch.zon", .{});
         return false;
     };
-    try setDebugMessage(rt, "created .fugon/launch.zon: check the program", .{});
+    try setDebugMessage(rt, "created .lcod/launch.zon: check the program", .{});
     return true;
 }
 
-/// What a start runs: `Runtime.debuggerCommand` (`FUGON_DAP`, then the configuration's own adapter, then the language's, then the default).
+/// What a start runs: `Runtime.debuggerCommand` (`LCOD_DAP`, then the configuration's own adapter, then the language's, then the default).
 fn startAdapter(rt: *const Runtime, config_adapter: []const []const u8, lang: ?syntax.Lang) []const []const u8 {
     return rt.debuggerCommand(config_adapter, lang);
 }
@@ -496,7 +496,7 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
     bumpPanel(rt);
 }
 
-/// The configurations of `.fugon/launch.zon` for the launch picker (`launch_info.zig`): the current buffer's language first, the others
+/// The configurations of `.lcod/launch.zon` for the launch picker (`launch_info.zig`): the current buffer's language first, the others
 /// after, each group in the file's order; which is the file's default and which ran last this session. No file means `present = false`
 /// and no entries; a bad one means `present = true` and its one-line problem. Reads the file; starts nothing.
 pub fn launchList(rt: *Runtime, gpa: std.mem.Allocator) Runtime.Error!core.LaunchList {

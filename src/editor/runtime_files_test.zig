@@ -49,7 +49,7 @@ test "an empty folder has no files, and a missing root has none either" {
     defer core.Runtime.freeFiles(testing.allocator, none);
     try testing.expectEqual(@as(usize, 0), none.len);
 
-    var gone = try core.Runtime.init(testing.allocator, testing.io, "/no/such/folder/for/fugon", "scratch", "");
+    var gone = try core.Runtime.init(testing.allocator, testing.io, "/no/such/folder/for/lcod", "scratch", "");
     defer gone.deinit();
     const nothing = try gone.projectFiles(testing.allocator);
     defer core.Runtime.freeFiles(testing.allocator, nothing);

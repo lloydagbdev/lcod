@@ -1,7 +1,7 @@
 # Third-party notices
-Fugon is built from its own code (including `gris`, the windowing layer of the same author) and the components below, which are included in the
+Lcod is built from its own code (including `gris`, the windowing layer of the same author) and the components below, which are included in the
 programs or in this source tree under their own licenses. Their license texts follow, unchanged. The programs also load system libraries at run
-time (the C library, and for `fugon-desktop` OpenGL, X11, Wayland, FreeType, Fontconfig and others); those are not part of this distribution.
+time (the C library, and for `lcod-desktop` OpenGL, X11, Wayland, FreeType, Fontconfig and others); those are not part of this distribution.
 | Component | What it is used for | License |
 |---|---|---|
 | tree-sitter 0.26.13 | the C runtime (`lib/src`, `lib/include`), vendored in `vendor/tree-sitter` | MIT License |

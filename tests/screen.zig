@@ -1,4 +1,4 @@
-//! `zig build screen -- [files...] -- step...`: drives `fugon --embed` from the command line and prints what the screen shows, so a person (or an agent)
+//! `zig build screen -- [files...] -- step...`: drives `lcod --embed` from the command line and prints what the screen shows, so a person (or an agent)
 //! can look at the terminal editor without a terminal. It starts the editor as a child process and speaks the protocol with it over pipes, as a
 //! workspace would; nothing here is the editor.
 //!
@@ -213,7 +213,7 @@ const step_summary = "steps: key:<mods+key> text:<text> size:<rows>x<cols> color
 fn note(io: std.Io, comptime fmt: []const u8, args: anytype) void {
     var buf: [4096]u8 = undefined;
     var w = std.Io.File.stderr().writerStreaming(io, &buf);
-    w.interface.print("fugon-screen: " ++ fmt ++ "\n", args) catch {};
+    w.interface.print("lcod-screen: " ++ fmt ++ "\n", args) catch {};
     w.flush() catch {};
 }
 
@@ -224,7 +224,7 @@ fn usage(io: std.Io) noreturn {
 }
 
 /// The messages that put the editor and the client in step before the steps: `hello`, `open`, `attach`; and then, for each step, a view. The
-/// real work: start `fugon --embed files...`, run `steps`, print to `out`.
+/// real work: start `lcod --embed files...`, run `steps`, print to `out`.
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -234,7 +234,7 @@ pub fn main(init: std.process.Init) !void {
     defer files.deinit(gpa);
     var raw_steps: std.ArrayList([]const u8) = .empty;
     defer raw_steps.deinit(gpa);
-    var fugon: ?[]const u8 = null;
+    var lcod: ?[]const u8 = null;
 
     var after_dash = false;
     var i: usize = 1;
@@ -248,10 +248,10 @@ pub fn main(init: std.process.Init) !void {
             after_dash = true;
             continue;
         }
-        if (std.mem.eql(u8, arg, "--fugon")) {
+        if (std.mem.eql(u8, arg, "--lcod")) {
             i += 1;
             if (i >= args.len) usage(io);
-            fugon = args[i];
+            lcod = args[i];
             continue;
         }
         try files.append(gpa, arg);
@@ -266,7 +266,7 @@ pub fn main(init: std.process.Init) !void {
 
     var out_buf: [4096]u8 = undefined;
     var out = std.Io.File.stdout().writerStreaming(io, &out_buf);
-    run(gpa, io, fugon orelse "fugon", files.items, steps.items, &out.interface) catch |e| {
+    run(gpa, io, lcod orelse "lcod", files.items, steps.items, &out.interface) catch |e| {
         if (e != error.Reported) note(io, "failed: {s}", .{@errorName(e)});
         std.process.exit(1);
     };
@@ -301,7 +301,7 @@ const Client = struct {
 
     /// The messages of the handshake, then the first picture.
     fn handshake(self: *Client) !void {
-        const hello = try self.call(.{ .hello = .{ .client = "fugon-screen", .codecs = &.{.msgpack} } });
+        const hello = try self.call(.{ .hello = .{ .client = "lcod-screen", .codecs = &.{.msgpack} } });
         switch (hello.result) {
             .err => |e| return self.refusal(e),
             .ok => |ok| switch (ok) {
@@ -543,18 +543,18 @@ fn waitReadable(io: std.Io, file: std.Io.File, ms: i32) !bool {
     return n > 0;
 }
 
-/// Starts `fugon --embed files...` and runs the steps against it, printing what `show` and `attrs` ask for.
+/// Starts `lcod --embed files...` and runs the steps against it, printing what `show` and `attrs` ask for.
 fn run(
     gpa: std.mem.Allocator,
     io: std.Io,
-    fugon: []const u8,
+    lcod: []const u8,
     files: []const []const u8,
     steps: []const Step,
     out: *std.Io.Writer,
 ) !void {
     var argv = try gpa.alloc([]const u8, 2 + files.len);
     defer gpa.free(argv);
-    argv[0] = fugon;
+    argv[0] = lcod;
     argv[1] = "--embed";
     @memcpy(argv[2..], files);
 
@@ -565,7 +565,7 @@ fn run(
         .stdout = .pipe,
         .stderr = .inherit,
     }) catch |e| {
-        note(io, "cannot start {s}: {s}", .{ fugon, @errorName(e) });
+        note(io, "cannot start {s}: {s}", .{ lcod, @errorName(e) });
         return error.Reported;
     };
     var client: Client = .{

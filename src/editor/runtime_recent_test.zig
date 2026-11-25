@@ -125,7 +125,7 @@ test "the lists are kept between sessions in recent.txt next to the settings fil
     defer env.deinit();
     const settings = try std.fs.path.join(testing.allocator, &.{ fx.root, "cfg", "settings.zon" }); // the folder `cfg` does not exist yet
     defer testing.allocator.free(settings);
-    try env.put("FUGON_CONFIG", settings);
+    try env.put("LCOD_CONFIG", settings);
     try fx.file("a.txt");
 
     {
@@ -161,7 +161,7 @@ test "a state file with garbage in it is no error: bad lines are skipped" {
     defer env.deinit();
     const settings = try std.fs.path.join(testing.allocator, &.{ fx.root, "settings.zon" });
     defer testing.allocator.free(settings);
-    try env.put("FUGON_CONFIG", settings);
+    try env.put("LCOD_CONFIG", settings);
     try testing.expect((try fx.rt.loadSettings(&env)) == null);
     var buf: [128]u8 = undefined;
     try testing.expectEqualStrings("a.txt", try fx.files(&buf));

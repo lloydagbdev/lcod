@@ -61,7 +61,7 @@ test "lldb-dap: a breakpoint, a stop at its line, a step, a second stop, and the
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
     defer gpa.free(root);
-    try tmp.dir.createDir(testing.io, ".fugon", .default_dir);
+    try tmp.dir.createDir(testing.io, ".lcod", .default_dir);
     // absolute paths: the program is started and the source opened from other directories than the build's
     var program_buf: [std.fs.max_path_bytes]u8 = undefined;
     const program = program_buf[0..try std.Io.Dir.cwd().realPathFile(testing.io, options.debuggee, &program_buf)];
@@ -69,7 +69,7 @@ test "lldb-dap: a breakpoint, a stop at its line, a step, a second stop, and the
     const source = source_buf[0..try std.Io.Dir.cwd().realPathFile(testing.io, options.debuggee_source, &source_buf)];
     const launch = try std.fmt.allocPrint(gpa, ".{{ .configurations = .{{ .{{ .name = \"debuggee\", .program = \"{s}\" }} }} }}", .{program});
     defer gpa.free(launch);
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".fugon/launch.zon", .data = launch });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/launch.zon", .data = launch });
 
     var rt = try editor.Runtime.init(gpa, testing.io, root, "scratch", "");
     defer rt.deinit();

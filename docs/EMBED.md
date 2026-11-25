@@ -1,10 +1,10 @@
-# `fugon --embed`: the editor as a process others drive
+# `lcod --embed`: the editor as a process others drive
 
-Status: both levels are built (`src/tui/embed.zig`, `src/tui/embed_core.zig`, `fugon --embed`). This file says what `--embed` is for, which two levels
+Status: both levels are built (`src/tui/embed.zig`, `src/tui/embed_core.zig`, `lcod --embed`). This file says what `--embed` is for, which two levels
 it has, and the order they are built in. The protocol is `src/protocol` (`docs/PROTOCOL.md`), copied from an earlier exploration, with its optional binary codec removed
 and the class look extended with underline, reverse, dim and palette indexes.
 
-`fugon --embed` starts the terminal executable with no terminal: it reads frames from stdin, writes frames to stdout, and speaks the protocol of
+`lcod --embed` starts the terminal executable with no terminal: it reads frames from stdin, writes frames to stdout, and speaks the protocol of
 `docs/PROTOCOL.md` (framed MessagePack, version 2). The idea is nvim's `--embed`: whoever starts it owns the screen and the keyboard, and the editor
 is the engine. It does not read the settings file (`settings.zon`, `docs/USER_GUIDE.md` section 12): a test host must be deterministic and supplies
 everything itself. Three users, in this order:
@@ -24,7 +24,7 @@ everything itself. Three users, in this order:
 | Who it is for | tests of what the user sees; a workspace tile; a GUI that wants the terminal editor's behaviour | a GUI that draws the editor itself; tests of the core |
 
 The host level is a **grid surface**: the standard `attach`, `key`, `text`, `click`, `scroll` and `grid` requests of the protocol, nothing special,
-so any host of the protocol can show the editor with no knowledge of fugon. The core level uses the protocol's `ext` op (an opaque payload, named
+so any host of the protocol can show the editor with no knowledge of lcod. The core level uses the protocol's `ext` op (an opaque payload, named
 ops); the payloads are the editor's own data, described in this file once they exist.
 
 ### One render path
@@ -44,7 +44,7 @@ background (what OSC 10 and 11 would answer), and whether colour-scheme changes 
 
 ## The host level, as built
 
-`fugon --embed [files]` reads frames on stdin and writes frames on stdout until stdin closes. `hello`, `open`, `attach` (rows and cols), then `view` requests carrying
+`lcod --embed [files]` reads frames on stdin and writes frames on stdout until stdin closes. `hello`, `open`, `attach` (rows and cols), then `view` requests carrying
 a `key` (chords and named keys; a plain character comes as `text`, except that a letter pressed while a chord is open walks the chord), `text`, `click` or `scroll`, and
 optionally a new size. The reply is a picture, a patch against `look.have`. The `ext` op `terminal` (`{fg, bg}` as `0xRRGGBB`) tells the editor what its terminal looks like;
 until then the chrome is plain. Classes are named from the cell style (`fg=i4 bg=#fdf6e3 b u:curly rev dim`) and carry a `look`. `NO_COLOR` set (and not empty) in the
@@ -69,12 +69,12 @@ A payload that is not the map an op reads is `bad_request`; an op nobody knows i
 
 ## Looking at the editor without a terminal
 
-`zig build screen -- file.zig -- size:12x50 key:end text:} show attrs` starts `fugon --embed` over pipes and prints the screen as text (`show`) and the runs that are not plain with their look (`attrs`). Steps: `key:alt+k`, `text:abc`, `size:RxC`, `colors:light|dark|plain`, `show`, `attrs` (`tests/screen.zig`).
+`zig build screen -- file.zig -- size:12x50 key:end text:} show attrs` starts `lcod --embed` over pipes and prints the screen as text (`show`) and the runs that are not plain with their look (`attrs`). Steps: `key:alt+k`, `text:abc`, `size:RxC`, `colors:light|dark|plain`, `show`, `attrs` (`tests/screen.zig`).
 
 ## Order of work
 
 1. `src/protocol`: the copy (done), then the optional `wire` codec removed, then the look extended (underline, reverse, dim, palette index).
-2. Host level: `src/tui/embed.zig`, a service (hello, open, attach, view with input, close), `fugon --embed` in `src/tui/main.zig`, and a test
+2. Host level: `src/tui/embed.zig`, a service (hello, open, attach, view with input, close), `lcod --embed` in `src/tui/main.zig`, and a test
    helper that starts it in-process and asserts screens (`tests/`). Golden screens for what has been built: the pair marks, `Alt+K c`, Enter's
    indentation, the electric closer, the which-key list, the palette.
 3. Core level: `ext` ops `actions`, `run`, `insert`, `move`, `select`, `text`, `snapshot` and `events` (done); one test per op through the same helper.

@@ -1586,6 +1586,8 @@ const Desktop = struct {
     /// The window's terminal panes (`docs/design-terminal.md`), and how one is started; null where there are none (`ui.terminal_supported`).
     terms: terminals.Terminals = .{},
     spawn: ?terminals.Spawn = null,
+    /// The real shell behind `spawn`, whose folder is set at each start; null with a stand-in.
+    shell: ?*terminals.Shell = null,
     /// The core's focused view and the buffer it shows at the last frame: a change of either takes the focus back from a terminal.
     core_view: ?editor.ViewId = null,
     core_buffer: ?editor.BufferId = null,
@@ -1886,6 +1888,8 @@ const Desktop = struct {
     fn openTerminal(app: *Desktop, dir: keymap.panes.Dir) !void {
         const spawn = app.spawn orelse return app.ui.say(app.gpa, "cannot open a terminal: no terminal support here", .{});
         const t = if (app.tiles) |*t| t else return app.ui.say(app.gpa, "cannot open a terminal: no pane layout yet", .{});
+        // the root can have changed since the window started, and the old string is freed then
+        if (app.shell) |s| s.cwd = app.rt.root;
         // A provisional size, told to the program before its tile exists; `layoutTerminals` gives it the pane's cells in the same frame.
         const id = app.terms.open(app.gpa, app.rt.io, spawn, 80, 24) catch |err| {
             return app.ui.say(app.gpa, "cannot open a terminal: {s}", .{@errorName(err)});
@@ -1960,7 +1964,11 @@ const Desktop = struct {
             .close => {}, // the window goes; the run ends with it
             .key => |k| if (k.action != .release) {
                 // A terminal with the focus takes its keys before anything: even the text size keys. `term_keys` says whose a key is.
-                switch (app.terminalKey(k) orelse .editor) {
+                const decision = app.terminalKey(k);
+                // `drop_text` is about one key's text. With a terminal focused many keys send bytes, and the letters typed after one in the
+                // same turn must still arrive.
+                if (decision != null) app.drop_text = false;
+                switch (decision orelse .editor) {
                     .program => {
                         if (app.focusedTerm()) |id| {
                             if (app.terms.get(id)) |session| {
@@ -2294,6 +2302,7 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(app.theme_name);
     // The terminal panes' shell, started in the editor's root when one is opened. It outlives the loop below (the spawn keeps a pointer to it).
     var shell: terminals.Shell = .{ .shell_path = shellPath(init.environ_map), .cwd = rt.root };
+    app.shell = &shell;
     app.spawn = shell.spawn();
     try gris.run(Desktop, &app, init, .{
         .title = "lcod",
@@ -5151,4 +5160,30 @@ test "terminal: a build or a shell that cannot give one says so and adds no pane
     try std.testing.expectEqual(@as(usize, 0), t.h.desktop.terms.count());
     try std.testing.expectEqual(@as(usize, 1), t.h.desktop.tiles.?.state.tree.count());
     try std.testing.expect(std.mem.indexOf(u8, t.app.ui.message.items, "terminal") != null);
+}
+
+test "terminal: text that follows a key in the same turn is not lost" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.h.driver.key(.enter, .{});
+    t.h.driver.key(.x, .{}); // as a keyboard does it: the key, then its text
+    t.h.driver.text("x");
+    t.h.step();
+    try t.sent("\rx");
+}
+
+test "terminal: the shell starts in the root the editor has now, not the one it had at the start" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    // what a changed root leaves behind: a path that was freed
+    var shell: terminals.Shell = .{ .shell_path = "/bin/sh", .cwd = "/gone" };
+    t.h.desktop.shell = &shell;
+    t.h.desktop.spawn = shell.spawn();
+    t.chord("wt");
+    t.h.step();
+    try std.testing.expectEqualStrings(t.app.rt.root, shell.cwd);
 }

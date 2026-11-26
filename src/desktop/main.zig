@@ -19,6 +19,9 @@ const keymap = @import("keymap");
 const build_options = @import("build_options");
 const panes = @import("panes.zig");
 const theme = @import("theme.zig");
+const terminals = @import("terminals.zig");
+const term_view = @import("term_view.zig");
+const term = @import("term");
 const theme_file = @import("theme_file.zig");
 const tiles = @import("tiles");
 
@@ -1557,6 +1560,9 @@ const Desktop = struct {
     grab: ?editor.ViewId = null,
     /// The settings' text sizes have been put on the context's faces (the first turn, whether `main` made the window or a test's driver did).
     fonts_applied: bool = false,
+    /// The window's terminal panes (`docs/design-terminal.md`), and how one is started; null where there are none (`ui.terminal_supported`).
+    terms: terminals.Terminals = .{},
+    spawn: ?terminals.Spawn = null,
     /// The theme has been set from the settings (the first turn; a headless driver makes its own `Ui`, so the window sets its theme support here too).
     themes_applied: bool = false,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
@@ -2066,6 +2072,7 @@ pub fn main(init: std.process.Init) !void {
 
     var app: Desktop = .{ .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
     defer app.snaps.deinit(gpa);
+    defer app.terms.deinit(gpa);
     defer gpa.free(app.theme_name);
     try gris.run(Desktop, &app, init, .{
         .title = "lcod",
@@ -2231,6 +2238,7 @@ const Rig = struct {
 
     fn deinit(rig: *Rig) void {
         rig.driver.deinit();
+        rig.desktop.terms.deinit(std.testing.allocator);
         rig.desktop.snaps.deinit(std.testing.allocator);
         std.testing.allocator.free(rig.desktop.theme_name);
         rig.snap.deinit();
@@ -4637,4 +4645,289 @@ test {
     _ = @import("terminals_test.zig");
     _ = @import("term_keys.zig");
     _ = @import("term_keys_test.zig");
+}
+
+// ---- terminal panes (`docs/design-terminal.md`), through the real loop, with a stand-in program and the real emulator ----
+
+const FakeShell = struct {
+    const gpa = std.testing.allocator;
+
+    in: std.ArrayList(u8) = .empty,
+    out: std.ArrayList(u8) = .empty,
+    closed: bool = false,
+    destroyed: bool = false,
+    fail: bool = false,
+    cols: u16 = 0,
+    rows: u16 = 0,
+
+    fn deinit(f: *FakeShell) void {
+        f.in.deinit(gpa);
+        f.out.deinit(gpa);
+    }
+    fn spawn(f: *FakeShell) terminals.Spawn {
+        return .{ .ctx = f, .open = open };
+    }
+    fn of(ctx: *anyopaque) *FakeShell {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn open(ctx: *anyopaque, a: std.mem.Allocator, io: std.Io, cols: u16, rows: u16) anyerror!terminals.Parts {
+        const f = of(ctx);
+        if (f.fail) return error.TerminalUnavailable;
+        f.cols = cols;
+        f.rows = rows;
+        const emu = try term.createTerm(a, io, .{ .cols = cols, .rows = rows });
+        return .{ .pty = .{ .ctx = f, .vtable = &table }, .term = emu };
+    }
+    fn destroy(ctx: *anyopaque) void {
+        of(ctx).destroyed = true;
+    }
+    fn read(ctx: *anyopaque, buf: []u8) term.pty.ReadError!usize {
+        const f = of(ctx);
+        if (f.out.items.len == 0) return if (f.closed) error.Closed else 0;
+        const n = @min(buf.len, f.out.items.len);
+        @memcpy(buf[0..n], f.out.items[0..n]);
+        f.out.replaceRange(gpa, 0, n, &.{}) catch unreachable;
+        return n;
+    }
+    fn write(ctx: *anyopaque, bytes: []const u8) anyerror!usize {
+        try of(ctx).in.appendSlice(gpa, bytes);
+        return bytes.len;
+    }
+    fn resize(ctx: *anyopaque, cols: u16, rows: u16) anyerror!void {
+        of(ctx).cols = cols;
+        of(ctx).rows = rows;
+    }
+    fn fd(_: *anyopaque) ?i32 {
+        return null;
+    }
+    fn exit(ctx: *anyopaque) ?term.pty.Exit {
+        return if (of(ctx).closed) .{ .code = 0 } else null;
+    }
+    fn kill(_: *anyopaque) void {}
+    fn busy(_: *anyopaque) bool {
+        return false;
+    }
+    const table: term.pty.VTable = .{ .destroy = destroy, .read = read, .write = write, .resize = resize, .fd = fd, .exit = exit, .kill = kill, .busy = busy };
+};
+
+const TermRig = struct {
+    app: App,
+    shell: FakeShell,
+    h: Rig,
+
+    fn init(t: *TermRig) !void {
+        if (!term.available) return error.SkipZigTest;
+        try t.app.init("t", "text");
+        errdefer t.app.deinit();
+        t.shell = .{};
+        try t.h.init(&t.app, 640, 480);
+        t.h.desktop.spawn = t.shell.spawn();
+        t.h.step();
+        t.h.step();
+    }
+    fn deinit(t: *TermRig) void {
+        t.h.deinit();
+        t.shell.deinit();
+        t.app.deinit();
+    }
+    fn press(t: *TermRig, k: gris.Key, mods: gris.Mods) void {
+        t.h.driver.key(k, mods);
+        t.h.step();
+    }
+    fn typed(t: *TermRig, s: []const u8) void {
+        t.h.driver.text(s);
+        t.h.step();
+    }
+    /// Alt+K, then the letters.
+    fn chord(t: *TermRig, letters: []const u8) void {
+        t.press(.k, .{ .alt = true });
+        for (letters) |c| t.press(std.meta.stringToEnum(gris.Key, &.{c}).?, .{});
+    }
+    fn open(t: *TermRig) !void {
+        t.chord("wt");
+        t.h.step();
+        try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
+        try std.testing.expect(t.focused() != null);
+        t.shell.in.clearRetainingCapacity();
+    }
+    fn focused(t: *TermRig) ?terminals.Id {
+        return t.h.desktop.tiles.?.focusedTerm();
+    }
+    fn rect(t: *TermRig) gris.Rect {
+        const tl = &t.h.desktop.tiles.?;
+        const l = tl.layout();
+        for (l.leafList()) |leaf| if (tl.termOf(leaf.pane) != null) return leaf.rect;
+        unreachable;
+    }
+    /// What the program was sent since the last call.
+    fn sent(t: *TermRig, want: []const u8) !void {
+        try std.testing.expectEqualStrings(want, t.shell.in.items);
+        t.shell.in.clearRetainingCapacity();
+    }
+};
+
+test "terminal: Alt+K w t opens one below the file, and typing goes to the program, not the file" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    const views = try t.app.rt.views(std.testing.allocator);
+    defer std.testing.allocator.free(views);
+    try std.testing.expectEqual(@as(usize, 1), views.len);
+    try std.testing.expect(t.rect().y > 100);
+    // the pty is the pane's size, not the window's
+    try std.testing.expect(t.shell.cols > 20 and t.shell.rows > 2 and t.shell.rows < 20);
+
+    t.typed("ls");
+    try t.sent("ls");
+    t.press(.enter, .{});
+    try t.sent("\r");
+    t.press(.s, .{ .ctrl = true });
+    try t.sent("\x13");
+    t.press(.q, .{ .ctrl = true });
+    try t.sent("\x11");
+    try std.testing.expect(t.app.ui.running);
+    t.press(.escape, .{});
+    try t.sent("\x1b");
+    t.h.driver.key(.b, .{ .alt = true });
+    t.h.driver.text("b"); // a platform may report the letter too: it is sent once
+    t.h.step();
+    try t.sent("\x1bb");
+    try t.app.expectText("text");
+}
+
+test "terminal: Alt+arrows leave it and come back" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.press(.up, .{ .alt = true });
+    try std.testing.expect(t.focused() == null);
+    t.typed("A");
+    try t.sent("");
+    try t.app.expectText("Atext");
+    t.press(.down, .{ .alt = true });
+    try std.testing.expect(t.focused() != null);
+    t.typed("B");
+    try t.sent("B");
+}
+
+test "terminal: locked, every key is the program's until Ctrl+Shift+Delete, which is never sent; the dot shows only then" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    const dot = term_view.lockDot(t.rect());
+    const x = dot.x + dot.w / 2;
+    const y = dot.y + dot.h / 2;
+    const warn = rgb(t.h.desktop.palette.warn);
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    try t.h.pixels(&pixels);
+    try std.testing.expect(!std.mem.eql(u8, &warn, &pixelAt(&pixels, 640, x, y)));
+
+    t.chord("wi");
+    t.h.step();
+    try t.h.pixels(&pixels);
+    try std.testing.expectEqualSlices(u8, &warn, &pixelAt(&pixels, 640, x, y));
+
+    t.press(.k, .{ .alt = true });
+    try t.sent("\x1bk");
+    try std.testing.expect(!t.app.ui.chord.active());
+    t.press(.up, .{ .alt = true });
+    try t.sent("\x1b[1;3A");
+    try std.testing.expect(t.focused() != null);
+
+    t.press(.delete, .{ .ctrl = true, .shift = true });
+    try t.sent("");
+    t.h.step();
+    try t.h.pixels(&pixels);
+    try std.testing.expect(!std.mem.eql(u8, &warn, &pixelAt(&pixels, 640, x, y)));
+    t.press(.up, .{ .alt = true });
+    try std.testing.expect(t.focused() == null);
+}
+
+test "terminal: Ctrl+Shift+V and the leader's paste give the clipboard to the program" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    _ = t.app.ui.clipboard.set("one\ntwo");
+    t.press(.v, .{ .ctrl = true, .shift = true });
+    try t.sent("one\rtwo");
+    t.chord("ev");
+    t.h.step();
+    try t.sent("one\rtwo");
+    try t.app.expectText("text");
+}
+
+test "terminal: what the program writes is drawn in its cells" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    try t.shell.out.appendSlice(std.testing.allocator, "\x1b[2J\x1b[H\x1b[48;2;200;10;20m      \x1b[0m");
+    t.h.step();
+    t.h.step();
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    try t.h.pixels(&pixels);
+    const r = t.rect();
+    const m = metrics(t.h.font());
+    var found = false;
+    var y = r.y;
+    while (y < r.y + m.line_height * 2) : (y += 1) {
+        var x = r.x;
+        while (x < r.x + m.cell_width * 4) : (x += 1) {
+            if (std.mem.eql(u8, &.{ 200, 10, 20 }, &pixelAt(&pixels, 640, x, y))) found = true;
+        }
+    }
+    try std.testing.expect(found);
+}
+
+test "terminal: closing it, or the shell ending, removes the pane and keeps the file" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.chord("wc"); // `view.close` from a focused terminal is the terminal's
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 0), t.h.desktop.terms.count());
+    try std.testing.expect(t.shell.destroyed);
+    try t.app.expectText("text");
+
+    t.shell.destroyed = false;
+    try t.open();
+    t.shell.closed = true;
+    t.h.step();
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 0), t.h.desktop.terms.count());
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.tiles.?.state.tree.count());
+    t.typed("Z");
+    try t.app.expectText("Ztext");
+}
+
+test "terminal: the pointer focuses it and leaves it; a file the core shows takes the focus back" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    const r = t.rect();
+    t.h.driver.click(100, 100); // in the file pane, which is already the core's focused view
+    try std.testing.expect(t.focused() == null);
+    t.h.driver.click(r.x + 100, r.y + r.h / 2);
+    try std.testing.expect(t.focused() != null);
+    try t.app.rt.run(.{ .buffer = .new });
+    t.h.step();
+    try std.testing.expect(t.focused() == null);
+}
+
+test "terminal: a build or a shell that cannot give one says so and adds no pane" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    t.shell.fail = true;
+    t.chord("wt");
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 0), t.h.desktop.terms.count());
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.tiles.?.state.tree.count());
+    try std.testing.expect(std.mem.indexOf(u8, t.app.ui.message.items, "terminal") != null);
 }

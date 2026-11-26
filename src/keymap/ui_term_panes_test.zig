@@ -165,3 +165,18 @@ test "a focus move out of a terminal tells the core which view it landed on" {
     try fx.ui.paneAction(gpa, &fx.rt, .{ .focus = .left });
     try testing.expectEqual(other, fx.rt.focusedView());
 }
+
+test "the bound view.close ends a focused terminal, even beside a single file pane" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.fake.focused = true;
+    const before = try fx.views();
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .editor = "view.close" });
+    try testing.expectEqual(@as(usize, 1), fx.fake.closed);
+    try testing.expectEqual(before, try fx.views());
+    // and with one file pane, where the editor's own command is not available
+    try fx.rt.run(.{ .view = .close });
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .editor = "view.close" });
+    try testing.expectEqual(@as(usize, 2), fx.fake.closed);
+}

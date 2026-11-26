@@ -449,7 +449,10 @@ Both editors are close to usable every day. This is the list of what is left, ra
 
 **Good to have**
 
-- An integrated terminal pane, or the lighter form: run a command, show its output, jump to the error (a problem matcher).
+- **An integrated terminal pane**, wanted (the desktop editor first). The lower layer is in place (2026-11-26, `src/term`): a program on a
+  pseudo-terminal (`forkpty` on POSIX, a ConPTY on Windows) and a terminal emulator over Ghostty's `libghostty-vt` (a source dependency), with
+  tests that run a real shell. The pane itself (where it sits, drawing the cells, keys and pastes, the pty's bytes and replies) is next; the
+  lighter form, a command whose output is shown and whose errors jump to (a problem matcher), remains an alternative.
 - Reloading `settings.zon` without a restart; `theme = "system"`; theme overrides of the other tokens.
 - Rename symbol and code actions: done (`Alt+K l n` and `Alt+K l x`; quick fixes come through the same list when the server offers them).
 - Restoring a session: the core keeps the open files, their carets and which one was current in `.lcod/session.zon` (`runtime_session.zig`, done 2026-11-24; `docs/design-session.md`), and both hosts call it at start and quit when no file is named (2026-11-24). Left: the layout (splits, panes, docks).
@@ -582,5 +585,5 @@ Documented in gris's `docs/gris-rework.md`; the items that block the desktop int
 
 ## What is deliberately not here
 
-Plugins and scripting, vim modes, remote editing, a minimap, snippets, an integrated terminal pane, project-wide indexing.
+Plugins and scripting, vim modes, remote editing, a minimap, snippets, project-wide indexing.
 Each is a "later, if ever" that must justify itself against rule 1.

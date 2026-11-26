@@ -539,6 +539,7 @@ pub fn build(b: *std.Build) void {
             term_module.addImport("ghostty-vt", d.module("ghostty-vt"));
     }
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = term_module })).step);
+    desktop.root_module.addImport("term", term_module);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);
 

@@ -39,7 +39,7 @@ Dependencies point one way: `tui`/`desktop` -> `keymap` -> `editor` -> (`lsp`, `
 zig build                              # Debug, the default (keep it the default). `zig build -Doptimize=ReleaseSafe` for daily use.
 zig build run -- file                  # the terminal editor           zig build run-desktop -- file   # the desktop editor
 zig build test --summary none          # unit tests of every module, headless desktop tests (skipped without a GPU/window)
-zig build check                        # compile both editors;  zig build check -Dtarget=x86_64-windows  (Windows must keep compiling)
+zig build check                        # compile both editors;  zig build check -Dtarget=x86_64-windows-gnu  (Windows must keep compiling)
 zig build test-tui --summary none      # the terminal editor in a pseudo-terminal (POSIX only)
 zig build test-zls / test-dap          # against the real zls / lldb-dap (skipped when not installed)
 zig build test-clangd                  # against the real clangd (skipped when not installed; never seen green yet: clangd was not on the machine it was written on)

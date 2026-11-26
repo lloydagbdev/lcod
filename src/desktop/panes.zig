@@ -1,15 +1,20 @@
-//! The window editor's panes: `tiles` (the split tree and its pixel layout, the app's own module) holding a `ViewId` per pane, behind `keymap.panes.Backend` so the shared UI (`keymap.Ui`) runs the
-//! same pane commands here as in the terminal: the key meanings, the `Alt+W` mode, the chords, and the tree following the core's views are the shared code's;
-//! this file is only where a pane is, in pixels. A pane holds the `ViewId`; nothing here knows a buffer.
+//! The window editor's panes: `tiles` (the split tree and its pixel layout, the app's own module) holding a view or a terminal per pane, behind
+//! `keymap.panes.Backend` so the shared UI (`keymap.Ui`) runs the same pane commands here as in the terminal: the key meanings, the `Alt+W` mode,
+//! the chords, and the tree following the core's views are the shared code's; this file is only where a pane is, in pixels. A pane holds a
+//! `ViewId` or a terminal id; nothing here knows a buffer.
 //!
 //! The window has at most `tiles.max_panes` panes (the terminal has 16): the backend says so and the shared UI refuses a split past it.
 const std = @import("std");
 const gris = @import("gris");
 const editor = @import("editor");
 const keymap = @import("keymap");
+const terminals = @import("terminals.zig");
 
 const tiles = @import("tiles");
-const State = tiles.State(editor.ViewId);
+
+/// What a tile holds: a view of the core, or one of the window's terminals (`docs/design-terminal.md`).
+pub const Content = union(enum) { view: editor.ViewId, term: terminals.Id };
+const State = tiles.State(Content);
 const Dir = keymap.panes.Dir;
 const Error = keymap.panes.Error;
 
@@ -17,12 +22,68 @@ pub const Tiles = struct {
     state: State,
     /// The room the panes are laid out in (the window without its own chrome), set by the host each frame (`setBody`).
     body: gris.Rect,
+    /// The core's focused view as it was when the focus last entered a tile: a dock or a terminal keeps the focus while the core's view does not
+    /// change (`follow`). `last_tile` cannot serve: it may be a terminal now.
+    last_view: editor.ViewId,
 
     /// One pane, showing `first`, in `body`.
     pub fn init(first: editor.ViewId, body: gris.Rect, tuning: tiles.Tuning) Tiles {
         var s: State = .{ .tree = tiles.Tree.init(0), .tuning = tuning, .focus = 0, .last_tile = 0 };
-        s.contents[0] = first;
-        return .{ .state = s, .body = body };
+        s.contents[0] = .{ .view = first };
+        return .{ .state = s, .body = body, .last_view = first };
+    }
+
+    /// A new tile for terminal `id` on side `dir` of the focused tile (the core's focused view's tile when a dock has the focus); it takes the
+    /// focus. `TooManyPanes` when the tiles are full, and nothing changes.
+    pub fn openTerm(t: *Tiles, dir: Dir, id: terminals.Id) Error!void {
+        if (t.paneOfTerm(id) != null) return error.DuplicateView;
+        if (t.state.tree.count() >= tiles.max_panes) return error.TooManyPanes;
+        // A dock has the focus: the terminal goes beside the tile the focus last came from (the core's focused view's tile).
+        const target = if (tiles.Dock.of(t.state.focus) != null)
+            t.paneOf(t.last_view) orelse return error.UnknownView
+        else
+            t.state.focus;
+        const pane = t.state.newPane(.{ .term = id }) orelse return error.TooManyPanes;
+        if (!t.state.tree.split(target, side(dir), pane)) {
+            t.state.contents[pane] = null;
+            return error.TooManyPanes;
+        }
+        t.state.setFocus(pane);
+    }
+
+    /// Takes terminal `id`'s tile out. A focus that was on it goes to the tile that takes its room. False when there is no such terminal.
+    pub fn closeTerm(t: *Tiles, id: terminals.Id) bool {
+        const pane = t.paneOfTerm(id) orelse return false;
+        const heir = t.state.tree.remove(pane) orelse return false;
+        t.state.contents[pane] = null;
+        if (t.state.focus == pane) t.state.setFocus(heir);
+        if (t.state.last_tile == pane) t.state.last_tile = heir;
+        return true;
+    }
+
+    /// The terminal a tile holds; null for a view's tile and for a dock.
+    pub fn termOf(t: *const Tiles, pane: tiles.Pane) ?terminals.Id {
+        if (tiles.Dock.of(pane) != null) return null;
+        const content = t.state.contents[pane] orelse return null;
+        return switch (content) {
+            .view => null,
+            .term => |id| id,
+        };
+    }
+
+    pub fn paneOfTerm(t: *const Tiles, id: terminals.Id) ?tiles.Pane {
+        for (t.state.contents, 0..) |content, i| {
+            const term = switch (content orelse continue) {
+                .view => continue,
+                .term => |term| term,
+            };
+            if (term == id and t.state.tree.leafOf(@intCast(i)) != null) return @intCast(i);
+        }
+        return null;
+    }
+
+    pub fn focusedTerm(t: *const Tiles) ?terminals.Id {
+        return t.termOf(t.state.focus);
     }
 
     pub fn setBody(t: *Tiles, body: gris.Rect) void {
@@ -35,29 +96,38 @@ pub const Tiles = struct {
     }
 
     pub fn paneOf(t: *const Tiles, view: editor.ViewId) ?tiles.Pane {
-        for (t.state.contents, 0..) |c, i| if (c) |v| {
-            if (v == view and t.state.tree.leafOf(@intCast(i)) != null) return @intCast(i);
-        };
+        for (t.state.contents, 0..) |content, i| {
+            const found = switch (content orelse continue) {
+                .view => |v| v == view,
+                .term => false,
+            };
+            if (found and t.state.tree.leafOf(@intCast(i)) != null) return @intCast(i);
+        }
         return null;
     }
 
     pub fn viewOf(t: *const Tiles, pane: tiles.Pane) ?editor.ViewId {
-        return t.state.contentOf(pane);
+        const content = t.state.contentOf(pane) orelse return null;
+        return switch (content) {
+            .view => |view| view,
+            .term => null,
+        };
     }
 
-    /// The focus follows the core's (the focused view owns the keyboard): tiles keeps one for its own edits. A dock that has the focus keeps it
-    /// while the core's focused view is still the tile that had it; the focus moves into the tiles only when the core's moves to another view.
+    /// The focus follows the core's (the focused view owns the keyboard): tiles keeps one for its own edits. A dock or a terminal that has the
+    /// focus keeps it while the core's focused view is still the view that had it; the focus moves into the tiles only when the core's moves to
+    /// another view.
     pub fn follow(t: *Tiles, focused: editor.ViewId) void {
-        if (tiles.Dock.of(t.state.focus) != null) {
-            const p = t.paneOf(focused) orelse return;
-            if (p != t.state.last_tile) t.state.setFocus(p);
-            return;
+        const away = tiles.Dock.of(t.state.focus) != null or t.focusedTerm() != null;
+        if (away and focused == t.last_view) return;
+        if (t.paneOf(focused)) |p| {
+            t.state.setFocus(p);
+            t.last_view = focused;
         }
-        if (t.paneOf(focused)) |p| t.state.setFocus(p);
     }
 
     pub fn backend(t: *Tiles) keymap.panes.Backend {
-        return .{ .ctx = t, .vt = &vtable, .docks = &dock_vtable };
+        return .{ .ctx = t, .vt = &vtable, .docks = &dock_vtable, .host = .{ .ctx = t, .vt = &host_vtable } };
     }
 
     fn of(ctx: *anyopaque) *Tiles {
@@ -73,9 +143,15 @@ pub const Tiles = struct {
         };
     }
 
+    /// The tiles the views can have: terminals take their share. The shared split asks this before it makes a view.
     fn limit(ctx: *anyopaque) usize {
-        _ = ctx;
-        return tiles.max_panes;
+        const t = of(ctx);
+        var taken: usize = 0;
+        for (t.state.contents) |content| switch (content orelse continue) {
+            .term => taken += 1,
+            .view => {},
+        };
+        return tiles.max_panes - taken;
     }
 
     fn list(ctx: *anyopaque, out: *[keymap.panes.max_panes]editor.ViewId) []const editor.ViewId {
@@ -96,7 +172,7 @@ pub const Tiles = struct {
         const at = t.paneOf(target) orelse return error.UnknownView;
         if (t.paneOf(new) != null) return error.DuplicateView;
         if (t.state.tree.count() >= tiles.max_panes) return error.TooManyPanes;
-        const pane = t.state.newPane(new) orelse return error.TooManyPanes;
+        const pane = t.state.newPane(.{ .view = new }) orelse return error.TooManyPanes;
         if (!t.state.tree.split(at, side(dir), pane)) {
             t.state.contents[pane] = null;
             return error.TooManyPanes;
@@ -106,10 +182,15 @@ pub const Tiles = struct {
     fn close(ctx: *anyopaque, view: editor.ViewId) Error!void {
         const t = of(ctx);
         const pane = t.paneOf(view) orelse return error.UnknownView;
+        // The last view's tile stays: closing it would leave the core with no file pane (a terminal's tile is not a view).
+        var views: [keymap.panes.max_panes]editor.ViewId = undefined;
+        if (list(ctx, &views).len <= 1) return error.LastPane;
         const heir = t.state.tree.remove(pane) orelse return error.LastPane;
         t.state.contents[pane] = null;
         if (t.state.focus == pane) t.state.setFocus(heir);
         if (t.state.last_tile == pane) t.state.last_tile = heir;
+        // What the focus went to may be a terminal: the view that replaces the closed one is the next one, if any.
+        if (t.last_view == view) t.last_view = t.viewOf(t.state.focus) orelse t.last_view;
     }
 
     fn neighbour(ctx: *anyopaque, view: editor.ViewId, dir: Dir) ?editor.ViewId {
@@ -123,6 +204,11 @@ pub const Tiles = struct {
     fn exchange(ctx: *anyopaque, view: editor.ViewId, dir: Dir) bool {
         const t = of(ctx);
         const pane = t.paneOf(view) orelse return false;
+        return t.exchangePane(pane, dir);
+    }
+
+    /// `pane`'s tile trades places with whatever lies that way (a view or a terminal): the contents stay with their pane.
+    fn exchangePane(t: *Tiles, pane: tiles.Pane, dir: Dir) bool {
         const l = t.layout();
         const next = l.neighbour(pane, side(dir)) orelse return false;
         t.state.tree.swap(pane, next);
@@ -147,6 +233,10 @@ pub const Tiles = struct {
     fn resize(ctx: *anyopaque, view: editor.ViewId, dir: Dir, grow: bool) bool {
         const t = of(ctx);
         const pane = t.paneOf(view) orelse return false;
+        return t.resizePane(pane, dir, grow);
+    }
+
+    fn resizePane(t: *Tiles, pane: tiles.Pane, dir: Dir, grow: bool) bool {
         const ni = t.edgeOf(pane, dir) orelse return false;
         const l = t.layout();
         const d = l.dividerFor(.{ .split = ni }) orelse return false;
@@ -160,6 +250,43 @@ pub const Tiles = struct {
         }
         return true;
     }
+
+    // ---- the pane without a view: a terminal (`Backend.Host`) ----
+
+    fn hostFocused(ctx: *anyopaque) bool {
+        return of(ctx).focusedTerm() != null;
+    }
+
+    /// Ends what the focused terminal holds and takes its tile out; the window sees the id is gone and ends the program.
+    fn hostClose(ctx: *anyopaque) void {
+        const t = of(ctx);
+        if (t.focusedTerm()) |id| _ = t.closeTerm(id);
+    }
+
+    fn hostExchange(ctx: *anyopaque, dir: Dir) bool {
+        const t = of(ctx);
+        if (t.focusedTerm() == null) return false;
+        return t.exchangePane(t.state.focus, dir);
+    }
+
+    fn hostResize(ctx: *anyopaque, dir: Dir, grow: bool) bool {
+        const t = of(ctx);
+        if (t.focusedTerm() == null) return false;
+        return t.resizePane(t.state.focus, dir, grow);
+    }
+
+    fn hostView(ctx: *anyopaque) ?editor.ViewId {
+        const t = of(ctx);
+        return t.viewOf(t.state.focus);
+    }
+
+    const host_vtable: keymap.panes.Backend.HostVTable = .{
+        .view = hostView,
+        .focused = hostFocused,
+        .close = hostClose,
+        .exchange = hostExchange,
+        .resize = hostResize,
+    };
 
     fn dockOf(d: keymap.panes.Dock) tiles.Dock {
         return switch (d) {
@@ -212,11 +339,16 @@ pub const Tiles = struct {
             }
             return false;
         }
-        // In the panes: a tile with no tile neighbour that way goes into the open dock beyond the edge it is against (there is no dock above).
-        const pane = t.paneOf(view) orelse return false;
+        // In the panes: from a terminal to what lies that way (a tile, a terminal or a dock); from a view's tile into a terminal or a dock that
+        // lies that way (a view neighbour is the neighbour's own: the shared focus command takes it). With no tile that way, an open dock beyond
+        // the edge the movement asks for (there is no dock above).
+        const pane = if (t.focusedTerm() != null) t.state.focus else t.paneOf(view) orelse return false;
         const l = t.layout();
         if (l.neighbour(pane, side(dir))) |next| {
-            if (tiles.Dock.of(next) == null) return false;
+            if (tiles.Dock.of(next) == null) {
+                t.state.setFocus(next);
+                return true;
+            }
         }
         const to: tiles.Dock = switch (dir) {
             .left => .left,
@@ -483,4 +615,93 @@ test "docks in a body smaller than their minimum stay harmless, and a resize sto
     // every open dock is still there, and a resize of one is bounded: the room is already the limit, so it says it cannot move rather than panic
     try std.testing.expect(!b.docks.?.resize(b.ctx, .left, true));
     try std.testing.expect(!b.docks.?.resize(b.ctx, .bottom, false));
+}
+
+test "a terminal tile is beside the views, has the focus, and is not a view" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const a: terminals.Id = @fromBackingInt(7);
+    try t.openTerm(.down, a);
+    try std.testing.expectEqual(@as(?terminals.Id, a), t.focusedTerm());
+    try std.testing.expectEqual(@as(usize, 1), b.count()); // views only: the shared sync never sees it
+    try std.testing.expectEqual(@as(usize, 2), t.state.tree.count());
+    const pane = t.paneOfTerm(a).?;
+    try std.testing.expect(t.viewOf(pane) == null);
+    try std.testing.expectEqual(@as(?terminals.Id, a), t.termOf(pane));
+    try std.testing.expect(t.termOf(t.paneOf(vw(1)).?) == null);
+    try std.testing.expect(t.layout().rectOf(pane).?.y > rectOf(&t, vw(1)).y);
+    try std.testing.expect(b.host.?.vt.focused(b.host.?.ctx));
+    // the core's focused view has not moved, and following it leaves the focus on the terminal
+    t.follow(vw(1));
+    try std.testing.expectEqual(@as(?terminals.Id, a), t.focusedTerm());
+}
+
+test "focus moves into and out of a terminal tile, and follows a view the core focuses" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    try b.split(vw(1), .right, vw(2));
+    t.follow(vw(1));
+    try t.openTerm(.down, @fromBackingInt(1)); // (1 over terminal) | 2
+    const docks = b.docks.?;
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .up));
+    try std.testing.expect(t.focusedTerm() == null);
+    // a view's neighbour is a view or nothing; the terminal is reached through `focus_toward`
+    try std.testing.expect(b.neighbour(vw(1), .down) == null);
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .down));
+    try std.testing.expect(t.focusedTerm() != null);
+    // sideways from the terminal to the other view: the host makes it the core's focus through `follow`
+    t.follow(vw(2));
+    try std.testing.expect(t.focusedTerm() == null);
+}
+
+test "closing a terminal tile, and the views' close, leave the other kind alone" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const a: terminals.Id = @fromBackingInt(1);
+    try t.openTerm(.right, a);
+    try std.testing.expectError(error.LastPane, b.close(vw(1))); // the last view stays, terminal or not
+    const host = b.host.?;
+    host.vt.close(host.ctx);
+    // `close` only takes the tile out; the window sees the id is gone and ends the program
+    try std.testing.expect(t.paneOfTerm(a) == null);
+    try std.testing.expectEqual(@as(usize, 1), t.state.tree.count());
+    try std.testing.expect(t.focusedTerm() == null);
+    try std.testing.expect(!t.closeTerm(a));
+}
+
+test "terminals count against the tiles' limit, and exchange moves a terminal" {
+    var t = Tiles.init(vw(0), test_body, .{});
+    const b = t.backend();
+    try t.openTerm(.right, @fromBackingInt(1));
+    const x = t.layout().rectOf(t.paneOfTerm(@fromBackingInt(1)).?).?.x;
+    const host = b.host.?;
+    try std.testing.expect(host.vt.exchange(host.ctx, .left));
+    try std.testing.expect(t.layout().rectOf(t.paneOfTerm(@fromBackingInt(1)).?).?.x < x);
+    var n: u32 = 2;
+    while (t.state.tree.count() < tiles.max_panes) : (n += 1) try t.openTerm(.right, @fromBackingInt(n));
+    try std.testing.expectError(error.TooManyPanes, t.openTerm(.down, @fromBackingInt(99)));
+    try std.testing.expectError(error.TooManyPanes, b.split(vw(0), .down, vw(5)));
+}
+
+test "terminals take room from the views: the limit is what is left" {
+    var t = Tiles.init(vw(0), test_body, .{});
+    const b = t.backend();
+    try t.openTerm(.right, @fromBackingInt(1));
+    try t.openTerm(.right, @fromBackingInt(2));
+    // the shared split asks `limit` before it makes a view: a view the tiles cannot hold would never get a pane
+    try std.testing.expectEqual(@as(usize, tiles.max_panes - 2), b.limit());
+    try std.testing.expect(t.closeTerm(@fromBackingInt(1)));
+    try std.testing.expectEqual(@as(usize, tiles.max_panes - 1), b.limit());
+}
+
+test "after a focus move the host names the view it landed on" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    try b.split(vw(1), .right, vw(2));
+    t.follow(vw(1));
+    try t.openTerm(.down, @fromBackingInt(1)); // (1 over terminal) | 2
+    const host = b.host.?;
+    try std.testing.expect(host.vt.view.?(host.ctx) == null);
+    try std.testing.expect(b.docks.?.focus_toward(b.ctx, vw(1), .right));
+    try std.testing.expectEqual(@as(?editor.ViewId, vw(2)), host.vt.view.?(host.ctx));
 }

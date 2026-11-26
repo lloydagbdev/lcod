@@ -44,8 +44,8 @@ zig build test --summary none
 next_step "zig build check"
 zig build check
 
-next_step "zig build check -Dtarget=x86_64-windows"
-zig build check -Dtarget=x86_64-windows
+next_step "zig build check -Dtarget=x86_64-windows-gnu"
+zig build check -Dtarget=x86_64-windows-gnu
 
 if [ "$(uname -s)" = Linux ]; then
     next_step "zig build test-tui"

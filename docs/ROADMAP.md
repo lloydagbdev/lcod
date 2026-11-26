@@ -451,8 +451,11 @@ Both editors are close to usable every day. This is the list of what is left, ra
 
 - **An integrated terminal pane**, wanted (the desktop editor first). The lower layer is in place (2026-11-26, `src/term`): a program on a
   pseudo-terminal (`forkpty` on POSIX, a ConPTY on Windows) and a terminal emulator over Ghostty's `libghostty-vt` (a source dependency), with
-  tests that run a real shell. The pane itself (where it sits, drawing the cells, keys and pastes, the pty's bytes and replies) is next; the
-  lighter form, a command whose output is shown and whose errors jump to (a problem matcher), remains an alternative.
+  tests that run a real shell. **The window's first version is in** (2026-11-26, `docs/design-terminal.md`: `Alt+K w t` opens a shell below the
+  focused pane, `Alt+K w i` locks it, `Ctrl+Shift+Delete` unlocks, keys, pastes and the wheel reach the program, and the pane closes with the
+  shell or with `view.close`); the terminal editor stays without it by an explicit exception to rule 6. Left: selecting and copying with the
+  mouse, mouse reporting to programs, dragging a terminal by a bar, keeping terminals in the session, and asking before a quit ends a running
+  program. The lighter form, a command whose output is shown and whose errors jump to (a problem matcher), remains an alternative.
 - Reloading `settings.zon` without a restart; `theme = "system"`; theme overrides of the other tokens.
 - Rename symbol and code actions: done (`Alt+K l n` and `Alt+K l x`; quick fixes come through the same list when the server offers them).
 - Restoring a session: the core keeps the open files, their carets and which one was current in `.lcod/session.zon` (`runtime_session.zig`, done 2026-11-24; `docs/design-session.md`), and both hosts call it at start and quit when no file is named (2026-11-24). Left: the layout (splits, panes, docks).
@@ -464,7 +467,7 @@ Both editors are close to usable every day. This is the list of what is left, ra
 
 **Housekeeping before calling it a daily driver:** the window's idle wakeups and memory growth (see "To watch: memory and idle CPU"), the desktop crash seen once, and the rest of the text storage work (below: the structure has landed, the large-file and undo limits are left).
 
-**Suggested order:** (0) the docks (section above), which the debug pane and a later file tree sit in: **done**; (1) the debug pane, core data first, then its sections as dock content: **done** (the thread list's rows and the inline values are left); (2) the diff view with the changed-files list: **done** (the inline and side-by-side modes are left); (3) bracket matching, go to symbol and the problems list: **done** (jump to and select the matching bracket, document and workspace symbols, and the diagnostics list over the open files); (4) the window's idle CPU and memory, alongside: the wake-ups are done, the memory is still to measure. **Next:** the thread rows, the session layout; stage and commit wait for a decision; soft wrap, folds, the file tree, tabs and the terminal pane need a design first.
+**Suggested order:** (0) the docks (section above), which the debug pane and a later file tree sit in: **done**; (1) the debug pane, core data first, then its sections as dock content: **done** (the thread list's rows and the inline values are left); (2) the diff view with the changed-files list: **done** (the inline and side-by-side modes are left); (3) bracket matching, go to symbol and the problems list: **done** (jump to and select the matching bracket, document and workspace symbols, and the diagnostics list over the open files); (4) the window's idle CPU and memory, alongside: the wake-ups are done, the memory is still to measure. **Next:** the thread rows, the session layout; stage and commit wait for a decision; soft wrap, folds, the file tree and tabs need a design first; the terminal pane has its design (`docs/design-terminal.md`) and the window's first version is in.
 
 ### To watch: a desktop crash, and bars under lists
 

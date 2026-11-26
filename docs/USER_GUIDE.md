@@ -239,6 +239,8 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K w c` | Close pane | Close the focused pane's view; the file stays open. | editor |
 | `Alt+K w n` | Next pane | Give the focus to the next view, in the order the views were made. | editor |
 | `Alt+K w p` | Previous pane | Give the focus to the previous view, in the order the views were made. | editor |
+| `Alt+K w t` | Open terminal | Open a shell in a new pane below the focused one, in the window only. | shell |
+| `Alt+K w i` | Lock terminal input | Give the focused terminal every key, lcod's own included, until `Ctrl+Shift+Delete`. | shell |
 | `Alt+K a i` | Bigger text | Make the buffer text one pixel bigger in the window (not the shell's). | shell |
 | `Alt+K a o` | Smaller text | Make the buffer text one pixel smaller in the window. | shell |
 | `Alt+K a r` | Reset text size | Put the buffer text back to the `font_size` setting in the window. | shell |
@@ -284,6 +286,16 @@ settings (`pane_gap`, `pane_radius`, `pane_border`, `pane_grab`, in pixels, and 
 The window draws two text sizes. `font_size` is the buffer's: the text, the gutter, the carets and selections and the line marks (breakpoints, the execution line, changed lines), and it is what sets how many rows and columns the editor shows. `shell_font_size` is the editor's own chrome: the pane bars and the window's bar, the lists (the which-key list, the pickers, the palette), the prompts, the hover box and the text of the completion list. Both are in logical pixels, 13 by default, and both are settings (section 12). `Ctrl+=`, `Ctrl++`, `Ctrl+keypad plus`, `Ctrl+-`, `Ctrl+keypad minus` and `Ctrl+0` change only the buffer's size, one pixel a step within 8 to 48, for the session; the chords are `Alt+K a i`, `a o` and `a r`, and the palette has "Bigger text", "Smaller text" and "Reset text size". Nothing in the window's chrome changes size with them, and the terminal editor ignores both settings and says the terminal's font is the terminal's.
 
 The which-key list uses a few shorter labels than the palette; for example `Alt+K f b` appears there as `browse files...`.
+
+### Terminal panes
+
+The window can show a terminal beside the files. The terminal editor does not (you are already in one) and answers these chords with `terminal panes are a window editor feature`. `Alt+K w t` opens a shell in a new pane below the focused one, and the pane takes the focus. The shell is `$SHELL`, or `/bin/sh` when it is not set (`%COMSPEC%`, or `cmd.exe`, on Windows), started in the editor's root. Splitting while a terminal has the focus (an arrow in the `Alt+W` mode, or `Alt+K w h`, `w j`, `w k`, `w l`) opens another terminal on that side; `Alt+arrows` move the focus out of it and back, a click in a terminal gives it the focus and a click in a file pane takes it away. The wheel over a terminal scrolls its history, and typing returns it to the live screen.
+
+A terminal starts **unlocked**: the leader (`Alt+K`), `Alt+W`, the `Alt+` arrows and digits, the text size keys and the other lcod chords are lcod's, and every other key is the program's, `Ctrl+C`, `Ctrl+Q`, `Esc` and the function keys included. `Alt+K w i` locks the focused pane: then every key goes to the program except `Ctrl+Shift+V` (paste) and `Ctrl+Shift+Delete` (unlock; it is never sent). A locked pane shows a small orange dot in its top right corner, and nothing else marks it. `Ctrl+Shift+V`, and `Alt+K e v`, paste the clipboard to the program; copy and cut say a terminal has nothing to copy yet.
+
+`Alt+K w c`, and the palette's "Close pane", end the program and close the pane. The pane also closes when the shell exits. Quitting the editor closes every terminal, which ends the programs still running in them; there is no question first yet. The terminal's background and its default text colour are the theme's, not the emulator's, and its cells are the buffer font's; it fills its pane (it has no status bar), and it has no grab bar, so it is moved by splitting, exchanging and resizing like any other pane. A build with `-Dterminal=false` has no emulator: opening a terminal says so and adds no pane.
+
+Not yet: selecting and copying with the mouse; mouse reporting to programs; dragging a terminal by a bar; keeping terminals in the session; and asking before a quit ends a running program.
 
 ### The window's themes
 

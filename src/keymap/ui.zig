@@ -89,6 +89,10 @@ pub const Ui = struct {
     theme_request: ?[]u8 = null,
     /// A text size change a chord or the palette asked for, until the host takes it (`takeFontRequest`).
     font_request: ?keymap.FontAction = null,
+    /// The window editor sets it: it has terminal panes. The terminal leaves it false.
+    terminal_supported: bool = false,
+    /// What a chord, the palette or a pane command asked of the host's terminals, until it takes it (`takeTerminalRequest`).
+    terminal_request: ?TerminalRequest = null,
     /// The panes (split views): the tree of which view is drawn where (`keymap.panes`), made on the first `syncPanes`. The host says how big the place for
     /// the panes is (`setPaneArea`) and draws each of `placedPanes`; the core's views are what `syncPanes` follows.
     panes: ?keymap.panes.Layout = null,
@@ -1017,8 +1021,14 @@ pub const Ui = struct {
     /// shell action.
     pub fn runBinding(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, binding: keymap.Binding) !void {
         switch (binding) {
-            .editor => |id| if (editor.actions.byId(id)) |action| {
-                if (rt.available(action.command)) try rt.run(action.command);
+            .editor => |id| {
+                // A terminal has no view: its `view.close` is the pane close, whether or not the editor's own command applies right now
+                // (with one file pane it does not, and the terminal must still close).
+                if (std.mem.eql(u8, id, "view.close") and ui.hostPaneFocused())
+                    return ui.paneAction(gpa, rt, .close);
+                if (editor.actions.byId(id)) |action| {
+                    if (rt.available(action.command)) try rt.run(action.command);
+                }
             },
             .shell => |s| switch (s) {
                 .quit => try ui.requestQuit(gpa, rt),
@@ -1078,6 +1088,16 @@ pub const Ui = struct {
                 .launch_pick => try ui.showLaunchPicker(gpa, rt),
                 .theme_pick => try ui.showThemePicker(gpa, rt),
                 .theme_reload => try ui.askThemeReload(gpa),
+                // The window editor's terminals: the terminal editor has none, and says so.
+                .terminal_open => {
+                    if (!ui.terminal_supported) return ui.say(gpa, "terminal panes are a window editor feature", .{});
+                    ui.terminal_request = .{ .open = .down };
+                },
+                .terminal_lock => {
+                    if (!ui.terminal_supported) return ui.say(gpa, "terminal panes are a window editor feature", .{});
+                    if (!ui.hostPaneFocused()) return ui.say(gpa, "no terminal has the focus to lock", .{});
+                    ui.terminal_request = .lock;
+                },
                 .font_bigger => try ui.askFont(gpa, .bigger),
                 .font_smaller => try ui.askFont(gpa, .smaller),
                 .font_reset => try ui.askFont(gpa, .reset),
@@ -1260,6 +1280,27 @@ pub const Ui = struct {
         return 0;
     }
 
+    pub const TerminalRequest = union(enum) {
+        /// A new terminal on that side of the focused pane, with the focus.
+        open: keymap.panes.Dir,
+        /// Lock the focused terminal.
+        lock,
+        /// The clipboard's text to the focused terminal.
+        paste,
+    };
+
+    pub fn takeTerminalRequest(ui: *Ui) ?TerminalRequest {
+        const request = ui.terminal_request;
+        ui.terminal_request = null;
+        return request;
+    }
+
+    /// A pane without a view (a terminal) has the focus.
+    pub fn hostPaneFocused(ui: *Ui) bool {
+        const host = ui.paneBackend().host orelse return false;
+        return host.vt.focused(host.ctx);
+    }
+
     /// The dock that has the focus (so typing must not reach a buffer: an empty dock takes no text), for either kind of layout.
     pub fn dockFocused(ui: *Ui) ?keymap.panes.Dock {
         const docks = ui.paneBackend().docks orelse return null;
@@ -1286,12 +1327,26 @@ pub const Ui = struct {
         return docks.focus_toward(layout.ctx, rt.focusedView(), toward);
     }
 
+    /// After a focus move inside the host's layout: when it landed on another view's pane the core is told, or the next frame would take the
+    /// focus back to the core's view.
+    fn focusLanded(_: *Ui, rt: *editor.Runtime, layout: keymap.panes.Backend) !void {
+        const host = layout.host orelse return;
+        const view_at = host.vt.view orelse return;
+        const view = view_at(host.ctx) orelse return;
+        if (view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = view } });
+    }
+
     /// Runs a pane command (see `PaneAction`), and keeps the tree following the views (`syncPanes`).
     pub fn paneAction(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, action: PaneAction) !void {
         try ui.syncPanes(gpa, rt); // a tree that has not been made yet is made here
         const layout = ui.paneBackend();
         switch (action) {
             .split => |dir| {
+                // A terminal has the focus: the host opens another terminal on that side.
+                if (ui.hostPaneFocused()) {
+                    ui.terminal_request = .{ .open = dir };
+                    return;
+                }
                 if (layout.count() >= layout.limit())
                     return ui.say(gpa, "at most {d} panes", .{layout.limit()});
                 ui.pane_split_dir = dir;
@@ -1300,11 +1355,16 @@ pub const Ui = struct {
             },
             .focus => |dir| {
                 const docks = layout.docks;
+                // From a terminal, as from a dock, the focus goes to what lies that way, and never to a pane's neighbour of the core's view.
+                if (ui.hostPaneFocused()) {
+                    if (docks) |dv| _ = dv.focus_toward(layout.ctx, rt.focusedView(), dir);
+                    return ui.focusLanded(rt, layout);
+                }
                 // From a dock the focus goes to the dock or the panes that lie that way, and never to a pane's neighbour.
                 if (docks) |dv| {
                     if (dv.focused(layout.ctx) != null) {
                         _ = dv.focus_toward(layout.ctx, rt.focusedView(), dir);
-                        return;
+                        return ui.focusLanded(rt, layout);
                     }
                 }
                 const here = rt.focusedView();
@@ -1317,6 +1377,11 @@ pub const Ui = struct {
                 if (docks) |dv| _ = dv.focus_toward(layout.ctx, here, dir);
             },
             .exchange => |dir| {
+                // A terminal has the focus: its pane is the one that moves.
+                if (ui.hostPaneFocused()) {
+                    if (layout.host) |h| _ = h.vt.exchange(h.ctx, dir);
+                    return;
+                }
                 // The focus stays with the same view: it is the pane that moves.
                 _ = layout.exchange(rt.focusedView(), dir);
             },
@@ -1331,6 +1396,11 @@ pub const Ui = struct {
                     return ui.say(gpa, "no dock has the focus: nothing to send", .{});
             },
             .close => {
+                // A terminal has the focus: the host ends it and takes its pane out; never `view.close`.
+                if (ui.hostPaneFocused()) {
+                    if (layout.host) |h| h.vt.close(h.ctx);
+                    return;
+                }
                 if (layout.count() <= 1) return ui.say(gpa, "only pane: nothing to close", .{});
                 try rt.run(.{ .view = .close });
                 try ui.syncPanes(gpa, rt);
@@ -1357,7 +1427,12 @@ pub const Ui = struct {
                 },
                 .arrow => |a| {
                     const layout = ui.paneBackend();
-                    if (ui.dockFocused()) |d| {
+                    if (ui.hostPaneFocused()) {
+                        // A terminal's pane: the edge on that side moves outward; without one there, the opposite edge moves this way (shrinks).
+                        if (layout.host) |h| {
+                            if (!h.vt.resize(h.ctx, a.dir, true)) _ = h.vt.resize(h.ctx, keymap.panes.Backend.opposite(a.dir), false);
+                        }
+                    } else if (ui.dockFocused()) |d| {
                         // The dock's inner edge: the arrow from it toward the panes grows it, the opposite one shrinks it, the other axis does nothing.
                         const toward: keymap.panes.Dir = switch (d) {
                             .left => .right,
@@ -1538,10 +1613,12 @@ pub const Ui = struct {
         }
 
         inline for (std.meta.tags(keymap.Shell)) |s| {
-            // the syntax colours are the terminal editor's: a host without them does not offer the actions
+            // the syntax colours are the terminal editor's: a host without them does not offer the actions; likewise the terminal panes are the
+            // window editor's
             const hidden = ((s == .syntax_next_density or s == .syntax_next_variant or s == .syntax_pick) and !ui.syntax_supported) or
                 ((s == .font_bigger or s == .font_smaller or s == .font_reset) and !ui.font_supported) or
-                ((s == .theme_pick or s == .theme_reload) and !ui.theme_supported);
+                ((s == .theme_pick or s == .theme_reload) and !ui.theme_supported) or
+                ((s == .terminal_open or s == .terminal_lock) and !ui.terminal_supported);
             if (s != .palette and !hidden) {
                 const binding = keymap.Binding{ .shell = s };
                 var hint_buf: [64]u8 = undefined;
@@ -2238,6 +2315,7 @@ pub const Ui = struct {
 
     /// Puts the selected text on the clipboard.
     pub fn copy(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
         const text = (try rt.copyText(gpa)) orelse return ui.say(gpa, "nothing selected to copy", .{});
         defer gpa.free(text);
         try ui.took(gpa, "copied", text);
@@ -2245,6 +2323,7 @@ pub const Ui = struct {
 
     /// Puts the selected text on the clipboard and deletes it (one undo step).
     pub fn cut(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
         const text = (try rt.cut(gpa)) orelse return ui.say(gpa, "nothing selected to cut", .{});
         defer gpa.free(text);
         try ui.took(gpa, "cut", text);
@@ -2258,6 +2337,10 @@ pub const Ui = struct {
 
     /// Pastes what is on the clipboard at the carets (see `Command.paste` for how it is spread over several).
     pub fn paste(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.hostPaneFocused()) {
+            ui.terminal_request = .paste;
+            return;
+        }
         const text = ui.clipboard.get(gpa) orelse return ui.say(gpa, "the clipboard is empty", .{});
         defer gpa.free(text);
         try rt.run(.{ .paste = text });
@@ -2266,6 +2349,7 @@ pub const Ui = struct {
     /// Copy or cut to the system clipboard. Where that is the ordinary clipboard this is the same as `copy` and `cut`;
     /// otherwise the text goes to both, so Ctrl+V still has it.
     pub fn copySystem(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, delete: bool) !void {
+        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
         if (!ui.clipboard.hasSystem()) return if (delete) ui.cut(gpa, rt) else ui.copy(gpa, rt);
         const text = (if (delete) try rt.cut(gpa) else try rt.copyText(gpa)) orelse
             return ui.say(gpa, "nothing selected to {s}", .{if (delete) "cut" else "copy"});
@@ -2279,6 +2363,10 @@ pub const Ui = struct {
     /// Paste from the system clipboard. Where that is the ordinary clipboard this is `paste`; otherwise it asks, and the text
     /// arrives later as a paste (`pasted`), if the system answers.
     pub fn pasteSystem(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.hostPaneFocused()) {
+            ui.terminal_request = .paste;
+            return;
+        }
         if (!ui.clipboard.hasSystem() and ui.clipboard.requestSystemFn == null) return ui.paste(gpa, rt);
         if (ui.clipboard.requestSystem()) {
             try ui.say(gpa, "asked for the system clipboard (the terminal may not allow it)", .{});
@@ -2297,7 +2385,7 @@ pub const Ui = struct {
             try ui.files.type_(gpa, std.mem.trimEnd(u8, first, "\r"));
         } else if (ui.finder.open) {
             try ui.finder.typeText(gpa, std.mem.trimEnd(u8, first, "\r"));
-        } else if (!ui.modal() and !ui.chord.active() and ui.dockFocused() == null) {
+        } else if (!ui.modal() and !ui.chord.active() and ui.dockFocused() == null and !ui.hostPaneFocused()) {
             try rt.run(.{ .paste = text });
         }
     }

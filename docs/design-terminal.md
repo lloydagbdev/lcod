@@ -51,6 +51,14 @@ While lcod has a chord, a picker, a prompt or a pane mode open, keys are lcod's.
 - `-Dterminal=false` builds without an emulator; opening a terminal then says so.
 - Windows cross-compiles use the GNU ABI (`-Dtarget=x86_64-windows-gnu`): ghostty does not cross-compile for MSVC.
 
+## Where the window's code differs from the first sketch
+
+- A terminal is started at a provisional 80×24 and told its tile's cells in the same frame: `tiles.openTerm` needs the id, so the program has to exist
+  before its pane can be measured.
+- The focus returns to a file when the core's focused view **or the buffer that view shows** changes. `Tiles.follow` only knows views; the window keeps
+  the buffer too, because opening another file in the same view is still something the user asked to see.
+- A terminal tile is drawn as the whole tile, with no status bar: there is nothing of the editor to say about a program.
+
 ## Not yet
 
 Selecting and copying with the mouse; mouse reporting to programs; dragging a terminal pane by its bar; keeping terminals in the session;

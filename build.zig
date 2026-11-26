@@ -526,6 +526,9 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap_tests })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tiles })).step);
+    // The terminal's lower layer (pty and emulator). The implementation wires the emulator into this module.
+    const term_module = b.createModule(.{ .root_source_file = b.path("src/term/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = term_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);
 

@@ -270,15 +270,6 @@ fn cellX(font: *gris.Font, r: gris.Rect, cell: usize) f32 {
     return r.x + @as(f32, @floatFromInt(cell)) * metrics(font).cell_width;
 }
 
-/// How many cells of `cell` pixels fit across `px`, for a terminal's size: at least one when there is any room, 0 for none.
-fn cellsAcross(px: f32, cell: f32) u16 {
-    if (!(px > 0) or !(cell > 0)) return 0;
-    const n = @floor(px / cell);
-    if (n < 1) return 1;
-    if (n >= 65535) return 65535;
-    return @intFromFloat(n);
-}
-
 /// `s` drawn on the cell grid of a row whose text area starts at `r.x`, from cell `first`: one glyph to a cell (two for a wide
 /// one, none for a mark, which rides on the glyph before it), each at `origin + cell * cell_width` with the origin moved to a
 /// whole device pixel once per row. A piece of a row (a syntax class, a match, the caret's bracket) therefore puts its glyphs
@@ -1938,7 +1929,8 @@ const Desktop = struct {
                 const layout = t.layout();
                 for (layout.leafList()) |leaf| {
                     const id = t.termOf(leaf.pane) orelse continue;
-                    app.terms.resize(id, cellsAcross(leaf.rect.w, cw), cellsAcross(leaf.rect.h, lh));
+                    const cols, const rows = term_view.gridSize(leaf.rect, cw, lh);
+                    app.terms.resize(id, cols, rows);
                 }
             }
         }
@@ -5186,4 +5178,23 @@ test "terminal: the shell starts in the root the editor has now, not the one it 
     t.chord("wt");
     t.h.step();
     try std.testing.expectEqualStrings(t.app.rt.root, shell.cwd);
+}
+
+test "terminal: the text is set in from the pane's edge, and the program is told the cells that fit there" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    try t.shell.out.appendSlice(std.testing.allocator, "\x1b[2J\x1b[H\x1b[48;2;200;10;20m    \x1b[0m");
+    t.h.step();
+    t.h.step();
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    try t.h.pixels(&pixels);
+    const r = t.rect();
+    const m = metrics(t.h.font());
+    const red = [3]u8{ 200, 10, 20 };
+    const y = r.y + term_view.inset + m.line_height / 2;
+    try std.testing.expect(!std.mem.eql(u8, &red, &pixelAt(&pixels, 640, r.x + 2, y)));
+    try std.testing.expectEqualSlices(u8, &red, &pixelAt(&pixels, 640, r.x + term_view.inset + 1, y));
+    try std.testing.expect(@as(f32, @floatFromInt(t.shell.cols)) * m.cell_width <= r.w - 2 * term_view.inset);
 }

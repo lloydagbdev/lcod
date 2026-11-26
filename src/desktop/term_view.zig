@@ -11,6 +11,9 @@ pub fn lockDot(pane: gris.Rect) gris.Rect {
     return .{ .x = pane.x + pane.w - 16, .y = pane.y + 8, .w = 8, .h = 8 };
 }
 
+/// The room between a pane's edge and its cells, clear of the border and the rounded corners.
+pub const inset: f32 = 6;
+
 /// How wide a bold glyph is shifted for a second pass: the canvas has no bold face, so a terminal's bold is the glyph drawn twice.
 const bold_shift: f32 = 1.0;
 
@@ -30,8 +33,8 @@ pub fn draw(
     if (!(cw > 0) or !(lh > 0)) return;
 
     canvas.rect(pane, .{ .fill = pal.bg });
-    const cols = cellsAcross(pane.w, cw);
-    const rows = cellsAcross(pane.h, lh);
+    const cols, const rows = gridSize(pane, cw, lh);
+    const grid: gris.Rect = .{ .x = pane.x + inset, .y = pane.y + inset, .w = pane.w - 2 * inset, .h = pane.h - 2 * inset };
     const default_fg = screen.foreground();
     const baseline_off = (lh - (font.ascent + font.descent)) / 2 + font.ascent;
 
@@ -40,7 +43,7 @@ pub fn draw(
         var x: u16 = 0;
         while (x < cols) : (x += 1) {
             const cell = screen.cell(x, y) orelse continue;
-            const r = cellRect(pane, cw, lh, x, y);
+            const r = cellRect(grid, cw, lh, x, y);
             if (cell.bg) |bg| canvas.rect(r, .{ .fill = rgb(bg) });
             if (cell.skip) continue;
 
@@ -57,7 +60,7 @@ pub fn draw(
 
     if (screen.cursor()) |cursor| {
         if (cursor.x < cols and cursor.y < rows) {
-            const r = cellRect(pane, cw, lh, cursor.x, cursor.y);
+            const r = cellRect(grid, cw, lh, cursor.x, cursor.y);
             if (!focused) {
                 // a pane without the focus shows where the cursor is, hollow, and nothing brighter
                 canvas.rect(r, .{ .stroke = pal.dim, .stroke_width = 1 });
@@ -81,6 +84,11 @@ pub fn draw(
         const dot = lockDot(pane);
         canvas.fillCircle(.{ .x = dot.x + dot.w / 2, .y = dot.y + dot.h / 2 }, dot.w / 2, pal.warn);
     }
+}
+
+/// The columns and rows that fit a pane inside its inset: what is drawn and what the program is told.
+pub fn gridSize(pane: gris.Rect, cw: f32, lh: f32) struct { u16, u16 } {
+    return .{ cellsAcross(pane.w - 2 * inset, cw), cellsAcross(pane.h - 2 * inset, lh) };
 }
 
 /// How many cells of `cell` pixels fit across `px`; at least one when there is any room at all (a zero dimension stays zero).

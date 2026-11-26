@@ -382,6 +382,26 @@ test "typing without a pause is still written" {
     try fx.expectKept(&.{"xone\ntwo\n"});
 }
 
+test "typing that never pauses is written again each time the longest wait passes" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var rt = try fx.start();
+    defer rt.deinit();
+    rt.recovery.quiet_ms = 60_000;
+    rt.recovery.max_wait_ms = 50;
+    var typed: usize = 0;
+    while (typed < 40) : (typed += 1) {
+        try edit(&rt, "a.txt", "x");
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    const got = try fx.kept();
+    defer Fx.freeKept(got);
+    try testing.expectEqual(1, got.len);
+    // Not only the first write: the copy follows the typing.
+    try testing.expect(std.mem.count(u8, got[0], "x") >= 20);
+}
+
 test "a buffer too large to keep does not keep the host awake" {
     var fx: Fx = undefined;
     try fx.init();

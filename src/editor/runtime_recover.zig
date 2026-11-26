@@ -58,6 +58,13 @@ fn markWritten(track: *Track, version: u64) void {
     track.blocked = false;
 }
 
+/// A failed write is not retried on every poll: the text must change first, and the next change starts a new wait (an old
+/// `first_ms` would make it due at once, so a lasting failure would be retried on every keystroke).
+fn block(track: *Track) void {
+    track.blocked = true;
+    track.first_ms = null;
+}
+
 /// A dirty buffer whose text was tried and is not kept because it is too large or because `tracks` is full: nothing is
 /// retried and nothing is waited for until the text changes. One per such open buffer (the workspace already holds one
 /// buffer per entry, so this adds no new kind of growth).
@@ -180,7 +187,8 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
         if (track.seen != version) {
             track.seen = version;
             track.last_ms = now;
-            track.first_ms = now;
+            // The first change since the last write, not the latest: typing without a pause must still reach `max_wait_ms`.
+            if (track.first_ms == null) track.first_ms = now;
             track.blocked = false;
         }
         if (track.blocked) continue;
@@ -210,10 +218,9 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
             if (try writeEntry(rt, id)) {
                 markWritten(track, version);
                 writes += 1;
-            } else track.blocked = true;
+            } else block(track);
         } else {
-            // A failed write is not retried on every poll: the text must change first.
-            track.blocked = true;
+            block(track);
         }
     }
 

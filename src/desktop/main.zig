@@ -5199,51 +5199,6 @@ test "terminal: the text is set in from the pane's edge, and the program is told
     try std.testing.expect(@as(f32, @floatFromInt(t.shell.cols)) * m.cell_width <= r.w - 2 * term_view.inset);
 }
 
-test "SHOT lock with the user's settings" {
-    var app: App = undefined;
-    try app.init("main.zig", "const std = @import(\"std\");\n");
-    defer app.deinit();
-    var env = std.process.Environ.Map.init(std.testing.allocator);
-    defer env.deinit();
-    try env.put("LCOD_CONFIG", "/tmp/claude-1000/-home-lloyd-d-fugon-dev-lcod/9d88b400-8cc1-4a6f-935c-4e3cf8eb0f4a/scratchpad/usercfg/settings.zon");
-    if (try app.rt.loadSettings(&env)) |p| {
-        std.debug.print("SETTINGS PROBLEM {s}\n", .{p});
-        std.testing.allocator.free(p);
-    }
-    var h: Rig = undefined;
-    try h.init(&app, 900, 500);
-    defer h.deinit();
-    var shell: terminals.Shell = .{ .shell_path = "/bin/bash", .cwd = "." };
-    h.desktop.shell = &shell;
-    h.desktop.spawn = shell.spawn();
-    h.step();
-    const px = try std.testing.allocator.alloc(u8, 900 * 500 * 4);
-    defer std.testing.allocator.free(px);
-    // as a keyboard does it: every key, then (for a letter) its text
-    const press = struct {
-        fn go(r: *Rig, k: gris.Key, mods: gris.Mods, text: []const u8) void {
-            r.driver.key(k, mods);
-            if (text.len > 0) r.driver.text(text);
-            r.step();
-        }
-    }.go;
-    press(&h, .k, .{ .alt = true }, "");
-    press(&h, .w, .{}, "w");
-    press(&h, .t, .{}, "t");
-    for (0..30) |_| {
-        h.step();
-        std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
-    }
-    press(&h, .k, .{ .alt = true }, "");
-    press(&h, .w, .{}, "w");
-    press(&h, .i, .{}, "i");
-    h.step();
-    const s = h.desktop.terms.list.items[0];
-    std.debug.print("SHOT locked={} theme={s} focused={}\n", .{ s.locked, h.desktop.theme_name, h.desktop.tiles.?.focusedTerm() != null });
-    try h.pixels(px);
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = "/tmp/claude-1000/-home-lloyd-d-fugon-dev-lcod/9d88b400-8cc1-4a6f-935c-4e3cf8eb0f4a/scratchpad/lock.rgba", .data = px });
-}
-
 test "terminal: Ctrl+Shift+Delete toggles the lock, and is never sent" {
     var t: TermRig = undefined;
     try t.init();

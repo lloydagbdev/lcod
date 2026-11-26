@@ -290,3 +290,28 @@ test "the real shell runs a command and ends" {
     defer gpa.free(screen);
     try testing.expect(std.mem.indexOf(u8, screen, "mark-ok") != null);
 }
+
+test "the real shell says it is busy only while a command runs" {
+    if (builtin.os.tag == .windows or !term.available) return error.SkipZigTest;
+    var shell: terminals.Shell = .{ .shell_path = "/bin/sh", .cwd = "/" };
+    var t: Terminals = .{};
+    defer t.deinit(gpa);
+    const a = try t.open(gpa, io, shell.spawn(), 80, 24);
+    const s = t.get(a).?;
+    for (0..100) |_| {
+        _ = t.poll(gpa);
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try testing.expect(!s.pty.busy());
+    try t.send(gpa, a, "sleep 3\r");
+    var seen = false;
+    for (0..200) |_| {
+        _ = t.poll(gpa);
+        if (s.pty.busy()) {
+            seen = true;
+            break;
+        }
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try testing.expect(seen);
+}

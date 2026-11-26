@@ -1,5 +1,4 @@
 //! How a terminal pane looks: its cells, its cursor and the lock's dot. Draws only; the sessions are `terminals.zig`'s.
-const std = @import("std");
 const gris = @import("gris");
 const term = @import("term");
 const theme = @import("theme.zig");

@@ -1120,15 +1120,18 @@ const Dir = struct {
     }
 };
 
-/// Whether a recovery folder under `config/recovery` holds a `.txt` with exactly `want` (the copy an editor keeps).
+/// Whether a recovery folder under `config/recovery` holds a complete entry (a `.zon` and its `.txt`) with exactly `want`.
+/// The `.zon` is written after the text, so waiting for both is what says the copy is whole.
 fn recoveryHas(d: *Dir, want: []const u8) !bool {
     var dir = d.tmp.dir.openDir(std.testing.io, "config/recovery", .{ .iterate = true }) catch return false;
     defer dir.close(std.testing.io);
     var walker = dir.walk(std.testing.allocator) catch return false;
     defer walker.deinit();
     while (try walker.next(std.testing.io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".txt")) continue;
-        const text = entry.dir.readFileAlloc(std.testing.io, entry.basename, std.testing.allocator, .limited(1 << 20)) catch continue;
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zon")) continue;
+        var namebuf: [24]u8 = undefined;
+        const txt_name = std.fmt.bufPrint(&namebuf, "{s}.txt", .{entry.basename[0 .. entry.basename.len - 4]}) catch continue;
+        const text = entry.dir.readFileAlloc(std.testing.io, txt_name, std.testing.allocator, .limited(1 << 20)) catch continue;
         defer std.testing.allocator.free(text);
         if (std.mem.eql(u8, text, want)) return true;
     }

@@ -24,8 +24,9 @@ pub const max_wait_ms_default: u32 = 10_000;
 pub const max_buffer_bytes: usize = 16 * 1024 * 1024;
 /// The most buffers kept, and the most entries read from one folder: a bound for a hostile or runaway folder.
 pub const max_entries = 64;
-/// The most instance folders looked at by one restore: a bound for a hostile or runaway `recovery` folder (each entry of it is another editor's folder).
-pub const max_folders = 64;
+/// The most instance folders looked at by one restore. A killed editor with nothing unsaved leaves an empty folder, and those
+/// must not hide a real copy behind them; a few thousand are far past any real count and still a bound for a hostile folder.
+pub const max_folders = 4096;
 /// The most one `.zon` may be and still be read: two paths of at most 4096 bytes, escaped, and a few numbers.
 pub const max_meta_bytes: usize = 64 * 1024;
 /// The most buffers written by one `poll`, so that a poll never stalls on many files.
@@ -44,7 +45,23 @@ const Track = struct {
     last_ms: i64,
     /// The first change since the entry on disk was last written, or null when it is current.
     first_ms: ?i64,
+    /// This text was tried and cannot be kept (a failed write): nothing is retried and nothing is waited for until the
+    /// text changes (`seen`). A text that is too large or that found no room is in `skipped` instead.
+    blocked: bool = false,
 };
+
+/// The entry on disk now holds `version`.
+fn markWritten(track: *Track, version: u64) void {
+    track.written = true;
+    track.written_version = version;
+    track.first_ms = null;
+    track.blocked = false;
+}
+
+/// A dirty buffer whose text was tried and is not kept because it is too large or because `tracks` is full: nothing is
+/// retried and nothing is waited for until the text changes. One per such open buffer (the workspace already holds one
+/// buffer per entry, so this adds no new kind of growth).
+const Skip = struct { id: core.BufferId, version: u64 };
 
 pub const State = struct {
     /// `<settings folder>/recovery`, owned. Null until `enable`: then nothing here does anything.
@@ -61,11 +78,24 @@ pub const State = struct {
     unavailable: bool = false,
     /// The buffers being kept, at most `max_entries`.
     tracks: std.ArrayList(Track) = .empty,
+    /// The dirty buffers whose text was tried and is not kept (`Skip`).
+    skipped: std.ArrayList(Skip) = .empty,
 
     /// Where `id` is in `tracks`, if its text is being kept.
     pub fn trackIndex(s: *const State, id: core.BufferId) ?usize {
         for (s.tracks.items, 0..) |t, i| if (t.id == id) return i;
         return null;
+    }
+
+    /// Where `id` is in `skipped`, if its text was tried and not kept.
+    pub fn skipIndex(s: *const State, id: core.BufferId) ?usize {
+        for (s.skipped.items, 0..) |t, i| if (t.id == id) return i;
+        return null;
+    }
+
+    /// Forgets a skip record (the text changed, or the buffer is clean or gone).
+    pub fn forgetSkip(s: *State, id: core.BufferId) void {
+        if (s.skipIndex(id)) |i| _ = s.skipped.swapRemove(i);
     }
 
     /// Releases the lock and frees. The entries stay on disk (that is what a crash looks like); a folder with no entry is removed.
@@ -80,6 +110,7 @@ pub const State = struct {
             s.instance = null;
         }
         s.tracks.deinit(gpa);
+        s.skipped.deinit(gpa);
         if (s.dir) |d| gpa.free(d);
         s.* = .{};
     }
@@ -117,12 +148,24 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
                 deleteEntry(rt, id);
                 _ = rt.recovery.tracks.orderedRemove(k);
             }
+            rt.recovery.forgetSkip(id);
             continue;
         }
 
+        // A skip is about one text: a changed text is tried again (and if it is small enough and there is room, kept).
+        if (rt.recovery.skipIndex(id)) |si| {
+            if (rt.recovery.skipped.items[si].version != version) _ = rt.recovery.skipped.swapRemove(si);
+        }
+        if (rt.recovery.skipIndex(id) != null) continue;
+
         var k = rt.recovery.trackIndex(id);
         if (k == null) {
-            if (rt.recovery.tracks.items.len >= max_entries) continue;
+            // Too large, or no room for another entry: remember that this text was tried, so that nothing is retried and
+            // `idleWake` does not wait for it until the text changes.
+            if (ed.text().len() > rt.recovery.max_bytes or rt.recovery.tracks.items.len >= max_entries) {
+                try rememberSkip(rt, id, version);
+                continue;
+            }
             try rt.recovery.tracks.append(rt.gpa, .{
                 .id = id,
                 .seen = version,
@@ -137,15 +180,17 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
         if (track.seen != version) {
             track.seen = version;
             track.last_ms = now;
-            if (track.first_ms == null) track.first_ms = now;
+            track.first_ms = now;
+            track.blocked = false;
         }
+        if (track.blocked) continue;
 
-        if (ed.text().len() > max_buffer_bytes) {
-            // Too large to keep: an older copy of a smaller text is not the text any more.
-            if (track.written) {
-                deleteEntry(rt, id);
-                track.written = false;
-            }
+        if (ed.text().len() > rt.recovery.max_bytes) {
+            // Too large to keep: an older copy of a smaller text is not the text any more. The slot goes to a buffer that can
+            // be kept, and this text is remembered as tried.
+            if (track.written) deleteEntry(rt, id);
+            _ = rt.recovery.tracks.orderedRemove(k.?);
+            try rememberSkip(rt, id, version);
             continue;
         }
         if (track.written and track.written_version == version) continue;
@@ -157,10 +202,18 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
         if (!due) continue;
 
         if (try writeEntry(rt, id)) {
-            track.written = true;
-            track.written_version = version;
-            track.first_ms = null;
+            markWritten(track, version);
             writes += 1;
+        } else if (try renewInstanceAfterLoss(rt)) {
+            // The folder was removed by another editor's restore while we were writing: a new one is made, and this text is
+            // written there once (task 3). A second failure waits for a change.
+            if (try writeEntry(rt, id)) {
+                markWritten(track, version);
+                writes += 1;
+            } else track.blocked = true;
+        } else {
+            // A failed write is not retried on every poll: the text must change first.
+            track.blocked = true;
         }
     }
 
@@ -173,6 +226,21 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
             _ = rt.recovery.tracks.orderedRemove(n);
         } else n += 1;
     }
+    var s: usize = 0;
+    while (s < rt.recovery.skipped.items.len) {
+        if (rt.ws.bufferOf(rt.recovery.skipped.items[s].id) == null) {
+            _ = rt.recovery.skipped.swapRemove(s);
+        } else s += 1;
+    }
+}
+
+/// Remembers that the text `version` of `id` was tried and is not kept (too large, or no room).
+fn rememberSkip(rt: *Runtime, id: core.BufferId, version: u64) Runtime.Error!void {
+    if (rt.recovery.skipIndex(id)) |i| {
+        rt.recovery.skipped.items[i].version = version;
+        return;
+    }
+    try rt.recovery.skipped.append(rt.gpa, .{ .id = id, .version = version });
 }
 
 /// Brings back the text left by instances that are gone (their lock is free), for the current root, as unsaved changes: one undo gives the disk's text back.
@@ -223,11 +291,14 @@ pub fn discard(rt: *Runtime) void {
     rt.gpa.free(inst);
     rt.recovery.instance = null;
     rt.recovery.tracks.clearRetainingCapacity();
+    rt.recovery.skipped.clearRetainingCapacity();
 }
 
 /// `wake`, or less when a buffer still has to be written: the time until it is due (never under `Runtime.watch_min_wake_s`).
 pub fn idleWake(rt: *const Runtime, wake: f32) f32 {
     if (rt.recovery.dir == null) return wake;
+    // No folder (a file where one should be, no permission): nothing will be written, so nothing is waited for.
+    if (rt.recovery.unavailable or rt.recovery.instance == null) return wake;
     var out = wake;
     const now = std.Io.Timestamp.now(rt.io, .awake).toMilliseconds();
     var i: usize = 0;
@@ -236,15 +307,26 @@ pub fn idleWake(rt: *const Runtime, wake: f32) f32 {
         const ed = rt.ws.bufferOf(id) orelse continue;
         if (!ed.isDirty()) continue;
         const version = ed.textVersion();
+        // Tried and not kept because it is too large or found no room: not until the text changes.
+        if (rt.recovery.skipIndex(id)) |si| {
+            if (rt.recovery.skipped.items[si].version == version) continue;
+        }
+        // Too large to keep: known before anything is written, so the host is not woken for it.
+        if (ed.text().len() > rt.recovery.max_bytes) continue;
         var last_ms = now;
         var first_ms = now;
         if (rt.recovery.trackIndex(id)) |k| {
             const track = rt.recovery.tracks.items[k];
-            if (track.written and track.written_version == version) continue;
             if (track.seen == version) {
+                // A failed write: not until the text changes.
+                if (track.blocked) continue;
+                if (track.written and track.written_version == version) continue;
                 last_ms = track.last_ms;
                 first_ms = track.first_ms orelse track.last_ms;
             }
+        } else if (rt.recovery.tracks.items.len >= max_entries) {
+            // No room for an entry: the service does not write it, so the host must not wait for it.
+            continue;
         }
         const quiet_left = @as(i64, rt.recovery.quiet_ms) - (now - last_ms);
         const wait_left = @as(i64, rt.recovery.max_wait_ms) - (now - first_ms);
@@ -258,9 +340,8 @@ pub fn idleWake(rt: *const Runtime, wake: f32) f32 {
 
 // ---- the instance's folder ----
 
-/// Closes the lock and forgets this process's folder, leaving whatever it holds on disk (as `deinit` does). Used when `enable` is
-/// called again with another place.
-fn forgetInstance(rt: *Runtime) void {
+/// Closes the lock and forgets this process's folder, leaving whatever it holds on disk (as `deinit` does).
+fn dropInstance(rt: *Runtime) void {
     if (rt.recovery.lock) |f| {
         f.close(rt.io);
         rt.recovery.lock = null;
@@ -270,7 +351,32 @@ fn forgetInstance(rt: *Runtime) void {
         rt.gpa.free(inst);
         rt.recovery.instance = null;
     }
+}
+
+/// `dropInstance`, and forgets the tracked buffers too: used when `enable` is called again with another place.
+fn forgetInstance(rt: *Runtime) void {
+    dropInstance(rt);
     rt.recovery.tracks.clearRetainingCapacity();
+    rt.recovery.skipped.clearRetainingCapacity();
+}
+
+/// Whether this process's folder is no longer there (another editor's restore removed it, or it was made under a name that
+/// another editor took).
+fn instanceGone(rt: *Runtime) bool {
+    const inst = rt.recovery.instance orelse return true;
+    var dir = std.Io.Dir.cwd().openDir(rt.io, inst, .{}) catch return true;
+    dir.close(rt.io);
+    return false;
+}
+
+/// A write failed: when the folder is gone, makes a new one (with a new name, as `ensureInstance` does) and says whether a
+/// retry makes sense. The entries of the old folder went with it, so every track is unwritten again.
+fn renewInstanceAfterLoss(rt: *Runtime) Runtime.Error!bool {
+    if (!instanceGone(rt)) return false;
+    dropInstance(rt);
+    for (rt.recovery.tracks.items) |*t| t.written = false;
+    rt.recovery.unavailable = false;
+    return try ensureInstance(rt);
 }
 
 /// Makes `recovery/` and this process's folder in it, with its lock, once. False when there is no place to keep anything.
@@ -293,6 +399,7 @@ fn ensureInstance(rt: *Runtime) Runtime.Error!bool {
         const name = std.fmt.bufPrint(&namebuf, "{x}", .{random}) catch unreachable;
         const inst = std.fs.path.join(rt.gpa, &.{ dir, name }) catch return error.OutOfMemory;
         std.Io.Dir.cwd().createDir(rt.io, inst, dir_perms) catch |err| switch (err) {
+            // Another editor made (or kept) one under this name: another name is tried.
             error.PathAlreadyExists => {
                 rt.gpa.free(inst);
                 continue;
@@ -311,18 +418,17 @@ fn ensureInstance(rt: *Runtime) Runtime.Error!bool {
         defer rt.gpa.free(lock_path);
         const file_perms: std.Io.File.Permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
         var file = std.Io.Dir.cwd().createFile(rt.io, lock_path, .{ .read = true, .truncate = false, .permissions = file_perms }) catch {
+            // The folder can be gone already (a restore between our `createDir` and this): another name is tried.
             std.Io.Dir.cwd().deleteDir(rt.io, inst) catch {};
             rt.gpa.free(inst);
-            rt.recovery.unavailable = true;
-            return false;
+            continue;
         };
         const locked = file.tryLock(rt.io, .exclusive) catch false;
         if (!locked) {
+            // Another editor's restore got this folder and its lock first. It is not ours to remove: another name is tried.
             file.close(rt.io);
-            std.Io.Dir.cwd().deleteTree(rt.io, inst) catch {};
             rt.gpa.free(inst);
-            rt.recovery.unavailable = true;
-            return false;
+            continue;
         }
         rt.recovery.instance = inst;
         rt.recovery.lock = file;
@@ -380,7 +486,7 @@ fn writeEntry(rt: *Runtime, id: core.BufferId) Runtime.Error!bool {
     const dir = rt.recovery.instance orelse return false;
     const ed = rt.ws.bufferOf(id) orelse return false;
     const len = ed.text().len();
-    if (len > max_buffer_bytes) return false;
+    if (len > rt.recovery.max_bytes) return false;
 
     var base_buf: [16]u8 = undefined;
     const base_name = std.fmt.bufPrint(&base_buf, "{d}", .{@backingInt(id)}) catch return false;
@@ -551,7 +657,7 @@ fn restoreOne(rt: *Runtime, folder: []const u8, base: []const u8) Runtime.Error!
     // Only entries made under the root that is open now.
     if (!std.mem.eql(u8, meta.root, rt.root)) return null;
 
-    const text = std.Io.Dir.cwd().readFileAlloc(rt.io, txt_path, rt.gpa, .limited(max_buffer_bytes)) catch |err| switch (err) {
+    const text = std.Io.Dir.cwd().readFileAlloc(rt.io, txt_path, rt.gpa, .limited(rt.recovery.max_bytes)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };

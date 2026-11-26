@@ -106,6 +106,7 @@ fn expectText(rt: *Runtime, expected: []const u8) !void {
 /// Types `text` at the start of `name` and polls once, which writes it.
 fn edit(rt: *Runtime, name: []const u8, text: []const u8) !void {
     _ = try rt.open(name);
+    try rt.run(.{ .move = .{ .to = 0 } });
     try rt.run(.{ .insert = text });
     try rt.poll();
 }
@@ -379,4 +380,61 @@ test "typing without a pause is still written" {
     rt.recovery.max_wait_ms = 0;
     try edit(&rt, "a.txt", "x");
     try fx.expectKept(&.{"xone\ntwo\n"});
+}
+
+test "a buffer too large to keep does not keep the host awake" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var rt = try fx.start();
+    defer rt.deinit();
+    rt.settings.disk_checks = false;
+    rt.recovery.max_bytes = 4;
+    _ = try rt.open("a.txt");
+    const clean = rt.idleWake();
+    try rt.run(.{ .insert = "x" });
+    try rt.poll();
+    try testing.expectEqual(clean, rt.idleWake());
+    try fx.expectKept(&.{});
+}
+
+test "a recovery folder that cannot be made does not keep the host awake" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "config/recovery", .data = "not a folder" });
+    var rt = try fx.start();
+    defer rt.deinit();
+    rt.settings.disk_checks = false;
+    _ = try rt.open("a.txt");
+    const clean = rt.idleWake();
+    try rt.run(.{ .insert = "x" });
+    try rt.poll();
+    try testing.expectEqual(clean, rt.idleWake());
+}
+
+test "folders left empty by killed editors are cleared away and hide nothing" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    {
+        var rt = try fx.start();
+        defer rt.deinit();
+        try edit(&rt, "a.txt", "x");
+    }
+    var i: usize = 0;
+    while (i < 300) : (i += 1) {
+        var buf: [64]u8 = undefined;
+        try fx.tmp.dir.createDirPath(io, try std.fmt.bufPrint(&buf, "config/recovery/empty{d}", .{i}));
+        try fx.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&buf, "config/recovery/empty{d}/lock", .{i}), .data = "" });
+    }
+    var rt = try fx.start();
+    defer rt.deinit();
+    try testing.expectEqual(@as(usize, 1), try rt.recoverRestore());
+    var dir = try fx.tmp.dir.openDir(io, "config/recovery", .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    var folders: usize = 0;
+    while (try it.next(io)) |_| folders += 1;
+    try testing.expectEqual(@as(usize, 1), folders); // this instance's own
 }

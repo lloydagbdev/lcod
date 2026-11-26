@@ -51,6 +51,8 @@ pub const State = struct {
     dir: ?[]u8 = null,
     quiet_ms: u32 = quiet_ms_default,
     max_wait_ms: u32 = max_wait_ms_default,
+    /// A buffer longer than this is not kept (`max_buffer_bytes`; a field so that a test can lower it).
+    max_bytes: usize = max_buffer_bytes,
     /// This process's folder under `dir` (`<instance>/`), owned; null until it could be made.
     instance: ?[]u8 = null,
     /// The lock in `instance`, held for as long as the process runs. Null when there is no instance (or the lock failed).

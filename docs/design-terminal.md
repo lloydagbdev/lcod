@@ -46,7 +46,8 @@ sits just left of them (`pane_bar.dotBeside`), never under them.
 ## Behaviour
 
 - The shell is `$SHELL`, else `/bin/sh` (`%COMSPEC%` on Windows), started in the editor's root.
-- The pane closes when the shell ends.
+- The pane closes when the shell ends. Closing a terminal that runs a program in the foreground takes a second ask (the cross or the pane close
+  again); typing into it or leaving the pane takes the first one back. Windows cannot tell, and closes at once.
 - Output is read from `update`, a bounded amount per terminal per turn; the pty descriptors join the runtime's watch set. gris cannot be woken
   by a descriptor on Windows, so there the window asks for a turn every few tens of milliseconds while a terminal is open.
 - Typing returns a scrolled-back view to the live screen. The wheel scrolls the history.
@@ -66,4 +67,4 @@ sits just left of them (`pane_bar.dotBeside`), never under them.
 ## Not yet
 
 Selecting and copying with the mouse; mouse reporting to programs; keeping terminals in the session;
-asking before a quit ends a running program.
+asking before a quit ends a running program (closing one pane does ask).

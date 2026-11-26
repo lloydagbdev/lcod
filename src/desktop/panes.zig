@@ -25,6 +25,14 @@ pub const Tiles = struct {
     /// The core's focused view as it was when the focus last entered a tile: a dock or a terminal keeps the focus while the core's view does not
     /// change (`follow`). `last_tile` cannot serve: it may be a terminal now.
     last_view: editor.ViewId,
+    /// Asked before the pane commands close a terminal; null closes it at once.
+    guard: ?Guard = null,
+
+    /// `may_close` false: not now, and the window has said why.
+    pub const Guard = struct {
+        ctx: *anyopaque,
+        may_close: *const fn (ctx: *anyopaque, id: terminals.Id) bool,
+    };
 
     /// One pane, showing `first`, in `body`.
     pub fn init(first: editor.ViewId, body: gris.Rect, tuning: tiles.Tuning) Tiles {
@@ -260,7 +268,9 @@ pub const Tiles = struct {
     /// Ends what the focused terminal holds and takes its tile out; the window sees the id is gone and ends the program.
     fn hostClose(ctx: *anyopaque) void {
         const t = of(ctx);
-        if (t.focusedTerm()) |id| _ = t.closeTerm(id);
+        const id = t.focusedTerm() orelse return;
+        if (t.guard) |g| if (!g.may_close(g.ctx, id)) return;
+        _ = t.closeTerm(id);
     }
 
     fn hostExchange(ctx: *anyopaque, dir: Dir) bool {

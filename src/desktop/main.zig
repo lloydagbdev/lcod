@@ -117,7 +117,8 @@ fn command(key: gris.Key, mods: gris.Mods) ?editor.Command {
         .home => if (mods.shift) .{ .extend = .doc_start } else .{ .move = .doc_start },
         .end => if (mods.shift) .{ .extend = .doc_end } else .{ .move = .doc_end },
         .backspace => .delete_word_back,
-        .delete => .delete_word_forward,
+        // with Shift it is a terminal's lock key: a file pane must not lose a word when it is pressed with the wrong pane focused
+        .delete => if (mods.shift) null else .delete_word_forward,
         else => null,
     };
     if (motion) |m| return if (mods.shift) .{ .extend = m } else .{ .move = m };
@@ -1565,6 +1566,9 @@ const Desktop = struct {
     spawn: ?terminals.Spawn = null,
     /// The real shell behind `spawn`, whose folder is set at each start; null with a stand-in.
     shell: ?*terminals.Shell = null,
+    /// The terminal whose close was asked once while it ran a program: asking again ends it. Typing into a terminal or leaving the pane
+    /// takes the first ask back.
+    close_armed: ?terminals.Id = null,
     /// The core's focused view and the buffer it shows at the last frame: a change of either takes the focus back from a terminal.
     core_view: ?editor.ViewId = null,
     core_buffer: ?editor.BufferId = null,
@@ -1714,6 +1718,7 @@ const Desktop = struct {
         if (app.tiles == null) {
             app.tiles = panes.Tiles.init(app.rt.focusedView(), pane_body, app.tuning());
             app.ui.pane_backend = app.tiles.?.backend();
+            app.tiles.?.guard = .{ .ctx = app, .may_close = mayCloseTerm };
         }
         const t = &app.tiles.?;
         t.setBody(pane_body);
@@ -1905,6 +1910,19 @@ const Desktop = struct {
 
     // ---- terminal panes (`docs/design-terminal.md`) ----
 
+    /// A terminal at its prompt closes at once; one running a program in the foreground takes a second ask.
+    fn mayCloseTerm(ctx: *anyopaque, id: terminals.Id) bool {
+        const app: *Desktop = @ptrCast(@alignCast(ctx));
+        const session = app.terms.get(id) orelse return true;
+        if (!session.pty.busy() or app.close_armed == id) {
+            app.close_armed = null;
+            return true;
+        }
+        app.close_armed = id;
+        app.ui.say(app.gpa, "a program is running in this terminal: close again to end it", .{}) catch {};
+        return false;
+    }
+
     /// The terminal whose tile has the focus, if any.
     fn focusedTerm(app: *const Desktop) ?terminals.Id {
         const t = if (app.tiles) |*t| t else return null;
@@ -1929,6 +1947,7 @@ const Desktop = struct {
         if (isControlText(cp)) return true; // the key event already carried it
         var buf: [4]u8 = undefined;
         const bytes = term_keys.encodeText(&buf, cp) orelse return true;
+        app.close_armed = null;
         app.terms.send(app.gpa, id, bytes) catch {};
         return true;
     }
@@ -1951,6 +1970,7 @@ const Desktop = struct {
                     return;
                 };
                 defer app.gpa.free(text);
+                app.close_armed = null;
                 app.terms.paste(app.gpa, id, text) catch |err| std.log.warn("cannot paste into a terminal: {s}", .{@errorName(err)});
             },
         }
@@ -2048,6 +2068,7 @@ const Desktop = struct {
                             if (app.terms.get(id)) |session| {
                                 var buf: [16]u8 = undefined;
                                 if (term_keys.encodeKey(&buf, k.key, k.mods, session.term.modes().cursor_keys_app, k.char)) |bytes| {
+                                    app.close_armed = null;
                                     app.terms.send(gpa, id, bytes) catch {};
                                     // the key's text event, when the platform also reports one, must not send it again
                                     app.drop_text = true;
@@ -2210,6 +2231,9 @@ const Desktop = struct {
         // The pane being dragged can go while the button is down (its shell ended): there is nothing left to drop.
         if (app.grab) |pane| if (app.tiles) |*t| {
             if (t.state.tree.leafOf(pane) == null) app.grab = null;
+        };
+        if (app.close_armed) |armed| if (app.focusedTerm() != armed) {
+            app.close_armed = null;
         };
         // One watch set for the window: the runtime's descriptors and the terminals' (a new one from the request above is in it too).
         var watch: [gris.Context.max_watch_fds]i32 = undefined;
@@ -4953,6 +4977,8 @@ const FakeShell = struct {
     closed: bool = false,
     destroyed: bool = false,
     fail: bool = false,
+    /// A program other than the shell is in the foreground.
+    running: bool = false,
     cols: u16 = 0,
     rows: u16 = 0,
 
@@ -5000,8 +5026,8 @@ const FakeShell = struct {
         return if (of(ctx).closed) .{ .code = 0 } else null;
     }
     fn kill(_: *anyopaque) void {}
-    fn busy(_: *anyopaque) bool {
-        return false;
+    fn busy(ctx: *anyopaque) bool {
+        return of(ctx).running;
     }
     const table: term.pty.VTable = .{ .destroy = destroy, .read = read, .write = write, .resize = resize, .fd = fd, .exit = exit, .kill = kill, .busy = busy };
 };
@@ -5483,4 +5509,68 @@ test "terminal: a shell that ends while its pane is being dragged leaves the lay
     const tl = &t.h.desktop.tiles.?;
     try std.testing.expectEqual(@as(usize, 1), tl.state.tree.count());
     try std.testing.expect(tl.paneOf(t.app.rt.focusedView()) != null);
+}
+
+test "Ctrl+Shift+Delete does nothing in a file pane; Ctrl+Delete still deletes a word" {
+    var app: App = undefined;
+    try app.init("t", "one two");
+    defer app.deinit();
+    try app.key(.delete, 0, .{ .ctrl = true, .shift = true });
+    try app.expectText("one two");
+    try app.key(.delete, 0, .{ .ctrl = true });
+    try app.expectText(" two");
+}
+
+test "terminal: closing one that runs a program takes a second ask, by the cross or the chord" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.shell.running = true;
+
+    t.chord("wc");
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
+    try std.testing.expect(!t.shell.destroyed);
+    try std.testing.expect(std.mem.indexOf(u8, t.app.ui.message.items, "close again") != null);
+    t.chord("wc");
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 0), t.h.desktop.terms.count());
+
+    t.shell.destroyed = false;
+    try t.open();
+    Bar.click(&t.h, t.rect(), .close);
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
+    Bar.click(&t.h, t.rect(), .close);
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 0), t.h.desktop.terms.count());
+}
+
+test "terminal: typing into it takes the first ask back" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.shell.running = true;
+    t.chord("wc");
+    t.h.step();
+    t.typed("y");
+    t.chord("wc");
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
+}
+
+test "terminal: leaving the pane takes the first ask back" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.shell.running = true;
+    t.chord("wc");
+    t.h.step();
+    t.press(.up, .{ .alt = true });
+    t.press(.down, .{ .alt = true });
+    t.chord("wc");
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
 }

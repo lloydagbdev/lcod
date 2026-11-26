@@ -34,6 +34,7 @@ test "who a key is for" {
         .{ .key = .delete, .mods = ctrl, .unlocked = .program, .locked = .program },
         .{ .key = .delete, .mods = ctrl_shift, .unlocked = .toggle_lock, .locked = .toggle_lock },
         .{ .key = .v, .mods = ctrl_shift, .unlocked = .paste, .locked = .paste },
+        .{ .key = .c, .mods = ctrl_shift, .unlocked = .copy, .locked = .copy },
     };
     for (rows) |row| {
         errdefer std.debug.print("key {s} ctrl={} alt={} shift={}\n", .{ @tagName(row.key), row.mods.ctrl, row.mods.alt, row.mods.shift });

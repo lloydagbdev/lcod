@@ -1287,6 +1287,8 @@ pub const Ui = struct {
         lock,
         /// The clipboard's text to the focused terminal.
         paste,
+        /// The focused terminal's selection to the clipboard.
+        copy,
     };
 
     pub fn takeTerminalRequest(ui: *Ui) ?TerminalRequest {

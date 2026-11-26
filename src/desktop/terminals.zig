@@ -2,6 +2,7 @@
 //! (`docs/design-terminal.md`). The tests (`terminals_test.zig`) are the specification and use stand-in pty and emulator.
 const std = @import("std");
 const term = @import("term");
+const term_select = @import("term_select.zig");
 
 /// A terminal's id, never reused while the window runs.
 pub const Id = enum(u32) { _ };
@@ -26,6 +27,8 @@ pub const Session = struct {
     pty: term.pty.Pty,
     term: term.term.Term,
     locked: bool = false,
+    /// The text the mouse selected; typing, pasting and a new size clear it.
+    selection: ?term_select.Selection = null,
     /// Input the pty has not taken yet.
     pending: std.ArrayList(u8) = .empty,
     cols: u16,

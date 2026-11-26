@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const term = @import("term");
 const terminals = @import("terminals.zig");
+const term_select = @import("term_select.zig");
 
 const testing = std.testing;
 const gpa = testing.allocator;
@@ -314,4 +315,29 @@ test "the real shell says it is busy only while a command runs" {
         testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
     }
     try testing.expect(seen);
+}
+
+test "typing, pasting and a new size clear the selection; a program's answer does not" {
+    var f: Fake = .{};
+    defer f.deinit();
+    var t: Terminals = .{};
+    defer t.deinit(gpa);
+    const a = try t.open(gpa, io, f.spawn(), 80, 24);
+    const s = t.get(a).?;
+    const chosen: term_select.Selection = .begin(.{ .col = 0, .row = 0 }, .line);
+    s.selection = chosen;
+    try f.reply.appendSlice(gpa, "\x1b[?1;2c");
+    try f.out.appendSlice(gpa, "more output");
+    _ = t.poll(gpa);
+    try testing.expect(s.selection != null);
+    try t.send(gpa, a, "x");
+    try testing.expect(s.selection == null);
+    s.selection = chosen;
+    try t.paste(gpa, a, "y");
+    try testing.expect(s.selection == null);
+    s.selection = chosen;
+    t.resize(a, 80, 24);
+    try testing.expect(s.selection != null); // the same size
+    t.resize(a, 90, 24);
+    try testing.expect(s.selection == null);
 }

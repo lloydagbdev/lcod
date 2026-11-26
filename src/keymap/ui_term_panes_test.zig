@@ -180,3 +180,16 @@ test "the bound view.close ends a focused terminal, even beside a single file pa
     try fx.ui.runBinding(gpa, &fx.rt, .{ .editor = "view.close" });
     try testing.expectEqual(@as(usize, 2), fx.fake.closed);
 }
+
+test "copy with a terminal focused asks for the terminal's selection, and the file's is left alone" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.fake.focused = true;
+    try fx.ui.copy(gpa, &fx.rt);
+    try testing.expectEqual(@as(?Ui.TerminalRequest, .copy), fx.ui.takeTerminalRequest());
+    try fx.ui.copySystem(gpa, &fx.rt, false);
+    try testing.expectEqual(@as(?Ui.TerminalRequest, .copy), fx.ui.takeTerminalRequest());
+    try fx.ui.copySystem(gpa, &fx.rt, true); // a cut: a terminal's text cannot be cut
+    try testing.expect(fx.ui.takeTerminalRequest() == null);
+}

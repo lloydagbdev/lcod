@@ -1973,6 +1973,8 @@ const Desktop = struct {
                 app.close_armed = null;
                 app.terms.paste(app.gpa, id, text) catch |err| std.log.warn("cannot paste into a terminal: {s}", .{@errorName(err)});
             },
+            // TODO: the selection to the clipboard
+            .copy => {},
         }
     }
 
@@ -2080,6 +2082,8 @@ const Desktop = struct {
                         try ui.paste(gpa, rt);
                         app.drop_text = true;
                     },
+                    // TODO: copy the selection
+                    .copy => app.drop_text = true,
                     .toggle_lock => {
                         if (app.focusedTerm()) |id| {
                             if (app.terms.get(id)) |session| session.locked = !session.locked;
@@ -4965,6 +4969,8 @@ test {
     _ = @import("terminals_test.zig");
     _ = @import("term_keys.zig");
     _ = @import("term_keys_test.zig");
+    _ = @import("term_select.zig");
+    _ = @import("term_select_test.zig");
 }
 
 // ---- terminal panes (`docs/design-terminal.md`), through the real loop, with a stand-in program and the real emulator ----
@@ -5573,4 +5579,156 @@ test "terminal: leaving the pane takes the first ask back" {
     t.chord("wc");
     t.h.step();
     try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
+}
+
+// ---- selecting and copying in a terminal (`term_select.zig`), through the real loop ----
+
+const Sel = struct {
+    t: TermRig,
+
+    fn init(sel: *Sel, output: []const u8) !void {
+        try sel.t.init();
+        errdefer sel.t.deinit();
+        try sel.t.open();
+        try sel.t.shell.out.appendSlice(std.testing.allocator, "\x1b[2J\x1b[3J\x1b[H");
+        try sel.t.shell.out.appendSlice(std.testing.allocator, output);
+        sel.t.h.step();
+        sel.t.h.step();
+    }
+    fn deinit(sel: *Sel) void {
+        sel.t.deinit();
+    }
+    /// The middle of the cell in column `col` of the view's row `row`.
+    fn cell(sel: *Sel, col: usize, row: usize) gris.Point {
+        const r = sel.t.rect();
+        const m = metrics(sel.t.h.font());
+        return .{
+            .x = r.x + term_view.inset + (@as(f32, @floatFromInt(col)) + 0.5) * m.cell_width,
+            .y = r.y + term_view.inset + (@as(f32, @floatFromInt(row)) + 0.5) * m.line_height,
+        };
+    }
+    fn press(sel: *Sel, p: gris.Point) void {
+        sel.t.h.driver.moveTo(p.x, p.y);
+        sel.t.h.step();
+        sel.t.h.driver.press();
+        sel.t.h.step();
+    }
+    fn release(sel: *Sel) void {
+        sel.t.h.driver.release();
+        sel.t.h.step();
+    }
+    fn drag(sel: *Sel, from: gris.Point, to: gris.Point) void {
+        sel.press(from);
+        sel.t.h.driver.moveTo(to.x, to.y);
+        sel.t.h.step();
+        sel.release();
+    }
+    fn click(sel: *Sel, p: gris.Point) void {
+        sel.press(p);
+        sel.release();
+    }
+    fn copied(sel: *Sel, want: []const u8) !void {
+        _ = sel.t.app.ui.clipboard.set("nothing yet");
+        sel.t.press(.c, .{ .ctrl = true, .shift = true });
+        sel.t.h.step();
+        const got = sel.t.app.ui.clipboard.get(std.testing.allocator).?;
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(want, got);
+        try sel.t.sent(""); // nothing reaches the program
+    }
+};
+
+test "terminal: a drag selects, shows it, and Ctrl+Shift+C copies it" {
+    var s: Sel = undefined;
+    try s.init("hello world\r\nsecond line\r\n");
+    defer s.deinit();
+    // a pixel inside a blank cell between the words, away from any glyph
+    const gap = s.cell(5, 0);
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    const mark = rgb(s.t.h.desktop.palette.selection);
+    try s.t.h.pixels(&pixels);
+    try std.testing.expect(!std.mem.eql(u8, &mark, &pixelAt(&pixels, 640, gap.x, gap.y)));
+    s.drag(s.cell(0, 0), s.cell(10, 0));
+    try s.t.h.pixels(&pixels);
+    try std.testing.expectEqualSlices(u8, &mark, &pixelAt(&pixels, 640, gap.x, gap.y));
+    try s.copied("hello world");
+    try std.testing.expect(std.mem.indexOf(u8, s.t.app.ui.message.items, "copied") != null);
+    s.drag(s.cell(6, 0), s.cell(5, 1));
+    try s.copied("world\nsecond");
+    // the leader's copy does the same, and the file keeps its text
+    _ = s.t.app.ui.clipboard.set("nothing yet");
+    s.t.chord("ec");
+    s.t.h.step();
+    const got = s.t.app.ui.clipboard.get(std.testing.allocator).?;
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("world\nsecond", got);
+    try s.t.app.expectText("text");
+}
+
+test "terminal: a double click selects a word, a third the line, and a late click starts over" {
+    var s: Sel = undefined;
+    try s.init("cat src/main.zig now\r\n");
+    defer s.deinit();
+    s.click(s.cell(7, 0));
+    s.click(s.cell(7, 0));
+    try s.copied("src/main.zig");
+    s.click(s.cell(7, 0));
+    try s.copied("cat src/main.zig now");
+    // a click far later in the same spot starts over, and a plain click selects nothing
+    testing_sleep(keymap.Mouse.multi_click_ms + 50);
+    s.click(s.cell(0, 0));
+    try std.testing.expect(s.t.h.desktop.terms.list.items[0].selection.?.range(s.t.h.desktop.terms.list.items[0].term) == null);
+}
+
+fn testing_sleep(ms: i64) void {
+    std.testing.io.sleep(.fromMilliseconds(ms), .awake) catch {};
+}
+
+test "terminal: copy with nothing selected says so; typing drops the selection" {
+    var s: Sel = undefined;
+    try s.init("hello\r\n");
+    defer s.deinit();
+    _ = s.t.app.ui.clipboard.set("kept");
+    s.t.press(.c, .{ .ctrl = true, .shift = true });
+    s.t.h.step();
+    try std.testing.expect(std.mem.indexOf(u8, s.t.app.ui.message.items, "nothing") != null);
+    s.drag(s.cell(0, 0), s.cell(4, 0));
+    s.t.typed("a");
+    try s.t.sent("a");
+    s.t.press(.c, .{ .ctrl = true, .shift = true });
+    s.t.h.step();
+    const got = s.t.app.ui.clipboard.get(std.testing.allocator).?;
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("kept", got);
+    // Ctrl+C is still the program's
+    s.t.press(.c, .{ .ctrl = true });
+    try s.t.sent("\x03");
+}
+
+test "terminal: dragging above the top edge scrolls into the history and selects it" {
+    var s: Sel = undefined;
+    try s.init("");
+    defer s.deinit();
+    var line: [32]u8 = undefined;
+    for (0..60) |i| {
+        const l = try std.fmt.bufPrint(&line, "\r\nline{d:0>2}", .{i});
+        try s.t.shell.out.appendSlice(std.testing.allocator, l);
+    }
+    s.t.h.step();
+    s.t.h.step();
+    const session = s.t.h.desktop.terms.list.items[0];
+    const top = session.term.viewTop();
+    try std.testing.expect(top > 10);
+    s.press(s.cell(5, 2));
+    const r = s.t.rect();
+    s.t.h.driver.moveTo(r.x + term_view.inset + 1, r.y - 20);
+    for (0..40) |_| s.t.h.step();
+    s.release();
+    try std.testing.expect(session.term.viewTop() < top);
+    const range = session.selection.?.range(session.term).?;
+    try std.testing.expect(range.first.row < top);
+    // let go: it scrolls no more
+    const still = session.term.viewTop();
+    for (0..5) |_| s.t.h.step();
+    try std.testing.expectEqual(still, session.term.viewTop());
 }

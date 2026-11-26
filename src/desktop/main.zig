@@ -22,6 +22,7 @@ const theme = @import("theme.zig");
 const terminals = @import("terminals.zig");
 const term_keys = @import("term_keys.zig");
 const term_view = @import("term_view.zig");
+const pane_bar = @import("pane_bar.zig");
 const term = @import("term");
 const theme_file = @import("theme_file.zig");
 const tiles = @import("tiles");
@@ -3740,12 +3741,12 @@ test "a click in a pane gives it the focus, and a divider is dragged with the mo
     try std.testing.expectEqual(first, app.rt.focusedView()); // a drag of the divider is not a click in a pane
 }
 
-/// Where the pill of the pane at `index` of the layout is, and a point on it that no dot covers.
+/// Where the grab handle of the pane at `index` of the layout is, and a point on it that no dot covers.
 fn pillOf(h: *Rig, index: usize) struct { rect: gris.Rect, plain: gris.Point } {
     const layout = h.desktop.tiles.?.layout();
     const r = layout.leafList()[index].rect;
-    const pill = grabPill(r, @floatFromInt(h.desktop.rt.settings.pane_grab));
-    return .{ .rect = pill, .plain = .{ .x = pill.x + 8, .y = pill.y + pill.h / 2 } };
+    const pill = pane_bar.button(r, @floatFromInt(h.desktop.rt.settings.pane_grab), .drag);
+    return .{ .rect = pill, .plain = .{ .x = pill.x + 3, .y = pill.y + pill.h / 2 } };
 }
 
 test "the grab bar shows at a pane's top when the pointer is near it, and only then (headless)" {
@@ -3762,7 +3763,7 @@ test "the grab bar shows at a pane's top when the pointer is near it, and only t
     try std.testing.expect(left.rect.w > 20 and left.rect.h > 4); // a pill of some size, at the top of its pane
     const pane = h.desktop.tiles.?.layout().leafList()[0].rect;
     try std.testing.expect(left.rect.y >= pane.y and left.rect.y < pane.y + 8);
-    try std.testing.expectApproxEqAbs(pane.x + pane.w / 2, left.rect.x + left.rect.w / 2, 1); // in the middle
+    try std.testing.expect(left.rect.x > pane.x + pane.w / 2); // towards the right corner
     var pixels: [400 * 220 * 4]u8 = undefined;
     // the pointer far from the top: no bar
     h.driver.moveTo(pane.x + pane.w / 2, pane.y + pane.h / 2);
@@ -5258,4 +5259,175 @@ test "terminal: Ctrl+Shift+Delete toggles the lock, and is never sent" {
     t.press(.delete, .{ .ctrl = true, .shift = true });
     try std.testing.expect(!session.locked);
     try t.sent("");
+}
+
+// ---- the controls at a pane's top right corner (`pane_bar.zig`), through the real loop ----
+
+const Bar = struct {
+    fn grab(h: *Rig) f32 {
+        return @floatFromInt(h.desktop.rt.settings.pane_grab);
+    }
+    fn leaf(h: *Rig, index: usize) gris.Rect {
+        return h.desktop.tiles.?.layout().leafList()[index].rect;
+    }
+    /// The pointer comes near the pane's top, then onto the control and clicks.
+    fn click(h: *Rig, pane: gris.Rect, which: pane_bar.Button) void {
+        const b = pane_bar.button(pane, grab(h), which);
+        h.driver.moveTo(pane.x + pane.w / 2, pane.y + 4);
+        h.step();
+        h.driver.click(b.x + b.w / 2, b.y + b.h / 2);
+        h.step();
+    }
+    fn views(app: *App) !usize {
+        const v = try app.rt.views(std.testing.allocator);
+        defer std.testing.allocator.free(v);
+        return v.len;
+    }
+    /// Whether anything but the strip's fill is drawn inside a control.
+    fn marked(pixels: []const u8, width: usize, b: gris.Rect, fill: [3]u8) bool {
+        var y = b.y + 2;
+        while (y < b.y + b.h - 2) : (y += 1) {
+            var x = b.x + 2;
+            while (x < b.x + b.w - 2) : (x += 1) if (!std.mem.eql(u8, &fill, &pixelAt(pixels, width, x, y))) return true;
+        }
+        return false;
+    }
+};
+
+test "pane controls: shown at the top right when the pointer is near the top, each with its mark; the cross fades on the last file pane" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 500, 300);
+    defer h.deinit();
+    app.rt.settings.pane_grab = 4; // smaller than a target: the controls keep their least size
+    h.step();
+    const pane = panesBody(.{ .w = 500, .h = 300 }, metrics(h.driver.cx().fonts().sans).line_height);
+    try std.testing.expect(pane_bar.button(pane, 4, .close).h >= pane_bar.min_height);
+    const fill = rgb(theme.dark.grab);
+    var pixels: [500 * 300 * 4]u8 = undefined;
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + pane.h / 2);
+    h.step();
+    try h.pixels(&pixels);
+    const close = pane_bar.button(pane, 4, .close);
+    try std.testing.expect(!std.mem.eql(u8, &fill, &pixelAt(&pixels, 500, close.x + 2, close.y + close.h / 2)));
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + 4);
+    h.step();
+    try h.pixels(&pixels);
+    for ([_]pane_bar.Button{ .drag, .split_down, .split_right, .close }) |which|
+        try std.testing.expect(Bar.marked(&pixels, 500, pane_bar.button(pane, 4, which), fill));
+    const faded = pixelAt(&pixels, 500, close.x + close.w / 2, close.y + close.h / 2);
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const right = Bar.leaf(&h, 1);
+    h.driver.moveTo(right.x + right.w / 2, right.y + 4);
+    h.step();
+    try h.pixels(&pixels);
+    const live = pane_bar.button(right, 4, .close);
+    try std.testing.expect(!std.mem.eql(u8, &faded, &pixelAt(&pixels, 500, live.x + live.w / 2, live.y + live.h / 2)));
+}
+
+test "pane controls: split and close act on the pane they belong to, and a click on them moves no caret" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 700, 500);
+    defer h.deinit();
+    h.step();
+    // with one pane: its close does nothing, its split works
+    const whole = panesBody(.{ .w = 700, .h = 500 }, metrics(h.driver.cx().fonts().sans).line_height);
+    const column = try caretColumn(&app);
+    Bar.click(&h, whole, .close);
+    try std.testing.expectEqual(@as(usize, 1), try Bar.views(&app));
+    try std.testing.expectEqual(column, try caretColumn(&app)); // not a click in the text
+    Bar.click(&h, whole, .split_right);
+    try std.testing.expectEqual(@as(usize, 2), try Bar.views(&app));
+    try std.testing.expect(Bar.leaf(&h, 1).x > Bar.leaf(&h, 0).x);
+    // the left pane, not the focused one, is split downwards
+    const left_view = h.desktop.tiles.?.viewOf(h.desktop.tiles.?.layout().leafList()[0].pane).?;
+    try std.testing.expect(app.rt.focusedView() != left_view);
+    const left = Bar.leaf(&h, 0);
+    Bar.click(&h, left, .split_down);
+    try std.testing.expectEqual(@as(usize, 3), try Bar.views(&app));
+    const t = &h.desktop.tiles.?;
+    const under = t.layout().rectOf(t.paneOf(app.rt.focusedView()).?).?;
+    try std.testing.expectEqual(left.x, under.x);
+    try std.testing.expect(under.y > left.y);
+    // and closed again by its own cross
+    Bar.click(&h, under, .close);
+    try std.testing.expectEqual(@as(usize, 2), try Bar.views(&app));
+    try std.testing.expect(t.paneOf(left_view) != null);
+}
+
+test "terminal: the pane controls split it, close it and drag it" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    Bar.click(&t.h, t.rect(), .split_right);
+    try std.testing.expectEqual(@as(usize, 2), t.h.desktop.terms.count());
+    try std.testing.expectEqual(@as(usize, 1), try Bar.views(&t.app));
+    // the new one has the focus; close it by its cross
+    const tl = &t.h.desktop.tiles.?;
+    const second = tl.layout().rectOf(tl.paneOfTerm(t.focused().?).?).?;
+    Bar.click(&t.h, second, .close);
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
+    try t.sent("");
+
+    // dragged by its dots onto the file pane's middle: they trade places
+    const below = t.rect();
+    try std.testing.expect(below.y > 100);
+    const handle = pane_bar.button(below, Bar.grab(&t.h), .drag);
+    t.h.driver.moveTo(below.x + below.w / 2, below.y + 4);
+    t.h.step();
+    t.h.driver.moveTo(handle.x + handle.w / 2, handle.y + handle.h / 2);
+    t.h.driver.press();
+    t.h.step();
+    try std.testing.expect(t.h.desktop.grab != null);
+    t.h.driver.moveTo(below.x + below.w / 2, 100);
+    t.h.step();
+    t.h.driver.release();
+    t.h.step();
+    try std.testing.expect(t.rect().y < below.y);
+    try std.testing.expect(t.focused() != null);
+}
+
+test "terminal: the lock's dot moves beside the controls while they show" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.press(.delete, .{ .ctrl = true, .shift = true });
+    const r = t.rect();
+    const beside = pane_bar.dotBeside(r, Bar.grab(&t.h));
+    const warn = rgb(t.h.desktop.palette.warn);
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    t.h.driver.moveTo(r.x + r.w / 2, r.y + 4);
+    t.h.step();
+    try t.h.pixels(&pixels);
+    try std.testing.expectEqualSlices(u8, &warn, &pixelAt(&pixels, 640, beside.x + beside.w / 2, beside.y + beside.h / 2));
+}
+
+test "pane controls: the pointer is a hand over a button and the move cursor over the handle" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 500, 300);
+    defer h.deinit();
+    h.step();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const pane = Bar.leaf(&h, 0);
+    const cx = h.driver.cx();
+    for ([_]struct { b: pane_bar.Button, want: gris.Cursor }{ .{ .b = .drag, .want = .move }, .{ .b = .split_down, .want = .pointer }, .{ .b = .close, .want = .pointer } }) |row| {
+        const b = pane_bar.button(pane, Bar.grab(&h), row.b);
+        h.driver.moveTo(b.x + b.w / 2, b.y + b.h / 2);
+        h.step();
+        h.desktop.pointerShape(cx);
+        try std.testing.expectEqual(row.want, cx.cursor);
+    }
 }

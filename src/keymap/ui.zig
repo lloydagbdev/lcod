@@ -1021,8 +1021,14 @@ pub const Ui = struct {
     /// shell action.
     pub fn runBinding(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, binding: keymap.Binding) !void {
         switch (binding) {
-            .editor => |id| if (editor.actions.byId(id)) |action| {
-                if (rt.available(action.command)) try rt.run(action.command);
+            .editor => |id| {
+                // A terminal has no view: its `view.close` is the pane close, whether or not the editor's own command applies right now
+                // (with one file pane it does not, and the terminal must still close).
+                if (std.mem.eql(u8, id, "view.close") and ui.hostPaneFocused())
+                    return ui.paneAction(gpa, rt, .close);
+                if (editor.actions.byId(id)) |action| {
+                    if (rt.available(action.command)) try rt.run(action.command);
+                }
             },
             .shell => |s| switch (s) {
                 .quit => try ui.requestQuit(gpa, rt),

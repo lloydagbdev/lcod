@@ -57,9 +57,11 @@ On Linux the editor does not poll the disk while idle: it watches the open files
 
 ### Sessions
 
-The files that are open, each one's caret and which file was current are kept in `.lcod/session.zon` under the root. Unsaved text is never kept, and a buffer with no file is left out; a file that is gone when the session comes back is skipped, and a caret past the end of a shorter file is clamped to the text. At most 64 files are kept, in the order they were opened. `LCOD_NO_SESSION` set to any value turns sessions off: nothing is restored and nothing is kept.
+The files that are open, each one's caret and which file was current are kept in `.lcod/session.zon` under the root. Unsaved text is not kept there (recovery keeps a copy of it; see the next paragraph), and a buffer with no file is left out; a file that is gone when the session comes back is skipped, and a caret past the end of a shorter file is clamped to the text. At most 64 files are kept, in the order they were opened. `LCOD_NO_SESSION` set to any value turns sessions off: nothing is restored and nothing is kept.
 
 In both editors the session is read at the start and written at quit **only when no file was named on the command line**: `lcod` alone brings the project's last session back, while `lcod notes.txt` (or an `$EDITOR` call) opens just that file and leaves the session alone. Opening the files goes through the usual recent-files path. The panes' layout is not kept yet. See `docs/design-session.md`.
+
+**Recovery** is the other half. While a buffer has unsaved changes, a copy of its text is kept under `recovery/` next to the settings file (`settings.zon`), one folder per running editor and never in the project, so half-written text cannot show up in `git status` and a scratch buffer is covered too. A crash, a kill or a power cut then loses nothing: the next editor brings the text back as unsaved changes, with a note in the status bar, and one undo gives the file's text on disk. A file that changed on disk since the copy was made is marked changed on disk, so a plain save is refused; the user's file is never written by recovery itself. Saving the buffer, undoing back to the saved text or closing it removes its copy, and a quit you asked for discards them all. `LCOD_NO_RECOVERY` set to any value turns recovery off: nothing is kept and nothing is restored. See `docs/design-recovery.md`.
 
 ### Buffers
 

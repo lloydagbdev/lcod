@@ -8,8 +8,8 @@ pub const Decision = enum {
     program,
     /// lcod's own key: handled as in a file pane.
     editor,
-    /// Ctrl+Shift+Delete: unlocks. Never sent, locked or not.
-    unlock,
+    /// Ctrl+Shift+Delete: locks or unlocks the pane. Never sent, locked or not.
+    toggle_lock,
     /// Ctrl+Shift+V.
     paste,
 };
@@ -17,7 +17,7 @@ pub const Decision = enum {
 pub fn route(key: gris.Key, mods: gris.Mods, locked: bool) Decision {
     // The two keys that mean the same thing locked or not.
     if (mods.ctrl and mods.shift) {
-        if (key == .delete) return .unlock;
+        if (key == .delete) return .toggle_lock;
         if (key == .v) return .paste;
     }
     if (locked) return .program;

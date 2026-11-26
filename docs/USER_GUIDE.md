@@ -230,6 +230,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K w m j` | Exchange pane down | Trade places with the pane below. | shell |
 | `Alt+K w m k` | Exchange pane up | Trade places with the pane above. | shell |
 | `Alt+K w m l` | Exchange pane right | Trade places with the pane on the right. | shell |
+| `Alt+K w m m` | Move pane | Choose a place for the focused pane with the arrows; `Enter` moves it, `Esc` leaves it. | shell |
 | `Alt+K w d l` | Left dock | Show or hide the left dock; showing it gives it the focus. It is empty for now. | shell |
 | `Alt+K w d r` | Right dock | Show or hide the right dock; showing it gives it the focus. It is empty for now. | shell |
 | `Alt+K w d b` | Bottom dock | Show or hide the bottom dock; showing it gives it the focus. While a debug session runs it holds the debug pane; it is empty otherwise. | shell |
@@ -251,9 +252,14 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
 
 The pane chords are in the shared host code, and both editors draw the panes (the window's look is below). `Alt+W` (the palette's "Pane mode") puts the keys in a pane
-mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `s` turns on the resize mode, `Shift` and an arrow trade places with
-the neighbour that way, and `Esc` cancels. The mode says this on the status bar and takes the next key, so it is never typed. The resize mode (`Alt+W s`, or the leader's
-`Alt+K w s`) keeps the arrows: each one moves the focused pane's edge that way (by 50 thousandths in the terminal, a step in the window), and `Esc` ends it. The mouse drags a seam between two panes to move it.
+mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `m` starts the move mode, `s` turns on the resize mode,
+`Shift` and an arrow trade places with the neighbour that way, and `Esc` cancels. The mode says this on the status bar and takes the next key, so it is never
+typed. In the move mode the arrows step through the places the focused pane can take: on another pane's left, in its place (they trade), on its right, above
+it or below it. `Enter` moves it there and `Esc` leaves it where it was; every other key is swallowed. The place chosen is shown while you step: the window
+draws the target pane and the exact half as the drag's preview, the terminal draws a box saying `Move here` in the middle of it. The pane keeps the focus,
+and in the window a terminal's pane moves the same way. With a dock focused it says the dock moves with `Alt+Shift+1/2/3`; with one pane it says there is
+nothing to move. The resize mode (`Alt+W s`, or the leader's `Alt+K w s`) keeps the arrows: each one moves the focused pane's edge that way (by 50
+thousandths in the terminal, a step in the window), and `Esc` ends it. The mouse drags a seam between two panes to move it.
 `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane, and at the edge of the panes into an open dock (nothing at the edge of the window); a click gives the focus to the pane
 under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes in the terminal and 8 in the window. With one pane and no dock open these keys do nothing.
 
@@ -292,7 +298,7 @@ The window can show a terminal beside the files. The terminal editor does not (y
 
 A terminal starts **unlocked**: the leader (`Alt+K`), `Alt+W`, the `Alt+` arrows and digits, the text size keys and the other lcod chords are lcod's, and every other key is the program's, `Ctrl+C`, `Ctrl+Q`, `Esc` and the function keys included. `Ctrl+Shift+Delete` locks the focused pane and unlocks it again (it is never sent; `Alt+K w i` locks too). Locked, every key goes to the program except it, `Ctrl+Shift+V` (paste) and `Ctrl+Shift+C` (copy). A locked pane shows a small orange dot in its top right corner, and nothing else marks it; while the pane's controls show, the dot moves just left of them. `Ctrl+Shift+V`, and `Alt+K e v`, paste the clipboard to the program; `Ctrl+Shift+C` (and `Alt+K e c`) copy the selection, while cut says a terminal's text cannot be cut.
 
-`Alt+K w c`, and the palette's "Close pane", end the program and close the pane. The pane also closes when the shell exits. Quitting the editor closes every terminal, which ends the programs still running in them; there is no question first yet. The terminal's background and its default text colour are the theme's, not the emulator's, and its cells are the buffer font's; it fills its pane (it has no status bar). A terminal pane has the same controls as a file pane: its grab handle drags it like any other pane, its splits open another terminal, and its cross closes it (`Alt+K w c` does the same). When a program is running in the terminal, the first close only warns: close again to end it (typing into the terminal or leaving the pane cancels that; on Windows it closes at once). `Ctrl+Shift+Delete` does nothing in a file pane. A build with `-Dterminal=false` has no emulator: opening a terminal says so and adds no pane.
+`Alt+K w c`, and the palette's "Close pane", end the program and close the pane. The pane also closes when the shell exits. Quitting the editor closes every terminal, which ends the programs still running in them; there is no question first yet. The terminal's background and its default text colour are the theme's, not the emulator's, and its cells are the buffer font's; it fills its pane (it has no status bar). A terminal pane has the same controls as a file pane: its grab handle drags it like any other pane, its splits open another terminal, and its cross closes it (`Alt+K w c` does the same); `Alt+W m` moves it with the keyboard like any pane. When a program is running in the terminal, the first close only warns: close again to end it (typing into the terminal or leaving the pane cancels that; on Windows it closes at once). `Ctrl+Shift+Delete` does nothing in a file pane. A build with `-Dterminal=false` has no emulator: opening a terminal says so and adds no pane.
 
 Not yet: mouse reporting to programs; keeping terminals in the session; and asking before a quit ends a running program.
 

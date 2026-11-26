@@ -1462,7 +1462,7 @@ pub const Ui = struct {
     /// Turns the `Alt+W` mode on (the message line says what the keys are: it starts with `pane:`).
     pub fn paneModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
         ui.pane_mode = true;
-        try ui.say(gpa, "pane: arrows split, w close, m move, s resize, Shift+arrows move, Esc cancel", .{});
+        try ui.say(gpa, "pane: arrows split, w close, m move, s resize, Shift+arrows swap, Esc cancel", .{});
     }
 
     /// A key in the `Alt+W` mode: an arrow splits that way, `w` closes the pane, `s` turns the resize mode on, Shift+arrow exchanges it with its neighbour,

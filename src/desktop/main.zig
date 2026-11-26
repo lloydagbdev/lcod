@@ -1520,16 +1520,8 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
             canvas.rect(drop.rect, .{ .fill = tint, .stroke = pal.drop_preview, .stroke_width = 2, .radius = radius });
         }
     }
-    // the place the keyboard move mode (`Alt+W m`) chose: the whole target pane reads as the destination, and the half it lands in
-    // is drawn as the drag's preview
+    // the place the keyboard move mode (`Alt+W m`) chose, drawn as the drag's preview
     if (app.ui.moveTarget()) |target| {
-        const cx: f32 = @as(f32, @floatFromInt(target.x)) + @as(f32, @floatFromInt(target.w)) / 2;
-        const cy: f32 = @as(f32, @floatFromInt(target.y)) + @as(f32, @floatFromInt(target.h)) / 2;
-        if (layout.paneAt(cx, cy)) |leaf| {
-            var hint = pal.drop_preview;
-            hint.a = 35;
-            canvas.rect(leaf.rect, .{ .fill = hint, .radius = radius });
-        }
         var tint = pal.drop_preview;
         tint.a = 70;
         const r: gris.Rect = .{
@@ -5909,18 +5901,22 @@ test "terminal: Alt+W m shows the drag's preview and Enter moves the pane" {
     const below = t.rect();
     try std.testing.expect(below.y > 100);
     var pixels: [640 * 480 * 4]u8 = undefined;
-    // a blank spot of the file pane's upper half
+    // blank spots of the file pane's upper and lower halves
     const x: f32 = 500;
-    const y: f32 = 60;
+    const y: f32 = below.y - 60;
+    const high: f32 = 60;
     try t.h.pixels(&pixels);
     const plain = pixelAt(&pixels, 640, x, y);
+    const untouched = pixelAt(&pixels, 640, x, high);
     t.press(.w, .{ .alt = true });
     t.press(.m, .{});
     try std.testing.expect(t.app.ui.paneModal());
     t.press(.up, .{});
     t.h.step();
     try t.h.pixels(&pixels);
+    // the nearest place above is the lower half of the file pane: that is tinted, as a drag would, and nothing else of the pane
     try std.testing.expect(!std.mem.eql(u8, &plain, &pixelAt(&pixels, 640, x, y)));
+    try std.testing.expectEqualSlices(u8, &untouched, &pixelAt(&pixels, 640, x, high));
     try t.sent(""); // the mode's keys are not the program's
     t.press(.escape, .{});
     t.h.step();

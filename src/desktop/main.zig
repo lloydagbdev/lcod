@@ -2207,6 +2207,10 @@ const Desktop = struct {
         app.pollTerminals(cx);
         try app.syncPanes(cx);
         try app.serveTerminalRequest(cx);
+        // The pane being dragged can go while the button is down (its shell ended): there is nothing left to drop.
+        if (app.grab) |pane| if (app.tiles) |*t| {
+            if (t.state.tree.leafOf(pane) == null) app.grab = null;
+        };
         // One watch set for the window: the runtime's descriptors and the terminals' (a new one from the request above is in it too).
         var watch: [gris.Context.max_watch_fds]i32 = undefined;
         var n = rt.watchFds(&watch);
@@ -5454,4 +5458,29 @@ test "pane controls: the pointer is a hand over a button and the move cursor ove
         h.desktop.pointerShape(cx);
         try std.testing.expectEqual(row.want, cx.cursor);
     }
+}
+
+test "terminal: a shell that ends while its pane is being dragged leaves the layout alone" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    const below = t.rect();
+    const handle = pane_bar.button(below, Bar.grab(&t.h), .drag);
+    t.h.driver.moveTo(below.x + below.w / 2, below.y + 4);
+    t.h.step();
+    t.h.driver.moveTo(handle.x + handle.w / 2, handle.y + handle.h / 2);
+    t.h.driver.press();
+    t.h.step();
+    try std.testing.expect(t.h.desktop.grab != null);
+    t.shell.closed = true;
+    t.h.step();
+    t.h.step();
+    try std.testing.expect(t.h.desktop.grab == null); // nothing is being dragged any more
+    t.h.driver.moveTo(5, 100); // where a drop would split the file pane
+    t.h.driver.release();
+    t.h.step();
+    const tl = &t.h.desktop.tiles.?;
+    try std.testing.expectEqual(@as(usize, 1), tl.state.tree.count());
+    try std.testing.expect(tl.paneOf(t.app.rt.focusedView()) != null);
 }

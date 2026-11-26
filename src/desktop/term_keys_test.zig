@@ -32,7 +32,7 @@ test "who a key is for" {
         .{ .key = .f1, .mods = none, .unlocked = .program, .locked = .program },
         .{ .key = .delete, .mods = none, .unlocked = .program, .locked = .program },
         .{ .key = .delete, .mods = ctrl, .unlocked = .program, .locked = .program },
-        .{ .key = .delete, .mods = ctrl_shift, .unlocked = .unlock, .locked = .unlock },
+        .{ .key = .delete, .mods = ctrl_shift, .unlocked = .toggle_lock, .locked = .toggle_lock },
         .{ .key = .v, .mods = ctrl_shift, .unlocked = .paste, .locked = .paste },
     };
     for (rows) |row| {

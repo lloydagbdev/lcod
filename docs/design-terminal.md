@@ -35,11 +35,12 @@ opened from the palette appears there and no editor command needs to know about 
 | Alt+K (leader), Alt+W, Alt+arrows, Alt+1/2/3, Alt+Shift+1/2/3 | lcod | program |
 | text size keys (Ctrl and `+`, `-`, `0`) | lcod | program |
 | Ctrl+Shift+V | paste | paste |
-| Ctrl+Shift+Delete | nothing | unlocks; never sent |
+| Ctrl+Shift+Delete | locks; never sent | unlocks; never sent |
 | every other key, Ctrl+C, Ctrl+Q, Esc and F-keys included | program | program |
 
 While lcod has a chord, a picker, a prompt or a pane mode open, keys are lcod's. `Alt+K w t` opens a terminal below the focused pane,
-`Alt+K w i` locks the focused one. A locked pane shows a dot in its top right corner and nothing else.
+`Ctrl+Shift+Delete` locks the focused one and unlocks it again (`Alt+K w i` locks too). Any later kind of pane that
+takes every key uses the same key. A locked pane shows a dot in its top right corner and nothing else.
 
 ## Behaviour
 

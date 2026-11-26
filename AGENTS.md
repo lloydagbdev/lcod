@@ -24,12 +24,14 @@ src/syntax    tree-sitter, for one document.          src/vcs       the line dif
 src/protocol  the protocol a host speaks with a tool (messages, codecs, pictures, the service loop); `lcod --embed` speaks it. Imports only std. See docs/PROTOCOL.md.
 src/rpc       what language servers and debug adapters share: framing, the process on pipes, one generic client.
 src/lsp       the language-server client (protocol as a state machine).     src/dap   the debug-adapter client.
+src/term      the terminal pane's lower layer: a program on a pseudo-terminal and a terminal emulator (ghostty-vt). Knows no
+              window, pane or editor; imports only std and the emulator module.
 tests/        fake language server and debug adapter, the terminal driven through a pty, real-zls and real-lldb-dap tests, the seam check.
 vendor/       the tree-sitter C runtime and grammars' headers.         scripts/   check.sh and the release scripts.
 ```
 
-Dependencies point one way: `tui`/`desktop` -> `keymap` -> `editor` -> (`lsp`, `dap`) -> `rpc`; `editor` -> `syntax`, `vcs`; `desktop` -> `tiles` -> `gris` (only `gris.Rect`). Nothing below imports
-anything above.
+Dependencies point one way: `tui`/`desktop` -> `keymap` -> `editor` -> (`lsp`, `dap`) -> `rpc`; `editor` -> `syntax`, `vcs`; `desktop` -> `tiles` -> `gris` (only `gris.Rect`);
+`desktop` -> `term` (the terminal pane's lower layer, when the pane lands). Nothing below imports anything above.
 
 ## Build, test, check
 

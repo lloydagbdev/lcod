@@ -11,6 +11,7 @@ time (the C library, and for `lcod-desktop` OpenGL, X11, Wayland, FreeType, Font
 | tree-sitter-c 0.23.4 | the C grammar | MIT License |
 | libvaxis 0.6.0 | the terminal library of the terminal editor | MIT License |
 | uucode 0.2.0 | Unicode tables, a dependency of libvaxis | see below |
+| Ghostty (libghostty-vt) 1.4.0 | the terminal emulator of the terminal pane, a source dependency in `build.zig.zon` | MIT License |
 | tree-sitter-markdown 0.5.4 | the markdown grammar | MIT License |
 | tree-sitter-python 0.25.0 | the python grammar | MIT License |
 | tree-sitter-c-sharp 0.24.0 | the c sharp grammar | MIT License |
@@ -1775,6 +1776,36 @@ The scss grammar
 ```text
 Declared license: MIT (package.json, Cargo.toml). Author: Amaan Qureshi.
 The repository ships no license file, so there is no copyright line to reproduce.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## Ghostty (libghostty-vt) 1.4.0
+
+The terminal emulator of the terminal pane, a source dependency in `build.zig.zon` (MIT, from the package's `LICENSE`)
+
+```text
+MIT License
+
+Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

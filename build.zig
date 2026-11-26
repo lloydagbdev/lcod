@@ -331,6 +331,8 @@ pub fn build(b: *std.Build) void {
     // `-Ddesktop=false` leaves the desktop editor (and its window-system development libraries) out of the install, for a
     // machine without a GUI stack; `zig build run-desktop` and `zig build check` still compile it.
     const with_desktop = b.option(bool, "desktop", "Build and install the desktop editor (default true)") orelse true;
+    // `-Dterminal=false` compiles the terminal emulator's stub instead of libghostty-vt, and so does not fetch ghostty.
+    const with_terminal = b.option(bool, "terminal", "Build the terminal emulator (libghostty-vt); false compiles the stub") orelse true;
     const version = displayVersion(b, manifest.version);
 
     // What both editors import as `build_options`: the version they print (`--version`) and install in `VERSION`.
@@ -526,6 +528,17 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = keymap_tests })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tiles })).step);
+    // The terminal's lower layer (pty and emulator). `-Dterminal=false` compiles the stub, and ghostty is never fetched;
+    // with it on, the emulator is libghostty-vt's Zig module (a source dependency: no archive and no headers of ours).
+    const term_options = b.addOptions();
+    term_options.addOption(bool, "terminal", with_terminal);
+    const term_module = b.createModule(.{ .root_source_file = b.path("src/term/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    term_module.addImport("build_options", term_options.createModule());
+    if (with_terminal) {
+        if (b.lazyDependency("ghostty", .{ .target = target, .optimize = optimize, .@"emit-lib-vt" = true, .simd = false })) |d|
+            term_module.addImport("ghostty-vt", d.module("ghostty-vt"));
+    }
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = term_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = desktop.root_module })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tui.root_module })).step);
 

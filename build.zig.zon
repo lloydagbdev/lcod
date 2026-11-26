@@ -148,6 +148,12 @@
             .url = "git+https://github.com/tree-sitter-grammars/tree-sitter-scss#eb69c8f55ecc17235f43358c65ec644578554f92",
             .hash = "N-V-__8AABSjEgCjvovjqTwoFOLLUNO8rt4RT_FMJbW6iWeJ",
         },
+        .ghostty = .{
+            .url = "git+https://github.com/ghostty-org/ghostty?ref=v1.4.0#83fb95624b0439ee660c2679b43b38c8b63769cd",
+            .hash = "ghostty-1.4.0-5UdBC-qohwWqLS0BImOz05t4hVyTwbaKslyTPvKYvAtE",
+            // The terminal emulator (libghostty-vt), release v1.4.0. Fetched only when a build uses it.
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

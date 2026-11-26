@@ -224,6 +224,8 @@ const Ghostty = struct {
     }
 
     fn selectionText(ctx: *anyopaque, gpa: std.mem.Allocator, from: [2]u32, to: [2]u32) anyerror!?[]u8 {
+        // A column is a cell count; a value that cannot be one has no cell.
+        if (from[0] > std.math.maxInt(u16) or to[0] > std.math.maxInt(u16)) return null;
         const screen = me(ctx).terminal.screens.active;
         const a = screen.pages.pin(.{ .screen = .{ .x = @intCast(from[0]), .y = from[1] } }) orelse return null;
         const b = screen.pages.pin(.{ .screen = .{ .x = @intCast(to[0]), .y = to[1] } }) orelse return null;

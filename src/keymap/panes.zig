@@ -55,10 +55,29 @@ pub fn spotRect(r: Rect, side: ?Dir) Rect {
 /// across the direction counting twice (so that straight ahead wins). `from` is the pane being moved before anything is chosen, and the
 /// chosen placement's rectangle after. Null when nothing lies that way. Ties go to the first in `spots`.
 pub fn nextSpot(spots: []const Spot, from: Rect, dir: Dir) ?usize {
-    _ = spots;
-    _ = from;
-    _ = dir;
-    @panic("TODO");
+    const from_x: i64 = @as(i64, from.x) + @divTrunc(@as(i64, from.w), 2);
+    const from_y: i64 = @as(i64, from.y) + @divTrunc(@as(i64, from.h), 2);
+    var best: ?usize = null;
+    var best_score: i64 = 0;
+    for (spots, 0..) |spot, i| {
+        const x: i64 = @as(i64, spot.rect.x) + @divTrunc(@as(i64, spot.rect.w), 2);
+        const y: i64 = @as(i64, spot.rect.y) + @divTrunc(@as(i64, spot.rect.h), 2);
+        const dx = x - from_x;
+        const dy = y - from_y;
+        const along: i64, const across: i64 = switch (dir) {
+            .left => .{ -dx, @intCast(@abs(dy)) },
+            .right => .{ dx, @intCast(@abs(dy)) },
+            .up => .{ -dy, @intCast(@abs(dx)) },
+            .down => .{ dy, @intCast(@abs(dx)) },
+        };
+        if (along <= 0) continue; // not that way
+        const score = along + 2 * across; // straight ahead wins over sideways
+        if (best == null or score < best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    return best;
 }
 
 /// The smallest a dock gets in the terminal's cells (columns for the sides, rows for the bottom one): a dock smaller than this has no room for its title.
@@ -569,11 +588,21 @@ pub const Layout = struct {
     /// Moves `view`'s pane to the `side` of `target`'s, or, `side` null, trades the two. The pane count stays. `UnknownView` for a view
     /// without a pane, and nothing changes; moving onto itself does nothing.
     pub fn move(l: *Layout, view: editor.ViewId, target: editor.ViewId, side: ?Dir) Error!void {
-        _ = l;
-        _ = view;
-        _ = target;
-        _ = side;
-        @panic("TODO");
+        if (view == target) return; // onto itself: nothing
+        const from = l.findLeaf(view) orelse return error.UnknownView;
+        if (l.findLeaf(target) == null) return error.UnknownView;
+        if (side) |s| {
+            // The two are there, so `view` is not the only pane: the close leaves the target, and the split fills its half with `view`.
+            try l.close(view);
+            try l.split(target, s, view);
+        } else {
+            const a = from;
+            const b = l.findLeaf(target).?;
+            const va = l.nodes.items[a].leaf;
+            const vb = l.nodes.items[b].leaf;
+            l.nodes.items[a] = .{ .leaf = vb };
+            l.nodes.items[b] = .{ .leaf = va };
+        }
     }
 
     pub fn exchange(l: *Layout, view: editor.ViewId, dir: Dir, area: Rect, gap: u32) bool {

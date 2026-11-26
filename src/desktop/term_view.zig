@@ -1,8 +1,111 @@
 //! How a terminal pane looks: its cells, its cursor and the lock's dot. Draws only; the sessions are `terminals.zig`'s.
 const std = @import("std");
 const gris = @import("gris");
+const term = @import("term");
+const theme = @import("theme.zig");
+
+/// The emulator's own types (the `term` module is the lower-layer root: the pty and the emulator together).
+const emu = term.term;
 
 /// Where the dot of a locked terminal is, in a pane at `pane`: a small square (drawn round) in the top right corner.
 pub fn lockDot(pane: gris.Rect) gris.Rect {
     return .{ .x = pane.x + pane.w - 16, .y = pane.y + 8, .w = 8, .h = 8 };
+}
+
+/// How wide a bold glyph is shifted for a second pass: the canvas has no bold face, so a terminal's bold is the glyph drawn twice.
+const bold_shift: f32 = 1.0;
+
+/// Paints one terminal's screen into `pane` (already translated and clipped by the caller). The pane's background is the theme's, not the
+/// emulator's; `focused` is whether this tile has the focus (the cursor hollow when it does not), `locked` draws the lock's dot.
+pub fn draw(
+    canvas: *gris.Canvas,
+    font: *gris.Font,
+    pal: *const theme.Palette,
+    screen: emu.Term,
+    pane: gris.Rect,
+    focused: bool,
+    locked: bool,
+) void {
+    const cw = font.cell_width;
+    const lh = font.line_height;
+    if (!(cw > 0) or !(lh > 0)) return;
+
+    canvas.rect(pane, .{ .fill = pal.bg });
+    const cols = cellsAcross(pane.w, cw);
+    const rows = cellsAcross(pane.h, lh);
+    const default_fg = screen.foreground();
+    const baseline_off = (lh - (font.ascent + font.descent)) / 2 + font.ascent;
+
+    var y: u16 = 0;
+    while (y < rows) : (y += 1) {
+        var x: u16 = 0;
+        while (x < cols) : (x += 1) {
+            const cell = screen.cell(x, y) orelse continue;
+            const r = cellRect(pane, cw, lh, x, y);
+            if (cell.bg) |bg| canvas.rect(r, .{ .fill = rgb(bg) });
+            if (cell.skip) continue;
+
+            const fg = if (same(cell.fg, default_fg)) pal.text else rgb(cell.fg);
+            const baseline = r.y + baseline_off;
+            if (!cell.hidden and cell.cp != 0) {
+                canvas.glyphAt(font, cell.cp, r.x, baseline, fg);
+                if (cell.bold) canvas.glyphAt(font, cell.cp, r.x + bold_shift, baseline, fg);
+                for (cell.marks) |mark| canvas.glyphAt(font, mark, r.x, baseline, fg);
+            }
+            if (cell.underline) canvas.rect(.{ .x = r.x, .y = r.y + r.h - 2, .w = r.w, .h = 1 }, .{ .fill = fg });
+        }
+    }
+
+    if (screen.cursor()) |cursor| {
+        if (cursor.x < cols and cursor.y < rows) {
+            const r = cellRect(pane, cw, lh, cursor.x, cursor.y);
+            if (!focused) {
+                // a pane without the focus shows where the cursor is, hollow, and nothing brighter
+                canvas.rect(r, .{ .stroke = pal.dim, .stroke_width = 1 });
+            } else switch (cursor.shape) {
+                .bar => canvas.rect(.{ .x = r.x, .y = r.y, .w = 2, .h = r.h }, .{ .fill = pal.caret }),
+                .underline => canvas.rect(.{ .x = r.x, .y = r.y + r.h - 2, .w = r.w, .h = 2 }, .{ .fill = pal.caret }),
+                .hollow => canvas.rect(r, .{ .stroke = pal.caret, .stroke_width = 1 }),
+                .block => {
+                    canvas.rect(r, .{ .fill = pal.caret });
+                    // the block covers the cell: its glyph is drawn again in the pane's colour
+                    if (screen.cell(cursor.x, cursor.y)) |cell| {
+                        if (!cell.hidden and !cell.skip and cell.cp != 0)
+                            canvas.glyphAt(font, cell.cp, r.x, r.y + baseline_off, pal.bg);
+                    }
+                },
+            }
+        }
+    }
+
+    if (locked) {
+        const dot = lockDot(pane);
+        canvas.fillCircle(.{ .x = dot.x + dot.w / 2, .y = dot.y + dot.h / 2 }, dot.w / 2, pal.warn);
+    }
+}
+
+/// How many cells of `cell` pixels fit across `px`; at least one when there is any room at all (a zero dimension stays zero).
+fn cellsAcross(px: f32, cell: f32) u16 {
+    if (!(px > 0) or !(cell > 0)) return 0;
+    const n = @floor(px / cell);
+    if (n < 1) return 1;
+    if (n >= 65535) return 65535;
+    return @intFromFloat(n);
+}
+
+fn cellRect(pane: gris.Rect, cw: f32, lh: f32, x: u16, y: u16) gris.Rect {
+    return .{
+        .x = pane.x + @as(f32, @floatFromInt(x)) * cw,
+        .y = pane.y + @as(f32, @floatFromInt(y)) * lh,
+        .w = cw,
+        .h = lh,
+    };
+}
+
+fn rgb(c: emu.Rgb) gris.Color {
+    return .{ .r = c.r, .g = c.g, .b = c.b };
+}
+
+fn same(a: emu.Rgb, b: emu.Rgb) bool {
+    return a.r == b.r and a.g == b.g and a.b == b.b;
 }

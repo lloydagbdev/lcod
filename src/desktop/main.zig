@@ -20,6 +20,7 @@ const build_options = @import("build_options");
 const panes = @import("panes.zig");
 const theme = @import("theme.zig");
 const terminals = @import("terminals.zig");
+const term_keys = @import("term_keys.zig");
 const term_view = @import("term_view.zig");
 const term = @import("term");
 const theme_file = @import("theme_file.zig");
@@ -267,6 +268,15 @@ const FontMeasure = struct {
 /// nothing about the text is measured.
 fn cellX(font: *gris.Font, r: gris.Rect, cell: usize) f32 {
     return r.x + @as(f32, @floatFromInt(cell)) * metrics(font).cell_width;
+}
+
+/// How many cells of `cell` pixels fit across `px`, for a terminal's size: at least one when there is any room, 0 for none.
+fn cellsAcross(px: f32, cell: f32) u16 {
+    if (!(px > 0) or !(cell > 0)) return 0;
+    const n = @floor(px / cell);
+    if (n < 1) return 1;
+    if (n >= 65535) return 65535;
+    return @intFromFloat(n);
 }
 
 /// `s` drawn on the cell grid of a row whose text area starts at `r.x`, from cell `first`: one glyph to a cell (two for a wide
@@ -1466,16 +1476,29 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
     canvas.rect(g.body, .{ .fill = pal.window });
     const layout = tiles_.layout();
     for (layout.leafList()) |leaf| {
-        const view = tiles_.viewOf(leaf.pane) orelse continue;
-        const snap = app.snaps.find(view) orelse continue;
+        const term_id = tiles_.termOf(leaf.pane);
+        const view = tiles_.viewOf(leaf.pane);
+        if (term_id == null and view == null) continue; // a dock
         const r = leaf.rect;
-        const lay = Layout.computeWith(r.w, r.h, metrics(buffer), metrics(shell), snap.total_lines);
-        const here = view == focused;
+        var here = false;
         canvas.save();
         canvas.translate(r.x, r.y);
         canvas.pushClip(.{ .w = r.w, .h = r.h });
-        try drawContent(canvas, buffer, shell, pal, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
-        drawBar(canvas, shell, pal, snap, lay, here);
+        if (term_id) |id| {
+            // a terminal tile holds the focus when it is the tiles' focus (the core's never moves to it)
+            here = tiles_.state.focus == leaf.pane;
+            if (app.terms.get(id)) |session| {
+                term_view.draw(canvas, buffer, pal, session.term, .{ .x = 0, .y = 0, .w = r.w, .h = r.h }, here, session.locked);
+            } else canvas.rect(.{ .w = r.w, .h = r.h }, .{ .fill = pal.bg });
+        } else if (view) |v| {
+            // with a terminal focused no file pane looks focused: the core's focus is still on its last file
+            here = v == focused and tiles_.focusedTerm() == null;
+            if (app.snaps.find(v)) |snap| {
+                const lay = Layout.computeWith(r.w, r.h, metrics(buffer), metrics(shell), snap.total_lines);
+                try drawContent(canvas, buffer, shell, pal, app.rt, snap, app.ui, frame, lay, r.w, r.h, here);
+                drawBar(canvas, shell, pal, snap, lay, here);
+            } else canvas.rect(.{ .w = r.w, .h = r.h }, .{ .fill = pal.bg });
+        }
         canvas.popClip();
         canvas.restore();
         // the corners the square content left outside the rounded pane, then the border
@@ -1563,6 +1586,9 @@ const Desktop = struct {
     /// The window's terminal panes (`docs/design-terminal.md`), and how one is started; null where there are none (`ui.terminal_supported`).
     terms: terminals.Terminals = .{},
     spawn: ?terminals.Spawn = null,
+    /// The core's focused view and the buffer it shows at the last frame: a change of either takes the focus back from a terminal.
+    core_view: ?editor.ViewId = null,
+    core_buffer: ?editor.BufferId = null,
     /// The theme has been set from the settings (the first turn; a headless driver makes its own `Ui`, so the window sets its theme support here too).
     themes_applied: bool = false,
     /// What stopped the run. The handlers return nothing: the first error is kept, the run is ended, and `main` returns it.
@@ -1716,7 +1742,21 @@ const Desktop = struct {
         try app.ui.syncPanes(app.gpa, app.rt);
         try app.ui.debugSync(app.gpa, app.rt); // may open or close the bottom dock
         try app.ui.diffSync(app.gpa, app.rt);
-        t.follow(app.rt.focusedView());
+        // A file the core shows takes the focus back from a terminal: its focused view or the buffer shown there changed since last frame.
+        // The view's own change is what `follow` handles; a new buffer in the same view is the window's to notice.
+        const core_view = app.rt.focusedView();
+        const core_buffer = app.rt.viewBuffer(core_view);
+        const view_changed = if (app.core_view) |v| v != core_view else false;
+        const buffer_changed = app.core_buffer != null and core_buffer != null and app.core_buffer.? != core_buffer.?;
+        if (t.focusedTerm() != null and (view_changed or buffer_changed)) {
+            if (t.paneOf(core_view)) |pane| {
+                t.state.setFocus(pane);
+                t.last_view = core_view;
+            }
+        }
+        app.core_view = core_view;
+        app.core_buffer = core_buffer;
+        t.follow(core_view);
         if (!app.multi()) {
             app.snaps.clear();
             return;
@@ -1788,7 +1828,122 @@ const Desktop = struct {
         return app.snaps.get(app.gpa, view);
     }
 
+    // ---- terminal panes (`docs/design-terminal.md`) ----
+
+    /// The terminal whose tile has the focus, if any.
+    fn focusedTerm(app: *const Desktop) ?terminals.Id {
+        const t = if (app.tiles) |*t| t else return null;
+        return t.focusedTerm();
+    }
+
+    /// Who a key is for, when a terminal has the focus and lcod has no chord, picker, prompt or pane mode open; null otherwise (the key is
+    /// the editor's, as in a file pane).
+    fn terminalKey(app: *Desktop, k: gris.KeyEvent) ?term_keys.Decision {
+        const ui = app.ui;
+        if (ui.chord.active() or ui.modal() or ui.paneModal()) return null;
+        const id = app.focusedTerm() orelse return null;
+        const session = app.terms.get(id) orelse return null;
+        return term_keys.route(k.key, k.mods, session.locked);
+    }
+
+    /// Typed text for a focused terminal: true when it was the terminal's (sent, or nothing to send). False leaves it to the editor.
+    fn terminalText(app: *Desktop, cp: u21) bool {
+        const ui = app.ui;
+        if (ui.chord.active() or ui.modal() or ui.paneModal()) return false;
+        const id = app.focusedTerm() orelse return false;
+        if (isControlText(cp)) return true; // the key event already carried it
+        var buf: [4]u8 = undefined;
+        const bytes = term_keys.encodeText(&buf, cp) orelse return true;
+        app.terms.send(app.gpa, id, bytes) catch {};
+        return true;
+    }
+
+    /// Does what a chord, the palette or a pane command asked of the terminals. Opening starts the program first and then gives it a tile; a
+    /// failure says so in one line and leaves neither a pane nor a session.
+    fn serveTerminalRequest(app: *Desktop, cx: *gris.Context) !void {
+        const request = app.ui.takeTerminalRequest() orelse return;
+        switch (request) {
+            .open => |dir| {
+                try app.openTerminal(dir);
+                cx.wakeAfter(0); // the new pty has answers waiting: do not wait out the idle sleep for them
+            },
+            .lock => if (app.focusedTerm()) |id| {
+                if (app.terms.get(id)) |session| session.locked = true;
+            },
+            .paste => if (app.focusedTerm()) |id| {
+                const text = app.ui.clipboard.get(app.gpa) orelse {
+                    try app.ui.say(app.gpa, "the clipboard is empty", .{});
+                    return;
+                };
+                defer app.gpa.free(text);
+                app.terms.paste(app.gpa, id, text) catch |err| std.log.warn("cannot paste into a terminal: {s}", .{@errorName(err)});
+            },
+        }
+    }
+
+    /// The shell on a new terminal, then its tile: the program first because a tile needs the id. A program that started and a tile that
+    /// could not be made leaves neither behind.
+    fn openTerminal(app: *Desktop, dir: keymap.panes.Dir) !void {
+        const spawn = app.spawn orelse return app.ui.say(app.gpa, "cannot open a terminal: no terminal support here", .{});
+        const t = if (app.tiles) |*t| t else return app.ui.say(app.gpa, "cannot open a terminal: no pane layout yet", .{});
+        // A provisional size, told to the program before its tile exists; `layoutTerminals` gives it the pane's cells in the same frame.
+        const id = app.terms.open(app.gpa, app.rt.io, spawn, 80, 24) catch |err| {
+            return app.ui.say(app.gpa, "cannot open a terminal: {s}", .{@errorName(err)});
+        };
+        t.openTerm(dir, id) catch |err| {
+            app.terms.close(app.gpa, id);
+            return app.ui.say(app.gpa, "cannot open a terminal: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Reads what the programs wrote, closes the pane and the session of one that ended, ends a session whose tile is gone (the shared close
+    /// takes only the tile out), and asks for a turn soon while input waits or on Windows, where no descriptor wakes the window.
+    fn pollTerminals(app: *Desktop, cx: *gris.Context) void {
+        if (app.terms.poll(app.gpa)) cx.requestRedraw();
+        while (app.terms.ended()) |id| {
+            if (app.tiles) |*t| _ = t.closeTerm(id);
+            app.terms.close(app.gpa, id);
+            cx.requestRedraw();
+        }
+        if (app.tiles) |*t| {
+            var i: usize = 0;
+            while (i < app.terms.count()) {
+                const id = app.terms.list.items[i].id;
+                if (t.paneOfTerm(id) == null) {
+                    app.terms.close(app.gpa, id);
+                    cx.requestRedraw();
+                } else i += 1;
+            }
+        }
+        var pending = false;
+        for (app.terms.list.items) |session| if (session.pending.items.len > 0) {
+            pending = true;
+            break;
+        };
+        if (pending) cx.wakeAfter(0.02);
+        if (builtin.os.tag == .windows and app.terms.count() > 0) cx.wakeAfter(0.02);
+    }
+
+    /// Tells every terminal the cells its tile fits, and refreshes its screen once this frame (the drawing reads the cells).
+    fn layoutTerminals(app: *Desktop, cx: *gris.Context) void {
+        const font = cx.fonts().mono;
+        if (app.tiles) |*t| {
+            const cw = font.cell_width;
+            const lh = font.line_height;
+            if (cw > 0 and lh > 0) {
+                const layout = t.layout();
+                for (layout.leafList()) |leaf| {
+                    const id = t.termOf(leaf.pane) orelse continue;
+                    app.terms.resize(id, cellsAcross(leaf.rect.w, cw), cellsAcross(leaf.rect.h, lh));
+                }
+            }
+        }
+        for (app.terms.list.items) |session| session.term.refresh() catch {};
+    }
+
     pub fn input(app: *Desktop, cx: *gris.Context, ev: gris.Input) void {
+        // a key can arrive before the first `update`: say it here too, so `Alt+K w t` works on the first frame
+        if (app.spawn != null) app.ui.terminal_supported = true;
         app.bind(cx);
         app.handle(cx, ev) catch |err| app.fail(cx, err);
         cx.requestRedraw();
@@ -1804,20 +1959,49 @@ const Desktop = struct {
         switch (ev) {
             .close => {}, // the window goes; the run ends with it
             .key => |k| if (k.action != .release) {
-                if (fontKeyAction(k.key, k.char, k.mods)) |action| {
-                    // The text size keys are the window's, before any typing or chord: the key is consumed, and the text a platform
-                    // may also report for it is dropped, as for the other Ctrl keys.
-                    app.applyFontAction(cx, action);
-                    app.drop_text = true;
-                } else {
-                    // a chord is not typing: drop the text a platform may also report for it
-                    // (the Alt+W mode swallows every key, so the letter it takes is no text either)
-                    const in_chord = ui.chord.active() or ui.paneModal();
-                    try handleKey(gpa, rt, ui, k.key, k.char, k.mods);
-                    if (in_chord or ui.chord.active() or ui.paneModal() or k.mods.ctrl or k.mods.alt) app.drop_text = true;
+                // A terminal with the focus takes its keys before anything: even the text size keys. `term_keys` says whose a key is.
+                switch (app.terminalKey(k) orelse .editor) {
+                    .program => {
+                        if (app.focusedTerm()) |id| {
+                            if (app.terms.get(id)) |session| {
+                                var buf: [16]u8 = undefined;
+                                if (term_keys.encodeKey(&buf, k.key, k.mods, session.term.modes().cursor_keys_app, k.char)) |bytes| {
+                                    app.terms.send(gpa, id, bytes) catch {};
+                                    // the key's text event, when the platform also reports one, must not send it again
+                                    app.drop_text = true;
+                                }
+                            }
+                        }
+                    },
+                    .paste => {
+                        try ui.paste(gpa, rt);
+                        app.drop_text = true;
+                    },
+                    .unlock => {
+                        if (app.focusedTerm()) |id| {
+                            if (app.terms.get(id)) |session| session.locked = false;
+                        }
+                        app.drop_text = true;
+                    },
+                    .editor => if (fontKeyAction(k.key, k.char, k.mods)) |action| {
+                        // The text size keys are the window's, before any typing or chord: the key is consumed, and the text a platform
+                        // may also report for it is dropped, as for the other Ctrl keys.
+                        app.applyFontAction(cx, action);
+                        app.drop_text = true;
+                    } else {
+                        // a chord is not typing: drop the text a platform may also report for it
+                        // (the Alt+W mode swallows every key, so the letter it takes is no text either)
+                        const in_chord = ui.chord.active() or ui.paneModal();
+                        try handleKey(gpa, rt, ui, k.key, k.char, k.mods);
+                        if (in_chord or ui.chord.active() or ui.paneModal() or k.mods.ctrl or k.mods.alt) app.drop_text = true;
+                    },
                 }
+                // The key may have opened or locked a terminal: serve it now, so the events after it in this frame already know.
+                try app.serveTerminalRequest(cx);
             },
-            .text => |cp| if (!app.drop_text) try handleText(gpa, rt, ui, cp),
+            .text => |cp| if (!app.drop_text) {
+                if (!app.terminalText(cp)) try handleText(gpa, rt, ui, cp);
+            },
             .scroll => |s| if (!ui.modal()) {
                 const delta: isize = @intFromFloat(-@round(s.y * 3));
                 var scrolled_box = false;
@@ -1835,11 +2019,23 @@ const Desktop = struct {
                         scrolled_box = true;
                     }
                 }
-                // the wheel goes to the pane under the pointer, which takes the focus (the core scrolls the focused view)
-                if (app.multi()) if (app.paneAt(cx, cx.pointer.x, cx.pointer.y)) |spot| {
+                // the wheel over a terminal scrolls its history; elsewhere it goes to the pane under the pointer, which takes the focus
+                var over_term = false;
+                if (!scrolled_box and app.multi()) {
+                    const layout = app.tiles.?.layout();
+                    if (layout.paneAt(cx.pointer.x, cx.pointer.y)) |leaf| {
+                        if (app.tiles.?.termOf(leaf.pane)) |id| {
+                            if (app.terms.get(id)) |session| {
+                                session.term.scroll(@intCast(@max(std.math.minInt(i32), @min(std.math.maxInt(i32), delta))));
+                                over_term = true;
+                            }
+                        }
+                    }
+                }
+                if (!scrolled_box and !over_term and app.multi()) if (app.paneAt(cx, cx.pointer.x, cx.pointer.y)) |spot| {
                     if (spot.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = spot.view } });
                 };
-                if (!scrolled_box) try rt.run(.{ .scroll_lines = delta });
+                if (!scrolled_box and !over_term) try rt.run(.{ .scroll_lines = delta });
             },
             .button => |b| if (b.button == .left) {
                 if (!b.pressed) {
@@ -1882,13 +2078,21 @@ const Desktop = struct {
                                 app.tiles.?.state.setFocus(leaf.pane);
                                 return;
                             }
+                            // a click in a terminal tile gives it the focus; the core's view keeps its own
+                            if (app.tiles.?.termOf(leaf.pane) != null) {
+                                app.tiles.?.state.setFocus(leaf.pane);
+                                app.tiles.?.last_view = rt.focusedView();
+                                return;
+                            }
                         }
                     }
                     const spot = app.paneAt(cx, b.x, b.y) orelse return;
-                    // a click in a tile takes the focus from a dock, even when the core's focused view is already this pane's
+                    // A click in a file tile gives its pane the focus, even when the core's focused view is already this view (the focus
+                    // may have been a terminal's, which the core never saw).
                     if (app.tiles) |*t| {
-                        if (tiles.Dock.of(t.state.focus) != null) {
-                            if (t.paneOf(spot.view)) |p| t.state.setFocus(p);
+                        if (t.paneOf(spot.view)) |p| {
+                            t.state.setFocus(p);
+                            t.last_view = spot.view;
                         }
                     }
                     if (spot.view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = spot.view } });
@@ -1931,13 +2135,21 @@ const Desktop = struct {
     fn step(app: *Desktop, cx: *gris.Context) !void {
         const rt = app.rt;
         const ui = app.ui;
-        var watch: [editor.Runtime.max_watch_fds]i32 = undefined;
-        cx.setWatchFds(watch[0..rt.watchFds(&watch)]); // a server's answer wakes the window: no timer needed for it
-        cx.wakeAfter(rt.idleWake()); // the runtime looks at the disk now and then (and listens to its servers), with the window idle
         // the sizes from the settings (once) and any a chord or the palette asked for, before anything measures the faces
         app.applyFonts(cx);
         app.applyThemes();
+        // This host has terminal panes when it was given a way to start one. Said here too, because a headless driver sets `spawn` after `main`.
+        if (app.spawn != null) ui.terminal_supported = true;
+        app.pollTerminals(cx);
         try app.syncPanes(cx);
+        try app.serveTerminalRequest(cx);
+        // One watch set for the window: the runtime's descriptors and the terminals' (a new one from the request above is in it too).
+        var watch: [gris.Context.max_watch_fds]i32 = undefined;
+        var n = rt.watchFds(&watch);
+        if (n < watch.len) n += app.terms.watchFds(watch[n..]);
+        cx.setWatchFds(watch[0..n]); // a server's or a terminal's answer wakes the window: no timer needed for it
+        cx.wakeAfter(rt.idleWake()); // the runtime looks at the disk now and then (and listens to its servers), with the window idle
+        app.layoutTerminals(cx);
         const buffer = cx.fonts().mono;
         const shell = cx.fonts().sans;
 
@@ -1989,6 +2201,12 @@ const Desktop = struct {
         try desktopDraw(c, g.fonts.mono, g.fonts.sans, &app.palette, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
     }
 };
+
+/// The program a terminal pane starts: the user's shell (`$SHELL`, else `/bin/sh`; `%COMSPEC%`, else `cmd.exe`, on Windows).
+fn shellPath(env: *const std.process.Environ.Map) []const u8 {
+    if (builtin.os.tag == .windows) return env.get("COMSPEC") orelse "cmd.exe";
+    return env.get("SHELL") orelse "/bin/sh";
+}
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
@@ -2074,6 +2292,9 @@ pub fn main(init: std.process.Init) !void {
     defer app.snaps.deinit(gpa);
     defer app.terms.deinit(gpa);
     defer gpa.free(app.theme_name);
+    // The terminal panes' shell, started in the editor's root when one is opened. It outlives the loop below (the spawn keeps a pointer to it).
+    var shell: terminals.Shell = .{ .shell_path = shellPath(init.environ_map), .cwd = rt.root };
+    app.spawn = shell.spawn();
     try gris.run(Desktop, &app, init, .{
         .title = "lcod",
         .app_id = "lcod",

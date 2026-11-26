@@ -89,6 +89,8 @@ pub const Ui = struct {
     theme_request: ?[]u8 = null,
     /// A text size change a chord or the palette asked for, until the host takes it (`takeFontRequest`).
     font_request: ?keymap.FontAction = null,
+    /// The move mode, while it is on (`paneModal`).
+    move: ?Move = null,
     /// The window editor sets it: it has terminal panes. The terminal leaves it false.
     terminal_supported: bool = false,
     /// What a chord, the palette or a pane command asked of the host's terminals, until it takes it (`takeTerminalRequest`).
@@ -1115,6 +1117,7 @@ pub const Ui = struct {
                 .pane_exchange_right => try ui.paneAction(gpa, rt, .{ .exchange = .right }),
                 .pane_exchange_up => try ui.paneAction(gpa, rt, .{ .exchange = .up }),
                 .pane_exchange_down => try ui.paneAction(gpa, rt, .{ .exchange = .down }),
+                .pane_move => try ui.paneMoveBegin(gpa, rt),
                 .diff_pane => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
                 .dock_left => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
                 .dock_right => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
@@ -1149,8 +1152,27 @@ pub const Ui = struct {
         arrow: struct { dir: keymap.panes.Dir, shift: bool },
         letter: u21,
         escape,
+        /// Enter: makes the chosen placement in the move mode.
+        enter,
         other,
     };
+
+    /// The move mode (`Alt+W m`): the pane being moved and the placement chosen so far.
+    pub const Move = struct { pane: u32, spot: ?keymap.panes.Spot = null };
+
+    /// Starts the move mode for the focused pane. Says why not when there is nothing to move it to, or a dock has the focus.
+    pub fn paneMoveBegin(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        _ = ui;
+        _ = gpa;
+        _ = rt;
+        // TODO
+    }
+
+    /// Where the chosen placement is now (the layout may have changed since it was chosen); null with nothing chosen. Hosts draw it.
+    pub fn moveTarget(ui: *Ui) ?keymap.panes.Rect {
+        _ = ui;
+        return null; // TODO
+    }
 
     /// How big the place for the panes is, in the host's units (cells, or pixels), and the gap between panes (where the host draws a seam). Call it
     /// when the window is laid out, before `syncPanes` and `placedPanes`.
@@ -1452,7 +1474,7 @@ pub const Ui = struct {
                         if (!layout.resize(focused, a.dir, true)) _ = layout.resize(focused, keymap.panes.Backend.opposite(a.dir), false);
                     }
                 },
-                .letter, .other => {},
+                .letter, .enter, .other => {},
             }
             // every key clears the message (`beginKey`), but the mode is still on: its hint is the only sign of it
             if (ui.pane_resize) try ui.say(gpa, "resize: arrows move the edges, Esc to end", .{});
@@ -1476,7 +1498,7 @@ pub const Ui = struct {
                     try ui.paneResizeBegin(gpa);
                 }
             },
-            .escape, .other => {},
+            .escape, .enter, .other => {},
         }
         return true;
     }

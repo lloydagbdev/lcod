@@ -715,3 +715,27 @@ test "after a focus move the host names the view it landed on" {
     try std.testing.expect(b.docks.?.focus_toward(b.ctx, vw(1), .right));
     try std.testing.expectEqual(@as(?editor.ViewId, vw(2)), host.vt.view.?(host.ctx));
 }
+
+test "the places of a pane are five on each other pane, and applying one moves it, a terminal too" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    try b.split(vw(1), .right, vw(2));
+    t.follow(vw(1));
+    try t.openTerm(.down, @fromBackingInt(1)); // (1 over terminal) | 2
+    const mover = b.mover.?;
+    const source = mover.source(b.ctx, vw(1)).?; // the terminal has the focus: it is the source
+    try std.testing.expectEqual(@as(u32, t.paneOfTerm(@fromBackingInt(1)).?), source);
+    var buf: [keymap.panes.max_spots]keymap.panes.Spot = undefined;
+    const spots = mover.spots(b.ctx, source, &buf);
+    try std.testing.expectEqual(@as(usize, 10), spots.len);
+    for (spots) |spot| try std.testing.expect(spot.target != source);
+    const right_of_2 = for (spots) |spot| {
+        if (spot.target == t.paneOf(vw(2)).? and spot.side == .right) break spot;
+    } else return error.NoSuchSpot;
+    try std.testing.expect(mover.apply(b.ctx, source, right_of_2));
+    try std.testing.expect(mover.rect(b.ctx, source).?.x > @as(u32, @intFromFloat(rectOf(&t, vw(2)).x)));
+    try std.testing.expectEqual(@as(?terminals.Id, @fromBackingInt(1)), t.focusedTerm());
+    try std.testing.expect(t.closeTerm(@fromBackingInt(1)));
+    try std.testing.expect(!mover.apply(b.ctx, source, right_of_2)); // gone: nothing changes
+    try std.testing.expect(mover.rect(b.ctx, source) == null);
+}

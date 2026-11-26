@@ -5879,3 +5879,43 @@ test "terminal: a selected wide character is shown whole" {
     const p = s.cell(3, 0);
     try std.testing.expectEqualSlices(u8, &mark, &pixelAt(&pixels, 640, p.x + m.cell_width * 0.4, p.y - m.line_height / 2 + 1));
 }
+
+test "terminal: Alt+W m shows the drag's preview and Enter moves the pane" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    const below = t.rect();
+    try std.testing.expect(below.y > 100);
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    // a blank spot of the file pane's upper half
+    const x: f32 = 500;
+    const y: f32 = 60;
+    try t.h.pixels(&pixels);
+    const plain = pixelAt(&pixels, 640, x, y);
+    t.press(.w, .{ .alt = true });
+    t.press(.m, .{});
+    try std.testing.expect(t.app.ui.paneModal());
+    t.press(.up, .{});
+    t.h.step();
+    try t.h.pixels(&pixels);
+    try std.testing.expect(!std.mem.eql(u8, &plain, &pixelAt(&pixels, 640, x, y)));
+    try t.sent(""); // the mode's keys are not the program's
+    t.press(.escape, .{});
+    t.h.step();
+    try t.h.pixels(&pixels);
+    try std.testing.expectEqualSlices(u8, &plain, &pixelAt(&pixels, 640, x, y));
+    try std.testing.expectEqual(below.y, t.rect().y);
+
+    t.press(.w, .{ .alt = true });
+    t.press(.m, .{});
+    t.press(.up, .{}); // the nearest above: the lower half of the file pane
+    t.press(.up, .{}); // its middle: trade
+    t.press(.enter, .{});
+    t.h.step();
+    try std.testing.expect(!t.app.ui.paneModal());
+    try std.testing.expect(t.rect().y < below.y);
+    try std.testing.expect(t.focused() != null);
+    try t.sent("");
+    try t.app.expectText("text");
+}

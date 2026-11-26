@@ -554,6 +554,7 @@ fn paneDirOf(key: gris.Key) ?keymap.panes.Dir {
 /// A key in the pane modes (`Ui.paneKey`): an arrow (the shift is the mode's own: `Alt+W`, then Shift+arrow moves the pane), a letter, Esc, or anything else.
 fn paneKeyOf(key: gris.Key, char: u21, mods: gris.Mods) keymap.Ui.PaneKey {
     if (key == .escape) return .escape;
+    if (key == .enter) return .enter;
     if (paneDirOf(key)) |dir| return .{ .arrow = .{ .dir = dir, .shift = mods.shift } };
     if (letterOf(key, char)) |letter| return .{ .letter = letter };
     return .other;
@@ -1518,6 +1519,26 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
             tint.a = 70;
             canvas.rect(drop.rect, .{ .fill = tint, .stroke = pal.drop_preview, .stroke_width = 2, .radius = radius });
         }
+    }
+    // the place the keyboard move mode (`Alt+W m`) chose: the whole target pane reads as the destination, and the half it lands in
+    // is drawn as the drag's preview
+    if (app.ui.moveTarget()) |target| {
+        const cx: f32 = @as(f32, @floatFromInt(target.x)) + @as(f32, @floatFromInt(target.w)) / 2;
+        const cy: f32 = @as(f32, @floatFromInt(target.y)) + @as(f32, @floatFromInt(target.h)) / 2;
+        if (layout.paneAt(cx, cy)) |leaf| {
+            var hint = pal.drop_preview;
+            hint.a = 35;
+            canvas.rect(leaf.rect, .{ .fill = hint, .radius = radius });
+        }
+        var tint = pal.drop_preview;
+        tint.a = 70;
+        const r: gris.Rect = .{
+            .x = @floatFromInt(target.x),
+            .y = @floatFromInt(target.y),
+            .w = @floatFromInt(target.w),
+            .h = @floatFromInt(target.h),
+        };
+        canvas.rect(r, .{ .fill = tint, .stroke = pal.drop_preview, .stroke_width = 2, .radius = radius });
     }
     for (layout.leafList()) |leaf| {
         if (tiles.Dock.of(leaf.pane) != null) continue; // a dock has no controls: it is not moved by dragging

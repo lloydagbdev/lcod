@@ -135,7 +135,7 @@ pub const Tiles = struct {
     }
 
     pub fn backend(t: *Tiles) keymap.panes.Backend {
-        return .{ .ctx = t, .vt = &vtable, .docks = &dock_vtable, .host = .{ .ctx = t, .vt = &host_vtable } };
+        return .{ .ctx = t, .vt = &vtable, .docks = &dock_vtable, .mover = &mover_vtable, .host = .{ .ctx = t, .vt = &host_vtable } };
     }
 
     fn of(ctx: *anyopaque) *Tiles {
@@ -414,6 +414,72 @@ pub const Tiles = struct {
         .exchange = exchange,
         .resize = resize,
     };
+
+    // ---- moving a pane by the keyboard (`Alt+W m`, `Backend.MoverVTable`) ----
+
+    /// A pane's key here is the tile's number (a view's or a terminal's).
+    fn moverSource(ctx: *anyopaque, focused: editor.ViewId) ?u32 {
+        const t = of(ctx);
+        if (dockFocused(ctx) != null) return null; // a dock has the focus: it moves by Alt+Shift
+        if (t.focusedTerm() != null) return t.state.focus;
+        return @as(u32, t.paneOf(focused) orelse return null);
+    }
+
+    fn moverRect(ctx: *anyopaque, pane: u32) ?keymap.panes.Rect {
+        const t = of(ctx);
+        if (tiles.Dock.of(@intCast(pane)) != null) return null;
+        const r = t.layout().rectOf(@intCast(pane)) orelse return null;
+        return toRect(r);
+    }
+
+    fn moverSpots(ctx: *anyopaque, pane: u32, out: []keymap.panes.Spot) []keymap.panes.Spot {
+        const t = of(ctx);
+        const l = t.layout();
+        const sides = [_]?Dir{ .left, null, .right, .up, .down };
+        var n: usize = 0;
+        for (l.leafList()) |leaf| {
+            if (leaf.pane == pane) continue;
+            if (tiles.Dock.of(leaf.pane) != null) continue; // a pane never lands on a dock
+            for (sides) |s| {
+                if (n >= out.len) return out[0..n];
+                out[n] = .{
+                    .target = leaf.pane,
+                    .side = s,
+                    .rect = toRect(tiles.dropRect(leaf.rect, if (s) |dir| side(dir) else null)),
+                };
+                n += 1;
+            }
+        }
+        return out[0..n];
+    }
+
+    fn moverApply(ctx: *anyopaque, pane: u32, spot: keymap.panes.Spot) bool {
+        const t = of(ctx);
+        if (tiles.Dock.of(@intCast(pane)) != null or tiles.Dock.of(@intCast(spot.target)) != null) return false;
+        const l = t.layout();
+        const r = l.rectOf(@intCast(spot.target)) orelse return false;
+        if (l.rectOf(@intCast(pane)) == null) return false;
+        const side_ = if (spot.side) |s| side(s) else null;
+        t.state.drop(@intCast(pane), .{ .target = @intCast(spot.target), .side = side_, .rect = tiles.dropRect(r, side_) });
+        return true;
+    }
+
+    const mover_vtable: keymap.panes.Backend.MoverVTable = .{
+        .source = moverSource,
+        .rect = moverRect,
+        .spots = moverSpots,
+        .apply = moverApply,
+    };
+
+    /// A rectangle in the host's cells, from the layout's pixels (truncated, never below zero).
+    fn toRect(r: gris.Rect) keymap.panes.Rect {
+        return .{
+            .x = @intFromFloat(@max(0, r.x)),
+            .y = @intFromFloat(@max(0, r.y)),
+            .w = @intFromFloat(@max(0, r.w)),
+            .h = @intFromFloat(@max(0, r.h)),
+        };
+    }
 };
 
 fn vw(n: u32) editor.ViewId {

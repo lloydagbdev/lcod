@@ -143,9 +143,15 @@ pub const Tiles = struct {
         };
     }
 
+    /// The tiles the views can have: terminals take their share. The shared split asks this before it makes a view.
     fn limit(ctx: *anyopaque) usize {
-        _ = ctx;
-        return tiles.max_panes;
+        const t = of(ctx);
+        var taken: usize = 0;
+        for (t.state.contents) |content| switch (content orelse continue) {
+            .term => taken += 1,
+            .view => {},
+        };
+        return tiles.max_panes - taken;
     }
 
     fn list(ctx: *anyopaque, out: *[keymap.panes.max_panes]editor.ViewId) []const editor.ViewId {
@@ -269,7 +275,13 @@ pub const Tiles = struct {
         return t.resizePane(t.state.focus, dir, grow);
     }
 
+    fn hostView(ctx: *anyopaque) ?editor.ViewId {
+        const t = of(ctx);
+        return t.viewOf(t.state.focus);
+    }
+
     const host_vtable: keymap.panes.Backend.HostVTable = .{
+        .view = hostView,
         .focused = hostFocused,
         .close = hostClose,
         .exchange = hostExchange,
@@ -669,4 +681,27 @@ test "terminals count against the tiles' limit, and exchange moves a terminal" {
     while (t.state.tree.count() < tiles.max_panes) : (n += 1) try t.openTerm(.right, @fromBackingInt(n));
     try std.testing.expectError(error.TooManyPanes, t.openTerm(.down, @fromBackingInt(99)));
     try std.testing.expectError(error.TooManyPanes, b.split(vw(0), .down, vw(5)));
+}
+
+test "terminals take room from the views: the limit is what is left" {
+    var t = Tiles.init(vw(0), test_body, .{});
+    const b = t.backend();
+    try t.openTerm(.right, @fromBackingInt(1));
+    try t.openTerm(.right, @fromBackingInt(2));
+    // the shared split asks `limit` before it makes a view: a view the tiles cannot hold would never get a pane
+    try std.testing.expectEqual(@as(usize, tiles.max_panes - 2), b.limit());
+    try std.testing.expect(t.closeTerm(@fromBackingInt(1)));
+    try std.testing.expectEqual(@as(usize, tiles.max_panes - 1), b.limit());
+}
+
+test "after a focus move the host names the view it landed on" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    try b.split(vw(1), .right, vw(2));
+    t.follow(vw(1));
+    try t.openTerm(.down, @fromBackingInt(1)); // (1 over terminal) | 2
+    const host = b.host.?;
+    try std.testing.expect(host.vt.view.?(host.ctx) == null);
+    try std.testing.expect(b.docks.?.focus_toward(b.ctx, vw(1), .right));
+    try std.testing.expectEqual(@as(?editor.ViewId, vw(2)), host.vt.view.?(host.ctx));
 }

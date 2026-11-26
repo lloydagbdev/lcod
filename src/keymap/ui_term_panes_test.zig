@@ -13,6 +13,7 @@ const Fake = struct {
     closed: usize = 0,
     exchanged: ?keymap.panes.Dir = null,
     resized: ?keymap.panes.Dir = null,
+    lands_on: ?editor.ViewId = null,
 
     fn of(ctx: *anyopaque) *Fake {
         return @ptrCast(@alignCast(ctx));
@@ -31,7 +32,10 @@ const Fake = struct {
         of(ctx).resized = dir;
         return true;
     }
-    const table: keymap.panes.Backend.HostVTable = .{ .focused = isFocused, .close = close, .exchange = exchange, .resize = resize };
+    fn view(ctx: *anyopaque) ?editor.ViewId {
+        return of(ctx).lands_on;
+    }
+    const table: keymap.panes.Backend.HostVTable = .{ .focused = isFocused, .close = close, .exchange = exchange, .resize = resize, .view = view };
 };
 
 const Fx = struct {
@@ -145,4 +149,19 @@ test "paste with a terminal focused goes to the terminal, and copy and cut leave
     const left = (try fx.rt.copyText(gpa)).?;
     defer gpa.free(left);
     try testing.expectEqualStrings("text", left);
+}
+
+test "a focus move out of a terminal tells the core which view it landed on" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const v = try fx.rt.views(gpa);
+    defer gpa.free(v);
+    const other = for (v) |info| {
+        if (!info.focused) break info.id;
+    } else return error.NoOtherView;
+    fx.fake.focused = true;
+    fx.fake.lands_on = other;
+    try fx.ui.paneAction(gpa, &fx.rt, .{ .focus = .left });
+    try testing.expectEqual(other, fx.rt.focusedView());
 }

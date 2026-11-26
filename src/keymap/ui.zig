@@ -1321,6 +1321,15 @@ pub const Ui = struct {
         return docks.focus_toward(layout.ctx, rt.focusedView(), toward);
     }
 
+    /// After a focus move inside the host's layout: when it landed on another view's pane the core is told, or the next frame would take the
+    /// focus back to the core's view.
+    fn focusLanded(_: *Ui, rt: *editor.Runtime, layout: keymap.panes.Backend) !void {
+        const host = layout.host orelse return;
+        const view_at = host.vt.view orelse return;
+        const view = view_at(host.ctx) orelse return;
+        if (view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = view } });
+    }
+
     /// Runs a pane command (see `PaneAction`), and keeps the tree following the views (`syncPanes`).
     pub fn paneAction(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, action: PaneAction) !void {
         try ui.syncPanes(gpa, rt); // a tree that has not been made yet is made here
@@ -1343,13 +1352,13 @@ pub const Ui = struct {
                 // From a terminal, as from a dock, the focus goes to what lies that way, and never to a pane's neighbour of the core's view.
                 if (ui.hostPaneFocused()) {
                     if (docks) |dv| _ = dv.focus_toward(layout.ctx, rt.focusedView(), dir);
-                    return;
+                    return ui.focusLanded(rt, layout);
                 }
                 // From a dock the focus goes to the dock or the panes that lie that way, and never to a pane's neighbour.
                 if (docks) |dv| {
                     if (dv.focused(layout.ctx) != null) {
                         _ = dv.focus_toward(layout.ctx, rt.focusedView(), dir);
-                        return;
+                        return ui.focusLanded(rt, layout);
                     }
                 }
                 const here = rt.focusedView();

@@ -133,6 +133,8 @@ pub const Backend = struct {
         close: *const fn (ctx: *anyopaque) void,
         exchange: *const fn (ctx: *anyopaque, dir: Dir) bool,
         resize: *const fn (ctx: *anyopaque, dir: Dir, grow: bool) bool,
+        /// The view whose pane has the focus, null when a terminal or a dock has it: after a focus move the core is told of it.
+        view: ?*const fn (ctx: *anyopaque) ?editor.ViewId = null,
     };
 
     /// What the shared UI needs of docks, whoever keeps them. Geometry stays in the layout, as for panes.

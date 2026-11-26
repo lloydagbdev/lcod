@@ -61,10 +61,40 @@ pub fn dotBeside(pane: gris.Rect, grab: f32) gris.Rect {
 /// Paints the strip: a rounded fill of `pal.grab`, and in each place its mark in `pal.grab_dots`: three dots; a pane outline cut across
 /// (split down); a pane outline cut down (split right); a cross. `can_close` false (the last file pane) paints the cross faded.
 pub fn draw(canvas: *gris.Canvas, pal: *const theme.Palette, pane: gris.Rect, grab: f32, can_close: bool) void {
-    _ = canvas;
-    _ = pal;
-    _ = pane;
-    _ = grab;
-    _ = can_close;
-    @panic("TODO");
+    const r = rect(pane, grab);
+    if (!(r.w > 0) or !(r.h > 0)) return;
+    canvas.rect(r, .{ .fill = pal.grab, .radius = r.h / 2 });
+
+    const drag_rect = button(pane, grab, .drag);
+    const c = drag_rect.center();
+    const dot_radius = @max(1.1, drag_rect.h * 0.075);
+    const dot_step = @max(3.5, drag_rect.h * 0.28);
+    for ([_]f32{ -dot_step, 0, dot_step }) |dx|
+        canvas.fillCircle(.{ .x = c.x + dx, .y = c.y }, dot_radius, pal.grab_dots);
+
+    // a pane's outline, in a square control, cut across for a split down and down for a split right
+    const down = markBox(button(pane, grab, .split_down));
+    if (down.w > 0 and down.h > 0) {
+        canvas.rect(down, .{ .stroke = pal.grab_dots, .stroke_width = 1.2 });
+        canvas.line(.{ .x = down.x, .y = down.center().y }, .{ .x = down.right(), .y = down.center().y }, 1.2, pal.grab_dots);
+    }
+    const right = markBox(button(pane, grab, .split_right));
+    if (right.w > 0 and right.h > 0) {
+        canvas.rect(right, .{ .stroke = pal.grab_dots, .stroke_width = 1.2 });
+        canvas.line(.{ .x = right.center().x, .y = right.y }, .{ .x = right.center().x, .y = right.bottom() }, 1.2, pal.grab_dots);
+    }
+
+    const cross = markBox(button(pane, grab, .close));
+    if (cross.w > 0 and cross.h > 0) {
+        var ink = pal.grab_dots;
+        if (!can_close) ink.a = 96; // the last file pane: the cross is there but out of reach
+        canvas.line(.{ .x = cross.x, .y = cross.y }, .{ .x = cross.right(), .y = cross.bottom() }, 1.4, ink);
+        canvas.line(.{ .x = cross.x, .y = cross.bottom() }, .{ .x = cross.right(), .y = cross.y }, 1.4, ink);
+    }
+}
+
+/// The room a mark gets inside its control: enough for the outline and its cut, clear of the rounded ends.
+fn markBox(b: gris.Rect) gris.Rect {
+    const inset = @max(3, b.h * 0.28);
+    return .{ .x = b.x + inset, .y = b.y + inset, .w = @max(0, b.w - 2 * inset), .h = @max(0, b.h - 2 * inset) };
 }

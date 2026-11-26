@@ -18,7 +18,8 @@ pub const inset: f32 = 6;
 const bold_shift: f32 = 1.0;
 
 /// Paints one terminal's screen into `pane` (already translated and clipped by the caller). The pane's background is the theme's, not the
-/// emulator's; `focused` is whether this tile has the focus (the cursor hollow when it does not), `locked` draws the lock's dot.
+/// emulator's; `focused` is whether this tile has the focus (the cursor hollow when it does not), `lock_dot` where the lock's dot goes (null
+/// draws none: the pane is unlocked). The caller places it, because the pane's controls take its corner.
 pub fn draw(
     canvas: *gris.Canvas,
     font: *gris.Font,
@@ -26,7 +27,7 @@ pub fn draw(
     screen: emu.Term,
     pane: gris.Rect,
     focused: bool,
-    locked: bool,
+    lock_dot: ?gris.Rect,
 ) void {
     const cw = font.cell_width;
     const lh = font.line_height;
@@ -80,8 +81,7 @@ pub fn draw(
         }
     }
 
-    if (locked) {
-        const dot = lockDot(pane);
+    if (lock_dot) |dot| {
         canvas.fillCircle(.{ .x = dot.x + dot.w / 2, .y = dot.y + dot.h / 2 }, dot.w / 2, pal.warn);
     }
 }

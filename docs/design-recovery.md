@@ -1,6 +1,8 @@
 # Recovery of unsaved text
 
-**Status: skeleton.** `src/editor/runtime_recover.zig`; the tests in `runtime_recover_test.zig` are the specification.
+**Status: implemented** (`src/editor/runtime_recover.zig`, 2026-11-26). The design is this file; the tests in `runtime_recover_test.zig` are the
+specification. Both hosts turn it on after the settings load, restore after the files and the session, and discard only on a quit the user
+asked for.
 
 A session (`design-session.md`) keeps which files were open, never their text. Recovery is the other half: while a buffer has unsaved changes,
 a copy of its text is kept, so a crash, a kill or a power cut does not lose it.
@@ -33,5 +35,5 @@ A host calls `recoverEnable` after `loadSettings`, then `recoverRestore` after t
 
 ## Limits
 
-`max_buffer_bytes` (16 MiB per buffer), `max_entries` (64), `max_meta_bytes`. Named in `runtime_recover.zig` with their reasons. A failing write
-or read is silent (the editor keeps working).
+`max_buffer_bytes` (16 MiB per buffer), `max_entries` (64), `max_folders` (64 instance folders looked at by one restore), `max_meta_bytes`. Named in
+`runtime_recover.zig` with their reasons. A failing write or read is silent (the editor keeps working).

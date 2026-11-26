@@ -2241,6 +2241,9 @@ pub fn main(init: std.process.Init) !void {
     try rt.configureServers(init.arena.allocator(), init.environ_map);
     var settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
+    // Unsaved text is kept against a crash, next to the settings file (`runtime_recover.zig`). `LCOD_NO_RECOVERY`, like the other
+    // `LCOD_NO_*` switches, turns it off.
+    if (init.environ_map.get("LCOD_NO_RECOVERY") == null) try rt.recoverEnable();
     rt.vcs.enabled = init.environ_map.get("LCOD_NO_VCS") == null;
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
@@ -2291,6 +2294,9 @@ pub fn main(init: std.process.Init) !void {
         _ = try rt.sessionRestore();
     }
     defer if (keep_session) rt.sessionSave() catch {};
+    // The unsaved text a crashed or killed editor left comes back last, after the files and the session are open (whether the
+    // session is kept or not): a recovered buffer that is already open is not overwritten (`runtime_recover.zig`).
+    _ = try rt.recoverRestore();
     // What opening said (a note, a failure) is reported after the first frame, like the settings problem below: the first
     // frame shows the place as usual, and the message follows on the next tick.
 
@@ -2381,6 +2387,9 @@ pub fn main(init: std.process.Init) !void {
         trace.line(now_ms, batch, wheels, wheel_lines, draw_us);
         if (!ui.running) break;
     }
+    // A quit the user asked for means the recovered copies are not needed; a closed terminal, an error or a signal is not a
+    // quit, and keeps them (so does `deinit`). Never in a `defer`: only here is it known why the loop ended.
+    if (!ui.running) rt.recoverDiscard();
 }
 
 test "the seams are drawn in the colour of the status bars' background, the same next to the focused pane, and dim when there are no colours" {

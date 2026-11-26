@@ -4,8 +4,9 @@
 (splits, panes, docks) is not part of this file yet. The tests are `src/editor/runtime_session_test.zig`.
 
 A session is a handful of facts about the open documents, not the documents: which files were open, where their primary caret was, and
-which one was current. Unsaved text is never kept; a buffer with no file (a scratch buffer) is left out. The point is to come back to the
-same work, not to recover changes the user did not save.
+which one was current. Unsaved text is not kept here: recovery (`design-recovery.md`) keeps a copy of it outside the project, so a crash
+does not lose it. A buffer with no file (a scratch buffer) is left out of the session. The point is to come back to the same work, not to
+recover changes in this file.
 
 ## The file
 

@@ -252,40 +252,45 @@ const Session = struct {
     /// Starts the editor in `dir` (its working directory, so its root), with these command line arguments.
     /// The editor started with no file and nothing else: what a user gets from `lcod` alone (the other starts give the tests a sample file to work on).
     fn startBare(gpa: std.mem.Allocator, rows: u16, cols: u16) !Session {
-        return startFull(gpa, rows, cols, null, &.{}, "1:1", null, false, null, false);
+        return startFull(gpa, rows, cols, null, &.{}, "1:1", null, false, null, false, false);
     }
 
     fn startIn(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, "1:1", null, false, null, true);
+        return startFull(gpa, rows, cols, dir, args, "1:1", null, false, null, true, false);
     }
 
     /// Like `startIn`, but with no file at all: an empty `untitled` buffer, as the editor now starts. For a test that needs
     /// its own `dir` (a save lands there) and a buffer with no file.
     fn startInUntitled(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, &.{}, "1:1", null, false, null, false);
+        return startFull(gpa, rows, cols, dir, &.{}, "1:1", null, false, null, false, false);
     }
 
     /// Like `startIn`, with version control on (the tests that are not about it keep it off).
     fn startInVcs(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, "1:1", null, true, null, true);
+        return startFull(gpa, rows, cols, dir, args, "1:1", null, true, null, true, false);
     }
 
     /// Like `startIn`, waiting for `ready` on the screen (a message takes the place of the position in the status bar).
     /// The language servers are off in every session (the editor would start a real `zls` for any .zig file), except when
     /// `lsp_server` is given: then it is the command the editor runs for Zig.
     fn startExpecting(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, null, true);
+        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, null, true, false);
     }
 
     /// Like `startExpecting`, with one more environment variable for the editor.
     fn startWithEnv(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, env: ?[2][*:0]const u8) !Session {
-        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, env, true);
+        return startFull(gpa, rows, cols, dir, args, ready, lsp_server, false, env, true, false);
+    }
+
+    /// Like `startWithEnv`, with recovery on (every other start turns it off, as `LCOD_NO_SESSION` is set) and this settings file.
+    fn startRecovery(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, settings: [*:0]const u8) !Session {
+        return startFull(gpa, rows, cols, dir, args, "note.txt", null, false, .{ "LCOD_CONFIG", settings }, true, true);
     }
 
     /// Every other start goes through this one: `vcs` turns version control on (off by default: the tests that are not about it must not run git), `env`
     /// is one more environment variable for the editor. `sample` gives a start with no file the old sample text in a real file
-    /// (see `sample_tmp`); `false` is the editor's own start, an empty untitled buffer.
-    fn startFull(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, vcs: bool, env: ?[2][*:0]const u8, sample: bool) !Session {
+    /// (see `sample_tmp`); `false` is the editor's own start, an empty untitled buffer. `recovery` leaves `LCOD_NO_RECOVERY` unset.
+    fn startFull(gpa: std.mem.Allocator, rows: u16, cols: u16, dir: ?[*:0]const u8, args: []const [*:0]const u8, ready: []const u8, lsp_server: ?[*:0]const u8, vcs: bool, env: ?[2][*:0]const u8, sample: bool, recovery: bool) !Session {
         var sample_tmp: ?std.testing.TmpDir = null;
         errdefer if (sample_tmp) |*t| t.cleanup();
         var sample_root: ?[:0]u8 = null;
@@ -337,6 +342,8 @@ const Session = struct {
             _ = setenv("LCOD_NO_LSP", "1", 1);
             // A child that runs in the repository's own directory must not keep a session there (the next bare start would restore it)
             if (effective_dir == null) _ = setenv("LCOD_NO_SESSION", "1", 1) else _ = unsetenv("LCOD_NO_SESSION");
+            // Recovery too: a test must not read or write the user's copies. One test turns it back on (`startRecovery`).
+            if (recovery) _ = unsetenv("LCOD_NO_RECOVERY") else _ = setenv("LCOD_NO_RECOVERY", "1", 1);
             if (vcs) _ = unsetenv("LCOD_NO_VCS") else _ = setenv("LCOD_NO_VCS", "1", 1);
             if (lsp_server) |path| {
                 _ = unsetenv("LCOD_NO_LSP");
@@ -1112,6 +1119,21 @@ const Dir = struct {
         try std.testing.expectEqualStrings(want, got);
     }
 };
+
+/// Whether a recovery folder under `config/recovery` holds a `.txt` with exactly `want` (the copy an editor keeps).
+fn recoveryHas(d: *Dir, want: []const u8) !bool {
+    var dir = d.tmp.dir.openDir(std.testing.io, "config/recovery", .{ .iterate = true }) catch return false;
+    defer dir.close(std.testing.io);
+    var walker = dir.walk(std.testing.allocator) catch return false;
+    defer walker.deinit();
+    while (try walker.next(std.testing.io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".txt")) continue;
+        const text = entry.dir.readFileAlloc(std.testing.io, entry.basename, std.testing.allocator, .limited(1 << 20)) catch continue;
+        defer std.testing.allocator.free(text);
+        if (std.mem.eql(u8, text, want)) return true;
+    }
+    return false;
+}
 
 /// Runs `git` with `argv` in `dir`. These tests need a real git; when it cannot run (no git, a refusing configuration) the test is skipped.
 fn git(dir: []const u8, argv: []const []const u8) !void {
@@ -2099,7 +2121,7 @@ test "sessions: with no file named the last session comes back and is kept at qu
     try d.write(".lcod/session.zon", ".{ .current = \"b.zig\", .files = .{ .{ .path = \"a.zig\", .line = 1, .col = 0 }, .{ .path = \"b.zig\", .line = 0, .col = 6 } } }");
     {
         // no file named: the session's files are open, b.zig is the current one with the caret where it was
-        var s = try Session.startFull(std.testing.allocator, 24, 80, d.path, &.{}, "const bee", null, false, null, false);
+        var s = try Session.startFull(std.testing.allocator, 24, 80, d.path, &.{}, "const bee", null, false, null, false, false);
         defer s.deinit();
         try s.waitForText("const bee = 1;");
         try s.waitForText("1:7");
@@ -2124,6 +2146,38 @@ test "sessions: with no file named the last session comes back and is kept at qu
     const same = try d.read(".lcod/session.zon");
     defer std.testing.allocator.free(same);
     try std.testing.expect(std.mem.indexOf(u8, same, "a.zig") == null);
+}
+
+test "recovery: unsaved text comes back after the editor was killed, with a note" {
+    var d = try Dir.init(&.{.{ "note.txt", "first line\n" }});
+    defer d.deinit();
+    const settings = try std.fs.path.joinZ(std.testing.allocator, &.{ d.path, "config", "settings.zon" });
+    defer std.testing.allocator.free(settings);
+
+    var s = try Session.startRecovery(std.testing.allocator, 24, 80, d.path, &.{"note.txt"}, settings.ptr);
+    try s.waitForText("note.txt");
+    try s.send("typed ");
+    const want = "typed first line\n";
+    const deadline = Session.nowMs() + 8000;
+    while (!(try recoveryHas(&d, want))) {
+        if (Session.nowMs() >= deadline) {
+            s.dump();
+            s.deinit();
+            return error.CopyNeverWritten;
+        }
+        _ = try s.pump(50);
+    }
+    // A kill, not a quit: the copies must stay, exactly as a crash would leave them.
+    _ = std.c.kill(s.pid, .KILL);
+    var status: c_int = 0;
+    _ = std.c.waitpid(s.pid, &status, 0);
+    s.exited = 137; // reaped already: `deinit` must not kill a pid that may be reused
+    s.deinit();
+
+    var again = try Session.startRecovery(std.testing.allocator, 24, 80, d.path, &.{"note.txt"}, settings.ptr);
+    defer again.deinit();
+    try again.waitForText("typed first line");
+    try again.waitForText("recovered");
 }
 
 test "Shift+F5 stops debugging, and F5 with no launch file opens the launch picker, which offers the language's default and Esc closes" {

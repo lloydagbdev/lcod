@@ -2023,6 +2023,9 @@ pub fn main(init: std.process.Init) !void {
     try rt.configureServers(init.arena.allocator(), init.environ_map);
     const settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
+    // Unsaved text is kept against a crash, next to the settings file (`runtime_recover.zig`). `LCOD_NO_RECOVERY`, like the other
+    // `LCOD_NO_*` switches, turns it off.
+    if (init.environ_map.get("LCOD_NO_RECOVERY") == null) try rt.recoverEnable();
     rt.vcs.enabled = init.environ_map.get("LCOD_NO_VCS") == null;
     var window_clipboard: WindowClipboard = .{ .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
@@ -2056,6 +2059,9 @@ pub fn main(init: std.process.Init) !void {
         _ = try rt.sessionRestore();
     }
     defer if (keep_session) rt.sessionSave() catch {};
+    // The unsaved text a crashed or killed editor left comes back last, after the files and the session are open (whether the
+    // session is kept or not): a recovered buffer that is already open is not overwritten (`runtime_recover.zig`).
+    _ = try rt.recoverRestore();
     try ui.reportEvents(gpa, &rt);
 
     var app: Desktop = .{ .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
@@ -2072,6 +2078,9 @@ pub fn main(init: std.process.Init) !void {
         .sans = .{ .family = "monospace", .px = @floatFromInt(rt.settings.shell_font_size) },
     });
     if (app.failed) |err| return err;
+    // A quit the user asked for means the recovered copies are not needed; a closed window, an error or a signal is not a
+    // quit, and keeps them (so does `deinit`). Never in a `defer`: only here is it known why the window went.
+    if (!app.ui.running) rt.recoverDiscard();
 }
 
 test "typing arrives as events in a headless window, and what is drawn can be read back" {

@@ -2317,7 +2317,10 @@ pub const Ui = struct {
 
     /// Puts the selected text on the clipboard.
     pub fn copy(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
+        if (ui.hostPaneFocused()) {
+            ui.terminal_request = .copy;
+            return;
+        }
         const text = (try rt.copyText(gpa)) orelse return ui.say(gpa, "nothing selected to copy", .{});
         defer gpa.free(text);
         try ui.took(gpa, "copied", text);
@@ -2325,7 +2328,7 @@ pub const Ui = struct {
 
     /// Puts the selected text on the clipboard and deletes it (one undo step).
     pub fn cut(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
+        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal's text cannot be cut", .{});
         const text = (try rt.cut(gpa)) orelse return ui.say(gpa, "nothing selected to cut", .{});
         defer gpa.free(text);
         try ui.took(gpa, "cut", text);
@@ -2351,7 +2354,11 @@ pub const Ui = struct {
     /// Copy or cut to the system clipboard. Where that is the ordinary clipboard this is the same as `copy` and `cut`;
     /// otherwise the text goes to both, so Ctrl+V still has it.
     pub fn copySystem(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, delete: bool) !void {
-        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
+        if (ui.hostPaneFocused()) {
+            if (delete) return ui.say(gpa, "a terminal's text cannot be cut", .{});
+            ui.terminal_request = .copy;
+            return;
+        }
         if (!ui.clipboard.hasSystem()) return if (delete) ui.cut(gpa, rt) else ui.copy(gpa, rt);
         const text = (if (delete) try rt.cut(gpa) else try rt.copyText(gpa)) orelse
             return ui.say(gpa, "nothing selected to {s}", .{if (delete) "cut" else "copy"});

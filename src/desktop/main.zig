@@ -21,6 +21,7 @@ const panes = @import("panes.zig");
 const theme = @import("theme.zig");
 const terminals = @import("terminals.zig");
 const term_keys = @import("term_keys.zig");
+const term_select = @import("term_select.zig");
 const term_view = @import("term_view.zig");
 const pane_bar = @import("pane_bar.zig");
 const term = @import("term");
@@ -78,6 +79,14 @@ fn stepFontSize(current: f32, action: keymap.FontAction, setting: f32) f32 {
         .smaller => @max(lo, @max(lo, current) - 1),
         .reset => setting,
     };
+}
+
+/// A cell index from a fractional one (the pointer's position over a grid), held to `0..last`; a value that is not a number is the first
+/// cell. Negative values (a pointer left of or above the grid) go to 0, large ones (right or below) to `last`.
+fn cellIndex(value: f32, last: u16) u16 {
+    if (!(value > 0)) return 0;
+    if (value >= @as(f32, @floatFromInt(last))) return last;
+    return @intFromFloat(@floor(value));
 }
 
 /// The direct bindings: the editor core's command for a gris key. The interface owns them (and the shortcuts, like
@@ -1469,7 +1478,7 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
                 const local: gris.Rect = .{ .x = 0, .y = 0, .w = r.w, .h = r.h };
                 // the lock's dot keeps out of the controls while they show
                 const dot: ?gris.Rect = if (!session.locked) null else if (shown) pane_bar.dotBeside(local, grab_h) else term_view.lockDot(local);
-                term_view.draw(canvas, buffer, pal, session.term, local, here, dot);
+                term_view.draw(canvas, buffer, pal, session.term, local, here, dot, session.selection);
             } else canvas.rect(.{ .w = r.w, .h = r.h }, .{ .fill = pal.bg });
         } else if (view) |v| {
             // with a terminal focused no file pane looks focused: the core's focus is still on its last file
@@ -1559,6 +1568,8 @@ const Desktop = struct {
     divider: ?tiles.Layout.Divider = null,
     /// The pane being dragged by its grab handle, from the press on the handle to the release: a file's or a terminal's.
     grab: ?tiles.Pane = null,
+    /// The terminal whose cells were pressed and are being dragged over, from the press to the release (or the pane's, the window focus's end).
+    term_drag: ?terminals.Id = null,
     /// The settings' text sizes have been put on the context's faces (the first turn, whether `main` made the window or a test's driver did).
     fonts_applied: bool = false,
     /// The window's terminal panes (`docs/design-terminal.md`), and how one is started; null where there are none (`ui.terminal_supported`).
@@ -1929,6 +1940,111 @@ const Desktop = struct {
         return t.focusedTerm();
     }
 
+    /// A terminal's pane, in window pixels; null when its tile is gone.
+    fn termRect(app: *const Desktop, id: terminals.Id) ?gris.Rect {
+        const t = if (app.tiles) |*t| t else return null;
+        const pane = t.paneOfTerm(id) orelse return null;
+        return t.layout().rectOf(pane);
+    }
+
+    /// A cell of a terminal's grid under the pointer, and whether the pointer is above or below the grid (where a drag scrolls the
+    /// history). A pointer outside the grid is held to its nearest edge; the row is the whole history's (`viewTop` plus the cell row).
+    const TermHit = struct {
+        point: term_select.Point,
+        row: u16,
+        col: u16,
+        above: bool,
+        below: bool,
+    };
+
+    fn termHit(rect: gris.Rect, session: *const terminals.Session, cw: f32, lh: f32, x: f32, y: f32) TermHit {
+        const grid_x = rect.x + term_view.inset;
+        const grid_y = rect.y + term_view.inset;
+        const cols = @max(1, session.cols);
+        const rows = @max(1, session.rows);
+        const above = y < grid_y;
+        const below = y >= grid_y + @as(f32, @floatFromInt(rows)) * lh;
+        const raw_col: f32 = if (cw > 0) (x - grid_x) / cw else 0;
+        const raw_row: f32 = if (lh > 0) (y - grid_y) / lh else 0;
+        const col = cellIndex(raw_col, cols - 1);
+        const row = cellIndex(raw_row, rows - 1);
+        return .{
+            .point = .{ .col = col, .row = session.term.viewTop() + row },
+            .row = row,
+            .col = col,
+            .above = above,
+            .below = below,
+        };
+    }
+
+    /// A press on a terminal's cells: the pane takes the focus and a selection starts there. One click selects by cells, two by a word,
+    /// three by a line; Shift extends the selection the pane already has. The terminal's own `Mouse` counts the clicks, so the file
+    /// panes' clicks are not disturbed.
+    fn startTermSelection(app: *Desktop, id: terminals.Id, rect: gris.Rect, cw: f32, lh: f32, x: f32, y: f32, shift: bool) void {
+        const session = app.terms.get(id) orelse return;
+        const target = termHit(rect, session, cw, lh, x, y);
+        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(app.rt.io, .awake).nanoseconds, std.time.ns_per_ms));
+        _ = session.mouse.press(now_ms, target.row, target.col, shift);
+        if (shift) {
+            if (session.selection) |*sel| sel.extend(target.point) else session.selection = term_select.Selection.begin(target.point, .cell);
+        } else {
+            const unit: term_select.Unit = switch (session.mouse.clicks) {
+                2 => .word,
+                3 => .line,
+                else => .cell,
+            };
+            session.selection = term_select.Selection.begin(target.point, unit);
+        }
+        app.term_drag = id;
+    }
+
+    /// A drag with the button down over a terminal: extends its selection; above or below the grid it scrolls one row a turn and extends
+    /// to the new edge. Only the scroll asks for a frame soon (the pointer's own moves wake the window anyway).
+    fn dragTerminal(app: *Desktop, cx: *gris.Context, cw: f32, lh: f32) void {
+        const id = app.term_drag orelse return;
+        const session = app.terms.get(id) orelse {
+            app.term_drag = null;
+            return;
+        };
+        if (!session.mouse.down) {
+            app.term_drag = null;
+            return;
+        }
+        const rect = app.termRect(id) orelse {
+            app.endTermDrag();
+            return;
+        };
+        const target = termHit(rect, session, cw, lh, cx.pointer.x, cx.pointer.y);
+        if (target.above or target.below) {
+            session.term.scroll(if (target.above) -1 else 1);
+            session.term.refresh() catch {};
+            const edge = termHit(rect, session, cw, lh, cx.pointer.x, cx.pointer.y);
+            if (session.selection) |*sel| sel.extend(edge.point);
+            cx.wakeAfter(0.03);
+            cx.requestRedraw();
+        } else if (session.mouse.drag(target.row, target.col) != null) {
+            if (session.selection) |*sel| sel.extend(target.point);
+            cx.requestRedraw();
+        }
+    }
+
+    /// Ends a terminal's selection drag (the button, the window's focus or the pane went away); the selection itself stays.
+    fn endTermDrag(app: *Desktop) void {
+        if (app.term_drag) |id| if (app.terms.get(id)) |session| session.mouse.release();
+        app.term_drag = null;
+    }
+
+    /// The focused terminal's selection to the clipboard, and how many characters it was. With nothing selected the clipboard is untouched.
+    fn copyTerminal(app: *Desktop, id: terminals.Id) !void {
+        const session = app.terms.get(id) orelse return;
+        const chosen = session.selection orelse return app.ui.say(app.gpa, "nothing selected to copy", .{});
+        const text = (try chosen.text(app.gpa, session.term)) orelse return app.ui.say(app.gpa, "nothing selected to copy", .{});
+        defer app.gpa.free(text);
+        if (!app.ui.clipboard.set(text)) return app.ui.say(app.gpa, "copied: there is no clipboard to put it on", .{});
+        const chars = std.unicode.utf8CountCodepoints(text) catch text.len;
+        try app.ui.say(app.gpa, "copied {d} characters", .{chars});
+    }
+
     /// Who a key is for, when a terminal has the focus and lcod has no chord, picker, prompt or pane mode open; null otherwise (the key is
     /// the editor's, as in a file pane).
     fn terminalKey(app: *Desktop, k: gris.KeyEvent) ?term_keys.Decision {
@@ -1973,8 +2089,7 @@ const Desktop = struct {
                 app.close_armed = null;
                 app.terms.paste(app.gpa, id, text) catch |err| std.log.warn("cannot paste into a terminal: {s}", .{@errorName(err)});
             },
-            // TODO: the selection to the clipboard
-            .copy => {},
+            .copy => if (app.focusedTerm()) |id| try app.copyTerminal(id),
         }
     }
 
@@ -2082,8 +2197,11 @@ const Desktop = struct {
                         try ui.paste(gpa, rt);
                         app.drop_text = true;
                     },
-                    // TODO: copy the selection
-                    .copy => app.drop_text = true,
+                    .copy => {
+                        // asks the shared UI for the terminal's selection; `serveTerminalRequest` below copies it
+                        try ui.copy(gpa, rt);
+                        app.drop_text = true;
+                    },
                     .toggle_lock => {
                         if (app.focusedTerm()) |id| {
                             if (app.terms.get(id)) |session| session.locked = !session.locked;
@@ -2148,6 +2266,7 @@ const Desktop = struct {
                 if (!b.pressed) {
                     app.divider = null;
                     if (app.grab) |pane| try app.dropPane(pane, b.x, b.y);
+                    app.endTermDrag();
                     app.pointer.release();
                 } else if (!ui.modal()) {
                     // a press on a control at a pane's top right is the control's: no caret, no program, no divider
@@ -2170,10 +2289,10 @@ const Desktop = struct {
                                 app.tiles.?.state.setFocus(leaf.pane);
                                 return;
                             }
-                            // a click in a terminal tile gives it the focus; the core's view keeps its own
-                            if (app.tiles.?.termOf(leaf.pane) != null) {
-                                app.tiles.?.state.setFocus(leaf.pane);
-                                app.tiles.?.last_view = rt.focusedView();
+                            // a press in a terminal's cells gives it the focus and starts a selection there; the core's view keeps its own
+                            if (app.tiles.?.termOf(leaf.pane)) |id| {
+                                try app.focusPane(leaf.pane);
+                                app.startTermSelection(id, leaf.rect, metrics(buffer).cell_width, buffer.line_height, b.x, b.y, b.mods.shift);
                                 return;
                             }
                         }
@@ -2196,7 +2315,10 @@ const Desktop = struct {
                     }
                 }
             },
-            .focus => |f| if (!f) app.pointer.release(), // the release may never arrive once focus is gone
+            .focus => |f| if (!f) { // the release may never arrive once focus is gone
+                app.endTermDrag();
+                app.pointer.release();
+            },
         }
     }
 
@@ -2236,6 +2358,11 @@ const Desktop = struct {
         if (app.grab) |pane| if (app.tiles) |*t| {
             if (t.state.tree.leafOf(pane) == null) app.grab = null;
         };
+        // The same for a terminal's selection drag: the selection stays, but the drag is over when its pane is gone.
+        if (app.term_drag) |id| {
+            const gone = if (app.tiles) |*t| t.paneOfTerm(id) == null else true;
+            if (gone or app.terms.get(id) == null) app.endTermDrag();
+        }
         if (app.close_armed) |armed| if (app.focusedTerm() != armed) {
             app.close_armed = null;
         };
@@ -2263,6 +2390,11 @@ const Desktop = struct {
         }
 
         app.pointerShape(cx);
+
+        // a terminal's selection drag is its own (it starts no editor selection): extend it, or scroll the history at the grid's edge
+        if (app.term_drag != null and !ui.modal()) {
+            app.dragTerminal(cx, metrics(buffer).cell_width, buffer.line_height);
+        }
 
         // a drag: the loop sends no motion events, but the context says where the pointer is; ask for frames while the button is down
         if (app.pointer.down and !ui.modal()) {

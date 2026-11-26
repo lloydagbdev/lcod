@@ -1,6 +1,7 @@
 //! The window's running terminals, by id: start, poll, type, paste, resize, lock, end. Nothing here draws, blocks or knows a pane
 //! (`docs/design-terminal.md`). The tests (`terminals_test.zig`) are the specification and use stand-in pty and emulator.
 const std = @import("std");
+const keymap = @import("keymap");
 const term = @import("term");
 const term_select = @import("term_select.zig");
 
@@ -29,6 +30,8 @@ pub const Session = struct {
     locked: bool = false,
     /// The text the mouse selected; typing, pasting and a new size clear it.
     selection: ?term_select.Selection = null,
+    /// The click count and drag state of this terminal's mouse selection, kept apart from the file panes' `Mouse`.
+    mouse: keymap.Mouse = .{},
     /// Input the pty has not taken yet.
     pending: std.ArrayList(u8) = .empty,
     cols: u16,
@@ -127,7 +130,9 @@ pub const Terminals = struct {
     /// into the history returns to the live screen. Unknown or ended id: nothing.
     pub fn send(t: *Terminals, gpa: std.mem.Allocator, id: Id, bytes: []const u8) !void {
         const s = t.get(id) orelse return;
-        if (s.ended or bytes.len == 0) return;
+        if (s.ended) return;
+        s.selection = null;
+        if (bytes.len == 0) return;
         s.term.scroll(std.math.maxInt(i32));
         _ = flushPending(s);
         queue(s, gpa, bytes) catch |e| switch (e) {
@@ -142,6 +147,7 @@ pub const Terminals = struct {
     pub fn paste(t: *Terminals, gpa: std.mem.Allocator, id: Id, text: []const u8) !void {
         const s = t.get(id) orelse return;
         if (s.ended) return;
+        s.selection = null;
         const bracketed = s.term.modes().bracketed_paste;
 
         var out: std.ArrayList(u8) = .empty;
@@ -170,6 +176,7 @@ pub const Terminals = struct {
         const s = t.get(id) orelse return;
         if (cols == 0 or rows == 0) return;
         if (s.cols == cols and s.rows == rows) return;
+        s.selection = null;
         s.cols = cols;
         s.rows = rows;
         s.pty.resize(cols, rows) catch {};

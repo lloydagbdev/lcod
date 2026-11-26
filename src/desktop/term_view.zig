@@ -1,6 +1,7 @@
 //! How a terminal pane looks: its cells, its cursor and the lock's dot. Draws only; the sessions are `terminals.zig`'s.
 const gris = @import("gris");
 const term = @import("term");
+const term_select = @import("term_select.zig");
 const theme = @import("theme.zig");
 
 /// The emulator's own types (the `term` module is the lower-layer root: the pty and the emulator together).
@@ -19,7 +20,8 @@ const bold_shift: f32 = 1.0;
 
 /// Paints one terminal's screen into `pane` (already translated and clipped by the caller). The pane's background is the theme's, not the
 /// emulator's; `focused` is whether this tile has the focus (the cursor hollow when it does not), `lock_dot` where the lock's dot goes (null
-/// draws none: the pane is unlocked). The caller places it, because the pane's controls take its corner.
+/// draws none: the pane is unlocked), `selection` what the mouse selected (null: nothing). The caller places it, because the pane's controls
+/// take its corner.
 pub fn draw(
     canvas: *gris.Canvas,
     font: *gris.Font,
@@ -28,6 +30,7 @@ pub fn draw(
     pane: gris.Rect,
     focused: bool,
     lock_dot: ?gris.Rect,
+    selection: ?term_select.Selection,
 ) void {
     const cw = font.cell_width;
     const lh = font.line_height;
@@ -38,6 +41,8 @@ pub fn draw(
     const grid: gris.Rect = .{ .x = pane.x + inset, .y = pane.y + inset, .w = pane.w - 2 * inset, .h = pane.h - 2 * inset };
     const default_fg = screen.foreground();
     const baseline_off = (lh - (font.ascent + font.descent)) / 2 + font.ascent;
+    const selected = if (selection) |s| s.range(screen) else null;
+    const view_top = screen.viewTop();
 
     var y: u16 = 0;
     while (y < rows) : (y += 1) {
@@ -46,6 +51,8 @@ pub fn draw(
             const cell = screen.cell(x, y) orelse continue;
             const r = cellRect(grid, cw, lh, x, y);
             if (cell.bg) |bg| canvas.rect(r, .{ .fill = rgb(bg) });
+            // the mouse's selection, over the cell's own background and under the glyph (empty cells and wide tails too)
+            if (selected) |sel| if (sel.contains(x, view_top + y)) canvas.rect(r, .{ .fill = pal.selection });
             if (cell.skip) continue;
 
             const fg = if (same(cell.fg, default_fg)) pal.text else rgb(cell.fg);

@@ -48,6 +48,7 @@ const runtime_breakpoints = @import("runtime_breakpoints.zig");
 const runtime_dap = @import("runtime_dap.zig");
 const runtime_marks = @import("runtime_marks.zig");
 const runtime_session = @import("runtime_session.zig");
+const runtime_recover = @import("runtime_recover.zig");
 const diff_view = @import("diff_view.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
@@ -141,6 +142,8 @@ pub const Runtime = struct {
     vcs: runtime_vcs.State = .{},
     /// The user's marks of the project and the file they are kept in: see `runtime_marks.zig`.
     marks: runtime_marks.State = .{},
+    /// Copies of unsaved text, kept against a crash. Off until `recoverEnable`: see `runtime_recover.zig`.
+    recovery: runtime_recover.State = .{},
     /// The user's settings (`settings.zig`): the defaults until `loadSettings` reads the file. The strings in it live in `settings_arena`.
     settings: settings_mod.Settings = .{},
     settings_arena: ?std.heap.ArenaAllocator = null,
@@ -198,6 +201,7 @@ pub const Runtime = struct {
         rt.dap.deinit(rt.gpa);
         rt.vcs.deinit(rt.gpa);
         rt.marks.deinit(rt.gpa);
+        rt.recovery.deinit(rt.gpa, rt.io);
         rt.syn.deinit(rt.gpa);
         rt.expand.deinit(rt.gpa);
         rt.recent.deinit(rt.gpa);
@@ -1188,6 +1192,7 @@ pub const Runtime = struct {
             rt.syncWatch();
             rt.watch_changed = rt.watch.take();
         }
+        try runtime_recover.service(rt); // before the disk check's early return: it has its own times
         try rt.serviceVcs(); // the branch, and the marks once the text is quiet (nothing at all when it is off)
         const now = std.Io.Timestamp.now(rt.io, .awake);
         const watched = rt.diskWatched();
@@ -1280,7 +1285,7 @@ pub const Runtime = struct {
     /// that could not be watched), and the time left when version control waits out its interval after an event. A host that sleeps for input and nothing else gets
     /// the idle CPU down to nothing.
     pub fn idleWake(rt: *const Runtime) f32 {
-        return rt.vcsIdleWake(rt.baseIdleWake());
+        return runtime_recover.idleWake(rt, rt.vcsIdleWake(rt.baseIdleWake()));
     }
 
     fn baseIdleWake(rt: *const Runtime) f32 {
@@ -1687,6 +1692,10 @@ pub const Runtime = struct {
     pub const diffVersion = diff_view.diffVersion;
     pub const sessionSave = runtime_session.sessionSave;
     pub const sessionRestore = runtime_session.sessionRestore;
+    /// Unsaved text kept against a crash (`runtime_recover.zig`).
+    pub const recoverEnable = runtime_recover.enable;
+    pub const recoverRestore = runtime_recover.restore;
+    pub const recoverDiscard = runtime_recover.discard;
     pub const recentDirs = runtime_recent.recentDirs;
     pub const freeRecent = runtime_recent.freeRecent;
     /// The changed hunks of the open files, and the breakpoints, as lists of places: see `runtime_changes.zig` and `runtime_breakpoints.zig`.

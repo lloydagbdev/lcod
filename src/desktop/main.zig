@@ -4630,3 +4630,11 @@ test "a dock open in a window smaller than its minimum draws without a panic (he
     try std.testing.expectEqual(@as(?keymap.panes.Dock, .bottom), app.ui.dockFocused());
     try std.testing.expect(dockLeaf(&h, .left) != null);
 }
+
+// the terminal panes' parts and their tests (`docs/design-terminal.md`)
+test {
+    _ = @import("terminals.zig");
+    _ = @import("terminals_test.zig");
+    _ = @import("term_keys.zig");
+    _ = @import("term_keys_test.zig");
+}

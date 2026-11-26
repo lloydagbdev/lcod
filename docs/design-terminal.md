@@ -1,0 +1,57 @@
+# Terminal panes (window editor)
+
+Decided 2026-11-26. The desktop editor can show a terminal in a tiled pane, beside files. The terminal editor does not (you are already in
+a terminal): an explicit exception to "both interfaces or neither". It answers the chords with "terminal panes are a window editor feature".
+
+## Pieces
+
+- `src/term` (done): the pty and the emulator, behind two handles. Knows no window.
+- `src/desktop/terminals.zig`: the running terminals, by id: start, poll, type, paste, resize, lock, end. Draws nothing.
+- `src/desktop/term_keys.zig`: pure: who a key is for, and what bytes it sends.
+- `src/desktop/panes.zig`: a tile holds a view or a terminal id.
+- `src/keymap`: the two shell actions and what pane commands do when a pane without a view has the focus.
+
+The core knows nothing of terminals.
+
+## A terminal pane is not a view
+
+A tile holds `view` or `term`. As with a dock, a focused terminal leaves the core's focused view where it was (on the last file pane), so a file
+opened from the palette appears there and no editor command needs to know about terminals. `Backend.list` names views only, so the shared
+`syncPanes` never sees a terminal. `Backend.host` is how the shared pane commands reach a focused terminal:
+
+| command with a terminal focused | does |
+|---|---|
+| focus left/right/up/down | moves from the terminal to what lies that way |
+| split | opens another terminal on that side |
+| close | ends the terminal and closes its pane; never `view.close` |
+| exchange, resize | the terminal's pane |
+| paste | the clipboard goes to the program |
+| copy, cut | says there is nothing to copy (no selection yet) |
+
+## Input and the lock
+
+| key | unlocked (the default) | locked |
+|---|---|---|
+| Alt+K (leader), Alt+W, Alt+arrows, Alt+1/2/3, Alt+Shift+1/2/3 | lcod | program |
+| text size keys (Ctrl and `+`, `-`, `0`) | lcod | program |
+| Ctrl+Shift+V | paste | paste |
+| Ctrl+Shift+Delete | nothing | unlocks; never sent |
+| every other key, Ctrl+C, Ctrl+Q, Esc and F-keys included | program | program |
+
+While lcod has a chord, a picker, a prompt or a pane mode open, keys are lcod's. `Alt+K w t` opens a terminal below the focused pane,
+`Alt+K w i` locks the focused one. A locked pane shows a dot in its top right corner and nothing else.
+
+## Behaviour
+
+- The shell is `$SHELL`, else `/bin/sh` (`%COMSPEC%` on Windows), started in the editor's root.
+- The pane closes when the shell ends.
+- Output is read from `update`, a bounded amount per terminal per turn; the pty descriptors join the runtime's watch set. gris cannot be woken
+  by a descriptor on Windows, so there the window asks for a turn every few tens of milliseconds while a terminal is open.
+- Typing returns a scrolled-back view to the live screen. The wheel scrolls the history.
+- `-Dterminal=false` builds without an emulator; opening a terminal then says so.
+- Windows cross-compiles use the GNU ABI (`-Dtarget=x86_64-windows-gnu`): ghostty does not cross-compile for MSVC.
+
+## Not yet
+
+Selecting and copying with the mouse; mouse reporting to programs; dragging a terminal pane by its bar; keeping terminals in the session;
+asking before a quit ends a running program.

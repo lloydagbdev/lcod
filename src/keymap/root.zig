@@ -148,6 +148,9 @@ pub const Shell = enum {
     pane_focus_down,
     pane_exchange_left,
     pane_exchange_right,
+    /// The window's terminal panes (`docs/design-terminal.md`): open one below the focused pane, and give the focused one every key.
+    terminal_open,
+    terminal_lock,
     pane_exchange_up,
     pane_exchange_down,
     /// Docks: show or hide the left, right or bottom dock (`Alt+1`, `Alt+2`, `Alt+3`), and send the focused dock's contents to another dock (`Alt+Shift+1/2/3`).
@@ -335,6 +338,8 @@ pub const root: []const Entry = &.{
             .{ .key = 'b', .label = "bottom", .node = .{ .run = .{ .shell = .dock_send_bottom } } },
         } } },
         .{ .key = 's', .label = "resize", .node = .{ .run = .{ .shell = .pane_resize } } },
+        .{ .key = 't', .label = "terminal (window)", .node = .{ .run = .{ .shell = .terminal_open } } },
+        .{ .key = 'i', .label = "lock terminal input", .node = .{ .run = .{ .shell = .terminal_lock } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "view.close" } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "view.next" } } },
         .{ .key = 'p', .node = .{ .run = .{ .editor = "view.previous" } } },
@@ -402,6 +407,8 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_split_up => "Split pane up",
         .pane_split_down => "Split pane down",
         .diff_pane => "Diff view",
+        .terminal_open => "Open terminal",
+        .terminal_lock => "Lock terminal input",
         .dock_left => "Left dock",
         .dock_right => "Right dock",
         .dock_bottom => "Bottom dock",
@@ -422,6 +429,8 @@ pub fn shellLabel(s: Shell) []const u8 {
 /// One sentence for what a shell action does, for the which-key list and the palette (the editor's actions have theirs in the catalog).
 pub fn shellDescription(s: Shell) []const u8 {
     return switch (s) {
+        .terminal_open => "Open a terminal in a new pane below this one (window editor).",
+        .terminal_lock => "Give the focused terminal every key, lcod's own included, until Ctrl+Shift+Delete.",
         .quit => "Quit; asks again if any buffer has unsaved changes.",
         .buffer_list => "Show the open buffers in a picker.",
         .file_open => "Open the file picker.",
@@ -972,6 +981,8 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
     .{ .chord = "wmk", .runs = "shell:pane_exchange_up" },
     .{ .chord = "wml", .runs = "shell:pane_exchange_right" },
+    .{ .chord = "wt", .runs = "shell:terminal_open" },
+    .{ .chord = "wi", .runs = "shell:terminal_lock" },
     .{ .chord = "wdl", .runs = "shell:dock_left" },
     .{ .chord = "wdr", .runs = "shell:dock_right" },
     .{ .chord = "wdb", .runs = "shell:dock_bottom" },
@@ -1091,6 +1102,7 @@ test {
     _ = @import("fuzzy.zig");
     _ = @import("goto.zig");
     _ = @import("finder.zig");
+    _ = @import("ui_term_panes_test.zig");
     _ = @import("mouse.zig");
     _ = @import("overlay.zig");
     _ = @import("shortcuts.zig");

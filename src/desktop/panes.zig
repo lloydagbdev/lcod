@@ -7,6 +7,7 @@ const std = @import("std");
 const gris = @import("gris");
 const editor = @import("editor");
 const keymap = @import("keymap");
+const terminals = @import("terminals.zig");
 
 const tiles = @import("tiles");
 const State = tiles.State(editor.ViewId);
@@ -23,6 +24,43 @@ pub const Tiles = struct {
         var s: State = .{ .tree = tiles.Tree.init(0), .tuning = tuning, .focus = 0, .last_tile = 0 };
         s.contents[0] = first;
         return .{ .state = s, .body = body };
+    }
+
+    // Terminal panes (`docs/design-terminal.md`): a tile holds a view or a terminal. Unit A: `State(Content)` with
+    // `Content = union(enum) { view: editor.ViewId, term: terminals.Id }`.
+
+    /// A new tile for terminal `id` on side `dir` of the focused tile (the core's focused view's tile when a dock has the focus); it takes the
+    /// focus. `TooManyPanes` when the tiles are full, and nothing changes.
+    pub fn openTerm(t: *Tiles, dir: Dir, id: terminals.Id) Error!void {
+        _ = t;
+        _ = dir;
+        _ = id;
+        @panic("TODO");
+    }
+
+    /// Takes terminal `id`'s tile out. A focus that was on it goes to the tile that takes its room. False when there is no such terminal.
+    pub fn closeTerm(t: *Tiles, id: terminals.Id) bool {
+        _ = t;
+        _ = id;
+        @panic("TODO");
+    }
+
+    /// The terminal a tile holds; null for a view's tile and for a dock.
+    pub fn termOf(t: *const Tiles, pane: tiles.Pane) ?terminals.Id {
+        _ = t;
+        _ = pane;
+        @panic("TODO");
+    }
+
+    pub fn paneOfTerm(t: *const Tiles, id: terminals.Id) ?tiles.Pane {
+        _ = t;
+        _ = id;
+        @panic("TODO");
+    }
+
+    pub fn focusedTerm(t: *const Tiles) ?terminals.Id {
+        _ = t;
+        @panic("TODO");
     }
 
     pub fn setBody(t: *Tiles, body: gris.Rect) void {
@@ -483,4 +521,70 @@ test "docks in a body smaller than their minimum stay harmless, and a resize sto
     // every open dock is still there, and a resize of one is bounded: the room is already the limit, so it says it cannot move rather than panic
     try std.testing.expect(!b.docks.?.resize(b.ctx, .left, true));
     try std.testing.expect(!b.docks.?.resize(b.ctx, .bottom, false));
+}
+
+test "a terminal tile is beside the views, has the focus, and is not a view" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const a: terminals.Id = @fromBackingInt(7);
+    try t.openTerm(.down, a);
+    try std.testing.expectEqual(@as(?terminals.Id, a), t.focusedTerm());
+    try std.testing.expectEqual(@as(usize, 1), b.count()); // views only: the shared sync never sees it
+    try std.testing.expectEqual(@as(usize, 2), t.state.tree.count());
+    const pane = t.paneOfTerm(a).?;
+    try std.testing.expect(t.viewOf(pane) == null);
+    try std.testing.expectEqual(@as(?terminals.Id, a), t.termOf(pane));
+    try std.testing.expect(t.termOf(t.paneOf(vw(1)).?) == null);
+    try std.testing.expect(t.layout().rectOf(pane).?.y > rectOf(&t, vw(1)).y);
+    try std.testing.expect(b.host.?.vt.focused(b.host.?.ctx));
+    // the core's focused view has not moved, and following it leaves the focus on the terminal
+    t.follow(vw(1));
+    try std.testing.expectEqual(@as(?terminals.Id, a), t.focusedTerm());
+}
+
+test "focus moves into and out of a terminal tile, and follows a view the core focuses" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    try b.split(vw(1), .right, vw(2));
+    t.follow(vw(1));
+    try t.openTerm(.down, @fromBackingInt(1)); // (1 over terminal) | 2
+    const docks = b.docks.?;
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .up));
+    try std.testing.expect(t.focusedTerm() == null);
+    // a view's neighbour is a view or nothing; the terminal is reached through `focus_toward`
+    try std.testing.expect(b.neighbour(vw(1), .down) == null);
+    try std.testing.expect(docks.focus_toward(b.ctx, vw(1), .down));
+    try std.testing.expect(t.focusedTerm() != null);
+    // sideways from the terminal to the other view: the host makes it the core's focus through `follow`
+    t.follow(vw(2));
+    try std.testing.expect(t.focusedTerm() == null);
+}
+
+test "closing a terminal tile, and the views' close, leave the other kind alone" {
+    var t = Tiles.init(vw(1), test_body, .{});
+    const b = t.backend();
+    const a: terminals.Id = @fromBackingInt(1);
+    try t.openTerm(.right, a);
+    try std.testing.expectError(error.LastPane, b.close(vw(1))); // the last view stays, terminal or not
+    const host = b.host.?;
+    host.vt.close(host.ctx);
+    // `close` only takes the tile out; the window sees the id is gone and ends the program
+    try std.testing.expect(t.paneOfTerm(a) == null);
+    try std.testing.expectEqual(@as(usize, 1), t.state.tree.count());
+    try std.testing.expect(t.focusedTerm() == null);
+    try std.testing.expect(!t.closeTerm(a));
+}
+
+test "terminals count against the tiles' limit, and exchange moves a terminal" {
+    var t = Tiles.init(vw(0), test_body, .{});
+    const b = t.backend();
+    try t.openTerm(.right, @fromBackingInt(1));
+    const x = t.layout().rectOf(t.paneOfTerm(@fromBackingInt(1)).?).?.x;
+    const host = b.host.?;
+    try std.testing.expect(host.vt.exchange(host.ctx, .left));
+    try std.testing.expect(t.layout().rectOf(t.paneOfTerm(@fromBackingInt(1)).?).?.x < x);
+    var n: u32 = 2;
+    while (t.state.tree.count() < tiles.max_panes) : (n += 1) try t.openTerm(.right, @fromBackingInt(n));
+    try std.testing.expectError(error.TooManyPanes, t.openTerm(.down, @fromBackingInt(99)));
+    try std.testing.expectError(error.TooManyPanes, b.split(vw(0), .down, vw(5)));
 }

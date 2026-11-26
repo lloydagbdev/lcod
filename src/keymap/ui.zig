@@ -89,6 +89,10 @@ pub const Ui = struct {
     theme_request: ?[]u8 = null,
     /// A text size change a chord or the palette asked for, until the host takes it (`takeFontRequest`).
     font_request: ?keymap.FontAction = null,
+    /// The window editor sets it: it has terminal panes. The terminal leaves it false.
+    terminal_supported: bool = false,
+    /// What a chord, the palette or a pane command asked of the host's terminals, until it takes it (`takeTerminalRequest`).
+    terminal_request: ?TerminalRequest = null,
     /// The panes (split views): the tree of which view is drawn where (`keymap.panes`), made on the first `syncPanes`. The host says how big the place for
     /// the panes is (`setPaneArea`) and draws each of `placedPanes`; the core's views are what `syncPanes` follows.
     panes: ?keymap.panes.Layout = null,
@@ -1078,6 +1082,8 @@ pub const Ui = struct {
                 .launch_pick => try ui.showLaunchPicker(gpa, rt),
                 .theme_pick => try ui.showThemePicker(gpa, rt),
                 .theme_reload => try ui.askThemeReload(gpa),
+                // TODO(unit A)
+                .terminal_open, .terminal_lock => {},
                 .font_bigger => try ui.askFont(gpa, .bigger),
                 .font_smaller => try ui.askFont(gpa, .smaller),
                 .font_reset => try ui.askFont(gpa, .reset),
@@ -1258,6 +1264,27 @@ pub const Ui = struct {
         var buf: [3]PlacedDock = undefined;
         for (ui.placedDocks(&buf)) |p| if (p.dock == d) return if (p.rect.h > 1) p.rect.h - 1 else 0;
         return 0;
+    }
+
+    pub const TerminalRequest = union(enum) {
+        /// A new terminal on that side of the focused pane, with the focus.
+        open: keymap.panes.Dir,
+        /// Lock the focused terminal.
+        lock,
+        /// The clipboard's text to the focused terminal.
+        paste,
+    };
+
+    pub fn takeTerminalRequest(ui: *Ui) ?TerminalRequest {
+        const request = ui.terminal_request;
+        ui.terminal_request = null;
+        return request;
+    }
+
+    /// A pane without a view (a terminal) has the focus.
+    pub fn hostPaneFocused(ui: *Ui) bool {
+        const host = ui.paneBackend().host orelse return false;
+        return host.vt.focused(host.ctx);
     }
 
     /// The dock that has the focus (so typing must not reach a buffer: an empty dock takes no text), for either kind of layout.

@@ -116,6 +116,24 @@ pub const Backend = struct {
     vt: *const VTable,
     /// How docks work in this layout; null when it has none (the shared UI then says so and does nothing).
     docks: ?*const DockVTable = null,
+    /// Panes that show no view (the window's terminals); null where there are none.
+    host: ?Host = null,
+
+    /// A pane without a view that can have the focus. As with a dock, the core's focused view stays the file pane it was, so the pane commands
+    /// ask here first (`docs/design-terminal.md`). Moving the focus from it, and into it, is `DockVTable.focus_toward`'s.
+    pub const Host = struct {
+        ctx: *anyopaque,
+        vt: *const HostVTable,
+    };
+
+    pub const HostVTable = struct {
+        /// One of them has the focus.
+        focused: *const fn (ctx: *anyopaque) bool,
+        /// Ends what the focused one holds and takes its pane out.
+        close: *const fn (ctx: *anyopaque) void,
+        exchange: *const fn (ctx: *anyopaque, dir: Dir) bool,
+        resize: *const fn (ctx: *anyopaque, dir: Dir, grow: bool) bool,
+    };
 
     /// What the shared UI needs of docks, whoever keeps them. Geometry stays in the layout, as for panes.
     pub const DockVTable = struct {

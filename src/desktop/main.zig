@@ -5864,3 +5864,18 @@ test "terminal: dragging above the top edge scrolls into the history and selects
     for (0..5) |_| s.t.h.step();
     try std.testing.expectEqual(still, session.term.viewTop());
 }
+
+test "terminal: a selected wide character is shown whole" {
+    var s: Sel = undefined;
+    try s.init("\xe6\xbc\xa2\xe5\xad\x97 x\r\n");
+    defer s.deinit();
+    s.click(s.cell(0, 0));
+    s.click(s.cell(0, 0)); // the word: both wide characters
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    try s.t.h.pixels(&pixels);
+    const mark = rgb(s.t.h.desktop.palette.selection);
+    const m = metrics(s.t.h.font());
+    // the right half of the last character, at the top of its cell where no glyph reaches
+    const p = s.cell(3, 0);
+    try std.testing.expectEqualSlices(u8, &mark, &pixelAt(&pixels, 640, p.x + m.cell_width * 0.4, p.y - m.line_height / 2 + 1));
+}

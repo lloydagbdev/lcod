@@ -52,7 +52,9 @@ pub fn draw(
             const r = cellRect(grid, cw, lh, x, y);
             if (cell.bg) |bg| canvas.rect(r, .{ .fill = rgb(bg) });
             // the mouse's selection, over the cell's own background and under the glyph (empty cells and wide tails too)
-            if (selected) |sel| if (sel.contains(x, view_top + y)) canvas.rect(r, .{ .fill = pal.selection });
+            // The right half of a wide character goes with its left one.
+            if (selected) |sel| if (sel.contains(x, view_top + y) or (cell.skip and x > 0 and sel.contains(x - 1, view_top + y)))
+                canvas.rect(r, .{ .fill = pal.selection });
             if (cell.skip) continue;
 
             const fg = if (same(cell.fg, default_fg)) pal.text else rgb(cell.fg);

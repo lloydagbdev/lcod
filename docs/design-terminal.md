@@ -40,7 +40,8 @@ opened from the palette appears there and no editor command needs to know about 
 
 While lcod has a chord, a picker, a prompt or a pane mode open, keys are lcod's. `Alt+K w t` opens a terminal below the focused pane,
 `Ctrl+Shift+Delete` locks the focused one and unlocks it again (`Alt+K w i` locks too). Any later kind of pane that
-takes every key uses the same key. A locked pane shows a dot in its top right corner and nothing else.
+takes every key uses the same key. A locked pane shows a dot in its top right corner and nothing else; while the pane's controls show, the dot
+sits just left of them (`pane_bar.dotBeside`), never under them.
 
 ## Behaviour
 
@@ -49,6 +50,8 @@ takes every key uses the same key. A locked pane shows a dot in its top right co
 - Output is read from `update`, a bounded amount per terminal per turn; the pty descriptors join the runtime's watch set. gris cannot be woken
   by a descriptor on Windows, so there the window asks for a turn every few tens of milliseconds while a terminal is open.
 - Typing returns a scrolled-back view to the live screen. The wheel scrolls the history.
+- A terminal pane has the same controls at its top right corner as a file pane: the grab handle drags it onto another pane (the tiles' `drop`), the
+  two splits open another terminal, and its cross closes it (a terminal always closes; only the last file pane's cross is faded).
 - `-Dterminal=false` builds without an emulator; opening a terminal then says so.
 - Windows cross-compiles use the GNU ABI (`-Dtarget=x86_64-windows-gnu`): ghostty does not cross-compile for MSVC.
 
@@ -62,5 +65,5 @@ takes every key uses the same key. A locked pane shows a dot in its top right co
 
 ## Not yet
 
-Selecting and copying with the mouse; mouse reporting to programs; dragging a terminal pane by its bar; keeping terminals in the session;
+Selecting and copying with the mouse; mouse reporting to programs; keeping terminals in the session;
 asking before a quit ends a running program.

@@ -22,6 +22,7 @@ const theme = @import("theme.zig");
 const terminals = @import("terminals.zig");
 const term_keys = @import("term_keys.zig");
 const term_view = @import("term_view.zig");
+const pane_bar = @import("pane_bar.zig");
 const term = @import("term");
 const theme_file = @import("theme_file.zig");
 const tiles = @import("tiles");
@@ -1249,23 +1250,6 @@ fn dividerCursor(rect: gris.Rect) gris.Cursor {
     return if (rect.h >= rect.w) .resize_h else .resize_v;
 }
 
-/// The bar that shows at the top of a pane to grab it: a pill, `height` high, in the middle of the pane's top edge.
-fn grabPill(rect: gris.Rect, height: f32) gris.Rect {
-    const w = @min(56, rect.w * 0.6);
-    return .{ .x = rect.x + (rect.w - w) / 2, .y = rect.y + 3, .w = w, .h = height };
-}
-
-/// How far from a pane's top edge the pointer shows the bar.
-fn grabBand(height: f32) f32 {
-    return height * 2 + 8;
-}
-
-fn drawPill(canvas: *gris.Canvas, pal: *const theme.Palette, pill: gris.Rect) void {
-    canvas.rect(pill, .{ .fill = pal.grab, .radius = pill.h / 2 });
-    const c = pill.center();
-    for ([_]f32{ -8, 0, 8 }) |dx| canvas.fillCircle(.{ .x = c.x + dx, .y = c.y }, 1.6, pal.grab_dots);
-}
-
 /// One snapshot per view that has a pane, kept between frames: a pane's rows, carets and bar are drawn from its own.
 const PaneSnaps = struct {
     const Entry = struct { view: editor.ViewId, snap: editor.Snapshot };
@@ -1466,11 +1450,13 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
     const focused = app.rt.focusedView();
     canvas.rect(g.body, .{ .fill = pal.window });
     const layout = tiles_.layout();
+    const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
     for (layout.leafList()) |leaf| {
         const term_id = tiles_.termOf(leaf.pane);
         const view = tiles_.viewOf(leaf.pane);
         if (term_id == null and view == null) continue; // a dock
         const r = leaf.rect;
+        const shown = app.controlsShown(leaf.pane, r, g.pointer.x, g.pointer.y);
         var here = false;
         canvas.save();
         canvas.translate(r.x, r.y);
@@ -1479,7 +1465,10 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
             // a terminal tile holds the focus when it is the tiles' focus (the core's never moves to it)
             here = tiles_.state.focus == leaf.pane;
             if (app.terms.get(id)) |session| {
-                term_view.draw(canvas, buffer, pal, session.term, .{ .x = 0, .y = 0, .w = r.w, .h = r.h }, here, session.locked);
+                const local: gris.Rect = .{ .x = 0, .y = 0, .w = r.w, .h = r.h };
+                // the lock's dot keeps out of the controls while they show
+                const dot: ?gris.Rect = if (!session.locked) null else if (shown) pane_bar.dotBeside(local, grab_h) else term_view.lockDot(local);
+                term_view.draw(canvas, buffer, pal, session.term, local, here, dot);
             } else canvas.rect(.{ .w = r.w, .h = r.h }, .{ .fill = pal.bg });
         } else if (view) |v| {
             // with a terminal focused no file pane looks focused: the core's focus is still on its last file
@@ -1511,22 +1500,19 @@ fn drawPanes(app: *const Desktop, g: *const gris.Frame, canvas: *gris.Canvas) !v
         const dock = tiles.Dock.of(leaf.pane) orelse continue;
         try drawDock(canvas, shell, app.ui, app.frame_arena.allocator(), pal, leaf.rect, dock, leaf.pane == tiles_.state.focus, radius, border, app.rt.settings.pane_focus_border, app.rt.settings.pane_dim);
     }
-    // the bar to grab a pane by, where the pointer is near the top of one; or, while one is being dragged, where it would land
-    const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
+    // where a dragged pane would land, then the panes' controls: the grabbed one still shown while it is dragged, and the ones whose top the
+    // pointer is near (never over a dock, and none while something modal is open)
     if (app.grab) |grabbed| {
-        if (tiles_.paneOf(grabbed)) |pane| {
-            if (tiles.dropAt(&layout, g.pointer.x, g.pointer.y, pane)) |drop| {
-                var tint = pal.drop_preview;
-                tint.a = 70;
-                canvas.rect(drop.rect, .{ .fill = tint, .stroke = pal.drop_preview, .stroke_width = 2, .radius = radius });
-            }
-            if (layout.rectOf(pane)) |r| drawPill(canvas, pal, grabPill(r, grab_h));
+        if (tiles.dropAt(&layout, g.pointer.x, g.pointer.y, grabbed)) |drop| {
+            var tint = pal.drop_preview;
+            tint.a = 70;
+            canvas.rect(drop.rect, .{ .fill = tint, .stroke = pal.drop_preview, .stroke_width = 2, .radius = radius });
         }
-    } else for (layout.leafList()) |leaf| {
-        if (tiles_.viewOf(leaf.pane) == null) continue; // a dock has no grab bar: it is not moved by dragging
-        const r = leaf.rect;
-        if (!r.contains(g.pointer.x, g.pointer.y) or g.pointer.y >= r.y + grabBand(grab_h)) continue;
-        drawPill(canvas, pal, grabPill(r, grab_h));
+    }
+    for (layout.leafList()) |leaf| {
+        if (tiles.Dock.of(leaf.pane) != null) continue; // a dock has no controls: it is not moved by dragging
+        if (!app.controlsShown(leaf.pane, leaf.rect, g.pointer.x, g.pointer.y)) continue;
+        pane_bar.draw(canvas, pal, leaf.rect, grab_h, app.canClosePane(leaf.pane));
     }
     // the window's own: the list of a chord or the palette (or the suggestions under a path prompt), inside the window's margin; then the
     // window's bar at the very bottom, where the prompt takes the row and the list stays above it
@@ -1570,8 +1556,8 @@ const Desktop = struct {
     snaps: PaneSnaps = .{},
     /// The divider the pointer is dragging, from its press to its release.
     divider: ?tiles.Layout.Divider = null,
-    /// The view whose pane is being dragged by its bar, from the press on the bar to the release.
-    grab: ?editor.ViewId = null,
+    /// The pane being dragged by its grab handle, from the press on the handle to the release: a file's or a terminal's.
+    grab: ?tiles.Pane = null,
     /// The settings' text sizes have been put on the context's faces (the first turn, whether `main` made the window or a test's driver did).
     fonts_applied: bool = false,
     /// The window's terminal panes (`docs/design-terminal.md`), and how one is started; null where there are none (`ui.terminal_supported`).
@@ -1804,15 +1790,111 @@ const Desktop = struct {
         return layout.rectOf(pane) orelse cx.body();
     }
 
-    /// A pane let go after being dragged by its bar: it lands where the preview showed (beside another pane, or in its place), and has the focus; nowhere, and it stays.
-    fn dropPane(app: *Desktop, view: editor.ViewId, x: f32, y: f32) !void {
+    /// A pane let go after being dragged by its handle: it lands where the preview showed (beside another pane, or in its place), and has the
+    /// focus; nowhere, and it stays. A file's pane gives the focus back to its view; a terminal's keeps the core where it was.
+    fn dropPane(app: *Desktop, pane: tiles.Pane, x: f32, y: f32) !void {
         app.grab = null;
         const t = &(app.tiles orelse return);
-        const pane = t.paneOf(view) orelse return;
         const layout = t.layout();
         const drop = tiles.dropAt(&layout, x, y, pane) orelse return;
         t.state.drop(pane, drop);
-        if (app.rt.focusedView() != view) try app.rt.run(.{ .view = .{ .focus = view } });
+        if (t.viewOf(pane)) |view| {
+            if (app.rt.focusedView() != view) try app.rt.run(.{ .view = .{ .focus = view } });
+        } else {
+            t.last_view = app.rt.focusedView();
+        }
+    }
+
+    /// Gives a pane the focus, as a click in it does: the tiles' focus and, for a file pane, the core's too. A terminal's leaves the core on its
+    /// last file.
+    fn focusPane(app: *Desktop, pane: tiles.Pane) !void {
+        const t = &(app.tiles orelse return);
+        if (t.viewOf(pane)) |view| {
+            t.state.setFocus(pane);
+            t.last_view = view;
+            if (app.rt.focusedView() != view) try app.rt.run(.{ .view = .{ .focus = view } });
+        } else if (t.termOf(pane) != null) {
+            t.state.setFocus(pane);
+            t.last_view = app.rt.focusedView();
+        }
+    }
+
+    /// Whether a pane's cross does anything: a terminal always closes; a file pane only when it is not the last one. A dock has no controls.
+    fn canClosePane(app: *const Desktop, pane: tiles.Pane) bool {
+        const t = if (app.tiles) |*t| t else return false;
+        if (t.termOf(pane) != null) return true;
+        if (t.viewOf(pane) == null) return false;
+        var files: usize = 0;
+        for (t.layout().leafList()) |leaf| if (t.viewOf(leaf.pane) != null) {
+            files += 1;
+        };
+        return files > 1;
+    }
+
+    /// The pane the controls belong to and its rectangle, under `(x, y)`: the pane there in a split, the whole panes' area with one pane. Null
+    /// over a dock and outside the panes.
+    fn controlledPane(app: *const Desktop, cx: *const gris.Context, x: f32, y: f32) ?struct { pane: tiles.Pane, rect: gris.Rect } {
+        const t = if (app.tiles) |*t| t else return null;
+        if (!app.multi()) {
+            const view = app.rt.focusedView();
+            const pane = t.paneOf(view) orelse return null;
+            const rect = panesBody(cx.body(), metrics(cx.fonts().sans).line_height);
+            if (!rect.contains(x, y)) return null;
+            return .{ .pane = pane, .rect = rect };
+        }
+        const leaf = t.layout().paneAt(x, y) orelse return null;
+        if (tiles.Dock.of(leaf.pane) != null) return null;
+        return .{ .pane = leaf.pane, .rect = leaf.rect };
+    }
+
+    /// Whether a pane's controls show: it is being dragged, or the pointer is near its top (and nothing modal is open).
+    fn controlsShown(app: *const Desktop, pane: tiles.Pane, rect: gris.Rect, x: f32, y: f32) bool {
+        if (app.grab == pane) return true;
+        if (app.ui.modal()) return false;
+        return pane_bar.near(rect, @floatFromInt(app.rt.settings.pane_grab), x, y);
+    }
+
+    /// A press on a control is the control's: it moves no caret, reaches no program and starts no divider drag. Returns whether the press was on
+    /// one, in which case it has been done.
+    fn controlPress(app: *Desktop, cx: *gris.Context, x: f32, y: f32) !bool {
+        const spot = app.controlledPane(cx, x, y) orelse return false;
+        const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
+        if (!app.controlsShown(spot.pane, spot.rect, x, y)) return false;
+        const which = pane_bar.at(spot.rect, grab_h, x, y) orelse return false;
+        switch (which) {
+            .drag => {
+                try app.focusPane(spot.pane);
+                app.grab = spot.pane;
+            },
+            .split_down, .split_right => {
+                try app.focusPane(spot.pane);
+                const dir: keymap.panes.Dir = if (which == .split_down) .down else .right;
+                try app.ui.paneAction(app.gpa, app.rt, .{ .split = dir });
+                // a terminal has the focus: the shared command asked for another one, which the window starts
+                try app.serveTerminalRequest(cx);
+            },
+            .close => {
+                try app.focusPane(spot.pane);
+                // the last file pane cannot close: its cross is faded and its press does nothing, not even a message
+                if (app.canClosePane(spot.pane)) try app.ui.paneAction(app.gpa, app.rt, .close);
+            },
+        }
+        return true;
+    }
+
+    /// The cursor over a pane's controls, if the pointer is on one: the move cursor on the handle, a hand over the other three, and the plain
+    /// arrow over a faded cross.
+    fn controlCursor(app: *const Desktop, cx: *const gris.Context) ?gris.Cursor {
+        const x = cx.pointer.x;
+        const y = cx.pointer.y;
+        const spot = app.controlledPane(cx, x, y) orelse return null;
+        if (!app.controlsShown(spot.pane, spot.rect, x, y)) return null;
+        const which = pane_bar.at(spot.rect, @floatFromInt(app.rt.settings.pane_grab), x, y) orelse return null;
+        return switch (which) {
+            .drag => .move,
+            .split_down, .split_right => .pointer,
+            .close => if (app.canClosePane(spot.pane)) .pointer else .default,
+        };
     }
 
     /// The snapshot a view is drawn from: the window's own with one pane, the pane's with several.
@@ -2040,26 +2122,11 @@ const Desktop = struct {
             .button => |b| if (b.button == .left) {
                 if (!b.pressed) {
                     app.divider = null;
-                    if (app.grab) |view| try app.dropPane(view, b.x, b.y);
+                    if (app.grab) |pane| try app.dropPane(pane, b.x, b.y);
                     app.pointer.release();
                 } else if (!ui.modal()) {
-                    // the bar at a pane's top is grabbed (and the pane takes the focus), not clicked
-                    if (app.multi()) {
-                        const layout = app.tiles.?.layout();
-                        const grab_h: f32 = @floatFromInt(rt.settings.pane_grab);
-                        for (layout.leafList()) |leaf| {
-                            if (b.y >= leaf.rect.y + grabBand(grab_h) or !leaf.rect.contains(b.x, b.y)) continue;
-                            if (!grabPill(leaf.rect, grab_h).inset(-2).contains(b.x, b.y)) continue;
-                            const view = app.tiles.?.viewOf(leaf.pane) orelse continue;
-                            // the pane takes the focus from a dock, as any click in it does
-                            if (tiles.Dock.of(app.tiles.?.state.focus) != null) {
-                                if (app.tiles.?.paneOf(view)) |p| app.tiles.?.state.setFocus(p);
-                            }
-                            if (view != rt.focusedView()) try rt.run(.{ .view = .{ .focus = view } });
-                            app.grab = view;
-                            return;
-                        }
-                    }
+                    // a press on a control at a pane's top right is the control's: no caret, no program, no divider
+                    if (try app.controlPress(cx, b.x, b.y)) return;
                     // a divider between panes is grabbed, not clicked
                     if (app.multi()) {
                         const layout = app.tiles.?.layout();
@@ -2113,20 +2180,17 @@ const Desktop = struct {
         app.step(cx) catch |err| app.fail(cx, err);
     }
 
-    /// The cursor over the panes: a resize arrow on a divider (also while it is dragged), a move cursor on the bar to grab a pane by.
+    /// The cursor over the panes: a move cursor on a pane's grab handle (also while it is dragged), a hand over its other controls, a resize arrow
+    /// on a divider. A faded cross keeps the plain arrow.
     fn pointerShape(app: *Desktop, cx: *gris.Context) void {
-        if (!app.multi() or app.ui.modal()) return;
+        if (app.ui.modal()) return;
         if (app.grab != null) return cx.setCursor(.move);
+        if (app.controlCursor(cx)) |cursor| return cx.setCursor(cursor);
+        if (!app.multi()) return;
         if (app.divider) |d| return cx.setCursor(dividerCursor(d.rect));
         const layout = app.tiles.?.layout();
-        const grab_h: f32 = @floatFromInt(app.rt.settings.pane_grab);
         const px = cx.pointer.x;
         const py = cx.pointer.y;
-        for (layout.leafList()) |leaf| {
-            if (app.tiles.?.viewOf(leaf.pane) == null) continue; // a dock has no grab bar
-            if (py >= leaf.rect.y + grabBand(grab_h) or !leaf.rect.contains(px, py)) continue;
-            if (grabPill(leaf.rect, grab_h).inset(-2).contains(px, py)) return cx.setCursor(.move);
-        }
         for (layout.dividerList()) |d| {
             if (d.rect.inset(-3).contains(px, py)) return cx.setCursor(dividerCursor(d.rect));
         }
@@ -2143,6 +2207,10 @@ const Desktop = struct {
         app.pollTerminals(cx);
         try app.syncPanes(cx);
         try app.serveTerminalRequest(cx);
+        // The pane being dragged can go while the button is down (its shell ended): there is nothing left to drop.
+        if (app.grab) |pane| if (app.tiles) |*t| {
+            if (t.state.tree.leafOf(pane) == null) app.grab = null;
+        };
         // One watch set for the window: the runtime's descriptors and the terminals' (a new one from the request above is in it too).
         var watch: [gris.Context.max_watch_fds]i32 = undefined;
         var n = rt.watchFds(&watch);
@@ -2199,6 +2267,12 @@ const Desktop = struct {
     fn paint(app: *const Desktop, g: *const gris.Frame, c: *gris.Canvas) !void {
         if (app.multi()) return drawPanes(app, g, c);
         try desktopDraw(c, g.fonts.mono, g.fonts.sans, &app.palette, app.rt, app.snap, app.ui, app.frame_arena.allocator(), g.body.w, g.body.h);
+        // the same controls at the same corner with one pane and no dock: the whole panes' area is that pane
+        const t = if (app.tiles) |t| t else return;
+        const pane = t.paneOf(app.rt.focusedView()) orelse return;
+        const rect = panesBody(g.body, metrics(g.fonts.sans).line_height);
+        if (!app.controlsShown(pane, rect, g.pointer.x, g.pointer.y)) return;
+        pane_bar.draw(c, &app.palette, rect, @floatFromInt(app.rt.settings.pane_grab), app.canClosePane(pane));
     }
 };
 
@@ -3740,12 +3814,12 @@ test "a click in a pane gives it the focus, and a divider is dragged with the mo
     try std.testing.expectEqual(first, app.rt.focusedView()); // a drag of the divider is not a click in a pane
 }
 
-/// Where the pill of the pane at `index` of the layout is, and a point on it that no dot covers.
+/// Where the grab handle of the pane at `index` of the layout is, and a point on it that no dot covers.
 fn pillOf(h: *Rig, index: usize) struct { rect: gris.Rect, plain: gris.Point } {
     const layout = h.desktop.tiles.?.layout();
     const r = layout.leafList()[index].rect;
-    const pill = grabPill(r, @floatFromInt(h.desktop.rt.settings.pane_grab));
-    return .{ .rect = pill, .plain = .{ .x = pill.x + 8, .y = pill.y + pill.h / 2 } };
+    const pill = pane_bar.button(r, @floatFromInt(h.desktop.rt.settings.pane_grab), .drag);
+    return .{ .rect = pill, .plain = .{ .x = pill.x + 3, .y = pill.y + pill.h / 2 } };
 }
 
 test "the grab bar shows at a pane's top when the pointer is near it, and only then (headless)" {
@@ -3762,7 +3836,7 @@ test "the grab bar shows at a pane's top when the pointer is near it, and only t
     try std.testing.expect(left.rect.w > 20 and left.rect.h > 4); // a pill of some size, at the top of its pane
     const pane = h.desktop.tiles.?.layout().leafList()[0].rect;
     try std.testing.expect(left.rect.y >= pane.y and left.rect.y < pane.y + 8);
-    try std.testing.expectApproxEqAbs(pane.x + pane.w / 2, left.rect.x + left.rect.w / 2, 1); // in the middle
+    try std.testing.expect(left.rect.x > pane.x + pane.w / 2); // towards the right corner
     var pixels: [400 * 220 * 4]u8 = undefined;
     // the pointer far from the top: no bar
     h.driver.moveTo(pane.x + pane.w / 2, pane.y + pane.h / 2);
@@ -5199,51 +5273,6 @@ test "terminal: the text is set in from the pane's edge, and the program is told
     try std.testing.expect(@as(f32, @floatFromInt(t.shell.cols)) * m.cell_width <= r.w - 2 * term_view.inset);
 }
 
-test "SHOT lock with the user's settings" {
-    var app: App = undefined;
-    try app.init("main.zig", "const std = @import(\"std\");\n");
-    defer app.deinit();
-    var env = std.process.Environ.Map.init(std.testing.allocator);
-    defer env.deinit();
-    try env.put("LCOD_CONFIG", "/tmp/claude-1000/-home-lloyd-d-fugon-dev-lcod/9d88b400-8cc1-4a6f-935c-4e3cf8eb0f4a/scratchpad/usercfg/settings.zon");
-    if (try app.rt.loadSettings(&env)) |p| {
-        std.debug.print("SETTINGS PROBLEM {s}\n", .{p});
-        std.testing.allocator.free(p);
-    }
-    var h: Rig = undefined;
-    try h.init(&app, 900, 500);
-    defer h.deinit();
-    var shell: terminals.Shell = .{ .shell_path = "/bin/bash", .cwd = "." };
-    h.desktop.shell = &shell;
-    h.desktop.spawn = shell.spawn();
-    h.step();
-    const px = try std.testing.allocator.alloc(u8, 900 * 500 * 4);
-    defer std.testing.allocator.free(px);
-    // as a keyboard does it: every key, then (for a letter) its text
-    const press = struct {
-        fn go(r: *Rig, k: gris.Key, mods: gris.Mods, text: []const u8) void {
-            r.driver.key(k, mods);
-            if (text.len > 0) r.driver.text(text);
-            r.step();
-        }
-    }.go;
-    press(&h, .k, .{ .alt = true }, "");
-    press(&h, .w, .{}, "w");
-    press(&h, .t, .{}, "t");
-    for (0..30) |_| {
-        h.step();
-        std.testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
-    }
-    press(&h, .k, .{ .alt = true }, "");
-    press(&h, .w, .{}, "w");
-    press(&h, .i, .{}, "i");
-    h.step();
-    const s = h.desktop.terms.list.items[0];
-    std.debug.print("SHOT locked={} theme={s} focused={}\n", .{ s.locked, h.desktop.theme_name, h.desktop.tiles.?.focusedTerm() != null });
-    try h.pixels(px);
-    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = "/tmp/claude-1000/-home-lloyd-d-fugon-dev-lcod/9d88b400-8cc1-4a6f-935c-4e3cf8eb0f4a/scratchpad/lock.rgba", .data = px });
-}
-
 test "terminal: Ctrl+Shift+Delete toggles the lock, and is never sent" {
     var t: TermRig = undefined;
     try t.init();
@@ -5258,4 +5287,200 @@ test "terminal: Ctrl+Shift+Delete toggles the lock, and is never sent" {
     t.press(.delete, .{ .ctrl = true, .shift = true });
     try std.testing.expect(!session.locked);
     try t.sent("");
+}
+
+// ---- the controls at a pane's top right corner (`pane_bar.zig`), through the real loop ----
+
+const Bar = struct {
+    fn grab(h: *Rig) f32 {
+        return @floatFromInt(h.desktop.rt.settings.pane_grab);
+    }
+    fn leaf(h: *Rig, index: usize) gris.Rect {
+        return h.desktop.tiles.?.layout().leafList()[index].rect;
+    }
+    /// The pointer comes near the pane's top, then onto the control and clicks.
+    fn click(h: *Rig, pane: gris.Rect, which: pane_bar.Button) void {
+        const b = pane_bar.button(pane, grab(h), which);
+        h.driver.moveTo(pane.x + pane.w / 2, pane.y + 4);
+        h.step();
+        h.driver.click(b.x + b.w / 2, b.y + b.h / 2);
+        h.step();
+    }
+    fn views(app: *App) !usize {
+        const v = try app.rt.views(std.testing.allocator);
+        defer std.testing.allocator.free(v);
+        return v.len;
+    }
+    /// Whether anything but the strip's fill is drawn inside a control.
+    fn marked(pixels: []const u8, width: usize, b: gris.Rect, fill: [3]u8) bool {
+        var y = b.y + 2;
+        while (y < b.y + b.h - 2) : (y += 1) {
+            var x = b.x + 2;
+            while (x < b.x + b.w - 2) : (x += 1) if (!std.mem.eql(u8, &fill, &pixelAt(pixels, width, x, y))) return true;
+        }
+        return false;
+    }
+};
+
+test "pane controls: shown at the top right when the pointer is near the top, each with its mark; the cross fades on the last file pane" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 500, 300);
+    defer h.deinit();
+    app.rt.settings.pane_grab = 4; // smaller than a target: the controls keep their least size
+    h.step();
+    const pane = panesBody(.{ .w = 500, .h = 300 }, metrics(h.driver.cx().fonts().sans).line_height);
+    try std.testing.expect(pane_bar.button(pane, 4, .close).h >= pane_bar.min_height);
+    const fill = rgb(theme.dark.grab);
+    var pixels: [500 * 300 * 4]u8 = undefined;
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + pane.h / 2);
+    h.step();
+    try h.pixels(&pixels);
+    const close = pane_bar.button(pane, 4, .close);
+    try std.testing.expect(!std.mem.eql(u8, &fill, &pixelAt(&pixels, 500, close.x + 2, close.y + close.h / 2)));
+    h.driver.moveTo(pane.x + pane.w / 2, pane.y + 4);
+    h.step();
+    try h.pixels(&pixels);
+    for ([_]pane_bar.Button{ .drag, .split_down, .split_right, .close }) |which|
+        try std.testing.expect(Bar.marked(&pixels, 500, pane_bar.button(pane, 4, which), fill));
+    const faded = pixelAt(&pixels, 500, close.x + close.w / 2, close.y + close.h / 2);
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const right = Bar.leaf(&h, 1);
+    h.driver.moveTo(right.x + right.w / 2, right.y + 4);
+    h.step();
+    try h.pixels(&pixels);
+    const live = pane_bar.button(right, 4, .close);
+    try std.testing.expect(!std.mem.eql(u8, &faded, &pixelAt(&pixels, 500, live.x + live.w / 2, live.y + live.h / 2)));
+}
+
+test "pane controls: split and close act on the pane they belong to, and a click on them moves no caret" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 700, 500);
+    defer h.deinit();
+    h.step();
+    // with one pane: its close does nothing, its split works
+    const whole = panesBody(.{ .w = 700, .h = 500 }, metrics(h.driver.cx().fonts().sans).line_height);
+    const column = try caretColumn(&app);
+    Bar.click(&h, whole, .close);
+    try std.testing.expectEqual(@as(usize, 1), try Bar.views(&app));
+    try std.testing.expectEqual(column, try caretColumn(&app)); // not a click in the text
+    Bar.click(&h, whole, .split_right);
+    try std.testing.expectEqual(@as(usize, 2), try Bar.views(&app));
+    try std.testing.expect(Bar.leaf(&h, 1).x > Bar.leaf(&h, 0).x);
+    // the left pane, not the focused one, is split downwards
+    const left_view = h.desktop.tiles.?.viewOf(h.desktop.tiles.?.layout().leafList()[0].pane).?;
+    try std.testing.expect(app.rt.focusedView() != left_view);
+    const left = Bar.leaf(&h, 0);
+    Bar.click(&h, left, .split_down);
+    try std.testing.expectEqual(@as(usize, 3), try Bar.views(&app));
+    const t = &h.desktop.tiles.?;
+    const under = t.layout().rectOf(t.paneOf(app.rt.focusedView()).?).?;
+    try std.testing.expectEqual(left.x, under.x);
+    try std.testing.expect(under.y > left.y);
+    // and closed again by its own cross
+    Bar.click(&h, under, .close);
+    try std.testing.expectEqual(@as(usize, 2), try Bar.views(&app));
+    try std.testing.expect(t.paneOf(left_view) != null);
+}
+
+test "terminal: the pane controls split it, close it and drag it" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    Bar.click(&t.h, t.rect(), .split_right);
+    try std.testing.expectEqual(@as(usize, 2), t.h.desktop.terms.count());
+    try std.testing.expectEqual(@as(usize, 1), try Bar.views(&t.app));
+    // the new one has the focus; close it by its cross
+    const tl = &t.h.desktop.tiles.?;
+    const second = tl.layout().rectOf(tl.paneOfTerm(t.focused().?).?).?;
+    Bar.click(&t.h, second, .close);
+    t.h.step();
+    try std.testing.expectEqual(@as(usize, 1), t.h.desktop.terms.count());
+    try t.sent("");
+
+    // dragged by its dots onto the file pane's middle: they trade places
+    const below = t.rect();
+    try std.testing.expect(below.y > 100);
+    const handle = pane_bar.button(below, Bar.grab(&t.h), .drag);
+    t.h.driver.moveTo(below.x + below.w / 2, below.y + 4);
+    t.h.step();
+    t.h.driver.moveTo(handle.x + handle.w / 2, handle.y + handle.h / 2);
+    t.h.driver.press();
+    t.h.step();
+    try std.testing.expect(t.h.desktop.grab != null);
+    t.h.driver.moveTo(below.x + below.w / 2, 100);
+    t.h.step();
+    t.h.driver.release();
+    t.h.step();
+    try std.testing.expect(t.rect().y < below.y);
+    try std.testing.expect(t.focused() != null);
+}
+
+test "terminal: the lock's dot moves beside the controls while they show" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    t.press(.delete, .{ .ctrl = true, .shift = true });
+    const r = t.rect();
+    const beside = pane_bar.dotBeside(r, Bar.grab(&t.h));
+    const warn = rgb(t.h.desktop.palette.warn);
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    t.h.driver.moveTo(r.x + r.w / 2, r.y + 4);
+    t.h.step();
+    try t.h.pixels(&pixels);
+    try std.testing.expectEqualSlices(u8, &warn, &pixelAt(&pixels, 640, beside.x + beside.w / 2, beside.y + beside.h / 2));
+}
+
+test "pane controls: the pointer is a hand over a button and the move cursor over the handle" {
+    var app: App = undefined;
+    try app.init("t", "abc\ndef");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 500, 300);
+    defer h.deinit();
+    h.step();
+    try app.ui.paneAction(std.testing.allocator, &app.rt, .{ .split = .right });
+    h.step();
+    const pane = Bar.leaf(&h, 0);
+    const cx = h.driver.cx();
+    for ([_]struct { b: pane_bar.Button, want: gris.Cursor }{ .{ .b = .drag, .want = .move }, .{ .b = .split_down, .want = .pointer }, .{ .b = .close, .want = .pointer } }) |row| {
+        const b = pane_bar.button(pane, Bar.grab(&h), row.b);
+        h.driver.moveTo(b.x + b.w / 2, b.y + b.h / 2);
+        h.step();
+        h.desktop.pointerShape(cx);
+        try std.testing.expectEqual(row.want, cx.cursor);
+    }
+}
+
+test "terminal: a shell that ends while its pane is being dragged leaves the layout alone" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    const below = t.rect();
+    const handle = pane_bar.button(below, Bar.grab(&t.h), .drag);
+    t.h.driver.moveTo(below.x + below.w / 2, below.y + 4);
+    t.h.step();
+    t.h.driver.moveTo(handle.x + handle.w / 2, handle.y + handle.h / 2);
+    t.h.driver.press();
+    t.h.step();
+    try std.testing.expect(t.h.desktop.grab != null);
+    t.shell.closed = true;
+    t.h.step();
+    t.h.step();
+    try std.testing.expect(t.h.desktop.grab == null); // nothing is being dragged any more
+    t.h.driver.moveTo(5, 100); // where a drop would split the file pane
+    t.h.driver.release();
+    t.h.step();
+    const tl = &t.h.desktop.tiles.?;
+    try std.testing.expectEqual(@as(usize, 1), tl.state.tree.count());
+    try std.testing.expect(tl.paneOf(t.app.rt.focusedView()) != null);
 }

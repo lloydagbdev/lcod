@@ -50,8 +50,9 @@ pub const Settings = struct {
     trim_trailing_whitespace: bool = false,
     /// A save first adds the line break a non-empty text lacks at its end (`runtime_tidy.zig`).
     final_newline: bool = false,
-    /// The window editor's panes (the terminal's are cells), in pixels: the gap between panes and round the window, a pane's corner radius, its border's width, and how high
-    /// the bar is that shows at a pane's top when the pointer comes near it (to grab the pane). `pane_gap_max`, `pane_radius_max`, `pane_border_max`, `pane_grab_min` to `pane_grab_max`.
+    /// The window editor's panes (the terminal's are cells), in pixels: the gap between panes and round the window, a pane's corner radius, its border's width, and
+    /// the height of the controls at a pane's top right (`pane_bar.zig`, held between its least and most even when this is outside them).
+    /// `pane_gap_max`, `pane_radius_max`, `pane_border_max`, `pane_grab_min` to `pane_grab_max`.
     pane_gap: u8 = 6,
     pane_radius: u8 = 6,
     pane_border: u8 = 1,

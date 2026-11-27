@@ -33,6 +33,53 @@ pub const Dock = enum {
     }
 };
 
+/// A placement a pane can be moved to (`Alt+W m`), the ones a drag offers: on a side of the pane `target`, or, `side` null, in its place
+/// (they trade). `rect` is what is shown as the suggestion, in the host's units. `target` is the host's own key for a pane.
+pub const Spot = struct { target: u32, side: ?Dir, rect: Rect };
+
+/// Five placements on each other pane.
+pub const max_spots = max_panes * 5;
+
+/// The half of `r` on `side`; all of it for null (a trade). What a placement is shown as.
+pub fn spotRect(r: Rect, side: ?Dir) Rect {
+    const s = side orelse return r;
+    return switch (s) {
+        .left => .{ .x = r.x, .y = r.y, .w = r.w / 2, .h = r.h },
+        .right => .{ .x = r.x + r.w - r.w / 2, .y = r.y, .w = r.w / 2, .h = r.h },
+        .up => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h / 2 },
+        .down => .{ .x = r.x, .y = r.y + r.h - r.h / 2, .w = r.w, .h = r.h / 2 },
+    };
+}
+
+/// The placement an arrow goes to: of those whose middle lies in direction `dir` from the middle of `from`, the nearest, with distance
+/// across the direction counting twice (so that straight ahead wins). `from` is the pane being moved before anything is chosen, and the
+/// chosen placement's rectangle after. Null when nothing lies that way. Ties go to the first in `spots`.
+pub fn nextSpot(spots: []const Spot, from: Rect, dir: Dir) ?usize {
+    const from_x: i64 = @as(i64, from.x) + @divTrunc(@as(i64, from.w), 2);
+    const from_y: i64 = @as(i64, from.y) + @divTrunc(@as(i64, from.h), 2);
+    var best: ?usize = null;
+    var best_score: i64 = 0;
+    for (spots, 0..) |spot, i| {
+        const x: i64 = @as(i64, spot.rect.x) + @divTrunc(@as(i64, spot.rect.w), 2);
+        const y: i64 = @as(i64, spot.rect.y) + @divTrunc(@as(i64, spot.rect.h), 2);
+        const dx = x - from_x;
+        const dy = y - from_y;
+        const along: i64, const across: i64 = switch (dir) {
+            .left => .{ -dx, @intCast(@abs(dy)) },
+            .right => .{ dx, @intCast(@abs(dy)) },
+            .up => .{ -dy, @intCast(@abs(dx)) },
+            .down => .{ dy, @intCast(@abs(dx)) },
+        };
+        if (along <= 0) continue; // not that way
+        const score = along + 2 * across; // straight ahead wins over sideways
+        if (best == null or score < best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    return best;
+}
+
 /// The smallest a dock gets in the terminal's cells (columns for the sides, rows for the bottom one): a dock smaller than this has no room for its title.
 pub const dock_min: u32 = 6;
 /// A dock's first size in cells: columns for the left and the right dock, rows for the bottom one.
@@ -116,11 +163,24 @@ pub const Backend = struct {
     vt: *const VTable,
     /// How docks work in this layout; null when it has none (the shared UI then says so and does nothing).
     docks: ?*const DockVTable = null,
+    /// Moving a pane by the keyboard (`Alt+W m`); null where the layout cannot.
+    mover: ?*const MoverVTable = null,
     /// Panes that show no view (the window's terminals); null where there are none.
     host: ?Host = null,
 
     /// A pane without a view that can have the focus. As with a dock, the core's focused view stays the file pane it was, so the pane commands
     /// ask here first (`docs/design-terminal.md`). Moving the focus from it, and into it, is `DockVTable.focus_toward`'s.
+    pub const MoverVTable = struct {
+        /// The key of the pane that has the focus (`focused` is the core's focused view); null when a dock has it.
+        source: *const fn (ctx: *anyopaque, focused: editor.ViewId) ?u32,
+        /// Where that pane is; null when it is gone.
+        rect: *const fn (ctx: *anyopaque, pane: u32) ?Rect,
+        /// Every placement of `pane` on the other panes (never on a dock), five each: left, trade, right, up, down.
+        spots: *const fn (ctx: *anyopaque, pane: u32, out: []Spot) []Spot,
+        /// Moves `pane` there; it keeps the focus. False, and nothing changes, when the pane or the target is gone.
+        apply: *const fn (ctx: *anyopaque, pane: u32, spot: Spot) bool,
+    };
+
     pub const Host = struct {
         ctx: *anyopaque,
         vt: *const HostVTable,
@@ -525,6 +585,26 @@ pub const Layout = struct {
     }
 
     /// Exchanges the pane with its `neighbour` on the side `dir` says: the two views trade places, and the shape of the layout stays. False when there is none.
+    /// Moves `view`'s pane to the `side` of `target`'s, or, `side` null, trades the two. The pane count stays. `UnknownView` for a view
+    /// without a pane, and nothing changes; moving onto itself does nothing.
+    pub fn move(l: *Layout, view: editor.ViewId, target: editor.ViewId, side: ?Dir) Error!void {
+        if (view == target) return; // onto itself: nothing
+        const from = l.findLeaf(view) orelse return error.UnknownView;
+        if (l.findLeaf(target) == null) return error.UnknownView;
+        if (side) |s| {
+            // The two are there, so `view` is not the only pane: the close leaves the target, and the split fills its half with `view`.
+            try l.close(view);
+            try l.split(target, s, view);
+        } else {
+            const a = from;
+            const b = l.findLeaf(target).?;
+            const va = l.nodes.items[a].leaf;
+            const vb = l.nodes.items[b].leaf;
+            l.nodes.items[a] = .{ .leaf = vb };
+            l.nodes.items[b] = .{ .leaf = va };
+        }
+    }
+
     pub fn exchange(l: *Layout, view: editor.ViewId, dir: Dir, area: Rect, gap: u32) bool {
         const other = l.neighbour(view, dir, area, gap) orelse return false;
         const a = l.findLeaf(view) orelse return false;

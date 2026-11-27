@@ -148,6 +148,8 @@ pub const Shell = enum {
     pane_focus_down,
     pane_exchange_left,
     pane_exchange_right,
+    /// The move mode (`Alt+W m`): arrows choose where the focused pane goes, Enter moves it.
+    pane_move,
     /// The window's terminal panes (`docs/design-terminal.md`): open one below the focused pane, and give the focused one every key.
     terminal_open,
     terminal_lock,
@@ -326,6 +328,7 @@ pub const root: []const Entry = &.{
             .{ .key = 'j', .label = "down", .node = .{ .run = .{ .shell = .pane_exchange_down } } },
             .{ .key = 'k', .label = "up", .node = .{ .run = .{ .shell = .pane_exchange_up } } },
             .{ .key = 'l', .label = "right", .node = .{ .run = .{ .shell = .pane_exchange_right } } },
+            .{ .key = 'm', .label = "choose a place...", .node = .{ .run = .{ .shell = .pane_move } } },
         } } },
         .{ .key = 'd', .label = "docks", .node = .{ .menu = &.{
             .{ .key = 'l', .label = "left", .node = .{ .run = .{ .shell = .dock_left } } },
@@ -419,6 +422,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_focus_right => "Focus pane right",
         .pane_focus_up => "Focus pane up",
         .pane_focus_down => "Focus pane down",
+        .pane_move => "Move pane...",
         .pane_exchange_left => "Exchange pane left",
         .pane_exchange_right => "Exchange pane right",
         .pane_exchange_up => "Exchange pane up",
@@ -429,6 +433,7 @@ pub fn shellLabel(s: Shell) []const u8 {
 /// One sentence for what a shell action does, for the which-key list and the palette (the editor's actions have theirs in the catalog).
 pub fn shellDescription(s: Shell) []const u8 {
     return switch (s) {
+        .pane_move => "Choose where the focused pane goes with the arrows; Enter moves it, Esc leaves it.",
         .terminal_open => "Open a terminal in a new pane below this one (window editor).",
         .terminal_lock => "Give the focused terminal every key, lcod's own included, until Ctrl+Shift+Delete.",
         .quit => "Quit; asks again if any buffer has unsaved changes.",
@@ -981,6 +986,7 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
     .{ .chord = "wmk", .runs = "shell:pane_exchange_up" },
     .{ .chord = "wml", .runs = "shell:pane_exchange_right" },
+    .{ .chord = "wmm", .runs = "shell:pane_move" },
     .{ .chord = "wt", .runs = "shell:terminal_open" },
     .{ .chord = "wi", .runs = "shell:terminal_lock" },
     .{ .chord = "wdl", .runs = "shell:dock_left" },
@@ -1103,6 +1109,7 @@ test {
     _ = @import("goto.zig");
     _ = @import("finder.zig");
     _ = @import("ui_term_panes_test.zig");
+    _ = @import("ui_pane_move_test.zig");
     _ = @import("mouse.zig");
     _ = @import("overlay.zig");
     _ = @import("shortcuts.zig");

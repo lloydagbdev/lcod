@@ -88,7 +88,11 @@ focus or changing the text (so `text_version` stays): what a program that reads 
 - `Alt+arrows`: focus the neighbouring pane. They replace three keys that are moved: add caret above and below go to `Ctrl+Alt+Up` and `Ctrl+Alt+Down`
   (and keep `Alt+K e` chords), and go back (`Alt+Left`) goes to `Ctrl+Alt+Left` (and keeps `Alt+K l b`).
 - `Alt+W`: a one-key mode with its hints shown. An arrow splits the focused pane that way (the new view takes the focus), `w` closes the focused view,
-  `Shift+arrow` moves it, `Esc` leaves the mode. The key that ends the mode must not also be typed into the text (fcod had that bug: the key's text
+  `m` starts the move mode, `Shift+arrow` moves it, `Esc` leaves the mode. The key that ends the mode must not also be typed into the text (fcod had that bug: the key's text
   event outlived the mode); a test pins it. A terminal sends Escape then a character as Alt+that character, so in the mode an Alt+printable key is
   the cancel followed by the typed character.
+- The move mode (`Alt+W m`): the arrows step through the five places the focused pane can take on each other pane (left, in its place, right, above,
+  below) with `nextSpot`, Enter applies the chosen one with `Layout.move` (or the window's `tiles.State.drop`) and Esc leaves the panes as they were. The
+  focused pane keeps the focus; a terminal's pane can be moved too. Hosts draw the choice: the window as the drag's preview, the terminal as a box saying
+  `Move here` in the middle of the place.
 - The same actions have leader chords (`Alt+K w ...`) and palette entries, so a terminal that cannot send a key still has them.

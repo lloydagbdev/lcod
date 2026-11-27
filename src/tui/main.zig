@@ -890,6 +890,8 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
 
     drawSeams(win, placed, docks, look);
     for (docks) |dock| try drawDock(win, ui, frame, dock, look);
+    // where a pane would go in the keyboard move mode (`Alt+W m`): a box in the middle of the chosen place, over the text
+    if (ui.moveTarget()) |target| drawMoveBox(win, target);
 
     // What has the pane to itself: its completion list, its hover box and its caret, all counted from its own cells.
     const pane_win = win.child(.{
@@ -1009,6 +1011,51 @@ fn drawText(win: vaxis.Window, snap: *const editor.Snapshot, frame: std.mem.Allo
                 .char = .{ .grapheme = under, .width = cells },
                 .style = .{ .bg = .{ .index = 3 }, .fg = .{ .index = 0 } },
             });
+        }
+    }
+}
+
+/// The text the move mode's box says (`Alt+W m`).
+const move_box_text = "Move here";
+
+/// Where the keyboard move mode would put the pane: a box in the middle of `r`, with `move_box_text`, drawn over the panes' text with a
+/// line-character border. A rectangle too small for the box shows as much as fits, and nothing is drawn outside `r`.
+fn drawMoveBox(win: vaxis.Window, r: keymap.panes.Rect) void {
+    if (r.w == 0 or r.h == 0) return;
+    const w: u32 = @min(r.w, @as(u32, @intCast(move_box_text.len + 4)));
+    const h: u32 = @min(r.h, 3);
+    const x: u16 = @intCast(r.x + (r.w - w) / 2);
+    const y: u16 = @intCast(r.y + (r.h - h) / 2);
+    const cw: u16 = @intCast(w);
+    const ch: u16 = @intCast(h);
+    if (ch >= 3 and cw >= 3) {
+        win.writeCell(x, y, .{ .char = .{ .grapheme = "┌" } });
+        win.writeCell(x + cw - 1, y, .{ .char = .{ .grapheme = "┐" } });
+        win.writeCell(x, y + ch - 1, .{ .char = .{ .grapheme = "└" } });
+        win.writeCell(x + cw - 1, y + ch - 1, .{ .char = .{ .grapheme = "┘" } });
+        var i: u16 = 1;
+        while (i + 1 < cw) : (i += 1) {
+            win.writeCell(x + i, y, .{ .char = .{ .grapheme = "─" } });
+            win.writeCell(x + i, y + ch - 1, .{ .char = .{ .grapheme = "─" } });
+        }
+        i = 1;
+        while (i + 1 < ch) : (i += 1) {
+            win.writeCell(x, y + i, .{ .char = .{ .grapheme = "│" } });
+            win.writeCell(x + cw - 1, y + i, .{ .char = .{ .grapheme = "│" } });
+        }
+        // the text, centered between the borders, cut short when the inside is narrower than it
+        const inner = cw - 2;
+        const n: u16 = @intCast(@min(@as(usize, inner), move_box_text.len));
+        const tx = x + 1 + (inner - n) / 2;
+        for (move_box_text[0..n], 0..) |_, k| {
+            win.writeCell(tx + @as(u16, @intCast(k)), y + ch / 2, .{ .char = .{ .grapheme = move_box_text[k..][0..1] } });
+        }
+    } else {
+        // no room for a border: as much of the text as fits, on the middle row
+        const n: u16 = @intCast(@min(@as(usize, cw), move_box_text.len));
+        const tx = x + (cw - n) / 2;
+        for (move_box_text[0..n], 0..) |_, k| {
+            win.writeCell(tx + @as(u16, @intCast(k)), y + ch / 2, .{ .char = .{ .grapheme = move_box_text[k..][0..1] } });
         }
     }
 }
@@ -1864,6 +1911,7 @@ fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
 fn paneKeyOf(key: vaxis.Key) keymap.Ui.PaneKey {
     const shift: vaxis.Key.Modifiers = .{ .shift = true };
     if (key.matches(vaxis.Key.escape, .{})) return .escape;
+    if (key.matches(vaxis.Key.enter, .{})) return .enter;
     const arrows = [_]struct { cp: u21, dir: keymap.panes.Dir }{
         .{ .cp = vaxis.Key.left, .dir = .left },
         .{ .cp = vaxis.Key.right, .dir = .right },
@@ -1921,7 +1969,7 @@ test "the pane mode's keys: arrows with and without Shift, a letter, Esc, and an
         paneKeyOf(.{ .codepoint = vaxis.Key.down, .mods = shifted }),
     ));
     try std.testing.expect(std.meta.eql(@as(keymap.Ui.PaneKey, .{ .letter = 'w' }), paneKeyOf(.{ .codepoint = 'w', .text = "w" })));
-    try std.testing.expect(std.meta.eql(@as(keymap.Ui.PaneKey, .other), paneKeyOf(.{ .codepoint = vaxis.Key.enter })));
+    try std.testing.expect(std.meta.eql(@as(keymap.Ui.PaneKey, .enter), paneKeyOf(.{ .codepoint = vaxis.Key.enter })));
 }
 
 /// The lines the wheel turned in one batch, for one target: the hover box or the text. `target` is null before the

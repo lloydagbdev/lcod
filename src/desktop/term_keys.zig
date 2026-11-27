@@ -12,6 +12,8 @@ pub const Decision = enum {
     toggle_lock,
     /// Ctrl+Shift+V.
     paste,
+    /// Ctrl+Shift+C: the selection, to the clipboard (Ctrl+C stays the program's).
+    copy,
 };
 
 pub fn route(key: gris.Key, mods: gris.Mods, locked: bool) Decision {
@@ -19,6 +21,7 @@ pub fn route(key: gris.Key, mods: gris.Mods, locked: bool) Decision {
     if (mods.ctrl and mods.shift) {
         if (key == .delete) return .toggle_lock;
         if (key == .v) return .paste;
+        if (key == .c) return .copy;
     }
     if (locked) return .program;
 

@@ -89,6 +89,8 @@ pub const Ui = struct {
     theme_request: ?[]u8 = null,
     /// A text size change a chord or the palette asked for, until the host takes it (`takeFontRequest`).
     font_request: ?keymap.FontAction = null,
+    /// The move mode, while it is on (`paneModal`).
+    move: ?Move = null,
     /// The window editor sets it: it has terminal panes. The terminal leaves it false.
     terminal_supported: bool = false,
     /// What a chord, the palette or a pane command asked of the host's terminals, until it takes it (`takeTerminalRequest`).
@@ -1115,6 +1117,7 @@ pub const Ui = struct {
                 .pane_exchange_right => try ui.paneAction(gpa, rt, .{ .exchange = .right }),
                 .pane_exchange_up => try ui.paneAction(gpa, rt, .{ .exchange = .up }),
                 .pane_exchange_down => try ui.paneAction(gpa, rt, .{ .exchange = .down }),
+                .pane_move => try ui.paneMoveBegin(gpa, rt),
                 .diff_pane => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
                 .dock_left => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
                 .dock_right => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
@@ -1149,8 +1152,54 @@ pub const Ui = struct {
         arrow: struct { dir: keymap.panes.Dir, shift: bool },
         letter: u21,
         escape,
+        /// Enter: makes the chosen placement in the move mode.
+        enter,
         other,
     };
+
+    /// The move mode (`Alt+W m`): the pane being moved and the placement chosen so far.
+    pub const Move = struct { pane: u32, spot: ?keymap.panes.Spot = null };
+
+    /// Starts the move mode for the focused pane. Says why not when there is nothing to move it to, or a dock has the focus.
+    pub fn paneMoveBegin(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.dockFocused() != null)
+            return ui.say(gpa, "a dock has the focus: it moves with Alt+Shift+1/2/3", .{});
+        const layout = ui.paneBackend();
+        const mover = layout.mover orelse return ui.say(gpa, "moving panes is not available here", .{});
+        const pane = mover.source(layout.ctx, rt.focusedView()) orelse
+            return ui.say(gpa, "only pane: nothing to move", .{});
+        var buf: [keymap.panes.max_spots]keymap.panes.Spot = undefined;
+        if (mover.spots(layout.ctx, pane, &buf).len == 0)
+            return ui.say(gpa, "only pane: nothing to move", .{});
+        ui.pane_mode = false;
+        ui.pane_resize = false;
+        ui.move = .{ .pane = pane };
+        try ui.say(gpa, move_hint, .{});
+    }
+
+    /// Where the chosen placement is now (the layout may have changed since it was chosen); null with nothing chosen. Hosts draw it.
+    pub fn moveTarget(ui: *Ui) ?keymap.panes.Rect {
+        const move = ui.move orelse return null;
+        const chosen = move.spot orelse return null;
+        const layout = ui.paneBackend();
+        const mover = layout.mover orelse {
+            ui.move = null;
+            return null;
+        };
+        if (mover.rect(layout.ctx, move.pane) == null) {
+            ui.move = null; // the pane itself is gone: there is nothing left to move
+            return null;
+        }
+        var buf: [keymap.panes.max_spots]keymap.panes.Spot = undefined;
+        for (mover.spots(layout.ctx, move.pane, &buf)) |spot| {
+            if (spot.target == chosen.target and spot.side == chosen.side) return spot.rect;
+        }
+        ui.move.?.spot = null; // the target is gone (or no longer offers that place): nothing chosen
+        return null;
+    }
+
+    /// The message of the move mode; it stays through every key (`beginKey` clears the line before each).
+    const move_hint = "move: arrows choose a place, Enter moves it, Esc cancels";
 
     /// How big the place for the panes is, in the host's units (cells, or pixels), and the gap between panes (where the host draws a seam). Call it
     /// when the window is laid out, before `syncPanes` and `placedPanes`.
@@ -1241,7 +1290,7 @@ pub const Ui = struct {
 
     /// The layout the pane actions go through: the host's (`pane_backend`), or the terminal's cell tree kept in `panes`.
     pub fn paneBackend(ui: *Ui) keymap.panes.Backend {
-        return ui.pane_backend orelse .{ .ctx = ui, .vt = &cell_backend, .docks = &cell_docks };
+        return ui.pane_backend orelse .{ .ctx = ui, .vt = &cell_backend, .docks = &cell_docks, .mover = &cell_mover };
     }
 
     /// Where each pane is, in the order of the tree, for the area `setPaneArea` gave less what the docks take: what a host draws. Empty before the first `syncPanes`.
@@ -1287,6 +1336,8 @@ pub const Ui = struct {
         lock,
         /// The clipboard's text to the focused terminal.
         paste,
+        /// The focused terminal's selection to the clipboard.
+        copy,
     };
 
     pub fn takeTerminalRequest(ui: *Ui) ?TerminalRequest {
@@ -1411,7 +1462,7 @@ pub const Ui = struct {
     /// Turns the `Alt+W` mode on (the message line says what the keys are: it starts with `pane:`).
     pub fn paneModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
         ui.pane_mode = true;
-        try ui.say(gpa, "pane: arrows split, w close, s resize, Shift+arrows move, Esc cancel", .{});
+        try ui.say(gpa, "pane: arrows split, w close, m move, s resize, Shift+arrows swap, Esc cancel", .{});
     }
 
     /// A key in the `Alt+W` mode: an arrow splits that way, `w` closes the pane, `s` turns the resize mode on, Shift+arrow exchanges it with its neighbour,
@@ -1419,6 +1470,37 @@ pub const Ui = struct {
     /// (the opposite edge when it has no split on that side), Esc ends it, and every other key is swallowed and the mode stays on. Returns whether the key was
     /// the modes': true for every key while either is on (the host must not also type it: fcod had that bug), false when both are off.
     pub fn paneKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, key: PaneKey) !bool {
+        if (ui.move) |*move| {
+            const layout = ui.paneBackend();
+            switch (key) {
+                .arrow => |a| {
+                    if (layout.mover) |mover| {
+                        var buf: [keymap.panes.max_spots]keymap.panes.Spot = undefined;
+                        const spots = mover.spots(layout.ctx, move.pane, &buf);
+                        const from = if (move.spot) |chosen| chosen.rect else mover.rect(layout.ctx, move.pane) orelse {
+                            try ui.say(gpa, move_hint, .{});
+                            return true;
+                        };
+                        if (keymap.panes.nextSpot(spots, from, a.dir)) |i| move.spot = spots[i];
+                    }
+                    try ui.say(gpa, move_hint, .{});
+                },
+                .enter => {
+                    if (layout.mover) |mover| {
+                        if (move.spot) |spot| _ = mover.apply(layout.ctx, move.pane, spot);
+                    }
+                    ui.move = null;
+                    ui.message.clearRetainingCapacity();
+                },
+                .escape => {
+                    ui.move = null;
+                    ui.message.clearRetainingCapacity();
+                },
+                // everything else is swallowed and the hint stays: the mode has the keys until Enter or Esc
+                .letter, .other => try ui.say(gpa, move_hint, .{}),
+            }
+            return true;
+        }
         if (ui.pane_resize) {
             switch (key) {
                 .escape => {
@@ -1450,7 +1532,7 @@ pub const Ui = struct {
                         if (!layout.resize(focused, a.dir, true)) _ = layout.resize(focused, keymap.panes.Backend.opposite(a.dir), false);
                     }
                 },
-                .letter, .other => {},
+                .letter, .enter, .other => {},
             }
             // every key clears the message (`beginKey`), but the mode is still on: its hint is the only sign of it
             if (ui.pane_resize) try ui.say(gpa, "resize: arrows move the edges, Esc to end", .{});
@@ -1472,16 +1554,18 @@ pub const Ui = struct {
                     try ui.paneAction(gpa, rt, .close);
                 } else if (ch == 's') {
                     try ui.paneResizeBegin(gpa);
+                } else if (ch == 'm') {
+                    try ui.paneMoveBegin(gpa, rt);
                 }
             },
-            .escape, .other => {},
+            .escape, .enter, .other => {},
         }
         return true;
     }
 
     /// True while a pane mode is on (the `Alt+W` mode or the resize mode): the host gives every key to `paneKey`.
     pub fn paneModal(ui: *const Ui) bool {
-        return ui.pane_mode or ui.pane_resize;
+        return ui.pane_mode or ui.pane_resize or ui.move != null;
     }
 
     /// Turns the resize mode on, from the `Alt+W` mode's `s` or the leader: the message starts with `resize:` and names the keys (arrows, Esc). In it `paneKey` takes an arrow as
@@ -2315,7 +2399,10 @@ pub const Ui = struct {
 
     /// Puts the selected text on the clipboard.
     pub fn copy(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
+        if (ui.hostPaneFocused()) {
+            ui.terminal_request = .copy;
+            return;
+        }
         const text = (try rt.copyText(gpa)) orelse return ui.say(gpa, "nothing selected to copy", .{});
         defer gpa.free(text);
         try ui.took(gpa, "copied", text);
@@ -2323,7 +2410,7 @@ pub const Ui = struct {
 
     /// Puts the selected text on the clipboard and deletes it (one undo step).
     pub fn cut(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
+        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal's text cannot be cut", .{});
         const text = (try rt.cut(gpa)) orelse return ui.say(gpa, "nothing selected to cut", .{});
         defer gpa.free(text);
         try ui.took(gpa, "cut", text);
@@ -2349,7 +2436,11 @@ pub const Ui = struct {
     /// Copy or cut to the system clipboard. Where that is the ordinary clipboard this is the same as `copy` and `cut`;
     /// otherwise the text goes to both, so Ctrl+V still has it.
     pub fn copySystem(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, delete: bool) !void {
-        if (ui.hostPaneFocused()) return ui.say(gpa, "a terminal has nothing to copy yet", .{});
+        if (ui.hostPaneFocused()) {
+            if (delete) return ui.say(gpa, "a terminal's text cannot be cut", .{});
+            ui.terminal_request = .copy;
+            return;
+        }
         if (!ui.clipboard.hasSystem()) return if (delete) ui.cut(gpa, rt) else ui.copy(gpa, rt);
         const text = (if (delete) try rt.cut(gpa) else try rt.copyText(gpa)) orelse
             return ui.say(gpa, "nothing selected to {s}", .{if (delete) "cut" else "copy"});
@@ -2560,6 +2651,56 @@ fn cellDockResize(ctx: *anyopaque, d: keymap.panes.Dock, grow: bool) bool {
     const got: u32 = if (d == .bottom) after.h else after.w;
     if (got == current) return false; // already at its smallest or largest
     ui.docks.size[i] = probe.size[i];
+    return true;
+}
+
+const cell_mover: keymap.panes.Backend.MoverVTable = .{
+    .source = cellMoverSource,
+    .rect = cellMoverRect,
+    .spots = cellMoverSpots,
+    .apply = cellMoverApply,
+};
+
+/// A pane's key in the cell tree is its view's id as a number.
+fn cellMoverSource(ctx: *anyopaque, focused: editor.ViewId) ?u32 {
+    const ui = cellUi(ctx);
+    if (ui.docks.focus != null) return null; // a dock has the focus: a pane is not what moves
+    const layout = if (ui.panes) |*l| l else return null;
+    if (!layout.contains(focused)) return null;
+    return @backingInt(focused);
+}
+
+fn cellMoverRect(ctx: *anyopaque, pane: u32) ?keymap.panes.Rect {
+    const ui = cellUi(ctx);
+    const layout = if (ui.panes) |*l| l else return null;
+    const view: editor.ViewId = @fromBackingInt(pane);
+    var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+    for (layout.place(ui.paneArea(), ui.pane_gap, &buf)) |p| if (p.view == view) return p.rect;
+    return null;
+}
+
+fn cellMoverSpots(ctx: *anyopaque, pane: u32, out: []keymap.panes.Spot) []keymap.panes.Spot {
+    const ui = cellUi(ctx);
+    const layout = if (ui.panes) |*l| l else return out[0..0];
+    const source: editor.ViewId = @fromBackingInt(pane);
+    const sides = [_]?keymap.panes.Dir{ .left, null, .right, .up, .down };
+    var buf: [keymap.panes.max_panes]keymap.panes.Placed = undefined;
+    var n: usize = 0;
+    for (layout.place(ui.paneArea(), ui.pane_gap, &buf)) |p| {
+        if (p.view == source) continue;
+        for (sides) |side| {
+            if (n >= out.len) return out[0..n];
+            out[n] = .{ .target = @backingInt(p.view), .side = side, .rect = keymap.panes.spotRect(p.rect, side) };
+            n += 1;
+        }
+    }
+    return out[0..n];
+}
+
+fn cellMoverApply(ctx: *anyopaque, pane: u32, spot: keymap.panes.Spot) bool {
+    const ui = cellUi(ctx);
+    const layout = if (ui.panes) |*l| l else return false;
+    layout.move(@fromBackingInt(pane), @fromBackingInt(spot.target), spot.side) catch return false;
     return true;
 }
 

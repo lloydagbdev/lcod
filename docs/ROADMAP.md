@@ -259,8 +259,8 @@ Step 3a is done: the pane tree (`src/keymap/panes.zig`) holds the layout of spli
 resize and exchange as pure geometry (`src/keymap/panes_test.zig`). Step 3b is done too: the shared pane commands are in `src/keymap`
 (`Alt+K w`, the `Alt+W` mode, and the pane tree following the core's views). Step 3c is done: the terminal editor draws the panes (one
 snapshot per pane's view, the seams between them, which the mouse can drag, the focused pane's completion list, hover box, overlay and cursor),
-and its own keys drive them (`Alt+W` then an arrow, `w`, `Shift+arrow` or `Esc`; `Alt+W s` resizes with the arrows; `Alt+arrows` for the focus;
-a click and the wheel follow the pane under the pointer). The window editor is on the reworked gris (`gris.run`), and its panes are the `tiles` module (`src/tiles`, the window editor's own tiling model) behind the same `keymap.panes.Backend` (`src/desktop/panes.zig`): the same keys, a gap, rounded corners and a border (settings), a status bar per pane, dimming of the panes without the focus, and the controls at a pane's top right corner (grab, split down, split right, close) to drag it onto another.
+and its own keys drive them (`Alt+W` then an arrow, `w`, `m`, `Shift+arrow` or `Esc`; `Alt+W s` resizes with the arrows; `Alt+arrows` for the focus;
+a click and the wheel follow the pane under the pointer). The window editor is on the reworked gris (`gris.run`), and its panes are the `tiles` module (`src/tiles`, the window editor's own tiling model) behind the same `keymap.panes.Backend` (`src/desktop/panes.zig`): the same keys, a gap, rounded corners and a border (settings), a status bar per pane, dimming of the panes without the focus, and the controls at a pane's top right corner (grab, split down, split right, close) to drag it onto another. `Alt+W m` moves a pane by the keyboard in both editors (2026-11-26): `nextSpot` steps through the five places a pane can take on each other pane, Enter applies the choice (`Layout.move`, or the window's `tiles.State.drop`), and the place is previewed as the drag's in the window and as a `Move here` box in the terminal; a terminal's pane in the window moves too.
 
 ### Next: more lists, and lists that stay open
 
@@ -453,9 +453,9 @@ Both editors are close to usable every day. This is the list of what is left, ra
   pseudo-terminal (`forkpty` on POSIX, a ConPTY on Windows) and a terminal emulator over Ghostty's `libghostty-vt` (a source dependency), with
   tests that run a real shell. **The window's first version is in** (2026-11-26, `docs/design-terminal.md`: `Alt+K w t` opens a shell below the
   focused pane, `Alt+K w i` locks it, `Ctrl+Shift+Delete` unlocks, keys, pastes and the wheel reach the program, and the pane closes with the
-  shell or with `view.close`); the terminal editor stays without it by an explicit exception to rule 6. Left: selecting and copying with the
-  mouse, mouse reporting to programs, dragging a terminal by a bar, keeping terminals in the session, and asking before a quit ends a running
-  program. The lighter form, a command whose output is shown and whose errors jump to (a problem matcher), remains an alternative.
+  shell or with `view.close`, and the mouse selects by cell, word or line and copies with `Ctrl+Shift+C`); the terminal editor stays without it
+  by an explicit exception to rule 6. Left: mouse reporting to programs, keeping terminals in the session, and asking before a quit ends a
+  running program. The lighter form, a command whose output is shown and whose errors jump to (a problem matcher), remains an alternative.
 - Reloading `settings.zon` without a restart; `theme = "system"`; theme overrides of the other tokens.
 - Rename symbol and code actions: done (`Alt+K l n` and `Alt+K l x`; quick fixes come through the same list when the server offers them).
 - Restoring a session: the core keeps the open files, their carets and which one was current in `.lcod/session.zon` (`runtime_session.zig`, done 2026-11-24; `docs/design-session.md`), and both hosts call it at start and quit when no file is named (2026-11-24). Left: the layout (splits, panes, docks).

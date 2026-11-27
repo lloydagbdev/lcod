@@ -2723,6 +2723,51 @@ test "Alt+W then an arrow splits the screen: two panes with a seam, the same tex
     try std.testing.expect(!try s.screenHas("pane:")); // the mode is over
 }
 
+/// The column of `needle` on row `n` (0 based) of the screen, or null.
+fn columnOn(s: *Session, n: usize, needle: []const u8) !?usize {
+    const row = try s.rowText(n);
+    defer std.testing.allocator.free(row);
+    return std.mem.indexOf(u8, row, needle);
+}
+
+test "Alt+W m shows where the pane would go with a box saying Move here, and Enter moves it" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.send(key.alt_w ++ key.right);
+    try waitForRowCount(&s, 0, "alpha", 2);
+    try s.send(key.down); // the right pane's caret, so that the two bars differ
+    try s.waitForText("2:1");
+    try std.testing.expect((try columnOn(&s, 22, "2:1")).? > 40);
+
+    try s.send(key.alt_w);
+    try s.waitForText("pane:");
+    try s.send("m");
+    try s.waitForText("move:");
+    try s.send(key.left);
+    try s.waitForText("Move here");
+    try s.send(key.escape);
+    _ = try s.pump(200);
+    try std.testing.expect(!try s.screenHas("Move here"));
+    try std.testing.expect((try columnOn(&s, 22, "2:1")).? > 40); // Esc: nothing moved
+
+    try s.send(key.alt_w);
+    try s.waitForText("pane:");
+    try s.send("m");
+    try s.waitForText("move:");
+    try s.send(key.left);
+    try s.waitForText("Move here");
+    try s.send(key.left); // the middle of the left pane: trade
+    _ = try s.pump(200);
+    try s.send("\r");
+    _ = try s.pump(300);
+    try std.testing.expect(!try s.screenHas("Move here"));
+    try std.testing.expect(!try s.screenHas("move:"));
+    try std.testing.expect((try columnOn(&s, 22, "2:1")).? < 40);
+    try waitForRowCount(&s, 0, "alpha", 2); // Enter was the mode's, not a new line
+}
+
 test "typing goes to the focused pane's caret and shows in both panes: they are one document" {
     var d = try Dir.init(&.{.{ "a.txt", pane_text }});
     defer d.deinit();

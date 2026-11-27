@@ -26,7 +26,8 @@ opened from the palette appears there and no editor command needs to know about 
 | close | ends the terminal and closes its pane; never `view.close` |
 | exchange, resize | the terminal's pane |
 | paste | the clipboard goes to the program |
-| copy, cut | says there is nothing to copy (no selection yet) |
+| copy | the selection goes to the clipboard (nothing selected: a message) |
+| cut | says a terminal's text cannot be cut |
 
 ## Input and the lock
 
@@ -35,6 +36,7 @@ opened from the palette appears there and no editor command needs to know about 
 | Alt+K (leader), Alt+W, Alt+arrows, Alt+1/2/3, Alt+Shift+1/2/3 | lcod | program |
 | text size keys (Ctrl and `+`, `-`, `0`) | lcod | program |
 | Ctrl+Shift+V | paste | paste |
+| Ctrl+Shift+C | copy the selection | copy the selection |
 | Ctrl+Shift+Delete | locks; never sent | unlocks; never sent |
 | every other key, Ctrl+C, Ctrl+Q, Esc and F-keys included | program | program |
 
@@ -51,6 +53,17 @@ sits just left of them (`pane_bar.dotBeside`), never under them.
 - Output is read from `update`, a bounded amount per terminal per turn; the pty descriptors join the runtime's watch set. gris cannot be woken
   by a descriptor on Windows, so there the window asks for a turn every few tens of milliseconds while a terminal is open.
 - Typing returns a scrolled-back view to the live screen. The wheel scrolls the history.
+- A press on the cells starts a selection there and gives the pane the focus: one click by cells, two (within the click time) by a word, three
+  by a line; a drag extends it, Shift+press extends the selection the pane already has, and the button's release ends the drag. A word is the run
+  of cells that are not delimiters, so a path or a URL is taken whole; a line is a whole row, and rows joined by wrapping come back as one
+  line. The row is `viewTop` plus the cell row, so the selection stays on its text while the view scrolls. A pointer outside the grid is held to
+  its edge; while the button is down above or below the grid one row a turn scrolls that way and the selection grows with it.
+  `src/desktop/term_select.zig` is the model (and its tests the contract), `term_view.zig` paints it, `main.zig` reads the mouse.
+- Copy is `Ctrl+Shift+C`, `Alt+K e c` or the palette: the selection's text goes to `ui.clipboard` and the bar says `copied N characters`
+  (`nothing selected to copy`, the clipboard untouched, when a plain click left nothing). The selection stays after a copy. A terminal's text
+  cannot be cut. There is no copy on select and no middle-click paste.
+- A program that asks for the mouse (DECSET 1000/1002/1003) still does not get it: the window keeps the pointer for selecting and scrolling.
+- Once the history is full, its oldest rows shift away; a selection whose rows are no longer there copies nothing rather than other text.
 - A terminal pane has the same controls at its top right corner as a file pane: the grab handle drags it onto another pane (the tiles' `drop`), the
   two splits open another terminal, and its cross closes it (a terminal always closes; only the last file pane's cross is faded).
 - `-Dterminal=false` builds without an emulator; opening a terminal then says so.
@@ -66,5 +79,5 @@ sits just left of them (`pane_bar.dotBeside`), never under them.
 
 ## Not yet
 
-Selecting and copying with the mouse; mouse reporting to programs; keeping terminals in the session;
-asking before a quit ends a running program (closing one pane does ask).
+Mouse reporting to programs; keeping terminals in the session; asking before a quit ends a running program (closing one pane
+does ask).

@@ -689,6 +689,19 @@ test "the wheel scrolls without moving the cursor, and typing brings the cursor 
     try expectRow(&s, 0, "1 xconst std");
 }
 
+test "the wheel over a list moves its selection and leaves the text; the file browser shows sizes" {
+    var d = try Dir.init(&.{ .{ "a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n" }, .{ "b.txt", "beta\n" } });
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"a.txt"});
+    defer s.deinit();
+    try s.send(key.leader ++ "fb");
+    try s.waitForText("     5 B  "); // b.txt's size, then its time
+    try s.send(key.wheel_down(10, 20));
+    try s.send(key.wheel_down(10, 20));
+    try s.send("\r"); // `..`, a.txt, then b.txt is two turns down
+    try s.waitForText("beta");
+}
+
 test "300 wheel turns in one write scroll 900 lines and draw far fewer frames than events" {
     var d = try Dir.init(&.{});
     defer d.deinit();
@@ -880,7 +893,7 @@ test "arrows and Enter walk the leader's menus, and run an action as its letter 
     try s.send(key.ctrl_a ++ key.leader); // select all, then the leader
     try s.waitForText("Up/Down, Enter, Esc");
     try s.send(key.down ++ key.down ++ key.down ++ "\r"); // files, buffers, edit, text: Enter goes in
-    try s.waitForText("Alt+K t");
+    try s.waitForText("Alt+K › text");
     try s.send("\r"); // the first row of text is case
     try s.waitForText("Upper case");
     try s.send("\r"); // its first row: upper case, on the selected text
@@ -1258,13 +1271,20 @@ test "Save as asks for a name in a prompt, and the buffer becomes that file" {
     try d.expectFile("notes.txt", "text");
 }
 
-test "quitting with unsaved changes asks twice" {
+test "quitting with unsaved changes asks: Esc stays, d discards and quits" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();
     try s.send("x");
     try s.send(key.ctrl_q);
-    try s.waitForText("quit again to discard");
+    try s.waitForText("s save, d discard, Esc cancel");
+    try s.send(key.escape);
+    try std.testing.expect(!try s.screenHas("Esc cancel"));
+    try s.send(key.leader ++ "bd"); // closing asks the same
+    try s.waitForText("s save, d discard, Esc cancel");
+    try s.send(key.escape);
     try s.send(key.ctrl_q);
+    try s.waitForText("s save, d discard, Esc cancel");
+    try s.send("d");
     try std.testing.expectEqual(@as(u8, 0), try s.waitExit());
 }
 
@@ -1684,6 +1704,10 @@ test "Tab on a row of the buffer list opens its actions; Esc goes back to the li
     try s.send(key_enter); // Copy path
     try s.waitForText("copied path");
     try std.testing.expect(try s.screenHas("lines")); // the buffer list is still open
+    try s.send(key_tab);
+    try s.waitForText("Copy name");
+    try s.send("w"); // a letter does it at once
+    try s.waitForText("copied name");
     try s.send(key.escape);
     try std.testing.expect(!try s.screenHas("Up/Down, Enter, Esc"));
 }
@@ -3201,7 +3225,7 @@ test "the pane's bar says the file on the left and the place on the right; the w
     const bar = try s.rowText(status_row);
     defer s.gpa.free(bar);
     try std.testing.expect(std.mem.startsWith(u8, bar, " b.txt")); // the name, on the left
-    try std.testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bar, " "), "lines")); // the place, on the right
+    try std.testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bar, " "), "lines  All")); // the place, and where the view is, on the right
     try std.testing.expect(std.mem.indexOf(u8, bar, "[2/2]") == null); // the buffer's number is the window's
     try waitForRow(&s, global_row, "[2/2]");
     try s.send(key.leader);

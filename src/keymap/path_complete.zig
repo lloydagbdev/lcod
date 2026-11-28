@@ -3,6 +3,7 @@
 //! core's (`Runtime.listDir`, quietly: a directory that is not there is no message while typing); no `~` (the editor reads no environment: a path is absolute, or relative
 //! to the root).
 const std = @import("std");
+const fold = @import("fold.zig");
 const editor = @import("editor");
 const keymap = @import("root.zig");
 
@@ -92,11 +93,7 @@ fn split(typed: []const u8) struct { []const u8, []const u8 } {
 
 /// Whether `name` starts with `prefix`, ignoring ASCII case (other bytes are compared as they are: a name is bytes, not UTF-8).
 fn startsWithIgnoreCase(name: []const u8, prefix: []const u8) bool {
-    if (prefix.len > name.len) return false;
-    for (prefix, name[0..prefix.len]) |p, n| {
-        if (std.ascii.toLower(p) != std.ascii.toLower(n)) return false;
-    }
-    return true;
+    return fold.startsWith(name, prefix);
 }
 
 /// The longest prefix all `names` share, compared byte by byte and cut back to a codepoint boundary. A slice into `names[0]`;
@@ -397,4 +394,9 @@ test "the file browser's filter completes with Tab: a file fills the filter, a d
     try u.key(.tab); // a single directory: it is entered, and the filter starts over
     try std.testing.expect(std.mem.endsWith(u8, u.ui.files.dir, "/zeta"));
     try std.testing.expectEqualStrings("", u.ui.files.filter.items);
+}
+
+test "a completion's prefix ignores case beyond ASCII" {
+    try std.testing.expect(startsWithIgnoreCase("Ñandú", "ñan"));
+    try std.testing.expect(!startsWithIgnoreCase("n", "ñ"));
 }

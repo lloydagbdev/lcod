@@ -11,6 +11,8 @@ const user_keys = @import("user_keys.zig");
 const changed = keymap.changed;
 const recent = @import("recent.zig");
 const row_actions = @import("row_actions.zig");
+const guards = @import("guards.zig");
+const file_info = @import("file_info.zig");
 const path_complete = @import("path_complete.zig");
 
 pub const Ui = struct {
@@ -72,7 +74,14 @@ pub const Ui = struct {
     /// Shown in the status bar in place of the position, until the next key.
     message: std.ArrayList(u8) = .empty,
     /// Quit was asked while there was unsaved work: asking again quits.
-    quit_armed: bool = false,
+    /// The system's time zone, for the file browser's times (`loadZone`); null shows UTC.
+    zone: ?std.tz.Tz = null,
+    /// The question waiting for its one-key answer, if any (`guards.zig`): it has the keys and is drawn instead of every list.
+    question: ?guards.Question = null,
+    /// What follows the Save as a question opened.
+    after_save_as: ?guards.Question = null,
+    /// The buffers a quit in progress was told to discard.
+    quit_discarded: std.ArrayList(editor.BufferId) = .empty,
     running: bool = true,
     /// The syntax colours the terminal editor draws with, and whether the host has any (the window does not: its colours are its own).
     syntax_style: keymap.SyntaxStyle = .{},
@@ -352,6 +361,8 @@ pub const Ui = struct {
         ui.prompt.hide(gpa);
         ui.freePathListing(gpa);
         ui.row_menu.hide(gpa);
+        ui.quit_discarded.deinit(gpa);
+        if (ui.zone) |*z| z.deinit();
         ui.forgetLastPlaces(gpa);
         ui.message.deinit(gpa);
         ui.last_query.deinit(gpa);
@@ -380,8 +391,9 @@ pub const Ui = struct {
     /// picker, the fuzzy list, the buffer picker, then the which-key list of a chord in progress. Null when none. Allocated from
     /// `frame`.
     pub fn overlay(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime) !?keymap.overlay.Overlay {
+        if (ui.question) |q| return try guards.overlay(frame, rt, q);
         if (ui.prompt.open) return try ui.promptOverlay(frame, rt);
-        if (ui.row_menu.open) return try row_actions.overlay(frame, &ui.row_menu);
+        if (ui.row_menu.open) return try row_actions.overlay(frame, ui);
         if (ui.files.open) return try keymap.overlay.filePicker(frame, rt, &ui.files);
         if (ui.finder.open) return try keymap.overlay.finder(frame, &ui.finder);
         if (ui.picker.open) return try keymap.overlay.picker(frame, &ui.picker);
@@ -491,7 +503,7 @@ pub const Ui = struct {
     /// `keymap.overlay.Overlay.height`); 0 when no list is open. A host snapshots the focused pane with this many rows less, so the line the
     /// core keeps the caret on is above the list, not hidden under it. Allocated from `frame`.
     pub fn overlayRows(ui: *const Ui, frame: std.mem.Allocator, rt: *const editor.Runtime, fit: usize) !usize {
-        if (ui.prompt.open) {
+        if (ui.prompt.open and ui.question == null) {
             const ov = (try ui.promptOverlay(frame, rt)) orelse return 0;
             return ov.height(fit);
         }
@@ -568,7 +580,7 @@ pub const Ui = struct {
 
     /// Whether a picker or the prompt has the keys.
     pub fn modal(ui: *const Ui) bool {
-        return ui.picker.open or ui.files.open or ui.prompt.open or ui.finder.open;
+        return ui.question != null or ui.picker.open or ui.files.open or ui.prompt.open or ui.finder.open;
     }
 
     pub fn say(ui: *Ui, gpa: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
@@ -578,39 +590,57 @@ pub const Ui = struct {
 
     // ---- one key press ----
 
-    /// Call first for every key press. The message of the last key goes; the quit that was armed stays armed only for
-    /// the leader and the letters after it (`Alt+K q` twice is two chords). Returns whether quit was armed.
-    pub fn beginKey(ui: *Ui, is_leader: bool) bool {
-        const was_armed = ui.quit_armed;
-        if (!is_leader and !ui.chord.active()) ui.quit_armed = false;
+    /// A key is about to be handled: the message of the last one goes.
+    pub fn beginKey(ui: *Ui) void {
         ui.message.clearRetainingCapacity();
-        return was_armed;
     }
 
-    /// The direct quit shortcut (Ctrl+Q), after `beginKey`.
-    pub fn quitKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, was_armed: bool) !void {
-        ui.quit_armed = was_armed;
-        try ui.requestQuit(gpa, rt);
-    }
-
-    /// Quitting with unsaved work asks once more first.
+    /// Quitting (Ctrl+Q, `Alt+K q`): asks about each unsaved buffer first (`guards.zig`).
     pub fn requestQuit(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        const infos = try rt.buffers(gpa);
-        defer gpa.free(infos);
-        var dirty: usize = 0;
-        for (infos) |info| {
-            if (info.dirty) dirty += 1;
-        }
-        if (dirty == 0 or ui.quit_armed) {
-            ui.running = false;
-        } else {
-            ui.quit_armed = true;
-            try ui.say(gpa, "{d} buffer(s) with unsaved changes: quit again to discard them", .{dirty});
-        }
+        try guards.quit(ui, gpa, rt);
+    }
+
+    /// A turn of the wheel while something that lists is open: `steps` rows down (negative: up). True when it was for the list (or a question
+    /// that is up) and must not reach the text.
+    pub fn listWheel(ui: *Ui, steps: isize) bool {
+        if (ui.question != null) return true;
+        if (ui.row_menu.open) {
+            const m = &ui.row_menu;
+            m.selected = @intCast(std.math.clamp(@as(isize, @intCast(m.selected)) +| steps, 0, @as(isize, @intCast(m.len -| 1))));
+        } else if (ui.prompt.open) {
+            return true; // a path prompt's suggestions are not a list to choose from
+        } else if (ui.files.open) {
+            ui.files.move(steps);
+        } else if (ui.finder.open) {
+            ui.finder.move(steps);
+        } else if (ui.picker.open) {
+            ui.picker.move(steps);
+        } else if (ui.chord.active()) {
+            // the arrows wrap round this list; the wheel stops at its ends, as in the others
+            const room: isize = @intCast(ui.chord.entries().len -| 1);
+            const at: isize = @intCast(ui.chord.selection());
+            ui.chord.move(std.math.clamp(at +| steps, 0, room) - at);
+        } else return false;
+        return true;
+    }
+
+    /// Reads the system's time zone; a host calls it once at startup.
+    pub fn loadZone(ui: *Ui, gpa: std.mem.Allocator, io: std.Io) void {
+        if (ui.zone) |*z| z.deinit();
+        ui.zone = file_info.localZone(gpa, io);
+    }
+
+    /// Saving the current buffer (Ctrl+S): asks before writing over a change on disk.
+    pub fn save(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        try guards.save(ui, gpa, rt);
     }
 
     /// A key while a picker or the prompt is open. False if none is (the key is not for them).
     pub fn modalKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Nav) !bool {
+        if (ui.question != null) {
+            try guards.key(ui, gpa, rt, nav);
+            return true;
+        }
         if (ui.row_menu.open) {
             try row_actions.key(ui, gpa, rt, nav);
             return true;
@@ -637,6 +667,7 @@ pub const Ui = struct {
         const finding = pr.kind == .find;
         switch (nav) {
             .escape => {
+                if (ui.after_save_as != null) guards.cancel(ui);
                 if (pr.kind == .project_replace or pr.kind == .project_replace_with) ui.clearReplaceQuery(gpa);
                 pr.hide(gpa); // the search stays: its matches are shown until it is cleared
             },
@@ -748,6 +779,7 @@ pub const Ui = struct {
                         .save_as => .{ .save_as = text },
                         else => .{ .set_root = text },
                     } });
+                    if (kind == .save_as) try guards.savedAs(ui, gpa, rt);
                 },
             },
             .backspace => pr.backspace(),
@@ -989,7 +1021,6 @@ pub const Ui = struct {
 
     /// Runs a binding a chord settled on, exactly as its letter does: the quit guard is cleared for anything but the leader's own quit.
     fn runChord(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, binding: keymap.Binding) !void {
-        if (!(binding == .shell and binding.shell == .quit)) ui.quit_armed = false;
         try ui.runBinding(gpa, rt, binding);
     }
 
@@ -1028,8 +1059,13 @@ pub const Ui = struct {
                 // (with one file pane it does not, and the terminal must still close).
                 if (std.mem.eql(u8, id, "view.close") and ui.hostPaneFocused())
                     return ui.paneAction(gpa, rt, .close);
+                // what could lose work asks first (`guards.zig`)
+                if (std.mem.eql(u8, id, "buffer.close")) return guards.closeCurrent(ui, gpa, rt);
+                if (std.mem.eql(u8, id, "file.reload")) return guards.reload(ui, gpa, rt);
                 if (editor.actions.byId(id)) |action| {
-                    if (rt.available(action.command)) try rt.run(action.command);
+                    if (!rt.available(action.command)) return;
+                    if (std.mem.eql(u8, id, "file.save")) return guards.save(ui, gpa, rt);
+                    try rt.run(action.command);
                 }
             },
             .shell => |s| switch (s) {
@@ -1041,6 +1077,9 @@ pub const Ui = struct {
                 .marks_list => try keymap.marks.show(ui, gpa, rt),
                 .mark_note_prompt => try ui.prompt.show(gpa, .mark_note, ""),
                 .recent_dirs => try recent.show(ui, gpa, rt, .dirs),
+                .copy_path, .copy_relative_path => if (rt.currentPath()) |path| {
+                    try row_actions.copy(ui, gpa, rt, path, s == .copy_relative_path);
+                } else try ui.say(gpa, "this buffer has no file", .{}),
                 .diagnostics => try ui.showDiagnostics(gpa, rt),
                 .last_places => try ui.reopenPlaces(gpa),
                 .workspace_symbols => try ui.prompt.show(gpa, .workspace_symbols, ""),
@@ -1051,6 +1090,7 @@ pub const Ui = struct {
                     try ui.rebuildPathListing(gpa, rt);
                 },
                 .file_save_as => {
+                    ui.after_save_as = null;
                     try ui.prompt.show(gpa, .save_as, rt.currentPath() orelse "");
                     try ui.rebuildPathListing(gpa, rt);
                 },
@@ -1681,7 +1721,7 @@ pub const Ui = struct {
         defer items.deinit(gpa);
 
         for (&editor.actions.catalog) |*action| {
-            if (!rt.available(action.command)) continue;
+            if (!guards.applies(rt, action)) continue;
             const binding = keymap.Binding{ .editor = action.id };
             var hint_buf: [64]u8 = undefined;
             const hint = keymap.chordHint(&hint_buf, binding);
@@ -2392,6 +2432,7 @@ pub const Ui = struct {
     /// Opens the file picker on the directory of the current file, or the root.
     pub fn openFilePicker(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         const here = if (rt.currentPath()) |path| std.fs.path.dirname(path) orelse rt.root else rt.root;
+        ui.files.zone = if (ui.zone) |*z| z else null;
         _ = try ui.files.show(gpa, rt, here);
     }
 
@@ -2470,6 +2511,7 @@ pub const Ui = struct {
     /// fuzzy list's query when one is open (the first line only, those are one line), else into the buffer as one paste.
     pub fn pasted(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, text: []const u8) !void {
         const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+        if (ui.question != null) return; // a paste answers nothing
         if (ui.prompt.open) {
             try ui.prompt.insert(gpa, std.mem.trimEnd(u8, first, "\r"));
         } else if (ui.files.open) {
@@ -2781,43 +2823,6 @@ pub fn reasonText(reason: editor.Event.Reason) []const u8 {
 
 fn runtime() !editor.Runtime {
     return editor.Runtime.init(std.testing.allocator, std.testing.io, ".", "t", "");
-}
-
-test "quitting with unsaved changes asks twice, and the leader keeps the ask armed" {
-    const gpa = std.testing.allocator;
-    var rt = try runtime();
-    defer rt.deinit();
-    try rt.run(.{ .insert = "x" });
-    var ui: Ui = .{};
-    defer ui.deinit(gpa);
-
-    var armed = ui.beginKey(false);
-    try ui.quitKey(gpa, &rt, armed);
-    try std.testing.expect(ui.running and ui.quit_armed);
-    try std.testing.expect(std.mem.indexOf(u8, ui.message.items, "quit again") != null);
-
-    armed = ui.beginKey(true); // the leader
-    try std.testing.expect(ui.quit_armed);
-    ui.chord.begin();
-    armed = ui.beginKey(false); // a letter of the chord
-    try std.testing.expect(ui.quit_armed);
-    try ui.requestQuit(gpa, &rt);
-    try std.testing.expect(!ui.running);
-}
-
-test "any other key disarms the quit" {
-    const gpa = std.testing.allocator;
-    var rt = try runtime();
-    defer rt.deinit();
-    try rt.run(.{ .insert = "x" });
-    var ui: Ui = .{};
-    defer ui.deinit(gpa);
-    try ui.requestQuit(gpa, &rt);
-    try std.testing.expect(ui.quit_armed);
-    _ = ui.beginKey(false);
-    try std.testing.expect(!ui.quit_armed);
-    try ui.requestQuit(gpa, &rt);
-    try std.testing.expect(ui.running);
 }
 
 test "copy, cut and paste go through the host's clipboard" {
@@ -4222,4 +4227,60 @@ test "the theme picker: the built-ins, then the files; the current one marked an
     try fresh.runBinding(gpa, &rt, .{ .shell = .theme_reload });
     try std.testing.expectEqualStrings("no theme to reload", fresh.message.items);
     try std.testing.expect(fresh.takeThemeRequest() == null);
+}
+
+test "the wheel moves the selection of whatever lists, and is not the text's while a question is up" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try std.testing.expect(!ui.listWheel(1)); // nothing is listed: the text's
+
+    ui.chord.begin();
+    try std.testing.expect(ui.listWheel(1));
+    try std.testing.expectEqual(@as(usize, 1), ui.chord.selection());
+    try std.testing.expect(ui.listWheel(-5));
+    try std.testing.expectEqual(@as(usize, 0), ui.chord.selection()); // it stops at the end
+    ui.chord.cancel();
+
+    try ui.openPalette(gpa, &rt);
+    try std.testing.expect(ui.listWheel(1) and ui.listWheel(1) and ui.listWheel(-1));
+    try std.testing.expectEqual(@as(usize, 1), ui.finder.selected);
+    try std.testing.expect(try ui.modalKey(gpa, &rt, .escape));
+
+    ui.picker.show(gpa, try rt.buffers(gpa));
+    try std.testing.expect(ui.listWheel(5));
+    try std.testing.expectEqual(@as(usize, 0), ui.picker.selected);
+    try std.testing.expect(try ui.modalKey(gpa, &rt, .escape));
+
+    try ui.openFilePicker(gpa, &rt);
+    try std.testing.expect(ui.listWheel(2));
+    try std.testing.expectEqual(@as(usize, 2), ui.files.selected);
+    try std.testing.expect(try ui.modalKey(gpa, &rt, .tab)); // the row's actions
+    try std.testing.expect(ui.listWheel(1));
+    try std.testing.expectEqual(@as(usize, 1), ui.row_menu.selected);
+    try std.testing.expectEqual(@as(usize, 2), ui.files.selected); // the list underneath stays
+
+    try rt.run(.{ .insert = "x" });
+    try ui.requestQuit(gpa, &rt);
+    try std.testing.expect(ui.listWheel(1));
+}
+
+test "copy path and copy relative path of the current file; a buffer with no file says so" {
+    const gpa = std.testing.allocator;
+    var rt = try runtime();
+    defer rt.deinit();
+    var mem = keymap.MemoryClipboard.init(gpa);
+    defer mem.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    ui.clipboard = mem.clipboard();
+    try ui.runBinding(gpa, &rt, .{ .shell = .copy_path });
+    try std.testing.expectEqualStrings("this buffer has no file", ui.message.items);
+    _ = try rt.open("src/nowhere.txt");
+    try ui.runBinding(gpa, &rt, .{ .shell = .copy_relative_path });
+    try std.testing.expectEqualStrings("src" ++ std.fs.path.sep_str ++ "nowhere.txt", mem.text.items);
+    try ui.runBinding(gpa, &rt, .{ .shell = .copy_path });
+    try std.testing.expectEqualStrings(rt.currentPath().?, mem.text.items);
 }

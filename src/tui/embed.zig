@@ -120,6 +120,7 @@ pub const Service = struct {
         tui.initUi(&self.ui);
         self.ui.syntax_supported = true;
         errdefer self.ui.deinit(gpa);
+        self.ui.loadZone(gpa, io); // after the errdefer: it is freed with the rest of the Ui
 
         self.mouse = .{};
         self.snaps = tui.Snaps.init(gpa);

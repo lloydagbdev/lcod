@@ -56,9 +56,9 @@ fn observe(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, out: *st
         snap.search,
         snap.total_lines,
     });
-    try out.print(gpa, "ui running {} armed {} prompt {} {s} {s} finder {} {d} files {} picker {} chord {} message {s}\n", .{
+    try out.print(gpa, "ui running {} asking {} prompt {} {s} {s} finder {} {d} files {} picker {} chord {} message {s}\n", .{
         ui.running,
-        ui.quit_armed,
+        ui.question != null,
         ui.prompt.open,
         @tagName(ui.prompt.kind),
         ui.prompt.text(),

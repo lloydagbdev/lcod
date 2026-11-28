@@ -5,6 +5,7 @@
 //! draws it and does what the choice means. Shared so the two hosts behave the same.
 const std = @import("std");
 const fuzzy = @import("fuzzy.zig");
+const fold = @import("fold.zig");
 
 pub const Item = struct {
     /// What is matched against and shown first.
@@ -147,7 +148,7 @@ pub const Finder = struct {
 
         if (query.len >= 2) {
             for (f.items.items, 0..) |item, i| {
-                if (!containsIgnoreCase(item.keys, query)) continue;
+                if (!fold.contains(item.keys, query)) continue;
                 if (tightLabels and std.mem.indexOfScalar(usize, ranked, i) != null) continue;
                 f.shown.appendAssumeCapacity(i);
             }
@@ -172,17 +173,6 @@ pub const Finder = struct {
     }
 };
 
-/// Whether `needle` is a run of bytes of `haystack`, ignoring ASCII case; the empty needle is in every haystack.
-fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len == 0) return true;
-    if (needle.len > haystack.len) return false;
-    var i: usize = 0;
-    while (i + needle.len <= haystack.len) : (i += 1) {
-        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
-    }
-    return false;
-}
-
 const testing = std.testing;
 
 const sample = [_]Item{
@@ -190,6 +180,14 @@ const sample = [_]Item{
     .{ .label = "main.zig", .detail = "b", .value = 11 },
     .{ .label = "build.zig", .detail = "c", .value = 12 },
 };
+
+test "keys are matched ignoring case beyond ASCII" {
+    var f: Finder = .{};
+    defer f.hide(testing.allocator);
+    try f.show(testing.allocator, "Run", &.{.{ .label = "Quit", .keys = "Ctrl+Ñ" }});
+    try f.typeText(testing.allocator, "+ñ");
+    try testing.expectEqual(@as(usize, 1), f.count());
+}
 
 test "it opens on everything in the order given, with the first row selected" {
     var f: Finder = .{};

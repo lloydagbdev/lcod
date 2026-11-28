@@ -75,8 +75,18 @@ pub const Bar = struct {
     right: []const Part,
 };
 
+/// Where the view is: `All` when every line is in it, `Top` and `Bot` at the ends, else the share of the lines outside the view that are above.
+pub fn scrollPlace(frame: std.mem.Allocator, top: usize, visible: usize, total: usize) ![]const u8 {
+    const above = top == 0;
+    const below = top +| visible >= total;
+    if (above) return if (below) "All" else "Top";
+    if (below) return "Bot";
+    // not at either end, so there are lines outside the view: `total - visible` is above zero and `top` below it
+    return std.fmt.allocPrint(frame, "{d}%", .{@as(u128, top) * 100 / (total - visible)});
+}
+
 /// The bar of one pane, which says only what the pane owns: on the left the file's name (`snap.name`: the path relative to the root), the modified mark and the changed-on-disk flag;
-/// on the right the caret's place and the number of lines, `{line}:{col}  {total} lines` (1-based). Allocated from `frame`.
+/// on the right the caret's place and the number of lines, `{line}:{col}  {total} lines  {where}` (1-based; `scrollPlace`). Allocated from `frame`.
 pub fn pane(frame: std.mem.Allocator, snap: *const editor.Snapshot) !Bar {
     var left: std.ArrayList(Part) = .empty;
     try left.append(frame, .{ .text = " ", .tone = .plain });
@@ -86,6 +96,8 @@ pub fn pane(frame: std.mem.Allocator, snap: *const editor.Snapshot) !Bar {
     var right: std.ArrayList(Part) = .empty;
     const pos = snap.position;
     try right.append(frame, .{ .text = try std.fmt.allocPrint(frame, "{d}:{d}  {d} lines", .{ pos.line + 1, pos.col + 1, snap.total_lines }), .tone = .dim });
+    try right.append(frame, .{ .text = "  ", .tone = .plain });
+    try right.append(frame, .{ .text = try scrollPlace(frame, snap.top, snap.visible, snap.total_lines), .tone = .dim });
     try right.append(frame, .{ .text = " ", .tone = .plain });
     return .{ .left = left.items, .right = right.items };
 }
@@ -205,6 +217,7 @@ test "the pane's bar: the name and its marks on the left, the place and the line
     defer snap.deinit();
     snap.name = "src/main.zig";
     snap.total_lines = 59;
+    snap.visible = 59;
     snap.position = .{ .line = 11, .col = 5, .cell = 5, .byte_in_line = 5 };
     snap.branch = "dev";
     snap.selecting = true;
@@ -216,7 +229,7 @@ test "the pane's bar: the name and its marks on the left, the place and the line
 
     const bar = try pane(a, &snap);
     try std.testing.expectEqualStrings(" src/main.zig", try joined(a, bar.left)); // no branch, no badges, no diagnostic
-    try std.testing.expectEqualStrings("12:6  59 lines ", try joined(a, bar.right));
+    try std.testing.expectEqualStrings("12:6  59 lines  All ", try joined(a, bar.right));
     try std.testing.expect(hasTone(bar.left, .name, "src/main.zig"));
     try std.testing.expect(hasTone(bar.right, .dim, "12:6  59 lines"));
 
@@ -237,7 +250,7 @@ test "the global bar: the branch, the diagnostic and the debugger on the left; t
 
     const empty = try global(a, &snap, "", false, "");
     try std.testing.expectEqualStrings(" ", try joined(a, empty.left)); // nothing to say: no name, no place here
-    try std.testing.expectEqualStrings(" ", try joined(a, empty.right));
+    try std.testing.expectEqualStrings("● ", try joined(a, empty.right)); // only the disk checks' dot
 
     snap.branch = "dev";
     snap.diagnostic_kind = .diagnostic_warning;
@@ -263,14 +276,14 @@ test "the global bar: the branch, the diagnostic and the debugger on the left; t
     snap.buffer_count = 2;
     snap.buffer_index = 1;
     const full = try global(a, &snap, "", true, "");
-    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2]  LEADER ", try joined(a, full.right));
+    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2]  LEADER  ● ", try joined(a, full.right));
     try std.testing.expect(hasTone(full.right, .badge_carets, "3 carets") and hasTone(full.right, .badge_leader, "LEADER"));
     try std.testing.expect(hasTone(full.right, .notice, "find 2/13"));
 
     const said = try global(a, &snap, "saved", false, "");
     try std.testing.expectEqualStrings(" saved", try joined(a, said.left)); // the message replaces the branch, the diagnostic and the debugger line
     try std.testing.expect(hasTone(said.left, .message, "saved"));
-    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2] ", try joined(a, said.right)); // and the states stay
+    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2]  ● ", try joined(a, said.right)); // and the states stay
 }
 
 test "homeRelative: the home folder is ~, only whole parts count, and without a home the path is as it is" {
@@ -281,7 +294,7 @@ test "homeRelative: the home folder is ~, only whole parts count, and without a 
     try std.testing.expectEqualStrings("~/code/lcod", try homeRelative(a, "/home/lloyd/code/lcod", "/home/lloyd"));
     try std.testing.expectEqualStrings("~/code", try homeRelative(a, "/home/lloyd/code", "/home/lloyd/")); // a home with a trailing separator
     try std.testing.expectEqualStrings("/home/lloydx/code", try homeRelative(a, "/home/lloydx/code", "/home/lloyd")); // not a whole part
-    try std.testing.expectEqualStrings("/home/lloyd", try homeRelative(a, "/home", "/home/lloyd")); // above home
+    try std.testing.expectEqualStrings("/home", try homeRelative(a, "/home", "/home/lloyd")); // above home
     try std.testing.expectEqualStrings("/srv/www", try homeRelative(a, "/srv/www", "/home/lloyd"));
     try std.testing.expectEqualStrings("/home/lloyd/code", try homeRelative(a, "/home/lloyd/code", "")); // no home known
     try std.testing.expectEqualStrings("/etc/x", try homeRelative(a, "/etc/x", "/")); // a home of `/` would make every path `~/...`
@@ -332,4 +345,21 @@ test "the global bar ends with a dot: filled while disk checks are on, hollow wh
     const off = try global(a, &snap, "", false, "");
     try std.testing.expect(hasTone(off.right, .dim, "○"));
     try std.testing.expect(!hasTone(off.right, .dim, "●"));
+}
+
+test "where the view is in the text: All, Top, Bot, or how much of the rest is above" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { top: usize, visible: usize, total: usize, want: []const u8 }{
+        .{ .top = 0, .visible = 10, .total = 1, .want = "All" },
+        .{ .top = 0, .visible = 10, .total = 10, .want = "All" },
+        .{ .top = 0, .visible = 10, .total = 11, .want = "Top" },
+        .{ .top = 90, .visible = 10, .total = 100, .want = "Bot" },
+        .{ .top = 99, .visible = 10, .total = 100, .want = "Bot" },
+        .{ .top = 45, .visible = 10, .total = 100, .want = "50%" },
+        .{ .top = 1, .visible = 10, .total = 1000, .want = "0%" },
+        .{ .top = 0, .visible = 0, .total = 5, .want = "Top" },
+    };
+    for (cases) |c| try std.testing.expectEqualStrings(c.want, try scrollPlace(a, c.top, c.visible, c.total));
 }

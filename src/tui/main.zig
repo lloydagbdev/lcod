@@ -1773,15 +1773,15 @@ fn hoverKey(ui: *keymap.Ui, key: vaxis.Key) bool {
 /// The pickers, the prompt, the chords and the quit guard are the shared `keymap.Ui`; this translates libvaxis's keys.
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: vaxis.Key) !void {
     // A terminal with the kitty keyboard protocol reports a modifier pressed on its own (Shift, Alt, Ctrl...) as a key of its own, before the key it modifies.
-    // It is not a key press for the editor: it must not end the Alt+W mode or a chord, clear the message or disarm the quit.
+    // It is not a key press for the editor: it must not end the Alt+W mode or a chord, or clear the message.
     if (key.isModifier()) return;
-    const was_armed = ui.beginKey(isLeader(key));
+    ui.beginKey();
 
     if (ui.paneModal()) {
         // The mode takes the next key whoever else might: it is not typed, and not a shortcut (an Alt+letter is the mode's too: it is swallowed)
         _ = try ui.paneKey(gpa, rt, paneKeyOf(key));
     } else if (key.matches('q', .{ .ctrl = true })) {
-        try ui.quitKey(gpa, rt, was_armed);
+        try ui.requestQuit(gpa, rt);
     } else if (ui.modal()) {
         _ = try ui.modalKey(gpa, rt, nav(key) orelse return);
     } else if (ui.chord.active()) {
@@ -1818,7 +1818,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         // Ctrl+Space: a terminal sends NUL, which vaxis reports as Ctrl+@ (and as Ctrl+Space under the kitty protocol)
         try ui.complete(gpa, rt);
     } else if (key.matches('s', .{ .ctrl = true })) {
-        try rt.run(.{ .file = .save });
+        try ui.save(gpa, rt);
     } else if (key.matches('o', .{ .ctrl = true })) {
         try ui.openFilePicker(gpa, rt);
     } else if (key.matches('f', .{ .ctrl = true })) {
@@ -2117,7 +2117,7 @@ pub const State = struct {
             } else try handleKey(st.gpa, st.rt, st.ui, key),
             .paste => |text| {
                 defer st.gpa.free(text);
-                _ = st.ui.beginKey(false);
+                st.ui.beginKey();
                 try st.ui.pasted(st.gpa, st.rt, text);
             },
             .paste_start => st.pasting.* = .empty,
@@ -2126,7 +2126,7 @@ pub const State = struct {
                     p.deinit(st.gpa);
                     st.pasting.* = null;
                 }
-                _ = st.ui.beginKey(false);
+                st.ui.beginKey();
                 try st.ui.pasted(st.gpa, st.rt, p.items);
             },
             .mouse => |mouse| {
@@ -2134,6 +2134,8 @@ pub const State = struct {
                     // the button went up, even while a prompt or a list is open: the desktop does the same
                     _ = st.ui.seamRelease();
                     st.pointer.release();
+                } else if ((mouse.button == .wheel_up or mouse.button == .wheel_down) and st.ui.listWheel(if (mouse.button == .wheel_up) -1 else 1)) {
+                    // the wheel was the list's: its selection moved
                 } else if (!st.ui.modal()) {
                     switch (mouse.button) {
                         .wheel_up, .wheel_down => try st.addWheel(mouse),
@@ -2298,6 +2300,7 @@ pub fn main(init: std.process.Init) !void {
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
     initUi(&ui);
+    ui.loadZone(gpa, io);
     // The global bar writes the root folder as `~/...` under this; the arena outlives the loop.
     ui.home = try init.arena.allocator().dupe(u8, if (builtin.os.tag == .windows)
         init.environ_map.get("USERPROFILE") orelse ""

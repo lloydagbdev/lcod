@@ -1,6 +1,7 @@
 //! Fuzzy matching for the palette and the quick-open list: the typed letters must appear in the text in order, not next to each other, and
 //! the better the match the higher the score. Host code (pure), shared by both hosts.
 const std = @import("std");
+const fold = @import("fold.zig");
 
 /// Whether `query` matches `text`, and how well: null when its letters (ignoring case) are not all in `text` in order; otherwise a score where
 /// larger is better. The empty query matches everything with score 0. What makes a match better: its letters next to each other, starting a word
@@ -9,22 +10,26 @@ const std = @import("std");
 pub fn score(query: []const u8, text: []const u8) ?i32 {
     if (query.len == 0) return 0;
     var total: i32 = 0;
-    var qi: usize = 0;
-    var previous: ?usize = null;
-    for (text, 0..) |c, i| {
-        if (qi == query.len) break;
-        if (std.ascii.toLower(c) != std.ascii.toLower(query[qi])) continue;
+    var qi: usize = 0; // a byte of the query
+    var want = fold.next(query, &qi);
+    var previous: ?usize = null; // the character matched last, counted in characters
+    var at: usize = 0;
+    var n: usize = 0;
+    while (at < text.len and want != null) : (n += 1) {
+        const i = at;
+        const c = fold.next(text, &at).?;
+        if (c != want.?) continue;
 
         total += 1; // one per letter that matches
         if (startsWord(text, i)) total += 8;
         if (previous) |p| {
-            if (p + 1 == i) total += 16; // letters next to each other
+            if (p + 1 == n) total += 16; // letters next to each other
         }
         if (i == 0) total += 8; // the match starts the text
-        previous = i;
-        qi += 1;
+        previous = n;
+        want = fold.next(query, &qi);
     }
-    if (qi < query.len) return null;
+    if (want != null) return null;
     total -= @intCast(text.len); // a shorter text with the same match wins
     return total;
 }
@@ -47,6 +52,11 @@ pub fn tight(query: []const u8, text: []const u8) bool {
     if (query.len == 0) return true;
     if (query.len > max_tight_query) return false;
 
+    var letters: [max_tight_query]u21 = undefined;
+    var len: usize = 0;
+    var q: usize = 0;
+    while (fold.next(query, &q)) |c| : (len += 1) letters[len] = c;
+
     const none = std.math.maxInt(usize);
     // Per query letter, scanning the text once left to right: `earliest[qi]` is the first text position where `query[0..qi]` can end
     // validly, and `previous[qi]` says whether the text position just before the current one was such an end. A letter at `i` continues a
@@ -54,18 +64,22 @@ pub fn tight(query: []const u8, text: []const u8) bool {
     // earlier position is enough to answer that, so the state stays O(query) and nothing is allocated.
     var earliest: [max_tight_query]usize = @splat(none);
     var previous: [max_tight_query]bool = @splat(false);
-    for (text, 0..) |c, i| {
+    var at: usize = 0;
+    var i: usize = 0; // characters, not bytes
+    while (at < text.len) : (i += 1) {
+        const byte = at;
+        const c = fold.next(text, &at).?;
         // Descending, so `previous[qi - 1]` and `earliest[qi - 1]` are still the values from the position before `i`.
-        var qi: usize = @min(i, query.len - 1);
+        var qi: usize = @min(i, len - 1);
         while (true) : (qi -= 1) {
-            const valid = std.ascii.toLower(c) == std.ascii.toLower(query[qi]) and
-                (qi == 0 or previous[qi - 1] or (earliest[qi - 1] < i and startsWord(text, i)));
+            const valid = c == letters[qi] and
+                (qi == 0 or previous[qi - 1] or (earliest[qi - 1] < i and startsWord(text, byte)));
             if (valid and earliest[qi] == none) earliest[qi] = i;
             previous[qi] = valid;
             if (qi == 0) break;
         }
     }
-    return earliest[query.len - 1] != none;
+    return earliest[len - 1] != none;
 }
 
 /// The longest query `tight` looks at.
@@ -128,6 +142,17 @@ test "a query matches when its letters are in the text in order, in any case" {
     try testing.expect(score("", "anything").? == 0);
     try testing.expect(score("", "") != null);
     try testing.expect(score("a", "") == null);
+}
+
+test "case is ignored beyond ASCII, and half a character never matches" {
+    try testing.expect(score("año", "AÑO.txt") != null);
+    try testing.expect(score("AÑO", "año.txt") != null);
+    try testing.expect(tight("ño", "AÑO.txt"));
+    try testing.expect(tight("éa", "Évora/Año")); // the second starts a word
+    try testing.expect(score("ñ", "n.txt") == null);
+    try testing.expect(score("ñ", "ó\xb1") == null); // the bytes of ñ, from two different characters
+    try testing.expect(!tight("ñ", "ó\xb1"));
+    try order("ñu", &.{ "nu", "ÑU" }, &.{1});
 }
 
 test "better matches score higher" {

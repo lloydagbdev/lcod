@@ -119,6 +119,9 @@ pub const Shell = enum {
     /// Recently opened files, and recently used root directories (kept between sessions): a choice, Enter closes the list.
     recent_files,
     recent_dirs,
+    /// The current file's path onto the clipboard: absolute, or from the root.
+    copy_path,
+    copy_relative_path,
     /// The files that differ from the last commit (git), to open one.
     changed_files,
     /// The user's marks, to go to one; and a prompt for the note of the mark on the caret's line.
@@ -195,6 +198,11 @@ pub const root: []const Entry = &.{
         .{ .key = 'd', .label = "change root directory...", .node = .{ .run = .{ .shell = .file_set_root } } },
         .{ .key = 'e', .label = "recent files...", .node = .{ .run = .{ .shell = .recent_files } } },
         .{ .key = 't', .label = "recent directories...", .node = .{ .run = .{ .shell = .recent_dirs } } },
+        .{ .key = 'y', .label = "copy path", .node = .{ .menu = &.{
+            .{ .key = 'p', .label = "full path", .node = .{ .run = .{ .shell = .copy_path } } },
+            .{ .key = 'y', .label = "path from the root", .node = .{ .run = .{ .shell = .copy_relative_path } } },
+        } } },
+        .{ .key = 'w', .label = "watch the disk (on/off)", .node = .{ .run = .{ .editor = "file.disk_checks" } } },
     } } },
     .{ .key = 'b', .label = "buffers", .node = .{ .menu = &.{
         .{ .key = 'b', .label = "buffers...", .node = .{ .run = .{ .shell = .buffer_list } } },
@@ -398,6 +406,8 @@ pub fn shellLabel(s: Shell) []const u8 {
         .marks_list => "Marks...",
         .mark_note_prompt => "Mark note...",
         .recent_dirs => "Recent directories...",
+        .copy_path => "Copy file path",
+        .copy_relative_path => "Copy file relative path",
         .project_replace => "Replace in files...",
         .syntax_next_density => "Syntax colours: next density",
         .syntax_next_variant => "Syntax colours: next variant",
@@ -433,10 +443,12 @@ pub fn shellLabel(s: Shell) []const u8 {
 /// One sentence for what a shell action does, for the which-key list and the palette (the editor's actions have theirs in the catalog).
 pub fn shellDescription(s: Shell) []const u8 {
     return switch (s) {
+        .copy_path => "Copy the current file's full path.",
+        .copy_relative_path => "Copy the current file's path from the root.",
         .pane_move => "Choose where the focused pane goes with the arrows; Enter moves it, Esc leaves it.",
         .terminal_open => "Open a terminal in a new pane below this one (window editor).",
         .terminal_lock => "Give the focused terminal every key, lcod's own included, until Ctrl+Shift+Delete.",
-        .quit => "Quit; asks again if any buffer has unsaved changes.",
+        .quit => "Quit; asks about each unsaved buffer first.",
         .buffer_list => "Show the open buffers in a picker.",
         .file_open => "Open the file picker.",
         .file_open_path => "Ask for a path to open.",
@@ -629,6 +641,11 @@ pub const Chord = struct {
     /// One level up, or out of the chord from the first menu.
     pub fn back(c: *Chord) void {
         if (c.depth > 0) c.depth -= 1;
+    }
+
+    /// The menu entered at `level` (0 is the first after the leader); `level` is below `path().len`.
+    pub fn entered(c: *const Chord, level: usize) Entry {
+        return c.stack[level][c.selected[level]];
     }
 
     /// The selected row of the current menu: an index into `entries()`.
@@ -883,6 +900,9 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "fd", .runs = "shell:file_set_root" },
     .{ .chord = "fe", .runs = "shell:recent_files" },
     .{ .chord = "ft", .runs = "shell:recent_dirs" },
+    .{ .chord = "fyp", .runs = "shell:copy_path" },
+    .{ .chord = "fyy", .runs = "shell:copy_relative_path" },
+    .{ .chord = "fw", .runs = "file.disk_checks" },
     .{ .chord = "bb", .runs = "shell:buffer_list" },
     .{ .chord = "bn", .runs = "buffer.next" },
     .{ .chord = "bp", .runs = "buffer.previous" },
@@ -1104,8 +1124,14 @@ test {
     _ = @import("ui.zig");
     _ = @import("recent.zig");
     _ = @import("row_actions.zig");
+    _ = @import("guards.zig");
     _ = @import("path_complete.zig");
     _ = @import("fuzzy.zig");
+    _ = @import("fold.zig");
+    _ = @import("file_info.zig");
+    _ = @import("status.zig");
+    _ = @import("cli.zig");
+    _ = @import("languages.zig");
     _ = @import("goto.zig");
     _ = @import("finder.zig");
     _ = @import("ui_term_panes_test.zig");

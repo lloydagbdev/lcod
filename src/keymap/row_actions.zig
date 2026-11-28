@@ -1,13 +1,16 @@
 //! Actions on the selected row of a list: Tab on a row of the buffer list (`Alt+K b b`), the file browser (`f b`), quick open (`f f`), the recent files and directories and the
-//! lists of places opens a small list of what can be done to it (`Close buffer`, `Copy path`, `Copy relative path`); Up and Down move in it, Enter does the action and goes back
-//! to the list, Esc (or Left) goes back to the list without doing anything. The list underneath keeps its rows, its filter and its selected row the whole time. A list that
-//! has no such actions (the palette, the code actions, the syntax picker) ignores Tab. Shared code: both interfaces get it through `Ui`.
+//! lists of places opens a small list of what can be done to it, one row per action: its letter, its name and what it does. A letter does its action at once; Up and Down move
+//! and Enter does the selected one; Esc, Left or Backspace go back to the list without doing anything. The list underneath keeps its rows, its filter and its selected row the
+//! whole time. A list that has no such actions (the palette, the code actions, the syntax picker) ignores Tab. Shared code: both interfaces get it through `Ui`.
 //!
 //! - `Copy path` puts the absolute path on the clipboard (the ordinary one and, where the host has one, the system's: as `Ui.copySystem` does) and says `copied path`.
-//!   `Copy relative path` puts the path relative to the root (`relativePath`; an absolute path when the file is not under the root) and says `copied relative path`. A row with no
-//!   path (a buffer that has no file, the `..` row of the file browser) has neither action.
-//! - `Close buffer` (the buffer list only; first in its menu) runs `Command.buffer.close_id` and shows the list again as it is now (the closed buffer gone, the same row selected
-//!   or the last one when it was the last). A buffer with unsaved changes is not closed: the message is `<name> has unsaved changes: not closed`.
+//!   `Copy relative path` puts the path relative to the root (`relativePath`; an absolute path when the file is not under the root) and says `copied relative path`.
+//!   `Copy name` puts the last part of the path and says `copied name`. A row with no path (a buffer that has no file, the `..` row of the file browser) has none of them.
+//! - `Open in a split beside` / `below` splits the focused pane (`Ui.paneAction`) and opens the row there: a buffer, a file, or a place at its line. A list that is a choice
+//!   closes, a list of places stays. When no more panes fit, or the file is gone, nothing is split. Directories have neither.
+//! - `Show in file browser` replaces the list with the file browser on the row's directory, the row selected. The file browser's own rows do not have it.
+//! - `Close buffer` (the buffer list only; first in its menu) closes it and shows the list again as it is now (the closed buffer gone, the same row selected
+//!   or the last one when it was the last). A buffer with unsaved changes is asked about first (`guards.zig`).
 //! - Which path a row means: the buffer's file; the file picker's entry in its directory; quick open's and the recent files' paths (absolute: `Ui.finder_paths`; the recent
 //!   directories' too); a place's file (`Ui.finder_hits`, relative to the root unless absolute).
 //! - A configuration row of the launch picker (`Alt+K d s`) has `Start` (the same as Enter on it), `Copy program path` (the program as written, saying `copied program path`)
@@ -15,10 +18,45 @@
 const std = @import("std");
 const editor = @import("editor");
 const keymap = @import("root.zig");
+const guards = @import("guards.zig");
 
 const Ui = keymap.Ui;
 
-pub const Action = enum { close_buffer, copy_path, copy_relative_path, check_health, copy_server_command, copy_install_hint, start_config, copy_program, open_launch_file };
+pub const Action = enum { close_buffer, copy_path, copy_relative_path, split_beside, split_below, copy_name, reveal, check_health, copy_server_command, copy_install_hint, start_config, copy_program, open_launch_file };
+
+/// The letter that does the action; no two actions of one menu share one.
+pub fn letterOf(a: Action) u8 {
+    return switch (a) {
+        .close_buffer => 'c',
+        .copy_path, .copy_program => 'p',
+        .copy_relative_path => 'y',
+        .split_beside, .copy_server_command, .start_config => 's',
+        .split_below => 'u',
+        .copy_name => 'w',
+        .reveal => 'f',
+        .check_health => 'h',
+        .copy_install_hint => 'i',
+        .open_launch_file => 'o',
+    };
+}
+
+pub fn description(a: Action) []const u8 {
+    return switch (a) {
+        .close_buffer => "Close it; unsaved changes are asked about.",
+        .copy_path => "Copy the full path.",
+        .copy_relative_path => "Copy the path from the root.",
+        .split_beside => "Split the pane and open it on the right.",
+        .split_below => "Split the pane and open it underneath.",
+        .copy_name => "Copy the name without its directory.",
+        .reveal => "Select it in the file browser.",
+        .check_health => "See whether its server works.",
+        .copy_server_command => "Copy the command line the editor runs.",
+        .copy_install_hint => "Copy how to install the server.",
+        .start_config => "Start debugging with it.",
+        .copy_program => "Copy the program as written.",
+        .open_launch_file => "Open the file the configurations are in.",
+    };
+}
 
 pub fn label(a: Action) []const u8 {
     return switch (a) {
@@ -31,6 +69,10 @@ pub fn label(a: Action) []const u8 {
         .start_config => "Start",
         .copy_program => "Copy program path",
         .open_launch_file => "Open launch.zon",
+        .split_beside => "Open in a split beside",
+        .split_below => "Open in a split below",
+        .copy_name => "Copy name",
+        .reveal => "Show in file browser",
     };
 }
 
@@ -41,12 +83,17 @@ pub fn relativePath(root: []const u8, abs: []const u8) []const u8 {
     return abs;
 }
 
+/// The most actions one row has (a buffer with a file).
+const max_actions = 7;
+
 /// The menu: what it is for and what it offers. Owned strings.
 pub const Menu = struct {
     open: bool = false,
     selected: usize = 0,
-    actions: [3]Action = undefined,
+    actions: [max_actions]Action = undefined,
     len: usize = 0,
+    /// The line and column a place is at, for the splits.
+    at: ?struct { line: usize, col: usize } = null,
     /// The absolute path the copy actions copy ("" when the row has none).
     path: []u8 = &.{},
     /// The buffer `close_buffer` closes.
@@ -78,9 +125,9 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
         if (item.is_parent) return false; // `..` goes up: there is nothing to act on
         m.title = try gpa.dupe(u8, item.name);
         m.path = try std.fs.path.join(gpa, &.{ ui.files.dir, item.name });
-        m.actions[0] = .copy_path;
-        m.actions[1] = .copy_relative_path;
-        m.len = 2;
+        add(&m, &.{ .copy_path, .copy_relative_path });
+        if (item.kind != .directory) add(&m, &.{ .split_beside, .split_below });
+        add(&m, &.{.copy_name});
     } else if (ui.finder.open) {
         const item = ui.finder.chosen() orelse return false;
         switch (ui.finder_kind) {
@@ -90,42 +137,32 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
                 if (item.value >= ui.launch_items.entries.len) return false; // the built-in and create rows have no menu
                 m.title = try gpa.dupe(u8, ui.launch_items.entries[item.value].name);
                 m.launch = item.value;
-                m.actions[0] = .start_config;
-                m.actions[1] = .copy_program;
-                m.actions[2] = .open_launch_file;
-                m.len = 3;
+                add(&m, &.{ .start_config, .copy_program, .open_launch_file });
             },
             .languages => {
                 if (item.value >= ui.language_items.len) return false;
                 const h = ui.language_items[item.value];
                 m.title = try gpa.dupe(u8, h.title);
                 m.language = item.value;
-                m.actions[0] = .check_health;
-                m.len = 1;
-                if (h.command.len > 0) {
-                    m.actions[m.len] = .copy_server_command;
-                    m.len += 1;
-                }
-                if (h.hint.len > 0) {
-                    m.actions[m.len] = .copy_install_hint;
-                    m.len += 1;
-                }
+                add(&m, &.{.check_health});
+                if (h.command.len > 0) add(&m, &.{.copy_server_command});
+                if (h.hint.len > 0) add(&m, &.{.copy_install_hint});
             },
             .quick_open, .recent_files, .recent_dirs, .changed_files => {
                 if (item.value >= ui.finder_paths.len) return false;
                 m.title = try gpa.dupe(u8, item.label);
                 m.path = try absolute(gpa, rt.root, ui.finder_paths[item.value]);
-                m.actions[0] = .copy_path;
-                m.actions[1] = .copy_relative_path;
-                m.len = 2;
+                add(&m, &.{ .copy_path, .copy_relative_path });
+                if (ui.finder_kind != .recent_dirs) add(&m, &.{ .split_beside, .split_below });
+                add(&m, &.{ .copy_name, .reveal });
             },
             .project_hits => {
                 if (item.value >= ui.finder_hits.len) return false;
                 m.title = try gpa.dupe(u8, item.label);
-                m.path = try absolute(gpa, rt.root, ui.finder_hits[item.value].path);
-                m.actions[0] = .copy_path;
-                m.actions[1] = .copy_relative_path;
-                m.len = 2;
+                const hit = ui.finder_hits[item.value];
+                m.path = try absolute(gpa, rt.root, hit.path);
+                m.at = .{ .line = hit.line, .col = hit.col };
+                add(&m, &.{ .copy_path, .copy_relative_path, .split_beside, .split_below, .copy_name, .reveal });
             },
         }
     } else if (ui.picker.open) {
@@ -133,15 +170,11 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
         const item = ui.picker.items[ui.picker.selected];
         m.title = try gpa.dupe(u8, item.name);
         m.buffer = item.id;
-        m.actions[0] = .close_buffer;
-        m.len = 1;
+        add(&m, &.{.close_buffer});
         if (item.path) |path| {
             m.path = try gpa.dupe(u8, path);
-            m.actions[m.len] = .copy_path;
-            m.len += 1;
-            m.actions[m.len] = .copy_relative_path;
-            m.len += 1;
-        }
+            add(&m, &.{ .copy_path, .copy_relative_path, .split_beside, .split_below, .copy_name, .reveal });
+        } else add(&m, &.{ .split_beside, .split_below });
     } else return false;
 
     m.open = true;
@@ -150,8 +183,8 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
     return true;
 }
 
-/// A key while the menu is open: Up and Down move (wrapping), Enter does the selected action and goes back to the list, Esc and Left go back without doing anything; any other key
-/// is not the menu's and is ignored (typing does not reach the list underneath while the menu is open).
+/// A key while the menu is open: the letter of an action does it (either case); Up and Down move (wrapping) and Enter does the selected action; all go back to the list.
+/// Esc, Left and Backspace go back without doing anything; any other key is ignored (typing does not reach the list underneath while the menu is open).
 pub fn key(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Ui.Nav) !void {
     const m = &ui.row_menu;
     switch (nav) {
@@ -161,43 +194,95 @@ pub fn key(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Ui.Nav) !v
         .down => if (m.len > 0) {
             m.selected = if (m.selected + 1 >= m.len) 0 else m.selected + 1;
         },
-        .escape, .left => m.hide(gpa),
-        .enter => {
-            defer m.hide(gpa);
-            if (m.selected >= m.len) return;
-            switch (m.actions[m.selected]) {
-                .close_buffer => if (m.buffer) |id| try closeBuffer(ui, gpa, rt, id, m.title),
-                .copy_path => try copy(ui, gpa, rt, m.path, false),
-                .copy_relative_path => try copy(ui, gpa, rt, m.path, true),
-                .check_health => if (m.language) |index| try ui.showLanguageReport(gpa, index),
-                .copy_server_command => if (m.language) |index| {
-                    if (index >= ui.language_items.len) return;
-                    const command = try keymap.languages.commandLine(gpa, ui.language_items[index]);
-                    defer gpa.free(command);
-                    try copyText(ui, gpa, command, "copied server command");
-                },
-                .copy_install_hint => if (m.language) |index| {
-                    if (index >= ui.language_items.len) return;
-                    try copyText(ui, gpa, ui.language_items[index].hint, "copied install hint");
-                },
-                .start_config => if (m.launch) |index| {
-                    if (index >= ui.launch_items.entries.len) return;
-                    const file_index = ui.launch_items.entries[index].index;
-                    ui.hideFinder(gpa); // first: the command may open a prompt or a list of its own
-                    try rt.run(.{ .debug_start_with = file_index });
-                },
-                .copy_program => if (m.launch) |index| {
-                    if (index >= ui.launch_items.entries.len) return;
-                    try copyText(ui, gpa, ui.launch_items.entries[index].program, "copied program path");
-                },
-                .open_launch_file => {
-                    ui.hideFinder(gpa);
-                    _ = try rt.open(".lcod/launch.zon");
-                },
+        .escape, .left, .backspace => m.hide(gpa),
+        .enter => try run(ui, gpa, rt),
+        .text => |t| {
+            if (t.len != 1) return;
+            for (m.actions[0..m.len], 0..) |action, i| {
+                if (letterOf(action) != std.ascii.toLower(t[0])) continue;
+                m.selected = i;
+                return run(ui, gpa, rt);
             }
         },
         else => {},
     }
+}
+
+/// Does the selected action and closes the menu.
+fn run(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+    const m = &ui.row_menu;
+    defer m.hide(gpa);
+    if (m.selected >= m.len) return;
+    switch (m.actions[m.selected]) {
+        .close_buffer => if (m.buffer) |id| try guards.close(ui, gpa, rt, id),
+        .copy_path => try copy(ui, gpa, rt, m.path, false),
+        .copy_relative_path => try copy(ui, gpa, rt, m.path, true),
+        .check_health => if (m.language) |index| try ui.showLanguageReport(gpa, index),
+        .copy_server_command => if (m.language) |index| {
+            if (index >= ui.language_items.len) return;
+            const command = try keymap.languages.commandLine(gpa, ui.language_items[index]);
+            defer gpa.free(command);
+            try copyText(ui, gpa, command, "copied server command");
+        },
+        .copy_install_hint => if (m.language) |index| {
+            if (index >= ui.language_items.len) return;
+            try copyText(ui, gpa, ui.language_items[index].hint, "copied install hint");
+        },
+        .start_config => if (m.launch) |index| {
+            if (index >= ui.launch_items.entries.len) return;
+            const file_index = ui.launch_items.entries[index].index;
+            ui.hideFinder(gpa); // first: the command may open a prompt or a list of its own
+            try rt.run(.{ .debug_start_with = file_index });
+        },
+        .copy_program => if (m.launch) |index| {
+            if (index >= ui.launch_items.entries.len) return;
+            try copyText(ui, gpa, ui.launch_items.entries[index].program, "copied program path");
+        },
+        .open_launch_file => {
+            ui.hideFinder(gpa);
+            _ = try rt.open(".lcod/launch.zon");
+        },
+        .split_beside => try openSplit(ui, gpa, rt, .right),
+        .split_below => try openSplit(ui, gpa, rt, .down),
+        .copy_name => try copyText(ui, gpa, std.fs.path.basename(m.path), "copied name"),
+        .reveal => try reveal(ui, gpa, rt, m.path),
+    }
+}
+
+fn add(m: *Menu, actions: []const Action) void {
+    @memcpy(m.actions[m.len..][0..actions.len], actions);
+    m.len += actions.len;
+}
+
+/// Splits the focused pane on `side` and opens the menu's row in the new one. The list closes unless it is one that stays open.
+fn openSplit(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, side: @FieldType(Ui.PaneAction, "split")) !void {
+    const m = &ui.row_menu;
+    if (ui.hostPaneFocused()) return ui.say(gpa, "focus an editor pane first", .{});
+    if (m.buffer == null) {
+        std.Io.Dir.cwd().access(rt.io, m.path, .{}) catch return ui.say(gpa, "{s} is gone (deleted)", .{std.fs.path.basename(m.path)});
+    }
+    const before = rt.focusedView();
+    try ui.paneAction(gpa, rt, .{ .split = side });
+    if (rt.focusedView() == before) return; // refused: `paneAction` has said why
+    if (!(ui.finder.open and Ui.keepsOpen(ui.finder_kind))) {
+        if (ui.finder.open) ui.hideFinder(gpa);
+        ui.picker.hide(gpa);
+        ui.files.hide(gpa);
+    }
+    if (m.buffer) |id| return rt.run(.{ .buffer = .{ .switch_to = id } });
+    // without something to show in it there is no new pane
+    if (try rt.open(m.path) == null) return ui.paneAction(gpa, rt, .close);
+    if (m.at) |at| try rt.run(.{ .move = .{ .to_line_col = .{ .line = at.line, .col = at.col } } });
+}
+
+/// Replaces the list with the file browser on `path`'s directory, `path` selected. The list stays if the directory cannot be listed.
+fn reveal(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, path: []const u8) !void {
+    const dir = std.fs.path.dirname(path) orelse return;
+    ui.files.zone = if (ui.zone) |*z| z else null;
+    if (!try ui.files.show(gpa, rt, dir)) return;
+    try ui.files.select(gpa, std.fs.path.basename(path));
+    ui.hideFinder(gpa);
+    ui.picker.hide(gpa);
 }
 
 /// Puts `text` on the clipboard (the ordinary one, and the system's where the host has one, as `Ui.copySystem` does) and says `message`.
@@ -208,28 +293,12 @@ fn copyText(ui: *Ui, gpa: std.mem.Allocator, text: []const u8, message: []const 
 }
 
 /// Puts `path` on the clipboard (the ordinary one, and the system's where the host has one, as `Ui.copySystem` does) and says what was copied.
-fn copy(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, path: []const u8, relative: bool) !void {
+pub fn copy(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, path: []const u8, relative: bool) !void {
     const text = if (relative) relativePath(rt.root, path) else path;
     _ = ui.clipboard.set(text);
     if (ui.clipboard.hasSystem()) _ = ui.clipboard.setSystem(text);
     if (relative) return ui.say(gpa, "copied relative path", .{});
     try ui.say(gpa, "copied path", .{});
-}
-
-/// `Close buffer`: closes the buffer `id` unless it has unsaved changes (then the message says so and it stays), and shows the buffer list again from the
-/// runtime's buffers with the same row selected or, when it was the last, the one before.
-fn closeBuffer(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, id: editor.BufferId, name: []const u8) !void {
-    const infos = try rt.buffers(gpa);
-    defer gpa.free(infos);
-    for (infos) |info| {
-        if (info.id != id) continue;
-        if (info.dirty) return ui.say(gpa, "{s} has unsaved changes: not closed", .{name});
-        break;
-    }
-    const selected = ui.picker.selected;
-    try rt.run(.{ .buffer = .{ .close_id = id } });
-    ui.picker.show(gpa, try rt.buffers(gpa));
-    ui.picker.selected = @min(selected, ui.picker.items.len -| 1);
 }
 
 /// `path` made absolute against the runtime's root when it is relative (quick open's files are relative to it; a place's path may be either).
@@ -238,14 +307,23 @@ fn absolute(gpa: std.mem.Allocator, root: []const u8, path: []const u8) ![]u8 {
     return std.fs.path.join(gpa, &.{ root, path });
 }
 
-/// The menu as a list at the bottom of the screen: the header ` {title}   Up/Down, Enter, Esc` and one row per action (` {label}`), the selected row selected.
-pub fn overlay(frame: std.mem.Allocator, m: *const Menu) !keymap.overlay.Overlay {
+/// The menu as a list at the bottom of the screen: the header ` {list} › {row}   Up/Down, Enter, Esc` and one row per action, `  {letter}  {name}` padded to the longest
+/// name, with what it does as the detail; the selected row selected.
+pub fn overlay(frame: std.mem.Allocator, ui: *const Ui) !keymap.overlay.Overlay {
+    const m = &ui.row_menu;
+    const list = if (ui.files.open) "Browse" else if (ui.finder.open) ui.finder.title else "Buffers";
+    var width: usize = 0;
+    for (m.actions[0..m.len]) |action| width = @max(width, label(action).len);
     const rows = try frame.alloc(keymap.overlay.Row, m.len);
     for (m.actions[0..m.len], rows) |action, *row| {
-        row.* = .{ .text = try std.fmt.allocPrint(frame, " {s}", .{label(action)}) };
+        const text = try frame.alloc(u8, 5 + width);
+        @memset(text, ' ');
+        text[2] = letterOf(action);
+        @memcpy(text[5..][0..label(action).len], label(action));
+        row.* = .{ .text = text, .detail = description(action) };
     }
     return .{
-        .header = try std.fmt.allocPrint(frame, " {s}   Up/Down, Enter, Esc", .{m.title}),
+        .header = try std.fmt.allocPrint(frame, " {s} › {s}   Up/Down, Enter, Esc", .{ list, m.title }),
         .rows = rows,
         .selected = m.selected,
     };
@@ -310,7 +388,7 @@ test "Tab on a row of the buffer list opens its menu: close first, then the copi
 
     try fx.key(.tab);
     try std.testing.expect(fx.ui.row_menu.open);
-    try std.testing.expectEqual(@as(usize, 3), fx.ui.row_menu.len);
+    try std.testing.expectEqual(@as(usize, 7), fx.ui.row_menu.len);
     try std.testing.expectEqual(Action.close_buffer, fx.ui.row_menu.actions[0]);
     try std.testing.expectEqual(Action.copy_path, fx.ui.row_menu.actions[1]);
     try std.testing.expectEqual(Action.copy_relative_path, fx.ui.row_menu.actions[2]);
@@ -355,7 +433,7 @@ test "Esc in the menu goes back to the list without doing anything, and the next
     try std.testing.expect(!fx.ui.picker.open);
 }
 
-test "Close buffer closes the selected buffer and shows the list again without it; a buffer with unsaved changes is not closed" {
+test "Close buffer closes the selected buffer and shows the list again without it; a buffer with unsaved changes is asked about" {
     const gpa = std.testing.allocator;
     var fx: Fx = undefined;
     try fx.init();
@@ -380,7 +458,8 @@ test "Close buffer closes the selected buffer and shows the list again without i
     };
     try fx.key(.tab);
     try fx.key(.enter);
-    try std.testing.expectEqualStrings("sub/b.txt has unsaved changes: not closed", fx.ui.message.items);
+    try std.testing.expect(fx.ui.question != null); // it is asked about, not closed
+    try fx.key(.escape);
     var found = false;
     for (fx.ui.picker.items) |item| if (std.mem.eql(u8, item.name, "sub/b.txt")) {
         found = true;
@@ -395,8 +474,7 @@ test "a buffer with no file has only Close; the file browser's rows have the cop
     defer fx.deinit();
     fx.ui.picker.show(gpa, try fx.rt.buffers(gpa)); // only `scratch`
     try fx.key(.tab);
-    try std.testing.expectEqual(@as(usize, 1), fx.ui.row_menu.len);
-    try std.testing.expectEqual(Action.close_buffer, fx.ui.row_menu.actions[0]);
+    try expectActions(&fx, &.{ .close_buffer, .split_beside, .split_below });
     try fx.key(.escape);
     try fx.key(.escape);
 
@@ -408,8 +486,7 @@ test "a buffer with no file has only Close; the file browser's rows have the cop
     try fx.key(.down); // a.txt
     try fx.key(.tab);
     try std.testing.expect(fx.ui.row_menu.open);
-    try std.testing.expectEqual(@as(usize, 2), fx.ui.row_menu.len);
-    try std.testing.expectEqual(Action.copy_path, fx.ui.row_menu.actions[0]);
+    try expectActions(&fx, &.{ .copy_path, .copy_relative_path, .split_beside, .split_below, .copy_name });
     try fx.key(.enter);
     const want = try std.fs.path.join(gpa, &.{ fx.root, "a.txt" });
     defer gpa.free(want);
@@ -472,10 +549,177 @@ test "the menu is drawn as a list: the row's name in the header and one row per 
     defer arena.deinit();
     const ov = (try fx.ui.overlay(arena.allocator(), &fx.rt)).?;
     try std.testing.expect(std.mem.indexOf(u8, ov.header, "a.txt") != null);
-    try std.testing.expectEqual(@as(usize, 3), ov.rows.len);
+    try std.testing.expectEqual(@as(usize, 7), ov.rows.len);
     try std.testing.expect(std.mem.indexOf(u8, ov.rows[0].text, "Close buffer") != null);
     try std.testing.expect(std.mem.indexOf(u8, ov.rows[2].text, "Copy relative path") != null);
     try std.testing.expectEqual(@as(?usize, 1), ov.selected);
+}
+
+fn expectActions(fx: *Fx, want: []const Action) !void {
+    try std.testing.expect(fx.ui.row_menu.open);
+    try std.testing.expectEqualSlices(Action, want, fx.ui.row_menu.actions[0..fx.ui.row_menu.len]);
+}
+
+fn letter(fx: *Fx, text: []const u8) !void {
+    try fx.key(.{ .text = text });
+}
+
+test "a letter runs its action at once, in either case; other typing does nothing; Backspace goes back" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.rt.open("sub/b.txt");
+    try fx.ui.openQuickOpen(std.testing.allocator, &fx.rt);
+    try letter(&fx, "b.txt");
+    try fx.key(.tab);
+    try letter(&fx, "x"); // not one of the menu's
+    try letter(&fx, "yy"); // more than a key: a letter never comes out of a longer text
+    try std.testing.expect(fx.ui.row_menu.open);
+    try std.testing.expectEqualStrings("", fx.clip());
+    try letter(&fx, "Y");
+    try std.testing.expect(!fx.ui.row_menu.open);
+    try std.testing.expectEqualStrings("sub/b.txt", fx.clip());
+    try std.testing.expectEqualStrings("b.txt", fx.ui.finder.query.items);
+
+    try fx.key(.tab);
+    try letter(&fx, "w");
+    try std.testing.expectEqualStrings("b.txt", fx.clip());
+    try std.testing.expectEqualStrings("copied name", fx.ui.message.items);
+
+    try fx.key(.tab);
+    try fx.key(.backspace);
+    try std.testing.expect(!fx.ui.row_menu.open);
+    try std.testing.expectEqualStrings("b.txt", fx.ui.finder.query.items); // the list's filter is not touched
+}
+
+test "every menu's letters are different, and every action has words" {
+    const menus = [_][]const Action{
+        &.{ .close_buffer, .copy_path, .copy_relative_path, .split_beside, .split_below, .copy_name, .reveal },
+        &.{ .check_health, .copy_server_command, .copy_install_hint },
+        &.{ .start_config, .copy_program, .open_launch_file },
+    };
+    for (menus) |menu| for (menu, 0..) |a, i| {
+        try std.testing.expect(label(a).len > 0 and description(a).len > 0);
+        for (menu[i + 1 ..]) |b| try std.testing.expect(letterOf(a) != letterOf(b));
+    };
+}
+
+test "s and u open the row in a split beside or below; the list closes" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.rt.open("a.txt");
+    const first = fx.rt.focusedView();
+
+    try fx.ui.openQuickOpen(gpa, &fx.rt);
+    try letter(&fx, "b.txt");
+    try fx.key(.tab);
+    try letter(&fx, "s");
+    try std.testing.expect(!fx.ui.row_menu.open);
+    try std.testing.expect(!fx.ui.finder.open);
+    try std.testing.expect(fx.rt.focusedView() != first);
+    try std.testing.expect(std.mem.endsWith(u8, fx.rt.currentPath().?, "b.txt"));
+    try std.testing.expectEqual(@as(usize, 2), fx.ui.paneBackend().count());
+
+    fx.ui.picker.show(gpa, try fx.rt.buffers(gpa)); // a.txt is the previous one, selected
+    try fx.key(.tab);
+    try letter(&fx, "u");
+    try std.testing.expect(!fx.ui.picker.open);
+    try std.testing.expectEqual(@as(usize, 3), fx.ui.paneBackend().count());
+    try std.testing.expect(std.mem.endsWith(u8, fx.rt.currentPath().?, "a.txt"));
+}
+
+test "a split of a place goes to its line and the list of places stays; a file that is gone splits nothing" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "two.txt", .data = "one\ntwo\n" });
+    const items = try gpa.alloc(editor.SearchHit, 2);
+    items[0] = .{ .path = try gpa.dupe(u8, "two.txt"), .line = 1, .col = 1, .text = try gpa.dupe(u8, "two") };
+    items[1] = .{ .path = try gpa.dupe(u8, "gone.txt"), .line = 0, .col = 0, .text = try gpa.dupe(u8, "x") };
+    try fx.ui.showHits(gpa, .{ .items = items, .truncated = false }, "Search");
+    try fx.key(.tab);
+    try letter(&fx, "s");
+    try std.testing.expect(fx.ui.finder.open);
+    try std.testing.expect(std.mem.endsWith(u8, fx.rt.currentPath().?, "two.txt"));
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    _ = try fx.rt.snapshot(&snap, 5, 0);
+    try std.testing.expectEqual(@as(usize, 1), snap.position.line);
+
+    try fx.key(.down);
+    try fx.key(.tab);
+    try letter(&fx, "s");
+    try std.testing.expectEqual(@as(usize, 2), fx.ui.paneBackend().count());
+    try std.testing.expectEqualStrings("gone.txt is gone (deleted)", fx.ui.message.items);
+    try std.testing.expect(fx.ui.finder.open);
+}
+
+test "with every pane there can be, a split is refused and the list and the focus stay" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var i: usize = 1;
+    while (i < keymap.panes.max_panes) : (i += 1) try fx.ui.paneAction(gpa, &fx.rt, .{ .split = .right });
+    const view = fx.rt.focusedView();
+    try fx.ui.openQuickOpen(gpa, &fx.rt);
+    try letter(&fx, "a.txt");
+    try fx.key(.tab);
+    try letter(&fx, "s");
+    try std.testing.expect(fx.ui.finder.open);
+    try std.testing.expectEqual(view, fx.rt.focusedView());
+    try std.testing.expect(fx.rt.currentPath() == null);
+}
+
+test "f shows the row's file in the file browser, selected, a dot file too" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sub/.env", .data = "" });
+    for ([_][]const u8{ "sub/b.txt", "sub/.env" }) |name| {
+        _ = try fx.rt.open(name);
+        _ = try fx.rt.open("a.txt");
+        fx.ui.picker.show(gpa, try fx.rt.buffers(gpa)); // the previous one, `name`, is selected
+        try fx.key(.tab);
+        try letter(&fx, "f");
+        try std.testing.expect(!fx.ui.picker.open);
+        try std.testing.expect(fx.ui.files.open);
+        try std.testing.expectEqualStrings(std.fs.path.basename(name), fx.ui.files.shown.items[fx.ui.files.selected].name);
+        fx.ui.files.hide(gpa);
+    }
+}
+
+test "the menu's header is a trail, and a row shows its letter, its name and what it does" {
+    const gpa = std.testing.allocator;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.rt.open("a.txt");
+    _ = try fx.rt.open("sub/b.txt");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    fx.ui.picker.show(gpa, try fx.rt.buffers(gpa));
+    try fx.key(.tab);
+    var ov = (try fx.ui.overlay(arena.allocator(), &fx.rt)).?;
+    try std.testing.expectEqualStrings(" Buffers › a.txt   Up/Down, Enter, Esc", ov.header);
+    try std.testing.expect(std.mem.startsWith(u8, ov.rows[0].text, "  c  Close buffer"));
+    for (ov.rows) |r| {
+        try std.testing.expectEqual(ov.rows[0].text.len, r.text.len); // the descriptions line up
+        try std.testing.expect(r.detail.len > 0);
+    }
+    try fx.key(.escape);
+    try fx.key(.escape);
+
+    try fx.ui.openFilePicker(gpa, &fx.rt);
+    try fx.key(.down);
+    try fx.key(.tab); // the first entry after `..`
+    ov = (try fx.ui.overlay(arena.allocator(), &fx.rt)).?;
+    try std.testing.expect(std.mem.startsWith(u8, ov.header, " Browse › "));
 }
 
 fn heapLanguage(gpa: std.mem.Allocator, title: []const u8, command: []const []const u8, hint: []const u8, state: editor.ServerState, found: ?bool) !editor.LanguageHealth {

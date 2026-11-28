@@ -603,12 +603,12 @@ fn hoverKey(ui: *keymap.Ui, key: gris.Key, mods: gris.Mods) bool {
 fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: gris.Key, char: u21, mods: gris.Mods) !void {
     // A modifier pressed on its own is a key event of its own, before the key it modifies: it is not a key press for the editor (it must not end the Alt+W mode or a chord).
     if (key == .shift or key == .ctrl or key == .alt or key == .super) return;
-    const was_armed = ui.beginKey(isLeader(key, mods));
+    ui.beginKey();
     if (ui.paneModal()) {
         // the pane modes take the next key whoever else might: it is not typed, and not a shortcut
         _ = try ui.paneKey(gpa, rt, paneKeyOf(key, char, mods));
     } else if (mods.ctrl and key == .q) {
-        try ui.quitKey(gpa, rt, was_armed);
+        try ui.requestQuit(gpa, rt);
     } else if (ui.modal()) {
         // text reaches a picker or the prompt as `.text` events (`handleText`); these are the keys that are not text
         if (nav(key, mods)) |n| _ = try ui.modalKey(gpa, rt, n);
@@ -644,7 +644,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
     } else if (mods.ctrl and key == .space) {
         try ui.complete(gpa, rt);
     } else if (mods.ctrl and key == .s) {
-        try rt.run(.{ .file = .save });
+        try ui.save(gpa, rt);
     } else if (mods.ctrl and key == .o) {
         try ui.openFilePicker(gpa, rt);
     } else if (mods.ctrl and key == .f) {
@@ -1574,6 +1574,8 @@ const Desktop = struct {
     clip: *WindowClipboard,
     /// A chord is not typing: the text a platform may also report for the key is dropped for the rest of the frame.
     drop_text: bool = false,
+    /// What the wheel has turned over a list short of a whole notch (a trackpad sends fractions).
+    wheel_rest: f32 = 0,
     /// The window's panes: made at the first frame (the shared UI runs the pane commands through `ui.pane_backend`, which is this), and the snapshots of the views that have one.
     tiles: ?panes.Tiles = null,
     snaps: PaneSnaps = .{},
@@ -2185,7 +2187,14 @@ const Desktop = struct {
         const shell = cx.fonts().sans;
         const body = cx.body();
         switch (ev) {
-            .close => {}, // the window goes; the run ends with it
+            // the window's close button asks what Ctrl+Q asks; with nothing unsaved it is a quit
+            .close => {
+                try ui.requestQuit(gpa, rt);
+                if (ui.running) {
+                    cx.keepOpen();
+                    cx.requestRedraw();
+                }
+            },
             .key => |k| if (k.action != .release) {
                 // A terminal with the focus takes its keys before anything: even the text size keys. `term_keys` says whose a key is.
                 const decision = app.terminalKey(k);
@@ -2240,7 +2249,16 @@ const Desktop = struct {
             .text => |cp| if (!app.drop_text) {
                 if (!app.terminalText(cp)) try handleText(gpa, rt, ui, cp);
             },
-            .scroll => |s| if (!ui.modal()) {
+            // the wheel over a list (`listWheel(0)` asks whether there is one) moves its selection, a row a notch
+            .scroll => |s| if (ui.listWheel(0)) {
+                // held within what a list can hold, so no delta, however wild, overflows the step
+                app.wheel_rest = std.math.clamp(app.wheel_rest - s.y, -1000, 1000);
+                const steps = @trunc(app.wheel_rest);
+                app.wheel_rest -= steps;
+                _ = ui.listWheel(@intFromFloat(steps));
+                cx.requestRedraw();
+            } else if (!ui.modal()) {
+                app.wheel_rest = 0;
                 const delta: isize = @intFromFloat(-@round(s.y * 3));
                 var scrolled_box = false;
                 if (ui.hover_visible and !app.multi()) {
@@ -2501,6 +2519,7 @@ pub fn main(init: std.process.Init) !void {
     var window_clipboard: WindowClipboard = .{ .gpa = gpa };
     var ui: keymap.Ui = .{ .clipboard = window_clipboard.clipboard() };
     initUi(&ui);
+    ui.loadZone(gpa, rt.io);
     // The global bar writes the root folder as `~/...` under this; the arena outlives the loop.
     ui.home = try init.arena.allocator().dupe(u8, if (builtin.os.tag == .windows)
         init.environ_map.get("USERPROFILE") orelse ""
@@ -2554,8 +2573,9 @@ pub fn main(init: std.process.Init) !void {
         .sans = .{ .family = "monospace", .px = @floatFromInt(rt.settings.shell_font_size) },
     });
     if (app.failed) |err| return err;
-    // A quit the user asked for means the recovered copies are not needed; a closed window, an error or a signal is not a
-    // quit, and keeps them (so does `deinit`). Never in a `defer`: only here is it known why the window went.
+    // A quit the user asked for (Ctrl+Q, the leader, or the window's close button, which asks the same) means the recovered copies are
+    // not needed; an error, a signal or a lost display connection is not a quit, and keeps them (so does `deinit`). Never in a `defer`:
+    // only here is it known why the window went.
     if (!app.ui.running) rt.recoverDiscard();
 }
 
@@ -3187,10 +3207,13 @@ test "a change on disk under unsaved edits is a conflict that the leader's save 
     try app.meta(&snap);
     try std.testing.expect(snap.conflict);
 
-    try app.key(.s, 0, .{ .ctrl = true }); // refused
+    try app.key(.s, 0, .{ .ctrl = true }); // refused, and asked about
     try fx.expectFile("a.txt", "someone else's");
     try app.ui.reportEvents(std.testing.allocator, &app.rt);
     try std.testing.expect(std.mem.indexOf(u8, app.ui.message.items, "changed on disk") != null);
+    try std.testing.expect(app.ui.question != null);
+    try app.key(.escape, 0, .{}); // not overwritten from the question
+    try fx.expectFile("a.txt", "someone else's");
 
     try app.chord("fo");
     try fx.expectFile("a.txt", "mine one");
@@ -3198,7 +3221,7 @@ test "a change on disk under unsaved edits is a conflict that the leader's save 
     try std.testing.expect(!snap.conflict);
 }
 
-test "quitting with unsaved changes asks twice, with Ctrl+Q or through the leader" {
+test "quitting with unsaved changes asks, with Ctrl+Q or through the leader: Esc stays, d quits" {
     var fx: FileFixture = undefined;
     try fx.init(&.{});
     defer fx.deinit();
@@ -3206,15 +3229,56 @@ test "quitting with unsaved changes asks twice, with Ctrl+Q or through the leade
     try app.typeText("x");
     try app.key(.q, 0, .{ .ctrl = true });
     try std.testing.expect(app.ui.running);
-    try app.key(.q, 0, .{ .ctrl = true });
-    try std.testing.expect(!app.ui.running);
+    try app.key(.escape, 0, .{});
+    try std.testing.expect(app.ui.running and !app.ui.modal());
 
-    app.ui.running = true;
-    app.ui.quit_armed = false;
     try app.chord("q");
     try std.testing.expect(app.ui.running); // asked
-    try app.chord("q");
+    try app.typeText("d");
     try std.testing.expect(!app.ui.running);
+}
+
+test "the window's close button asks about unsaved changes and keeps the window until it is answered (headless)" {
+    var fx: FileFixture = undefined;
+    try fx.init(&.{});
+    defer fx.deinit();
+    const app = &fx.app;
+    var h: Rig = undefined;
+    try h.init(app, 320, 220);
+    defer h.deinit();
+    const cx = h.driver.cx();
+    try app.typeText("x");
+
+    // the headless driver has no close event of its own: it is handed to the app as the loop would
+    cx.sys.keep_open = false;
+    Desktop.input(&h.desktop, cx, .close);
+    try std.testing.expect(cx.sys.keep_open and app.ui.running and app.ui.question != null);
+    try app.key(.escape, 0, .{});
+    try std.testing.expect(app.ui.running and app.ui.question == null);
+
+    cx.sys.keep_open = false;
+    Desktop.input(&h.desktop, cx, .close);
+    try app.typeText("d");
+    try std.testing.expect(!app.ui.running);
+}
+
+test "the wheel over a list moves its selection, a row a notch, fractions adding up (headless)" {
+    var fx: FileFixture = undefined;
+    try fx.init(&.{.{ "a.txt", "" }});
+    defer fx.deinit();
+    const app = &fx.app;
+    var h: Rig = undefined;
+    try h.init(app, 320, 220);
+    defer h.deinit();
+    try app.ui.openPalette(std.testing.allocator, &app.rt);
+    const cx = h.driver.cx();
+    Desktop.input(&h.desktop, cx, .{ .scroll = .{ .x = 0, .y = -2.5, .mods = .{} } });
+    Desktop.input(&h.desktop, cx, .{ .scroll = .{ .x = 0, .y = -0.25, .mods = .{} } });
+    try std.testing.expectEqual(@as(usize, 2), app.ui.finder.selected); // three quarters of a notch so far
+    Desktop.input(&h.desktop, cx, .{ .scroll = .{ .x = 0, .y = -0.25, .mods = .{} } });
+    try std.testing.expectEqual(@as(usize, 3), app.ui.finder.selected);
+    Desktop.input(&h.desktop, cx, .{ .scroll = .{ .x = 0, .y = 1, .mods = .{} } });
+    try std.testing.expectEqual(@as(usize, 2), app.ui.finder.selected);
 }
 
 test "the file picker and the prompt are drawn (headless)" {

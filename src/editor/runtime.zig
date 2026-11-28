@@ -104,9 +104,16 @@ pub const DirEntry = struct {
     /// Owned by the listing: free it with `Runtime.freeListing`.
     name: []u8,
     kind: Kind,
+    /// The size in bytes and the time of the last change (seconds since 1970, UTC): null until `Runtime.describeEntries`, and for an
+    /// entry that cannot be looked at (a broken link).
+    size: ?u64 = null,
+    modified: ?i64 = null,
 
     pub const Kind = enum { directory, file, other };
 };
+
+/// How many entries of one listing are looked at for their size and time: each is a call to the file system, made on a keystroke.
+pub const described_max: usize = 5000;
 
 /// The most a file can be and still be opened.
 pub const max_file_size: usize = 256 * 1024 * 1024;
@@ -1532,6 +1539,19 @@ pub const Runtime = struct {
         };
     }
 
+    /// Fills in `size` and `modified` of the first `described_max` entries of a listing of `dir`. A link is described by what it points at.
+    pub fn describeEntries(rt: *const Runtime, dir: []const u8, entries: []DirEntry) Error!void {
+        const abs = try rt.resolve(dir);
+        defer rt.gpa.free(abs);
+        var folder = std.Io.Dir.cwd().openDir(rt.io, abs, .{}) catch return; // gone since it was listed: nothing to say
+        defer folder.close(rt.io);
+        for (entries[0..@min(entries.len, described_max)]) |*e| {
+            const stat = folder.statFile(rt.io, e.name, .{}) catch continue;
+            e.size = stat.size;
+            e.modified = stat.mtime.toSeconds();
+        }
+    }
+
     /// Like `listDir`, but a directory that is not there or cannot be read is null with no event: this is what a path being
     /// typed asks (a path that does not exist yet is not a failure), so it must not fill the editor with messages. Only memory
     /// running out is an error. Free it with `freeListing`.
@@ -2377,4 +2397,23 @@ test "commentPrefixFor knows the languages the editor highlights or opens every 
     try testing.expectEqualStrings("", T.commentPrefixFor("a.json")); // and neither has json
     try testing.expectEqualStrings("", T.commentPrefixFor("a.txt"));
     try testing.expectEqualStrings("", T.commentPrefixFor("CMakeLists.txt.bak"));
+}
+
+test "describeEntries gives files their size and time, and leaves what cannot be looked at empty" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "five", .data = "12345" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    var rt = try Runtime.init(std.testing.allocator, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    const entries = (try rt.listDir(root)).?;
+    defer Runtime.freeListing(std.testing.allocator, entries);
+    try std.testing.expectEqual(@as(?u64, null), entries[0].size); // a plain listing does not look
+    try rt.describeEntries(root, entries);
+    try std.testing.expectEqual(@as(?u64, 5), entries[0].size);
+    try std.testing.expect(entries[0].modified.? > 0);
+    var gone = [_]DirEntry{.{ .name = @constCast("nothing"), .kind = .file }};
+    try rt.describeEntries(root, &gone);
+    try std.testing.expectEqual(@as(?u64, null), gone[0].size);
 }

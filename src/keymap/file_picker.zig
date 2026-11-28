@@ -4,10 +4,11 @@
 //!
 //! Enter on a directory goes into it, on `..` goes up, on a file returns its path for the host to run `.file = .{ .open }`
 //! with. When nothing matches what was typed, Enter returns that name inside this directory: how a new file is made.
-//! Backspace on an empty filter goes up a directory. Names that start with a dot are hidden until the filter does.
+//! Backspace on an empty filter goes up a directory, selecting the one it came from. Names that start with a dot are hidden until the filter does.
 const std = @import("std");
 const editor = @import("editor");
 const path_complete = @import("path_complete.zig");
+const fold = @import("fold.zig");
 
 pub const FilePicker = struct {
     open: bool = false,
@@ -18,12 +19,16 @@ pub const FilePicker = struct {
     shown: std.ArrayList(Item) = .empty,
     filter: std.ArrayList(u8) = .empty,
     selected: usize = 0,
+    /// The time zone the times are shown in (the host's, kept by `Ui`); UTC without one.
+    zone: ?*const std.tz.Tz = null,
 
     pub const Item = struct {
         /// Borrowed from `listing`, or `..`.
         name: []const u8,
         kind: editor.DirEntry.Kind,
         is_parent: bool = false,
+        size: ?u64 = null,
+        modified: ?i64 = null,
     };
 
     /// Opens on `dir` (absolute, or relative to the runtime's root). False if it could not be listed: the runtime has put
@@ -45,6 +50,10 @@ pub const FilePicker = struct {
         const list = (try rt.listDir(abs)) orelse {
             gpa.free(abs);
             return false;
+        };
+        rt.describeEntries(abs, list) catch |err| {
+            editor.Runtime.freeListing(gpa, list);
+            return err;
         };
         p.shown.clearRetainingCapacity(); // it points into the old listing
         if (p.listing.len > 0 or p.dir.len > 0) editor.Runtime.freeListing(gpa, p.listing);
@@ -74,10 +83,23 @@ pub const FilePicker = struct {
         for (p.listing) |e| {
             if (e.name[0] == '.' and !show_hidden) continue;
             if (!matches(p.filter.items, e.name)) continue;
-            try p.shown.append(gpa, .{ .name = e.name, .kind = e.kind });
+            try p.shown.append(gpa, .{ .name = e.name, .kind = e.kind, .size = e.size, .modified = e.modified });
         }
         p.selected = 0;
         // with a filter, start on the first real match
+    }
+
+    /// Selects the entry called `name`. A name that starts with a dot is shown by typing it into the filter. Nothing happens to the
+    /// selection when there is no such entry.
+    pub fn select(p: *FilePicker, gpa: std.mem.Allocator, name: []const u8) !void {
+        if (name.len > 0 and name[0] == '.') {
+            p.filter.clearRetainingCapacity();
+            try p.filter.appendSlice(gpa, name);
+            try p.rebuild(gpa);
+        }
+        for (p.shown.items, 0..) |item, i| {
+            if (!item.is_parent and std.mem.eql(u8, item.name, name)) p.selected = i;
+        }
     }
 
     /// Types into the filter.
@@ -146,9 +168,13 @@ pub const FilePicker = struct {
         const parent = std.fs.path.dirname(p.dir) orelse return;
         const copy = try gpa.dupe(u8, parent);
         defer gpa.free(copy);
+        const from = try gpa.dupe(u8, std.fs.path.basename(p.dir));
+        defer gpa.free(from);
         if (try p.load(gpa, rt, copy)) {
             p.filter.clearRetainingCapacity();
             try p.rebuild(gpa);
+            // the folder it came from, unless that is a hidden one (showing it would take typing into the filter)
+            if (from.len > 0 and from[0] != '.') try p.select(gpa, from);
         }
     }
 
@@ -181,10 +207,13 @@ pub const FilePicker = struct {
 /// The characters of `needle` appear in `name`, in order, ignoring case.
 pub fn matches(needle: []const u8, name: []const u8) bool {
     var i: usize = 0;
-    for (name) |c| {
-        if (i < needle.len and std.ascii.toLower(c) == std.ascii.toLower(needle[i])) i += 1;
+    var want = fold.next(needle, &i);
+    var at: usize = 0;
+    while (want != null) {
+        const c = fold.next(name, &at) orelse return false;
+        if (c == want.?) want = fold.next(needle, &i);
     }
-    return i == needle.len;
+    return true;
 }
 
 test "matching is a case-insensitive subsequence" {
@@ -192,6 +221,12 @@ test "matching is a case-insensitive subsequence" {
     try std.testing.expect(matches("rtz", "runtime.zig"));
     try std.testing.expect(matches("RT", "runtime.zig"));
     try std.testing.expect(!matches("zr", "runtime.zig"));
+}
+
+test "matching ignores case beyond ASCII" {
+    try std.testing.expect(matches("año", "AÑO.txt"));
+    try std.testing.expect(matches("ÑD", "ñandú.md"));
+    try std.testing.expect(!matches("ñ", "n.txt"));
 }
 
 test "walking a directory: filter, go into a directory, go up, and name a new file" {
@@ -240,4 +275,30 @@ test "walking a directory: filter, go into a directory, go up, and name a new fi
     const fresh = (try p.enter(gpa, &rt)).?;
     defer gpa.free(fresh);
     try std.testing.expect(std.mem.endsWith(u8, fresh, std.fs.path.sep_str ++ "zzz"));
+}
+
+test "going up selects the folder it came from; entries carry their size and time" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][]const u8{ "aaa", "mmm", "zzz" }) |name| try tmp.dir.createDir(std.testing.io, name, .default_dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "five", .data = "12345" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var rt = try editor.Runtime.init(gpa, std.testing.io, root, "t", "");
+    defer rt.deinit();
+    var p: FilePicker = .{};
+    defer p.hide(gpa);
+    try std.testing.expect(try p.show(gpa, &rt, "mmm"));
+    try p.backspace(gpa, &rt);
+    try std.testing.expectEqualStrings("mmm", p.shown.items[p.selected].name);
+    try std.testing.expectEqualStrings("five", p.shown.items[4].name);
+    try std.testing.expectEqual(@as(?u64, 5), p.shown.items[4].size);
+    try std.testing.expect(p.shown.items[4].modified != null);
+
+    p.selected = 1; // into aaa, and up through `..`
+    _ = try p.enter(gpa, &rt);
+    p.selected = 0;
+    _ = try p.enter(gpa, &rt);
+    try std.testing.expectEqualStrings("aaa", p.shown.items[p.selected].name);
 }

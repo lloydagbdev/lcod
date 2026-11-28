@@ -41,9 +41,9 @@ If `settings.zon` turns on `.trim_trailing_whitespace` or `.final_newline` (sect
 
 A save writes the text to a new file next to the old one, flushes it to disk and only then replaces the old file with it in one step. A crash, a full disk or a kill in the middle of a save therefore leaves either the old file or the whole new one, never half a file. The file keeps its permissions (an executable script stays executable); its owner, its other hard links and its extended attributes are not kept, because the saved file is a new file. A symbolic link is followed: the link stays a link and the file it points to is replaced. A file that nobody may write (mode `444`) is not replaced: the save fails with a permission error, as it always did. A target that does not exist yet is created. In a folder where no new file can be made (it is not writable, or the file system is read-only) but the file itself can be written, the text goes into the existing file in place, as before, so a save that worked keeps working; only then can a crash leave half a file.
 
-A buffer that changes on disk is watched. If it has no unsaved changes it is reloaded by itself and the status bar says so. If it has unsaved changes it is left alone, the status bar shows `[CHANGED ON DISK]`, and `Ctrl+S` refuses until you save over the disk version (`Alt+K f o`) or discard your changes and reload (`Alt+K f v`). `Alt+K f r` reloads only when the buffer has no unsaved changes. A file deleted on disk keeps its text in the buffer; saving writes it again.
+A buffer that changes on disk is watched. If it has no unsaved changes it is reloaded by itself and the status bar says so. If it has unsaved changes it is left alone, the status bar shows `[CHANGED ON DISK]`, and `Ctrl+S` does not write it but asks whether to overwrite; `Alt+K f o` saves over the disk version directly, and `Alt+K f v` discards your changes and reloads directly. `Alt+K f r` reloads, asking first when the buffer has unsaved changes. A file deleted on disk keeps its text in the buffer; saving writes it again.
 
-The looking is the editor's **disk checks**: on at first, and the last dot on the right of the status bar says so (`●` on, `○` off). With `.disk_checks = false` in `settings.zon` (section 12) they start off, and the palette entry *Toggle disk checks* switches them for the session. With them off the editor never looks at a file's disk copy by itself: a change made by another program is noticed when you save (the save refuses, as above), and the window can sleep longer when idle.
+The looking is the editor's **disk checks**: on at first, and the last dot on the right of the status bar says so (`●` on, `○` off). With `.disk_checks = false` in `settings.zon` (section 12) they start off, and `Alt+K f w` or the palette entry *Toggle disk checks* switches them for the session. With them off the editor never looks at a file's disk copy by itself: a change made by another program is noticed when you save (the save refuses, as above), and the window can sleep longer when idle.
 
 On Linux the editor does not poll the disk while idle: it watches the open files' directories, the project root and the repository's git directory with the system's directory watcher (inotify), and sleeps until the system says that something there changed. It then looks at the files it cares about, so an idle window costs no CPU; a directory the system would not let it watch keeps the old timer, and a look every 30 seconds is a safety net for a change the system did not report.
 
@@ -53,7 +53,17 @@ On Linux the editor does not poll the disk while idle: it watches the open files
 
 ### Quitting
 
-`Ctrl+Q` or `Alt+K q` quits. If any buffer has unsaved changes, the editor asks once more: the status bar says how many buffers are modified, and a second quit discards them. Any other key cancels the ask.
+`Ctrl+Q` or `Alt+K q` quits, and so does the window's close button. If any buffer has unsaved changes, the editor shows each in turn and asks about it: `s` saves it, `d` discards it, `Esc` cancels the quit and keeps every buffer, also the ones already answered with `d`.
+
+**Questions before work is lost.** A question is one line naming the buffer and the keys that answer it. While it is up it has every key: other keys, `Enter` and pasted text do nothing.
+
+| When | Keys |
+|---|---|
+| Closing a buffer with unsaved changes (`Alt+K b d`, or `c` in the buffer list), and quitting | `s` save, `d` discard, `Esc` cancel |
+| Saving (`Ctrl+S`, `Alt+K f s`) a file that changed on disk | `o` overwrite, `Esc` cancel |
+| Reloading (`Alt+K f r`) a buffer with unsaved changes | `d` discard and reload, `Esc` cancel |
+
+`s` on a buffer with no file asks for a name first (Save as); the close or quit follows only if that save works. If the file changed on disk, `s` leads to the overwrite question. Saving all (`Alt+K f l`) does not ask: it reports a file that changed on disk and leaves it alone.
 
 ### Sessions
 
@@ -93,7 +103,7 @@ In the window, the clipboard is the system clipboard; `Alt+K e s` does the same 
 
 There are two kinds, and each says only what it is responsible for.
 
-- **A pane's bar** (the row under each pane, a quiet band) says what the pane holds: on the left the file's name, the path relative to the root, with `*` when it has unsaved changes and `[CHANGED ON DISK]` when the file changed on disk while it had unsaved changes; on the right the caret's place and the size, `12:6  59 lines` (line and column, both 1-based; the column counts characters, not display cells).
+- **A pane's bar** (the row under each pane, a quiet band) says what the pane holds: on the left the file's name, the path relative to the root, with `*` when it has unsaved changes and `[CHANGED ON DISK]` when the file changed on disk while it had unsaved changes; on the right the caret's place, the size and where the view is in the text, `12:6  59 lines  45%` (line and column, both 1-based; the last is `All` when every line is in view, `Top` or `Bot` at an end, else the share of the lines outside the view that are above it; the column counts characters, not display cells).
 - **The window's bar** (the last row) has no background: it sits at the bottom as plain text, in both editors. On the left it says the root folder with the home folder written as `~` and the branch after a colon (`~/code/lcod:dev`; the folder alone when there is no branch), then the language server's diagnostic under the caret (`error: ...`, `warning: ...`, `info: ...` or `hint: ...`) and the debugger's last message (`stopped at ...`); a message of the editor's own (`saved`, `not found`, ...) replaces those until the next key. On the right it says the states that are on, as small coloured words: `3 carets`, `SELECT`, `REC`, `find 2/7` (a search is active; this is the current match), `CRLF`, the buffer's number `[2/3]`, and `LEADER` while a chord is in progress. A prompt takes this row.
 
 The terminal editor takes its chrome colours — the caret's line, the status bar, the selection, search matches, the line numbers and those small labels — from the terminal's own background and foreground when the terminal says them (most do), so the look follows the terminal's theme, and keeps following it if the theme changes while the editor runs. When the terminal does not answer, or with `NO_COLOR`, the chrome is plain, like vi: reverse video, the palette's own colours and no tint. The window's colours are its own and do not follow the terminal.
@@ -104,7 +114,7 @@ The terminal editor takes its chrome colours — the caret's line, the status ba
 
 The leader is `Alt+K`; `Ctrl+K` works too, where Alt is awkward in a terminal. After the leader, plain letters still walk the tree, one per level: they are the fast way. The selection can also be walked with `Up` and `Down` (they wrap round the ends), entered with `Right` or `Enter` (`Enter` runs an action as its letter would; `Right` only opens menus), left with `Left` or `Backspace` (one level, and out of the chord from the first menu), and left entirely with `Esc`. A letter that is not in the current list leaves it too without doing anything. The letter is what that key types on your layout, so the chords work on a Spanish or German keyboard as well as a US one.
 
-While the chord walks, a which-key list is drawn at the bottom. Its header shows the keys pressed so far (`Alt+K t`) and the keys that move in the list, one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing. Each row also says what pressing it does, and a row that opens another level lists what is in it, in order; the details start in one column. A row whose action has a direct key (section 5) shows that key before its description, for example `Ctrl+Z  Undo`.
+While the chord walks, a which-key list is drawn at the bottom. Its header is a trail of the menus entered so far (`Alt+K › text › case`) and the keys that move in the list, one row per key, and `>` after a key that opens another level. Actions that do not apply right now are dim and do nothing. Each row also says what pressing it does, and a row that opens another level lists what is in it, in order; the details start in one column. A row whose action has a direct key (section 5) shows that key before its description, for example `Ctrl+Z  Undo`.
 
 The command palette lists every editor action that applies right now and, beside them, the shell's own actions. An entry shows its keys in a column first, then its description: the direct key and the chord, such as `Ctrl+S, Alt+K f s`, or only the one it has (`Alt+K g` for Go to line); an action with neither shows just the description. The header says how many entries match out of all of them, for example `Run  und   1/3`, and how to use the list. The list is always the same height, twelve rows, whether everything matches or nothing does; it scrolls to keep the selected entry in view. Some actions have no chord (plain movement, and the keys for the completion list) and are shown without one.
 
@@ -141,6 +151,9 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K f d` | Change root directory... | Ask for a new root directory. | shell |
 | `Alt+K f e` | Recent files... | List the files opened recently, most recent first, to open one (kept between sessions). | shell |
 | `Alt+K f t` | Recent directories... | List the root directories used recently, most recent first, to make one the root (kept between sessions). | shell |
+| `Alt+K f y p` | Copy file path | Copy the current file's full path. | shell |
+| `Alt+K f y y` | Copy file relative path | Copy the current file's path from the root. | shell |
+| `Alt+K f w` | Toggle disk checks | Look at the open files on disk now and then, or stop (the dot at the bottom right). | editor |
 | `Alt+K b b` | Buffers... | Show the open buffers in a picker. | shell |
 | `Alt+K b n` | Next buffer | Switch to the next buffer, in the order they were opened. | editor |
 | `Alt+K b p` | Previous buffer | Switch to the previous buffer, in the order they were opened. | editor |
@@ -249,7 +262,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K a l` | Reload theme | Read the current theme again from its file, to see a change without restarting. | shell |
 | `Alt+K v` | Selection mode | Toggle selection mode: moves extend the selection until it is turned off. | editor |
 | `Alt+K p` | Command palette | List every action that applies now. | shell |
-| `Alt+K q` | Quit | Quit; asks again if any buffer has unsaved changes. | shell |
+| `Alt+K q` | Quit | Quit; asks about each unsaved buffer first. | shell |
 
 The pane chords are in the shared host code, and both editors draw the panes (the window's look is below). `Alt+W` (the palette's "Pane mode") puts the keys in a pane
 mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `m` starts the move mode, `s` turns on the resize mode,
@@ -646,7 +659,7 @@ A missing server changes nothing else: the editor keeps working without diagnost
 
 `Alt+K l l` (or the palette's **Languages...**) lists every language of the table, one row each, in the table's order: its name, then what its server is doing, and (when open buffers use it) how many. The state is `servers off` when `LCOD_NO_LSP` is set, `highlighting only` for a language with no server (SQL, for instance: this is not an error), and otherwise the server program's name with `not found` (not on `PATH`), `found` (on `PATH`, not started), `running`, `failed to start` or `stopped`. A row therefore reads `Python  pyright-langserver: running  2 open` or `Rust  rust-analyzer: not found`. The list is how the editor says a missing program out loud: a missing server is never an error anywhere else.
 
-Type to narrow the list, Up and Down to move, `Enter` to see the health check of the selected language, and `Esc` to close the list. `Tab` on a row opens a small menu: **Check health** always; **Copy server command** when the language has one (it puts the command line, as the editor runs it, on the clipboard and says `copied server command`); **Copy install hint** when the table has a hint (it says `copied install hint`). Up and Down move in the menu, `Enter` does the action and goes back to the list, and `Esc` (or Left) goes back without doing anything.
+Type to narrow the list, Up and Down to move, `Enter` to see the health check of the selected language, and `Esc` to close the list. `Tab` on a row opens a small menu: **Check health** always; **Copy server command** when the language has one (it puts the command line, as the editor runs it, on the clipboard and says `copied server command`); **Copy install hint** when the table has a hint (it says `copied install hint`). Their letters are `h`, `s` and `i`; a letter, or `Up` and `Down` with `Enter`, does the action and goes back to the list, and `Esc` (or Left) goes back without doing anything.
 
 The health check is a list titled `<language>: health`, one row per fact, with `ok`, `warn`, `bad` or `info` after it. It says whether the syntax is in this build; the server command in force and where it came from (the language table or `LCOD_LSP_<NAME>`); whether the program is on `PATH` and, when it is not, the table's install hint. When there is one, `runs from {path}` names the copy the editor would run, and `{n} more on PATH behind it (which -a {program})` warns that other copies of the same name are behind it: a stale copy earlier on `PATH` is how a good one stops working (`which -a` lists them all). The check then says the server's state this session and, for one that failed to start or stopped, the first line it wrote on its standard error (`server said: ModuleNotFoundError: No module named 'pyright'`): that line is usually the reason. While the server runs, the check shows the features it said in its `initialize` answer that it has (`can: ...`) and those it does not (`cannot: ...`), which explains why one command works with one server and does nothing with another. Last come the editor's other tools: the debugger (`LCOD_DAP`) and git, found on `PATH` or not, and `debugger: off (LCOD_NO_DAP)` and `git: off (LCOD_NO_VCS)` when those are switched off. The server's exit status is not shown, and on Windows its standard error is not read yet, so there the report stops at `server failed to start`. `Esc` in the check goes back to the list on the same row; `Enter` does nothing there.
 
@@ -705,7 +718,7 @@ Start reads `.lcod/launch.zon` under the root. `F5` starts the configuration use
 
 With no file, the picker offers `Run the built-in default for {language}` (from memory, writing nothing) and `Create .lcod/launch.zon for {language}` (writes the language's default, then shows its new row). A language with no built-in default has neither, and with nothing to offer the status bar says `no .lcod/launch.zon, and no default launch configuration for {language}` (or `for this file`).
 
-`Tab` on a configuration opens its menu: `Start` (the same as `Enter`), `Copy program path` (the program as written, on the clipboard, saying `copied program path`) and `Open launch.zon` (opens `.lcod/launch.zon` under the root and closes the picker). The built-in and create rows have no menu. The picker closes before the chosen command runs, so a command that opens a prompt or a list of its own has the keys.
+`Tab` on a configuration opens its menu (letters `s`, `p`, `o`): `Start` (the same as `Enter`), `Copy program path` (the program as written, on the clipboard, saying `copied program path`) and `Open launch.zon` (opens `.lcod/launch.zon` under the root and closes the picker). The built-in and create rows have no menu. The picker closes before the chosen command runs, so a command that opens a prompt or a list of its own has the keys.
 
 ### What is shown
 
@@ -882,9 +895,27 @@ Everything that lists something works the same way: it opens at the bottom of th
 
 The recent lists are kept in `recent.txt` next to `settings.zon` (50 files, 20 directories); a file or directory that is gone from the disk is left out. A list with nothing to show says so in the status bar (`no diagnostics`, `no recent files`, ...) instead of opening.
 
+**The file browser** (`Alt+K f b`) shows beside each entry its size (`-` for a folder) and when it last changed, `2026-11-27 16:48`, in the system's time zone (`/etc/localtime`; UTC where that cannot be read, as on Windows, and the `TZ` variable is not looked at). Going up (`..`, or `Backspace` with nothing typed) selects the folder you came from, unless it is a hidden one. Every entry of a folder is listed; only the first 5000 have a size and a time.
+
+**The wheel** over an open list, the `Alt+K` list included, moves its selection and leaves the text alone.
+
 **Paths with suggestions.** Wherever a path is typed (open path `Alt+K f p`, save as `Alt+K f a`, change root `Alt+K f d`) the entries that fit are listed under the prompt as you type: the directory part of what you typed is read (relative to the root, or absolute; there is no `~`), and the names that start with the last part, ignoring case, are shown, directories first and with their `/`, hidden names only when you start with a dot. Change root lists directories only. `Tab` completes: one match is filled in whole (a directory gets its `/`, so the next `Tab` goes into it), several are extended to what they share, and when there is nothing to add each further `Tab` takes the next name, round; typing anything else starts over. A path that is not there lists nothing and says nothing. In the file browser (`Alt+K f b`) `Tab` completes the filter the same way: a file fills the filter, a directory is entered, several extend to what they share and then the selection steps to the next row (with an empty filter `Tab` opens the row's actions, below).
 
-**Actions on a row.** `Tab` on a row of the buffer list (`Alt+K b b`), the file browser (`Alt+K f b`), quick open (`Alt+K f f`), the recent lists and the lists of places opens a small menu for that row: `Close buffer` (the buffer list; a buffer with unsaved changes is refused), `Copy path` (the absolute path, to the clipboard) and `Copy relative path` (relative to the root). Up and Down move, Enter does it and goes back to the list, Esc goes back without doing anything. The list keeps its filter and its row. The palette, code actions and the syntax picker have no row actions.
+**Actions on a row.** `Tab` on a row of the buffer list (`Alt+K b b`), the file browser (`Alt+K f b`), quick open (`Alt+K f f`), the recent lists and the lists of places opens a small menu for that row, headed by the list and the row (`Buffers › a.txt`). Each action has a letter, a name and a line saying what it does. Its letter does it at once; `Up` and `Down` with `Enter` do too; `Esc`, `Left` or `Backspace` go back without doing anything.
+
+| Letter | Action | On which rows |
+|---|---|---|
+| `c` | Close buffer (unsaved changes are asked about, section 3) | buffer list |
+| `p` | Copy path, the absolute one | any row with a path |
+| `y` | Copy relative path (relative to the root) | any row with a path |
+| `s` | Open in a split beside | buffers, files and places; not directories |
+| `u` | Open in a split below | the same |
+| `w` | Copy name | any row with a path |
+| `f` | Show in file browser, on its directory with the row selected | every list above except the file browser itself |
+
+A split of a place goes to its line. A list that is a choice closes after a split and a list of places stays; nothing is split when no more panes fit or the file is gone. The list keeps its filter and its row after the other actions. The rows of the languages list and the launch picker have their own actions (their sections), with letters too. The palette, code actions and the syntax picker have no row actions.
+
+Narrowing any list, and completing a path, ignores case for accented Latin, Greek and Cyrillic letters as for plain ones (`año` finds `AÑO.txt`). Accents still count: `a` does not find `á`.
 
 ## 12. Configuration
 

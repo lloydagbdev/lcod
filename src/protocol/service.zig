@@ -13,11 +13,14 @@
 //!                                                     null: until it does
 //!   watchFds(*[2]i32) []const i32                 (optional) descriptors to wake for besides stdin: a
 //!                                                     foreign program's pipes
+//!   done() bool                                   (optional) the service has ended of itself: what it wrote is
+//!                                                     sent, then the program ends
 //!   pump(*Writer) !void                           (optional) the foreign side's turn: called after every
 //!                                                     wake
 //!
 //! The loop owns the `Reader` (frames cut from what was read, bounded), the output buffer and the clock; a
-//! frame over the cap or that does not fit, a write that fails and the host closing stdin end the program.
+//! frame over the cap or that does not fit, a write that fails, the host closing stdin and a service that is
+//! `done` end the program.
 //! Windows has no `poll` on a pipe: there the loop asks `PeekNamedPipe` what waits and sleeps a few
 //! milliseconds between looks (a program owns its loop, so it may sleep), so a service's clock runs there
 //! too. A service's own descriptors cannot be waited on that way, so with `watchFds` or `pump` the sleep is
@@ -163,6 +166,9 @@ pub fn run(comptime Service: type, init: std.process.Init, service: *Service) vo
         if (out.bytes().len > 0) {
             stdout.writeStreamingAll(io, out.bytes()) catch return;
             out.clear();
+        }
+        if (@hasDecl(Service, "done")) {
+            if (service.done()) return;
         }
     }
 }

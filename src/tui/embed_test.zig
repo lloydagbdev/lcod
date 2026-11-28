@@ -313,6 +313,34 @@ test "an idle tick says nothing and asks for no wake" {
     try testing.expectEqual(@as(?u32, null), c.svc.nextWake());
 }
 
+test "Ctrl+Q with nothing unsaved ends the service, and what comes after is neither applied nor answered" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "x\n" }});
+    defer c.deinit();
+    try c.attach(10, 40);
+    try testing.expect(!c.svc.done());
+    try c.key(.q, .{ .ctrl = true }); // answered: the client gets its picture before the process ends
+    try testing.expect(c.svc.done());
+    c.out.clear();
+    try c.svc.handle(protocol.own_channel, .{ .request = .{ .id = 99, .body = .{ .view = .{ .look = .{ .have = c.screen.seq }, .input = .{ .text = .{ .utf8 = "y" } } } } } }, &c.out);
+    try testing.expectEqual(@as(usize, 0), c.out.bytes().len);
+}
+
+test "Ctrl+Q with unsaved text ends the service only when its question is answered with a quit" {
+    var c: Client = undefined;
+    try c.start(&.{.{ .name = "a.zig", .data = "x\n" }});
+    defer c.deinit();
+    try c.attach(10, 40);
+    try c.text("y");
+    try c.key(.q, .{ .ctrl = true });
+    try testing.expect(!c.svc.done()); // asking
+    try c.key(.escape, .{});
+    try testing.expect(!c.svc.done()); // kept
+    try c.key(.q, .{ .ctrl = true });
+    try c.text("d");
+    try testing.expect(c.svc.done()); // discarded
+}
+
 // ------------------------------------------------------------------ the core level (`embed_core.zig`)
 
 /// A payload of `n` pairs is built by the caller: the map header, then the pairs.

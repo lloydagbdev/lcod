@@ -166,6 +166,12 @@ pub const Service = struct {
         gpa.destroy(self);
     }
 
+    /// Whether the user has quit (Ctrl+Q, once its questions are answered). The loop ends the process after writing what the request that quit
+    /// caused: the client sees its answer, then the end of the stream. Nothing is applied or answered after that.
+    pub fn done(self: *const Service) bool {
+        return !self.ui.running;
+    }
+
     /// One message from the client: answers it into `out`. `hello`, `open`, `close`, `focus`, `attach` (the size; the reply is the first picture,
     /// whole), `detach`, `view` (apply the input, then the picture; `look.rows` and `look.cols` resize; `look.have` says what the client holds),
     /// and `ext` with the op `terminal`. Everything else is `unsupported`; a `view` of a surface that is not attached is `bad_request`.
@@ -179,6 +185,7 @@ pub const Service = struct {
     }
 
     fn request(self: *Service, req: protocol.Request, out: *mp.Writer) !void {
+        if (self.done()) return; // frames read together with the one that quit
         switch (req.body) {
             .hello => |h| {
                 if (!protocol.speaks(h.proto)) {
@@ -267,6 +274,7 @@ pub const Service = struct {
     /// `frame` event with the picture. The result is how long until the next turn (while the editor is busy), or null.
     pub fn tick(self: *Service, now_ms: u64, out: *mp.Writer) !?u32 {
         _ = now_ms; // the editor's own clock is what its services poll with
+        if (self.done()) return null;
         const acted = try self.state.handle(.tick);
         if (acted) try self.pushFrame(out);
         return self.nextWake();
@@ -409,6 +417,7 @@ pub const Service = struct {
                 var view = std.unicode.Utf8View.init(t.utf8) catch return error.BadText;
                 var it = view.iterator();
                 while (it.nextCodepoint()) |cp| {
+                    if (self.done()) break; // what was typed after the answer that quit is not applied
                     var buf: [4]u8 = undefined;
                     const n = std.unicode.utf8Encode(cp, &buf) catch return error.BadText;
                     _ = try self.state.handle(.{ .key_press = .{ .codepoint = cp, .text = buf[0..n] } });

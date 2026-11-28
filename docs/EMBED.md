@@ -44,7 +44,9 @@ background (what OSC 10 and 11 would answer), and whether colour-scheme changes 
 
 ## The host level, as built
 
-`lcod --embed [files]` reads frames on stdin and writes frames on stdout until stdin closes. `hello`, `open`, `attach` (rows and cols), then `view` requests carrying
+`lcod --embed [files]` reads frames on stdin and writes frames on stdout until stdin closes or the user quits. A quit (Ctrl+Q, once the
+questions about unsaved text are answered) is not a message: the request that quit is answered, then the process ends with status 0, so a client
+takes the end of the stream as the end of the editor. `hello`, `open`, `attach` (rows and cols), then `view` requests carrying
 a `key` (chords and named keys; a plain character comes as `text`, except that a letter pressed while a chord is open walks the chord), `text`, `click` or `scroll`, and
 optionally a new size. The reply is a picture, a patch against `look.have`. The `ext` op `terminal` (`{fg, bg}` as `0xRRGGBB`) tells the editor what its terminal looks like;
 until then the chrome is plain. Classes are named from the cell style (`fg=i4 bg=#fdf6e3 b u:curly rev dim`) and carry a `look`. `NO_COLOR` set (and not empty) in the

@@ -68,6 +68,10 @@ Home, a section change.
 `DebugPanel.output` is now filled while the program runs, not only at a stop: a program waiting for a line is running. Why a pipe and not `runInTerminal`: the window has terminal
 panes and the terminal editor has none, so only the pipe works in both. Opt-in, because `preRunCommands` runs after an adapter's own `--pre-init-command` and would replace an input setting a configuration already made, and because another adapter ignores it. Linux only (`debug_input.supported`); Windows says `program input needs Linux`.
 
+**`SIGIO` (2026-12-01).** `Session.Launch.pre_run` is a general list of adapter commands for `preRunCommands`; the input setting is one, and for Zig (`lang == .zig` at the start) the
+runtime adds `process handle SIGIO --stop false --notify false --pass true`, because `std.Io.Threaded` interrupts blocked threads with SIGIO and lldb stops on it by default
+(`tests/dap_real.zig`, the `--io` mode of `tests/debuggee.zig`).
+
 ## What the session gives
 
 After a `stopped` event the session learned only the top frame (`location`). It now also gives, when a host asks:

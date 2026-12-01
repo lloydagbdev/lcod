@@ -163,3 +163,35 @@ test "lldb-dap: lines typed in the editor reach a running program, and its answe
     try pollUntil(&rt, &snap, .off);
     try testing.expect(std.mem.indexOf(u8, snap.debug_message, "exited with code 0") != null);
 }
+
+test "lldb-dap: a Zig program that Io wakes with SIGIO runs on without stopping" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(root);
+    try tmp.dir.createDir(testing.io, ".lcod", .default_dir);
+    var program_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const program = program_buf[0..try std.Io.Dir.cwd().realPathFile(testing.io, options.debuggee, &program_buf)];
+    const launch = try std.fmt.allocPrint(gpa, ".{{ .configurations = .{{ .{{ .language = \"zig\", .program = \"{s}\", .args = .{{ \"--io\" }} }} }} }}", .{program});
+    defer gpa.free(launch);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/launch.zon", .data = launch });
+
+    var rt = try editor.Runtime.init(gpa, testing.io, root, "scratch", "");
+    defer rt.deinit();
+    rt.dap.enabled = true;
+    rt.lsp.enabled = false;
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try rt.run(.debug_start);
+    var tries: usize = 0;
+    while (tries < 1500) : (tries += 1) { // the state is never `stopped`: no breakpoint was set
+        try rt.poll();
+        _ = try rt.snapshot(&snap, 20, 0);
+        try testing.expect(snap.debug_state != .stopped);
+        if (snap.debug_state == .off and std.mem.indexOf(u8, snap.debug_message, "exited with code 0") != null) return;
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    return error.Timeout;
+}

@@ -10,6 +10,7 @@ fn add(a: i32, b: i32) i32 {
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len > 1 and std.mem.eql(u8, args[1], "--read")) return echo(init.io);
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--io")) return interrupted(init.io);
     var total: i32 = 0;
     for (0..3) |i| {
         total = add(total, @intCast(i));
@@ -25,4 +26,16 @@ fn echo(io: std.Io) !void {
         if (std.mem.eql(u8, line, "/quit")) break;
         std.debug.print("got {s}\n", .{line});
     }
+}
+
+fn nap(io: std.Io) void {
+    io.sleep(.fromSeconds(30), .awake) catch {};
+}
+
+/// Cancels a task that is blocked in a system call. `std.Io` wakes it with SIGIO, which lldb stops on unless it is told to pass it.
+fn interrupted(io: std.Io) !void {
+    var task = try io.concurrent(nap, .{io});
+    io.sleep(.fromMilliseconds(200), .awake) catch {};
+    task.cancel(io);
+    std.debug.print("done\n", .{});
 }

@@ -350,7 +350,7 @@ fn startFromFile(rt: *Runtime, index: usize) Runtime.Error!void {
             const adapter = startAdapter(rt, config.adapter, lang);
             var launch = try file.resolve(rt.gpa, index, launchVars(rt));
             defer launch.deinit();
-            try startSession(rt, launch, adapter);
+            try startSession(rt, launch, adapter, lang);
             try rememberLaunch(rt, index, config);
         },
     }
@@ -377,7 +377,7 @@ fn startBuiltin(rt: *Runtime) Runtime.Error!void {
     const adapter = startAdapter(rt, &.{}, lang);
     var launch = try dap.launch.resolveConfig(rt.gpa, def.config, launchVars(rt));
     defer launch.deinit();
-    try startSession(rt, launch, adapter);
+    try startSession(rt, launch, adapter, lang);
 }
 
 /// The built-in default of `lang`, if it has one.
@@ -485,7 +485,7 @@ fn startAdapter(rt: *const Runtime, config_adapter: []const []const u8, lang: ?s
 
 /// The one path every start takes: the adapter (`adapter`) in the root, every open buffer's breakpoints, and the session begun with
 /// `launch`. A missing adapter, or one that fails to start, is a message and no session.
-fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []const u8) Runtime.Error!void {
+fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []const u8, lang: ?syntax.Lang) Runtime.Error!void {
     const client = dap.Client.start(rt.gpa, rt.io, adapter, rt.root, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
@@ -517,7 +517,13 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
         try sendBreakpointSpecs(&client.session, p, specs);
         try rt.dap.synced.append(rt.gpa, info.id);
     }
-    try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd, .input_path = if (input) |*in| in.path() else "" });
+    var commands_arena: std.heap.ArenaAllocator = .init(rt.gpa);
+    defer commands_arena.deinit();
+    var commands: std.ArrayList([]const u8) = .empty;
+    // `std.Io` wakes a blocked thread with SIGIO, which lldb stops on by default: every Zig program that does input or output would stop.
+    if (lang == .zig) try commands.append(commands_arena.allocator(), "process handle SIGIO --stop false --notify false --pass true");
+    if (input) |*in| try commands.append(commands_arena.allocator(), try std.fmt.allocPrint(commands_arena.allocator(), "settings set target.input-path {s}", .{in.path()}));
+    try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd, .pre_run = commands.items });
     // The watches the user added before there was a session now belong to it.
     for (rt.dap.watches.items) |expression| {
         client.session.addWatch(expression) catch |err| switch (err) {

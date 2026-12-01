@@ -785,6 +785,8 @@ The built-in default exists for Zig (`${workspaceFolder}/zig-out/bin/<root folde
 
 ### The adapter and its variables
 
+A Zig program that does input or output is not stopped by `SIGIO`: Zig's `std.Io` wakes a blocked thread with that signal, and lldb stops on it by default, so without this every message sent or line read would stop the program in `std/os/linux/x86_64.zig`. For a configuration whose language is Zig (or, with none named, whose current buffer is Zig) the editor tells `lldb-dap` to pass `SIGIO` to the program without stopping, before it starts. A program in another language is left as lldb has it.
+
 The adapter for a configuration is its language's (`lldb-dap` for Zig, C, C++ and Rust), or the configuration's own `.adapter`. `LCOD_DAP` replaces every adapter's command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `LCOD_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
 
 ## 9b. Markers

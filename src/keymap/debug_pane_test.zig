@@ -386,3 +386,26 @@ test "the letters: `c` is the condition and `l` the log message" {
     try testing.expectEqual(@as(?dp.Key, .add_watch), dp.charKey('a'));
     try testing.expectEqual(@as(?dp.Key, null), dp.charKey('x'));
 }
+
+test "output: i and Enter ask for a line of input only when the program takes one, and the view then follows the end" {
+    var p: editor.DebugPanel = .init(std.testing.allocator);
+    defer p.deinit();
+    p.active = true;
+    const lines = [_][]const u8{ "a\n", "b\n", "c\n" };
+    p.output = &lines;
+    var pane: Pane = .{ .section = .output };
+    try std.testing.expect(pane.key(&p, .input, 2) == .none);
+    try std.testing.expect(pane.key(&p, .enter, 2) == .none);
+    p.takes_input = true;
+    try std.testing.expect(pane.key(&p, .enter, 2) == .ask_input);
+    try std.testing.expect(pane.key(&p, .input, 2) == .ask_input);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const view = try pane.view(arena.allocator(), &p, 2);
+    try std.testing.expectEqualStrings("c", view.lines[1].text);
+    _ = pane.key(&p, .up, 2);
+    try std.testing.expectEqualStrings("b", (try pane.view(arena.allocator(), &p, 2)).lines[0].text);
+    try std.testing.expectEqual(dp.Key.input, dp.charKey('i').?);
+    p.output = &.{};
+    try std.testing.expectEqualStrings("no output (i types a line)", (try pane.view(arena.allocator(), &p, 2)).note);
+}

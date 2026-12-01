@@ -387,3 +387,40 @@ test "switching the pane off stops the inspection at the next stop, and the end 
     try testing.expect(!fx.panel.active);
     try testing.expectEqual(@as(usize, 0), fx.panel.variables.len);
 }
+
+test "program input: a line reaches the pipe, is echoed to the output, and the pipe goes with the session" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/launch.zon", .data = ".{ .configurations = .{ .{ .program = \"p\", .input = true } } }" });
+    try fx.stoppedAtThree();
+    try testing.expect(fx.panel.takes_input);
+
+    const path = try testing.allocator.dupe(u8, fx.rt.dap.input.?.path());
+    defer testing.allocator.free(path);
+    const reader = try std.Io.Dir.cwd().openFile(testing.io, path, .{});
+    defer reader.close(testing.io);
+    try fx.inspect(.{ .program_input = "hello there" });
+    var buf: [64]u8 = undefined;
+    const n = try reader.readStreaming(testing.io, &.{&buf});
+    try testing.expectEqualStrings("hello there\n", buf[0..n]);
+    try fx.fill();
+    try testing.expectEqualStrings("hello there\n", fx.panel.output[fx.panel.output.len - 1]);
+
+    try fx.rt.run(.debug_stop);
+    try testing.expect(fx.rt.dap.input == null);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(testing.io, path, .{}));
+}
+
+test "program input: refused, with a reason, without a session or without .input" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.inspect(.{ .program_input = "x" });
+    try testing.expectEqualStrings("not debugging", fx.rt.dap.message);
+    try fx.stoppedAtThree();
+    try testing.expect(!fx.panel.takes_input);
+    try fx.inspect(.{ .program_input = "x" });
+    try testing.expect(std.mem.startsWith(u8, fx.rt.dap.message, "no program input"));
+}

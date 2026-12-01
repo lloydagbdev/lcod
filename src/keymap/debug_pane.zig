@@ -46,7 +46,7 @@ pub const Line = struct {
 };
 
 /// A key the pane understands: the host maps its own keys (the arrows, Tab, Enter, Delete, `a`, `e`, `c` and `l`) to these.
-pub const Key = enum { up, down, left, right, page_up, page_down, home, end, next_section, prev_section, enter, delete, add_watch, evaluate, condition, log_message };
+pub const Key = enum { up, down, left, right, page_up, page_down, home, end, next_section, prev_section, enter, delete, add_watch, evaluate, condition, log_message, input };
 
 /// What the host does after a key.
 pub const Effect = union(enum) {
@@ -61,6 +61,8 @@ pub const Effect = union(enum) {
     ask_condition: usize,
     /// Open the prompt for the log message of breakpoint `index` (prefilled; the host then runs `.breakpoint_log`).
     ask_log: usize,
+    /// Open the prompt for a line of the program's input (the host then runs `.program_input`; an empty line is sent too).
+    ask_input,
 };
 
 pub const View = struct {
@@ -80,6 +82,8 @@ pub const Pane = struct {
     cursor: usize = 0,
     /// The first row shown.
     top: usize = 0,
+    /// The output view stays on its last line, so that replies to typed input are seen. Moving up or to another section ends it.
+    follow_output: bool = false,
 
     /// How many rows the section has for this panel.
     pub fn rowCount(p: *const Pane, panel: *const editor.DebugPanel) usize {
@@ -99,12 +103,14 @@ pub const Pane = struct {
     pub fn key(p: *Pane, panel: *const editor.DebugPanel, k: Key, rows: usize) Effect {
         switch (k) {
             .next_section => {
+                p.follow_output = false;
                 p.section = @fromBackingInt(@intCast((@backingInt(p.section) + 1) % section_count));
                 p.cursor = 0;
                 p.top = 0;
                 return .none;
             },
             .prev_section => {
+                p.follow_output = false;
                 p.section = @fromBackingInt(@intCast((@backingInt(p.section) + section_count - 1) % section_count));
                 p.cursor = 0;
                 p.top = 0;
@@ -118,6 +124,12 @@ pub const Pane = struct {
             p.cursor = 0;
         } else if (p.cursor >= count) {
             p.cursor = count - 1;
+        }
+
+        switch (k) {
+            .up, .page_up, .home => p.follow_output = false,
+            .end => p.follow_output = p.section == .output,
+            else => {},
         }
 
         var effect: Effect = .none;
@@ -143,7 +155,12 @@ pub const Pane = struct {
                     p.cursor = if (p.cursor > step) p.cursor - step else 0;
                 }
             },
-            .enter => effect = enterEffect(p, panel),
+            .enter, .input => if (p.section == .output and panel.active and panel.takes_input) {
+                p.follow_output = true;
+                effect = .ask_input;
+            } else if (k == .enter) {
+                effect = enterEffect(p, panel);
+            },
             .delete => {
                 if (p.section == .breakpoints and p.cursor < panel.breakpoints.len) {
                     effect = .{ .run = .{ .remove_breakpoint = p.cursor } };
@@ -179,6 +196,7 @@ pub const Pane = struct {
         } else if (p.cursor >= count) {
             p.cursor = count - 1;
         }
+        if (p.follow_output and p.section == .output and count != 0) p.cursor = count - 1;
         p.follow(rows);
 
         const shown = if (rows == 0) 0 else @min(rows, count - p.top);
@@ -310,7 +328,7 @@ fn sectionNote(s: Section, panel: *const editor.DebugPanel) []const u8 {
             "",
         .watch => if (panel.watches.len == 0) "no watches (a adds one)" else "",
         .console => if (panel.console.len == 0) "nothing yet (e evaluates)" else "",
-        .output => if (outputLineCount(panel) == 0) "no output" else "",
+        .output => if (outputLineCount(panel) != 0) "" else if (panel.takes_input) "no output (i types a line)" else "no output",
     };
 }
 
@@ -376,13 +394,14 @@ fn outputLineAt(panel: *const editor.DebugPanel, index: usize) []const u8 {
     return "";
 }
 
-/// The key a typed letter is in the pane: `a` adds a watch, `e` evaluates, `c` sets a breakpoint's condition, `l` its log message. Null for any other character.
+/// The key a typed letter is in the pane: `a` adds a watch, `e` evaluates, `c` sets a breakpoint's condition, `l` its log message, `i` types a line for the program. Null for any other character.
 pub fn charKey(cp: u21) ?Key {
     return switch (cp) {
         'a' => .add_watch,
         'e' => .evaluate,
         'c' => .condition,
         'l' => .log_message,
+        'i' => .input,
         else => null,
     };
 }

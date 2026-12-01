@@ -114,3 +114,52 @@ test "lldb-dap: a breakpoint, a stop at its line, a step, a second stop, and the
     try pollUntil(&rt, &snap, .off);
     try testing.expect(std.mem.indexOf(u8, snap.debug_message, "exited with code 0") != null);
 }
+
+fn hasOutput(rt: *editor.Runtime, panel: *editor.DebugPanel, want: []const u8) !bool {
+    panel.reset();
+    try rt.fillDebugPanel(panel);
+    for (panel.output) |piece| if (std.mem.indexOf(u8, piece, want) != null) return true;
+    return false;
+}
+
+test "lldb-dap: lines typed in the editor reach a running program, and its answers are its output" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(root);
+    try tmp.dir.createDir(testing.io, ".lcod", .default_dir);
+    var program_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const program = program_buf[0..try std.Io.Dir.cwd().realPathFile(testing.io, options.debuggee, &program_buf)];
+    const launch = try std.fmt.allocPrint(gpa, ".{{ .configurations = .{{ .{{ .program = \"{s}\", .args = .{{ \"--read\" }}, .input = true }} }} }}", .{program});
+    defer gpa.free(launch);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/launch.zon", .data = launch });
+
+    var rt = try editor.Runtime.init(gpa, testing.io, root, "scratch", "");
+    defer rt.deinit();
+    rt.dap.enabled = true;
+    rt.lsp.enabled = false;
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    var panel = editor.DebugPanel.init(gpa);
+    defer panel.deinit();
+    try rt.run(.debug_start);
+    try pollUntil(&rt, &snap, .running);
+
+    // two lines, each answered before the next: the program stays alive between them
+    for ([_][]const u8{ "one", "two" }) |line| {
+        try rt.run(.{ .debug_inspect = .{ .program_input = line } });
+        var answer_buf: [16]u8 = undefined;
+        const answer = try std.fmt.bufPrint(&answer_buf, "got {s}", .{line});
+        var tries: usize = 0;
+        while (!try hasOutput(&rt, &panel, answer)) : (tries += 1) {
+            if (tries > 1500) return error.Timeout;
+            try rt.poll();
+            testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
+    }
+    try rt.run(.{ .debug_inspect = .{ .program_input = "/quit" } });
+    try pollUntil(&rt, &snap, .off);
+    try testing.expect(std.mem.indexOf(u8, snap.debug_message, "exited with code 0") != null);
+}

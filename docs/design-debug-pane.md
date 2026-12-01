@@ -57,6 +57,17 @@ not when the selected frame or thread changes. A row shows `loading` while its c
 bounded by `max_variable_depth` (16): it is indented per level, so deeper is not readable, and a bound keeps a self-containing adapter answer
 from recursing without end.
 
+## Typing to the program (done 2026-12-01)
+
+`launch.zon`'s `.input = true` gives the session a pipe (`src/editor/debug_input.zig`: a FIFO in a folder of its own under `/tmp`, opened read-write and non-blocking, so
+opening never waits and a write never blocks) and `Session.Launch.input_path` makes the `launch` request carry `preRunCommands: ["settings set target.input-path <path>"]`,
+which `lldb-dap` runs before the program starts. `Command.debug_inspect` `program_input` writes the line and a line break (at most 1024 bytes, under `PIPE_BUF`, so a write is
+whole or `EAGAIN`) and echoes it to the session's output. `DebugPanel.takes_input` says the pane may ask; `i` and Enter on the Output tab give `Effect.ask_input`, the host opens
+the `debug_input` prompt and Enter runs `program_input` (an empty line is sent). `Pane.follow_output` keeps the Output view on its last line after asking, until Up, Page up,
+Home, a section change.
+`DebugPanel.output` is now filled while the program runs, not only at a stop: a program waiting for a line is running. Why a pipe and not `runInTerminal`: the window has terminal
+panes and the terminal editor has none, so only the pipe works in both. Opt-in, because `preRunCommands` runs after an adapter's own `--pre-init-command` and would replace an input setting a configuration already made, and because another adapter ignores it. Linux only (`debug_input.supported`); Windows says `program input needs Linux`.
+
 ## What the session gives
 
 After a `stopped` event the session learned only the top frame (`location`). It now also gives, when a host asks:

@@ -1387,7 +1387,7 @@ fn diffKeyOf(key: vaxis.Key) ?keymap.diff_pane.Key {
     return null;
 }
 
-/// The pane's key for a terminal key, or null: the arrows, Home/End, Page keys, Tab and Shift+Tab, Enter, Delete and the letters `a` and `e`.
+/// The pane's key for a terminal key, or null: the arrows, Home/End, Page keys, Tab and Shift+Tab, Enter, Delete and the letters `a`, `e`, `c`, `l` and `i`.
 fn debugKeyOf(key: vaxis.Key) ?keymap.debug_pane.Key {
     const none: vaxis.Key.Modifiers = .{};
     if (key.matches(vaxis.Key.up, none)) return .up;
@@ -1406,6 +1406,7 @@ fn debugKeyOf(key: vaxis.Key) ?keymap.debug_pane.Key {
     if (key.matches('e', none)) return .evaluate;
     if (key.matches('c', none)) return .condition;
     if (key.matches('l', none)) return .log_message;
+    if (key.matches('i', none)) return .input;
     return null;
 }
 

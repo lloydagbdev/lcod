@@ -7,6 +7,10 @@ const dap = @import("dap");
 const syntax = @import("syntax");
 const runtime_syntax = @import("runtime_syntax.zig");
 const launch_default = @import("launch_default.zig");
+const debug_input = @import("debug_input.zig");
+
+/// The longest line sent to a program, in bytes: under the system's `PIPE_BUF`, so it goes whole or not at all.
+const max_input_line = 1024;
 
 /// Debugging: off unless the host turns it on (`LCOD_NO_DAP` keeps it off; `LCOD_DAP` replaces the adapter's command).
 /// `client` is the adapter while a debug session lasts, null otherwise. `message` is the debugger's last words for the status line
@@ -16,6 +20,8 @@ pub const State = struct {
     enabled: bool = false,
     command: []const []const u8 = &.{"lldb-dap"},
     client: ?*dap.Client = null,
+    /// The session's program input pipe, when its configuration asked for one.
+    input: ?debug_input.Input = null,
     message: []u8 = &.{},
     stops: u64 = 0,
     exec: ?core.BufferId = null,
@@ -46,6 +52,7 @@ pub const State = struct {
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         if (self.client) |c| c.deinit();
+        if (self.input) |*in| in.deinit();
         gpa.free(self.message);
         gpa.free(self.last_launch_name);
         gpa.free(self.last_launch_program);
@@ -133,6 +140,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                 .breakpoint_log => |arg| try setBreakpointLog(rt, arg),
                 .goto_breakpoint => |index| try gotoBreakpoint(rt, index),
                 .remove_breakpoint => |index| try removeBreakpoint(rt, index),
+                .program_input => |line| try sendProgramInput(rt, line),
                 .select_frame => |index| {
                     const c = rt.dap.client orelse return setDebugMessage(rt, "not stopped", .{});
                     if (c.session.state != .stopped) return setDebugMessage(rt, "not stopped", .{});
@@ -260,6 +268,7 @@ pub fn runDebug(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
             rt.dap.stops = 0;
             rt.dap.frame_selected = false;
             c.deinit();
+            closeInput(rt);
             rt.dap.synced.clearRetainingCapacity();
             clearExecution(rt);
             try setDebugMessage(rt, "stopped debugging", .{});
@@ -450,6 +459,25 @@ fn createLaunchFile(rt: *Runtime) Runtime.Error!bool {
     return true;
 }
 
+fn closeInput(rt: *Runtime) void {
+    if (rt.dap.input) |*in| in.deinit();
+    rt.dap.input = null;
+}
+
+/// `debug_inspect.program_input`: the line and a line break go to the program, and are echoed to its output.
+fn sendProgramInput(rt: *Runtime, line: []const u8) Runtime.Error!void {
+    const c = rt.dap.client orelse return setDebugMessage(rt, "not debugging", .{});
+    const in = if (rt.dap.input) |*in| in else return setDebugMessage(rt, "no program input: set .input = true in launch.zon", .{});
+    if (line.len > max_input_line) return setDebugMessage(rt, "input too long", .{});
+    var buffer: [max_input_line + 1]u8 = undefined;
+    @memcpy(buffer[0..line.len], line);
+    buffer[line.len] = '\n';
+    const bytes = buffer[0 .. line.len + 1];
+    in.write(bytes) catch |err| return setDebugMessage(rt, "{s}", .{if (err == error.WouldBlock) "the program is not reading its input" else "cannot write to the program"});
+    c.session.echoInput(bytes) catch return error.OutOfMemory;
+    rt.redraw = true;
+}
+
 /// What a start runs: `Runtime.debuggerCommand` (`LCOD_DAP`, then the configuration's own adapter, then the language's, then the default).
 fn startAdapter(rt: *const Runtime, config_adapter: []const []const u8, lang: ?syntax.Lang) []const []const u8 {
     return rt.debuggerCommand(config_adapter, lang);
@@ -467,6 +495,16 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
     };
     errdefer client.deinit();
 
+    closeInput(rt);
+    var input: ?debug_input.Input = null;
+    if (launch.input) {
+        input = debug_input.Input.create(rt.io) catch |err| {
+            client.deinit();
+            return setDebugMessage(rt, "{s}", .{if (err == error.Unsupported) "program input needs Linux" else "cannot make the program's input pipe"});
+        };
+    }
+    errdefer if (input) |*in| in.deinit();
+
     rt.dap.synced.clearRetainingCapacity();
     const infos = try rt.ws.buffers(rt.gpa);
     defer rt.gpa.free(infos);
@@ -479,7 +517,7 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
         try sendBreakpointSpecs(&client.session, p, specs);
         try rt.dap.synced.append(rt.gpa, info.id);
     }
-    try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd });
+    try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd, .input_path = if (input) |*in| in.path() else "" });
     // The watches the user added before there was a session now belong to it.
     for (rt.dap.watches.items) |expression| {
         client.session.addWatch(expression) catch |err| switch (err) {
@@ -490,6 +528,7 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
 
     try setDebugMessage(rt, "starting debugger", .{});
     rt.dap.client = client;
+    rt.dap.input = input;
     rt.dap.stops = 0;
     rt.dap.seen_changes = client.session.changes;
     client.push();
@@ -823,6 +862,7 @@ pub fn serviceDap(rt: *Runtime) Runtime.Error!void {
         rt.dap.stops = 0;
         rt.dap.frame_selected = false;
         c.deinit();
+        closeInput(rt);
         rt.dap.synced.clearRetainingCapacity();
         rt.redraw = true;
         bumpPanel(rt);
@@ -1076,8 +1116,10 @@ pub fn fillDebugPanel(rt: *Runtime, panel: *core.DebugPanel) Runtime.Error!void 
             panel.frames_truncated = s.frames_truncated;
             if (s.threads.len > 1) panel.threads = try buildThreads(s, a);
             panel.variables = try buildVariables(rt, s, a);
-            panel.output = try buildOutput(s, a);
         }
+        panel.takes_input = rt.dap.input != null;
+        // The output is the program's, not a stop's: it grows while the program runs.
+        panel.output = try buildOutput(s, a);
         // The watches and the console are not a stop's: they stay while the program runs and between stops.
         panel.watches = try buildWatches(s, a);
         panel.console = try buildConsole(s, a);

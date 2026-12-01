@@ -382,3 +382,25 @@ test "Breakpoints tab, with no session: `c` asks for the condition (prefilled), 
     try fx.ui.debugSync(gpa, &fx.rt);
     try testing.expectEqualStrings("", fx.ui.debug_panel.?.breakpoints[0].condition);
 }
+
+test "program input: i on the Output tab opens a prompt, and Enter sends the line to the program" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/launch.zon", .data = ".{ .configurations = .{ .{ .program = \"p\", .input = true } } }" });
+    try fx.stopped();
+    try fx.focusDock();
+    fx.ui.debug_pane.section = .output;
+    try fx.ui.debugKey(gpa, &fx.rt, .input, 10);
+    try testing.expect(fx.ui.prompt.open);
+    try testing.expectEqual(keymap.Prompt.Kind.debug_input, fx.ui.prompt.kind);
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .{ .text = "hi there" });
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try testing.expect(!fx.ui.prompt.open);
+    try fx.turn();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const view = try fx.view(arena.allocator());
+    try testing.expectEqualStrings("hi there", view.lines[view.lines.len - 1].text);
+}

@@ -31,6 +31,8 @@ pub const Launch = struct {
     program: []const u8,
     args: []const []const u8 = &.{},
     cwd: []const u8,
+    /// A file to give the program as its standard input; empty for none. Sent as an `lldb-dap` command, so it has no spaces or quotes.
+    input_path: []const u8 = "",
 };
 
 /// Where the program is stopped: the top frame. Owned by the session; valid until the program moves on.
@@ -138,6 +140,7 @@ const OwnedLaunch = struct {
     program: []u8,
     args: [][]u8,
     cwd: []u8,
+    input_path: []u8,
 };
 
 /// What the adapter said about one breakpoint of a file: its id (used by the `breakpoint` event) and whether it placed it. Unknown is
@@ -322,11 +325,20 @@ pub const Session = struct {
 
     fn sendLaunch(s: *Session) !void {
         const l = s.launch orelse return;
+        if (l.input_path.len == 0) return s.sendRequest(.launch, "launch", .{
+            .program = l.program,
+            .args = l.args,
+            .cwd = l.cwd,
+            .stopOnEntry = false,
+        });
+        const command = try std.fmt.allocPrint(s.gpa, "settings set target.input-path {s}", .{l.input_path});
+        defer s.gpa.free(command);
         try s.sendRequest(.launch, "launch", .{
             .program = l.program,
             .args = l.args,
             .cwd = l.cwd,
             .stopOnEntry = false,
+            .preRunCommands = [_][]const u8{command},
         });
     }
 
@@ -372,6 +384,7 @@ pub const Session = struct {
             s.gpa.free(l.program);
             freeArgs(s.gpa, l.args);
             s.gpa.free(l.cwd);
+            s.gpa.free(l.input_path);
             s.launch = null;
         }
     }
@@ -422,6 +435,12 @@ pub const Session = struct {
         errdefer s.gpa.free(n);
         s.clearLocation();
         s.location = .{ .path = p, .line = line, .name = n };
+    }
+
+    /// Adds a line the user typed to the program's output, so it reads like a terminal.
+    pub fn echoInput(s: *Session, line: []const u8) !void {
+        try s.keepOutput(line);
+        s.changed();
     }
 
     fn keepOutput(s: *Session, text: []const u8) !void {
@@ -605,7 +624,8 @@ pub const Session = struct {
             errdefer s.gpa.free(cwd);
             const args = try dupeArgs(s.gpa, launch.args);
             errdefer freeArgs(s.gpa, args);
-            break :blk .{ .program = program, .args = args, .cwd = cwd };
+            const input_path = try s.gpa.dupe(u8, launch.input_path);
+            break :blk .{ .program = program, .args = args, .cwd = cwd, .input_path = input_path };
         };
         s.launch = owned;
         try s.sendRequest(.initialize, "initialize", .{

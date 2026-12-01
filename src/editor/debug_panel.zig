@@ -70,6 +70,8 @@ pub const Panel = struct {
     active: bool = false,
     /// The program is stopped: only then are frames, threads and variables there.
     stopped: bool = false,
+    /// The program takes typed lines (`debug_inspect` `program_input`).
+    takes_input: bool = false,
     frames: []const FrameRow = &.{},
     /// The adapter has more frames than are listed.
     frames_truncated: bool = false,

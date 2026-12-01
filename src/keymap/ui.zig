@@ -276,6 +276,7 @@ pub const Ui = struct {
             .run => |what| try rt.run(.{ .debug_inspect = what }),
             .ask_watch => try ui.prompt.show(gpa, .debug_watch, ""),
             .ask_eval => try ui.prompt.show(gpa, .debug_eval, ""),
+            .ask_input => try ui.prompt.show(gpa, .debug_input, ""),
             .ask_condition => |i| {
                 ui.debug_edit = i;
                 try ui.prompt.show(gpa, .debug_condition, panel.breakpoints[i].condition);
@@ -740,6 +741,12 @@ pub const Ui = struct {
                         };
                         try rt.run(.{ .debug_inspect = what });
                     }
+                },
+                .debug_input => {
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    try rt.run(.{ .debug_inspect = .{ .program_input = text } });
                 },
                 .mark_note => {
                     // the note of the mark on the caret's line (the mark is made when there is none); an empty note leaves the mark with none

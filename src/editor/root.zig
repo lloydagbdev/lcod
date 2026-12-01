@@ -74,6 +74,8 @@ pub const DebugInspect = union(enum) {
     breakpoint_condition: BreakpointText,
     /// Sets (or clears) the log message of breakpoint `index`: it becomes a logpoint. Needs no session.
     breakpoint_log: BreakpointText,
+    /// A line for the program's standard input (the line break is added). Needs a session whose configuration has `.input`.
+    program_input: []const u8,
 };
 pub const ToolHealth = @import("health.zig").ToolHealth;
 pub const ServerState = @import("health.zig").ServerState;

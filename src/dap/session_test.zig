@@ -346,3 +346,22 @@ test "a stack trace that arrives after the program went on is not a location, an
     try event(&s, "terminated", "{}");
     try expectNothingSent(&s);
 }
+
+test "launch: preRunCommands point the program's input at a file only when there is one" {
+    inline for (.{ "", "/tmp/lcod-input-1/in" }) |input| {
+        var s = Session.init(testing.allocator);
+        defer s.deinit();
+        try s.begin(.{ .program = "/p/app", .cwd = "/p", .input_path = input });
+        try s.receive("{\"seq\":1,\"type\":\"response\",\"request_seq\":1,\"success\":true,\"command\":\"initialize\",\"body\":{}}");
+        var found = false;
+        while (s.takeOutgoing()) |body| {
+            defer testing.allocator.free(body);
+            if (std.mem.indexOf(u8, body, "\"command\":\"launch\"") == null) continue;
+            found = true;
+            const has = std.mem.indexOf(u8, body, "preRunCommands") != null;
+            try testing.expectEqual(input.len > 0, has);
+            if (has) try testing.expect(std.mem.indexOf(u8, body, "settings set target.input-path /tmp/lcod-input-1/in") != null);
+        }
+        try testing.expect(found);
+    }
+}

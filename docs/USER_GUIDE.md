@@ -732,11 +732,11 @@ The **Breakpoints** tab is the list of every breakpoint of the open files: the f
 
 **Conditions and logpoints.** On a row of the Breakpoints tab, `c` asks for a **condition** (the program stops there only when it is true; the text is the adapter's expression, prefilled with the one it has, and an empty text clears it) and `l` for a **log message** (the breakpoint becomes a **logpoint**: it prints the message, with `{expression}` pieces evaluated, to the Console tab and does not stop). The row reads `◆ a.zig:3  if x > 3` or `◇ a.zig:5  log hit {x}`, and the gutter shows the same mark: a diamond for a conditional breakpoint, a hollow diamond for a logpoint (in the window the same shapes). They move with their line like the breakpoint, and are forgotten when it is removed. The adapter has to support them (`lldb-dap` does).
 
-The other tabs are the stop's: Stack (Enter selects a frame; the caret and the execution mark go to it), Variables (Left and Right close and open a scope or a value), Watch (`a` adds an expression, Delete removes one), Console (`e` evaluates an expression; the answers stay) and Output (what the debugged program printed).
+The other tabs are the stop's: Stack (Enter selects a frame; the caret and the execution mark go to it), Variables (Left and Right close and open a scope or a value), Watch (`a` adds an expression, Delete removes one), Console (`e` evaluates an expression; the answers stay) and Output (what the debugged program printed, also while it runs; with `.input = true` in its configuration, `i` or Enter types a line to it, see "Typing to the program").
 
 ### `.lcod/launch.zon`
 
-The file is a Zig object literal, as `settings.zon` is: comments and trailing commas are fine, and the keys are the `.zon` form. It holds one or more configurations and, optionally, the name of the one `F5` runs without asking. Only `program` is required; `name`, `language`, `args`, `cwd` and `adapter` are optional.
+The file is a Zig object literal, as `settings.zon` is: comments and trailing commas are fine, and the keys are the `.zon` form. It holds one or more configurations and, optionally, the name of the one `F5` runs without asking. Only `program` is required; `name`, `language`, `args`, `cwd`, `adapter` and `input` are optional.
 
 ```zig
 .{
@@ -763,6 +763,12 @@ The file is a Zig object literal, as `settings.zon` is: comments and trailing co
 `language` is the language's tag from the language table (`zig`, `c`, `cpp`, `rust`, `c_sharp`, `javascript`, ...), and it chooses the debug adapter for that configuration; with none, the current buffer's language chooses it. `adapter` is a command line that replaces it (`.adapter = .{ "lldb-dap" }`), and `LCOD_DAP` replaces every adapter. Other keys are accepted and ignored.
 
 A malformed file says `launch.zon:LINE:COLUMN: ...` with the first problem, a file with no configurations says `launch.zon: no configurations`, and a `.default` that names no configuration says so. A missing file is what `launch_default` decides about, below.
+
+### Typing to the program
+
+A debug adapter has no way to type to the program it runs, so a program that reads its standard input (a chat, a prompt) would wait for ever. Put `.input = true` in its configuration and the editor makes a named pipe, tells the adapter to give it to the program as its standard input, and lets you type to it from the debug pane: on the **Output** tab, `i` (or Enter) opens the prompt `Program input`, and Enter sends the line and a line break. The line is added to the output as you typed it, and the program's replies follow while it runs; the Output tab then keeps to its last line until you move up. An empty line is sent too. A line is at most 1024 bytes. The pipe is removed when the session ends.
+
+Limits: it works with `lldb-dap` only (another adapter ignores the setting, and the line goes nowhere) and on Linux; input goes a line at a time, not key by key, so there is no Ctrl-C or Ctrl-D for the program; while the session lasts the program never sees the end of its input, so end a program that reads until then by a command of its own (`/quit`). When the program does not read, `the program is not reading its input` says that the pipe is full. `no program input: set .input = true in launch.zon` says the configuration did not ask for it.
 
 ### When there is no launch file
 

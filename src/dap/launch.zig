@@ -13,6 +13,8 @@ pub const Launch = struct {
     program: []const u8,
     args: []const []const u8,
     cwd: []const u8,
+    /// The program takes lines typed in the editor (`Config.input`).
+    input: bool = false,
 
     pub fn deinit(self: *Launch) void {
         self.arena.deinit();
@@ -32,6 +34,8 @@ pub const Config = struct {
     cwd: []const u8 = "",
     /// The debug adapter's command, replacing the language's default (`LCOD_DAP` replaces both); empty for none.
     adapter: []const []const u8 = &.{},
+    /// The program takes lines typed in the debug pane. Needs `lldb-dap`, on Linux.
+    input: bool = false,
 };
 
 /// What `${...}` stands for when a configuration is started: the workspace folder, and the current buffer's file (absolute; empty when it has none).
@@ -93,6 +97,7 @@ pub fn resolveConfig(gpa: std.mem.Allocator, config: Config, vars: Vars) !Launch
         .program = program,
         .args = args.items,
         .cwd = cwd,
+        .input = config.input,
     };
 }
 
@@ -290,6 +295,7 @@ pub fn render(gpa: std.mem.Allocator, config: Config) error{OutOfMemory}![]u8 {
         try emitString(w, config.cwd);
         try emit(w, ",");
     }
+    if (config.input) try emit(w, " .input = true,");
     if (config.adapter.len > 0) {
         try emit(w, " .adapter = .{ ");
         for (config.adapter, 0..) |arg, i| {
@@ -497,4 +503,18 @@ test "launch.zon: render and parse give the configuration back, whatever its str
             return error.TestUnexpectedResult;
         },
     }
+}
+
+test "input: off unless the configuration says so" {
+    var parsed = try parseZon(testing.allocator, ".{ .configurations = .{ .{ .program = \"a\" }, .{ .program = \"b\", .input = true } } }");
+    const file = &parsed.ok;
+    defer file.deinit();
+    try testing.expect(!file.configs[0].input);
+    try testing.expect(file.configs[1].input);
+    var launch = try file.resolve(testing.allocator, 1, .{ .workspace = "/w" });
+    defer launch.deinit();
+    try testing.expect(launch.input);
+    const text = try render(testing.allocator, file.configs[1]);
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, ".input = true") != null);
 }

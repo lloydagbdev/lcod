@@ -518,6 +518,8 @@ pub fn build(b: *std.Build) void {
     installDoc(b, "LICENSE");
     installDoc(b, "THIRD_PARTY_NOTICES.md");
     installDoc(b, "docs/ROADMAP.md");
+    installDoc(b, "docs/ARCHITECTURE.md");
+    installDoc(b, "docs/STATUS.md");
     // written by the user-guide task; it may not be here yet, and a missing document must not fail the install. Watching
     // the directory (which exists) makes a guide that appears later re-run the configure phase, so it is installed then.
     b.dependOnDirectoryMetadata(b.path("docs"));

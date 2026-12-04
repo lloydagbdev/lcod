@@ -81,7 +81,7 @@ pub const dark: Palette = .{};
 /// What a person (or a built-in) chooses: a base colour, an accent and a handful of numbers. `derive` makes the whole `Palette` from it: every surface a step in lightness from the base, every text colour made
 /// readable on the surfaces it is drawn on. Steps are in OKLab lightness (0.01 is about a just-visible change) and signed: positive is **raised** (towards the foreground: lighter on a dark base, darker on a light one),
 /// negative is **recessed** (away from it); a surface that cannot move the way its step says (a recessed surface on a base that is already near white) moves the other way instead, so it never ends up the base's own colour.
-/// Fields have defaults so a theme file names only what differs (`theme file` step of docs/ROADMAP.md).
+/// Fields have defaults so a theme file names only what differs (`theme file` step of docs/STATUS.md).
 pub const Theme = struct {
     /// The pane's background: the base everything else is derived from; the palette's `bg` is exactly this.
     background: Rgb,

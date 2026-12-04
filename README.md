@@ -61,4 +61,4 @@ The editor core (`src/editor/`, the `editor` module) knows nothing about how tex
 
 Tests: `zig build test` runs the unit tests of every module (the core is also held to a conformance suite that runs on each text storage, and to randomized tests in `src/editor/fuzz_test.zig`); `zig build test-tui` drives the real terminal editor through a pseudo-terminal (POSIX only); `zig build test-zls` and `zig build test-dap` run against the real `zls` and `lldb-dap` when they are installed.
 
-Read [AGENTS.md](AGENTS.md) before changing anything (the layout, the rules and the pitfalls), [docs/ROADMAP.md](docs/ROADMAP.md) for the design and what is done, and [docs/design-vcs.md](docs/design-vcs.md) for the git awareness.
+Read [AGENTS.md](AGENTS.md) before changing anything (the layout, the rules and the pitfalls), [docs/ROADMAP.md](docs/ROADMAP.md) for what is next, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, [docs/STATUS.md](docs/STATUS.md) for what is done, and [docs/design-vcs.md](docs/design-vcs.md) for the git awareness.

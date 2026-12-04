@@ -822,10 +822,12 @@ the list, the file, and the marks that move with the text) is done. The palette 
 The terminal editor can run a coding agent that speaks ACP (Agent Client Protocol) in a pane of the left dock. lcod does not ship one: name it with
 `LCOD_ACP`, for example `LCOD_ACP="opencode acp" lcod` (the agent needs its own login and settings).
 
+- `LCOD_ACP_MODEL` asks the agent for a model when a session opens (`session/set_model`), by the name the agent uses (for opencode, `provider/model`, see `opencode models`); the pane says `model: ...` when it took it and why when it did not. Without it the agent uses its own choice, and the pane says which when it tells.
 - `Alt+K i o` opens or hides the pane and gives it the focus; type and press Enter to send; `Esc` leaves the pane. `Alt+K i c` cancels the turn, `Alt+K i n` starts a new thread.
 - The agent reads the editor through **`lcod-mcp`**, an MCP server `zig build` installs next to `lcod`. With `LCOD_ACP` set, the editor listens on a socket in
   `$XDG_RUNTIME_DIR/lcod/` (so that variable must be set to an absolute path) and gives the agent `lcod-mcp` when it opens a session. `LCOD_MCP` names another program.
-- Tools, all read-only: `get_workspace`, `list_buffers`, `read_buffer` (including unsaved text), `get_selection`, `get_diagnostics`, `get_events`.
+- Read tools: `get_workspace`, `list_buffers`, `read_buffer` (including unsaved text), `get_selection`, `get_marks`, `get_diagnostics`, `get_events`.
+- `propose_edit` (with `list_proposals` and `withdraw_proposal`) lets the agent propose a change to an open buffer. The bar says `N proposals`; `Alt+K i v` shows the oldest, `Alt+K i y` accepts it (one undo step, marked as the agent's), `Alt+K i x` rejects it.
 - lcod refuses the agent's permission and file-write requests. The agent's own file and shell tools are its own and do not go through lcod.
 - `lcod --listen file` alone (no agent pane) lets any MCP client read the editor: `claude mcp add lcod -- /path/to/lcod-mcp`. The bar shows `AGENTS n: names` while
   programs are attached; `Alt+K i d` disconnects them and refuses new ones, `Alt+K i r` lets them in again, `Alt+K i s` stops listening. Linux only for now.

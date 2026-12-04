@@ -164,6 +164,10 @@ pub const Event = union(enum) {
     permission: u64,
     read_file: u64,
     write_file: u64,
+    /// The model in use, when the agent told it (`session/new` answers `models.currentModelId`) or `session/set_model` was accepted.
+    model_changed: []u8,
+    /// The agent refused `session/set_model`: its message.
+    model_refused: []u8,
     /// The turn ended.
     stopped: StopReason,
     /// An error the agent answered a request with, or a version we cannot speak. The message is the agent's.
@@ -172,7 +176,7 @@ pub const Event = union(enum) {
     pub fn deinit(e: *Event, gpa: std.mem.Allocator) void {
         switch (e.*) {
             .initialized, .session_loaded, .permission, .read_file, .write_file, .stopped => {},
-            .session_ready, .agent_text, .agent_thought, .user_text, .failed => |text| gpa.free(text),
+            .session_ready, .agent_text, .agent_thought, .user_text, .failed, .model_changed, .model_refused => |text| gpa.free(text),
             .tool_call => |call| {
                 var c = call;
                 c.deinit(gpa);
@@ -205,6 +209,10 @@ pub const Session = struct {
     write_files: bool = true,
     /// The command of a stdio MCP server to open sessions with (`mcpServers` of `session/new` and `session/load`); borrowed. Null: none.
     tool_server: ?[]const u8 = null,
+    /// The model to ask for (`session/set_model`) when a new session is ready; borrowed. Null: the agent's own choice.
+    model: ?[]const u8 = null,
+    /// The id of the `session/set_model` request that is out, and the model it asked for (owned).
+    model_request: ?struct { id: i64, model: []u8 } = null,
     server_storage: McpServer = .{ .command = "" },
     /// The next request id we hand out; the first request (`initialize`) is 1.
     next_id: i64 = 1,
@@ -263,6 +271,7 @@ pub const Session = struct {
         s.outbox.deinit(s.gpa);
         for (s.events.items) |*event| event.deinit(s.gpa);
         s.events.deinit(s.gpa);
+        if (s.model_request) |req| s.gpa.free(req.model);
         for (s.held.items) |*h| h.deinit(s.gpa);
         s.held.deinit(s.gpa);
         for (s.tool_calls.items) |*call| call.deinit(s.gpa);
@@ -634,6 +643,9 @@ pub const Session = struct {
         if (s.prompt_id) |prompt_id| {
             if (prompt_id == id) return s.handlePromptReply(msg);
         }
+        if (s.model_request) |req| {
+            if (req.id == id) return s.handleModelReply(req.model, msg);
+        }
         // an answer to something we did not ask: ignored
     }
 
@@ -690,10 +702,37 @@ pub const Session = struct {
                 return err;
             };
             s.session_id = owned;
+            if (s.model) |want| {
+                try s.askModel(id, want);
+            } else if (rpc.json.get(result, "models")) |models| {
+                if (rpc.json.getString(models, "currentModelId")) |current| try s.emit(.{ .model_changed = try s.gpa.dupe(u8, current) });
+            }
             try s.emit(.{ .session_ready = for_event });
             return;
         }
         try s.emit(.{ .failed = try s.gpa.dupe(u8, "session/new answered without a session id") });
+    }
+
+    /// Queues `session/set_model` for the session just made.
+    fn askModel(s: *Session, session_id: []const u8, model: []const u8) !void {
+        const params = try std.json.Stringify.valueAlloc(s.gpa, .{ .sessionId = session_id, .modelId = model }, .{});
+        defer s.gpa.free(params);
+        const owned = try s.gpa.dupe(u8, model);
+        errdefer s.gpa.free(owned);
+        const id = try s.requestJson("session/set_model", params);
+        if (s.model_request) |old| s.gpa.free(old.model);
+        s.model_request = .{ .id = id, .model = owned };
+    }
+
+    fn handleModelReply(s: *Session, model: []u8, msg: rpc.json.Value) !void {
+        s.model_request = null;
+        defer s.gpa.free(model);
+        if (rpc.json.get(msg, "error")) |errval| {
+            const text = rpc.json.getString(errval, "message") orelse "the agent cannot change its model";
+            try s.emit(.{ .model_refused = try s.gpa.dupe(u8, text) });
+            return;
+        }
+        try s.emit(.{ .model_changed = try s.gpa.dupe(u8, model) });
     }
 
     fn handlePromptReply(s: *Session, msg: rpc.json.Value) !void {

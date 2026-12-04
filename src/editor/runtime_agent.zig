@@ -30,6 +30,8 @@ pub const State = struct {
     /// The program of the stdio MCP server (`lcod-mcp`) the agent is given to read the editor with: `LCOD_MCP`, else what the host set (the one next to
     /// its own executable). Empty: the agent gets none. Borrowed from the arena.
     tools_command: []const u8 = "",
+    /// `LCOD_ACP_MODEL`: the model to ask the agent for (`session/set_model`), as the agent names it. Empty: the agent's own choice. Borrowed from the arena.
+    model: []const u8 = "",
     /// The running agent; null before the first send, after `agent_new_thread` and after the process ended.
     client: ?*acp.Client = null,
     /// The thread, oldest first. Every text is owned (allocated with the runtime's allocator).
@@ -58,6 +60,7 @@ pub const State = struct {
 pub fn configure(s: *State, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
     s.command = &.{};
     if (env.get("LCOD_MCP")) |m| s.tools_command = try arena.dupe(u8, m);
+    s.model = if (env.get("LCOD_ACP_MODEL")) |m| try arena.dupe(u8, std.mem.trim(u8, m, " \t\r\n")) else "";
     const line = env.get("LCOD_ACP") orelse return;
     var argv: std.ArrayList([]const u8) = .empty;
     var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
@@ -140,6 +143,7 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
         defer e.deinit(rt.gpa);
         switch (e) {
             .initialized => {
+                if (rt.agent.model.len > 0) client.session.model = rt.agent.model;
                 if (rt.agent.tools_command.len > 0) client.session.tool_server = rt.agent.tools_command;
                 client.session.newSession(rt.root) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
@@ -156,6 +160,8 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
             },
             .session_ready => try sendWaiting(rt, client),
             .session_loaded => {},
+            .model_changed => |model| try addNote(rt, "model: {s}", .{model}),
+            .model_refused => |message| try addNote(rt, "the agent did not change its model: {s}", .{message}),
             .agent_text => |text| try extendRow(rt, .agent, text),
             .agent_thought => |text| try extendRow(rt, .thought, text),
             .user_text => |text| try addRow(rt, .you, text),

@@ -629,3 +629,52 @@ test "session/new lists the tool server when there is one: a stdio server named 
     try testing.expectEqual(@as(usize, 0), field(servers.array.items[0], "args").?.array.items.len);
     try testing.expectEqual(@as(usize, 0), field(servers.array.items[0], "env").?.array.items.len);
 }
+
+test "a model asked for is set with session/set_model once the session is open; the answer or the refusal is an event; with none asked the agent's own is reported" {
+    var s = try ready(.{}, "{}");
+    defer s.deinit();
+    s.model = "provider/cheap";
+    try s.newSession("/work");
+    var m = try sent(&s);
+    defer m.deinit();
+    try feed(&s, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"abc\"}}}}", .{try num(m.value, "id")});
+    var set = try sent(&s);
+    defer set.deinit();
+    try testing.expectEqualStrings("session/set_model", try str(set.value, "method"));
+    try testing.expectEqualStrings("abc", try str(set.value, "params.sessionId"));
+    try testing.expectEqualStrings("provider/cheap", try str(set.value, "params.modelId"));
+    var ready_event = try event(&s);
+    ready_event.deinit(testing.allocator);
+    try feed(&s, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{}}}}", .{try num(set.value, "id")});
+    var changed = try event(&s);
+    defer changed.deinit(testing.allocator);
+    try testing.expectEqualStrings("provider/cheap", changed.model_changed);
+
+    // refused
+    var r = try ready(.{}, "{}");
+    defer r.deinit();
+    r.model = "nope";
+    try r.newSession("/work");
+    var rm = try sent(&r);
+    defer rm.deinit();
+    try feed(&r, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"x\"}}}}", .{try num(rm.value, "id")});
+    var rset = try sent(&r);
+    defer rset.deinit();
+    var re = try event(&r);
+    re.deinit(testing.allocator);
+    try feed(&r, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32602,\"message\":\"unknown model\"}}}}", .{try num(rset.value, "id")});
+    var refused = try event(&r);
+    defer refused.deinit(testing.allocator);
+    try testing.expectEqualStrings("unknown model", refused.model_refused);
+
+    // none asked: the agent's current model is told when it says it
+    var n = try ready(.{}, "{}");
+    defer n.deinit();
+    try n.newSession("/work");
+    var nm = try sent(&n);
+    defer nm.deinit();
+    try feed(&n, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"y\",\"models\":{{\"currentModelId\":\"big/model\"}}}}}}", .{try num(nm.value, "id")});
+    var told = try event(&n);
+    defer told.deinit(testing.allocator);
+    try testing.expectEqualStrings("big/model", told.model_changed);
+}

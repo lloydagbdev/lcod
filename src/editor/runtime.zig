@@ -237,6 +237,7 @@ pub const Runtime = struct {
         // The recent lists are kept next to the settings file, wherever that is (or nowhere): read them before anything
         // that may use them. A state file that is not there is no error.
         try runtime_recent.load(rt);
+        try runtime_agent.loadChoice(rt); // the agent and model chosen in an earlier run, unless the environment named them
         const path = found orelse {
             rt.defaultSettings();
             rt.syncBuffers();

@@ -444,3 +444,39 @@ test "an agent and a model chosen at run time: the command line becomes the agen
     try testing.expect(!list[0].current);
     try testing.expect(list[1].current);
 }
+
+test "the agent and model chosen are kept next to the settings file and come back, unless the environment named them" {
+    var fx: Fx = undefined;
+    try fx.init(null);
+    defer fx.deinit();
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("LCOD_CONFIG", try std.fs.path.join(fx.arena.allocator(), &.{ fx.root, "cfg", "settings.zon" }));
+    const first = try fx.rt.loadSettings(&env);
+    if (first) |p| testing.allocator.free(p);
+    try testing.expect(fx.rt.agent.choice_path != null);
+    try fx.rt.run(.{ .agent_set_command = "opencode acp" });
+    try fx.rt.run(.{ .agent_set_model = "p/cheap" });
+
+    // a new runtime on the same settings file
+    var other = try Runtime.init(testing.allocator, testing.io, fx.root, "scratch", "");
+    defer other.deinit();
+    const again = try other.loadSettings(&env);
+    if (again) |p| testing.allocator.free(p);
+    try testing.expectEqual(@as(usize, 2), other.agent.command.len);
+    try testing.expectEqualStrings("opencode", other.agent.command[0]);
+    try testing.expectEqualStrings("p/cheap", other.agent.model);
+
+    // the environment's own choice stays
+    var third = try Runtime.init(testing.allocator, testing.io, fx.root, "scratch", "");
+    defer third.deinit();
+    try env.put("LCOD_ACP", "mine --acp");
+    try env.put("LCOD_ACP_MODEL", "m/env");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try third.configureServers(arena.allocator(), &env);
+    const last = try third.loadSettings(&env);
+    if (last) |p| testing.allocator.free(p);
+    try testing.expectEqualStrings("mine", third.agent.command[0]);
+    try testing.expectEqualStrings("m/env", third.agent.model);
+}

@@ -14,6 +14,7 @@ const acp = @import("acp");
 const core = @import("root.zig");
 const Runtime = @import("runtime.zig").Runtime;
 const panel_mod = @import("agent_panel.zig");
+const atomic_write = @import("atomic_write.zig");
 
 pub const Row = panel_mod.Row;
 pub const RowKind = panel_mod.RowKind;
@@ -36,6 +37,11 @@ pub const State = struct {
     asking: std.ArrayList(u64) = .empty,
     /// `LCOD_ACP_MODEL`: the model to ask the agent for (`session/set_model`), as the agent names it. Empty: the agent's own choice. Borrowed from the arena.
     model: []const u8 = "",
+    /// The environment set the command or the model (`LCOD_ACP`, `LCOD_ACP_MODEL`): what was saved from an earlier run does not replace it.
+    command_from_env: bool = false,
+    model_from_env: bool = false,
+    /// Where the choice is kept between runs: `agent.txt` in the folder of the settings file (`loadSettings` sets it). Owned; null: not kept.
+    choice_path: ?[]u8 = null,
     /// What `agent_set_command` and `agent_set_model` made (owned): the text `command` points into, its words, and the model.
     command_text: ?[]u8 = null,
     command_words: ?[][]const u8 = null,
@@ -64,6 +70,7 @@ pub const State = struct {
         s.row_ids.deinit(gpa);
         if (s.waiting) |w| gpa.free(w);
         s.asking.deinit(gpa);
+        if (s.choice_path) |t| gpa.free(t);
         if (s.command_text) |t| gpa.free(t);
         if (s.command_words) |w| gpa.free(w);
         if (s.model_text) |t| gpa.free(t);
@@ -77,13 +84,17 @@ pub const State = struct {
 pub fn configure(s: *State, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
     s.command = &.{};
     s.ask = if (env.get("LCOD_ACP_PERMISSIONS")) |v| std.mem.eql(u8, std.mem.trim(u8, v, " \t\r\n"), "ask") else false;
+    s.command_from_env = false;
+    s.model_from_env = false;
     if (env.get("LCOD_MCP")) |m| s.tools_command = try arena.dupe(u8, m);
     s.model = if (env.get("LCOD_ACP_MODEL")) |m| try arena.dupe(u8, std.mem.trim(u8, m, " \t\r\n")) else "";
+    s.model_from_env = s.model.len > 0;
     const line = env.get("LCOD_ACP") orelse return;
     var argv: std.ArrayList([]const u8) = .empty;
     var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
     while (words.next()) |w| try argv.append(arena, w);
     s.command = argv.items;
+    s.command_from_env = argv.items.len > 0;
 }
 
 /// What the runtime does for `agent_send`, `agent_cancel` and `agent_new_thread`.
@@ -255,14 +266,21 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
 /// `agent_set_command`: the words of `line` are the agent from now on. The running agent and its thread go (a thread belongs to one agent), and so do its models and the
 /// model asked for (they are that agent's names).
 fn setCommand(rt: *Runtime, line: []const u8) Runtime.Error!void {
+    try run(rt, .agent_new_thread); // stops the running one (a no-op with no agent set yet)
+    if (!try installCommand(rt, line)) return rt.setNote("no agent command given", .{});
+    try rt.setNote("agent: {s}", .{rt.agent.command_text.?});
+    saveChoice(rt);
+}
+
+/// Makes the words of `line` the command (false when there are none); the model goes with the old agent.
+fn installCommand(rt: *Runtime, line: []const u8) Runtime.Error!bool {
     var words: std.ArrayList([]const u8) = .empty;
     errdefer words.deinit(rt.gpa);
     const text = try rt.gpa.dupe(u8, std.mem.trim(u8, line, " \t\r\n"));
     errdefer rt.gpa.free(text);
     var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
     while (it.next()) |w| try words.append(rt.gpa, w);
-    if (words.items.len == 0) return rt.setNote("no agent command given", .{});
-    try run(rt, .agent_new_thread); // stops the running one (a no-op with no agent set yet: the next lines do the rest)
+    if (words.items.len == 0) return false;
     forgetAgent(rt);
     rt.agent.command = words.items;
     rt.agent.command_words = try words.toOwnedSlice(rt.gpa);
@@ -270,7 +288,7 @@ fn setCommand(rt: *Runtime, line: []const u8) Runtime.Error!void {
     rt.agent.command_text = text;
     rt.agent.model = "";
     rt.agent.changes +|= 1;
-    try rt.setNote("agent: {s}", .{text});
+    return true;
 }
 
 /// Drops what the last `agent_set_command` owned and what the agent told about itself.
@@ -309,7 +327,69 @@ fn setModel(rt: *Runtime, model: []const u8) Runtime.Error!void {
         }
     }
     try rt.setNote("model {s}: asked when the agent starts", .{owned});
+    saveChoice(rt);
 }
+
+/// The name of the file the choice is kept in, in the folder of the settings file.
+pub const choice_file = "agent.txt";
+
+/// `loadSettings` found the settings file: the choice is kept next to it. Reads it when it is there; what the environment set is not replaced. A file that cannot be read
+/// is no error (the agent stays as it was).
+pub fn loadChoice(rt: *Runtime) Runtime.Error!void {
+    if (rt.agent.choice_path) |old| rt.gpa.free(old);
+    rt.agent.choice_path = null;
+    const settings = rt.settings_path orelse return;
+    const path = try std.fs.path.join(rt.gpa, &.{ std.fs.path.dirname(settings) orelse ".", choice_file });
+    rt.agent.choice_path = path;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(rt.io, path, rt.gpa, .limited(16 * 1024)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return,
+    };
+    defer rt.gpa.free(bytes);
+    var command: ?[]const u8 = null;
+    var model: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (std.mem.startsWith(u8, line, "command ")) command = std.mem.trim(u8, line["command ".len..], " \t");
+        if (std.mem.startsWith(u8, line, "model ")) model = std.mem.trim(u8, line["model ".len..], " \t");
+    }
+    if (!rt.agent.command_from_env) {
+        if (command) |c| _ = try installCommand(rt, c);
+    }
+    if (!rt.agent.model_from_env and rt.agent.command.len > 0) {
+        if (model) |m| if (m.len > 0) {
+            const owned = try rt.gpa.dupe(u8, m);
+            if (rt.agent.model_text) |old| rt.gpa.free(old);
+            rt.agent.model_text = owned;
+            rt.agent.model = owned;
+        };
+    }
+}
+
+/// Writes the agent and the model chosen, one per line (`command ...`, `model ...`), atomically; a failure is not an error, the choice holds for this run.
+fn saveChoice(rt: *Runtime) void {
+    const path = rt.agent.choice_path orelse return;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(rt.gpa);
+    if (rt.agent.command_text) |c| buf.print(rt.gpa, "command {s}\n", .{c}) catch return;
+    if (rt.agent.model_text) |m| buf.print(rt.gpa, "model {s}\n", .{m}) catch return;
+    if (std.fs.path.dirname(path)) |folder| std.Io.Dir.cwd().createDirPath(rt.io, folder) catch return;
+    var source: Source = .{ .bytes = buf.items };
+    atomic_write.write(rt.io, rt.gpa, path, &source) catch {};
+}
+
+const Source = struct {
+    bytes: []const u8,
+    at: usize = 0,
+
+    pub fn next(s: *@This()) anyerror!?[]const u8 {
+        if (s.at >= s.bytes.len) return null;
+        const chunk = s.bytes[s.at..];
+        s.at = s.bytes.len;
+        return chunk;
+    }
+};
 
 /// The models the agent offered, in its order, made in `arena`; empty before a session opened or when the agent lists none.
 pub fn models(rt: *const Runtime, arena: std.mem.Allocator) std.mem.Allocator.Error![]core.AgentModel {

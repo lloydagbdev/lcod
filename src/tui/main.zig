@@ -18,7 +18,8 @@ const vaxis = @import("vaxis");
 const editor = @import("editor");
 const keymap = @import("keymap");
 const listen = @import("listen");
-const Listening = @import("listening.zig").Listening;
+const listening_mod = @import("listening");
+const Listening = listening_mod.Listening;
 const chrome = @import("chrome.zig");
 const syntax_style = @import("syntax_style.zig");
 const builtin = @import("builtin");
@@ -2337,46 +2338,6 @@ fn postRemote(ctx: *anyopaque) bool {
     return loop.tryPostEvent(.remote) catch false;
 }
 
-// What the keymap's listener actions and the status bar ask of the terminal editor's listener (`keymap.ListenControl`). `ctx` is the optional that holds it, so stopping
-// listening is making it null.
-/// The tool program `name` that sits next to this executable, else `name` itself (found on `PATH` when it is run).
-fn siblingTool(arena: std.mem.Allocator, io: std.Io, name: []const u8) ![]const u8 {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const n = std.process.executablePath(io, &buf) catch return name;
-    const dir = std.fs.path.dirname(buf[0..n]) orelse return name;
-    const path = try std.fs.path.join(arena, &.{ dir, name });
-    std.Io.Dir.cwd().access(io, path, .{}) catch return name;
-    return path;
-}
-
-fn listenStatus(ctx: *anyopaque, names: []u8) keymap.status.Listener {
-    const l: *?Listening = @ptrCast(@alignCast(ctx));
-    return if (l.*) |*live| live.status(names) else .{};
-}
-
-fn listenReview(ctx: *anyopaque, rt: *editor.Runtime, what: keymap.Review, out: []u8) []const u8 {
-    const l: *?Listening = @ptrCast(@alignCast(ctx));
-    return if (l.*) |*live| live.review(rt, what, out) else "not listening";
-}
-
-fn listenDrop(ctx: *anyopaque) usize {
-    const l: *?Listening = @ptrCast(@alignCast(ctx));
-    return if (l.*) |*live| live.dropAll() else 0;
-}
-
-fn listenAllow(ctx: *anyopaque) void {
-    const l: *?Listening = @ptrCast(@alignCast(ctx));
-    if (l.*) |*live| live.allow();
-}
-
-fn listenStop(ctx: *anyopaque) void {
-    const l: *?Listening = @ptrCast(@alignCast(ctx));
-    if (l.*) |*live| {
-        live.deinit();
-        l.* = null;
-    }
-}
-
 /// Reports the runtime's events (`Ui.reportEvents` clears them) after the listener has copied them: the only place the listener looks at them, so each is told once.
 fn reportEvents(listening: *?Listening, ui: *keymap.Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
     if (listening.*) |*l| try l.observe(rt);
@@ -2443,7 +2404,7 @@ pub fn main(init: std.process.Init) !void {
     var rt = try editor.Runtime.init(gpa, io, ".", "untitled", "");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
-    if (rt.agent.command.len > 0 and rt.agent.tools_command.len == 0) rt.agent.tools_command = try siblingTool(init.arena.allocator(), io, "lcod-mcp");
+    if (rt.agent.command.len > 0 and rt.agent.tools_command.len == 0) rt.agent.tools_command = try listening_mod.siblingTool(init.arena.allocator(), io, "lcod-mcp");
     var settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
     // Unsaved text is kept against a crash, next to the settings file (`runtime_recover.zig`). `LCOD_NO_RECOVERY`, like the other
@@ -2458,24 +2419,7 @@ pub fn main(init: std.process.Init) !void {
     defer if (listen_note) |n| gpa.free(n);
     defer if (listening) |*l| l.deinit();
     // an agent needs the socket: `lcod-mcp` reads the editor through it
-    if (listen_requested or rt.agent.command.len > 0) {
-        // the directory must be absolute: a relative one would mean a different place for every working directory
-        const runtime_dir = init.environ_map.get("XDG_RUNTIME_DIR") orelse "";
-        if (runtime_dir.len > 0 and runtime_dir[0] == '/') {
-            const dir = runtime_dir;
-            listening = @as(Listening, undefined); // the transport's threads hold its address: started in place
-            var ignore_buf: [std.fs.max_path_bytes]u8 = undefined;
-            const global_ignore = @import("listening.zig").globalIgnorePath(&ignore_buf, init.environ_map.get("XDG_CONFIG_HOME"), init.environ_map.get("HOME"));
-            if (listening.?.start(gpa, io, dir, rt.root, global_ignore, &loop, postRemote)) |_| {
-                listen_note = std.fmt.allocPrint(gpa, "listening: {s}", .{listening.?.socketPath()}) catch null;
-            } else |err| {
-                listening = null;
-                listen_note = std.fmt.allocPrint(gpa, "not listening: {s}", .{@errorName(err)}) catch null;
-            }
-        } else {
-            listen_note = std.fmt.allocPrint(gpa, "not listening: XDG_RUNTIME_DIR is not set to an absolute path", .{}) catch null;
-        }
-    }
+    if (listen_requested or rt.agent.command.len > 0) listen_note = listening_mod.begin(&listening, gpa, io, init.environ_map, rt.root, &loop, postRemote);
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();
@@ -2488,7 +2432,7 @@ pub fn main(init: std.process.Init) !void {
     else
         init.environ_map.get("HOME") orelse "");
     // the status bar says who is attached, and two actions cut them off (`keymap.ListenControl`): only when this editor listens
-    if (listening != null) ui.listen = .{ .ctx = &listening, .status = listenStatus, .drop = listenDrop, .allow = listenAllow, .stop = listenStop, .review = listenReview };
+    if (listening != null) ui.listen = listening_mod.control(&listening);
     // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `LCOD_SYNTAX` names, else the settings
     // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;

@@ -67,7 +67,8 @@ context is one line. Tried against the real `opencode acp` (model setting and a 
      without asking lcod (its own `permission` setting decides): say so in the first-run help.
   2. Review of a proposal as a diff (today one line: who, why, the first edit), in the diff pane; proposals in the agent pane's thread.
 - **Next**
-  4. The pane in the desktop editor (the model and `Ui` methods are shared; paint and key routing), and the review and accept keys there.
+  4. (done, untried on a real display) The pane in the desktop editor: paint, keys, questions, the listener and `lcod-mcp` when an agent is set, the bar's `AGENTS` and
+     `proposals` words, the review keys. Left: a mouse (click in the prompt, wheel on the thread), the diff of a proposal, the desktop's own `--listen`.
   5. Marks of agents drawn apart (gutter glyph, picker grouped by author and status), status changes (`resolved`, `dismissed`), mark events in
      `get_events`, a mark with a suggestion (`design-annotations.md`, steps 2 to 4).
   6. The terminal editor wakes on the agent's pipe (today it redraws on its 250 ms tick).
@@ -104,7 +105,7 @@ the plan are in STATUS.md ("Before 0.1.0: the real text storage", "To watch").
 
 ### Desktop parity and gris
 
-- The agent pane (Agents track, Next 4).
+- The agent pane is in (Agents track, Next 4): the mouse in it and the diff review are left.
 - The gris track below; the window's memory growth and the desktop crash seen once (2026-11-22, not reproduced; ask first for the terminal output of
   `lcod-desktop` run from a shell); themes: the overrides of the other tokens, `theme = "system"`, a font family for the chrome, the swatches list;
   unify `theme.dark` with `derive(dark_theme)`.

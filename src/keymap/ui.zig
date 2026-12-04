@@ -163,6 +163,9 @@ pub const Ui = struct {
     debug_rows: usize = 10,
     /// How many rows the right dock's diff pane shows (set by the host that draws it, for its page keys).
     diff_rows: usize = 10,
+    /// The agent pane's size in characters, as a host with its own layout last measured it (the window sets it when it draws the pane; its keys wrap and page by it).
+    agent_cols: usize = 40,
+    agent_rows: usize = 10,
     /// Which side of the focused pane the next new pane goes on: set by the `Alt+W` mode and the split actions, `.right` for a split that came from
     /// the core's own command (the palette's "Split view").
     pane_split_dir: keymap.panes.Dir = .right,

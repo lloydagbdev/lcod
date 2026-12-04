@@ -13,6 +13,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const gris = @import("gris");
+const listening_mod = @import("listening");
 
 const editor = @import("editor");
 const keymap = @import("keymap");
@@ -676,6 +677,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
     } else if (key == .f3) {
         const step: editor.Command = if (mods.shift) .search_previous else .search_next;
         if (rt.available(step)) try rt.run(step);
+    } else if (key == .escape and ui.agentOwnsKeys() and try ui.agentEscape(rt)) {
+        // Esc stopped the agent's turn
     } else if (key == .escape and try ui.escape(gpa, rt)) {
         // Esc ended the search; the carets are left alone
     } else if (ui.debugOwnsKeys()) {
@@ -684,6 +687,14 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
     } else if (ui.diffOwnsKeys()) {
         // The diff pane is in the focused dock (its letters arrive as text, `handleText`)
         if (diffKeyOf(key, mods)) |k| try ui.diffKey(gpa, rt, k, ui.diff_rows);
+    } else if (ui.agentOwnsKeys()) {
+        // The agent pane is in the focused dock: Enter sends the prompt, Backspace edits it, the page keys scroll the thread; typed text arrives as text (`handleText`)
+        if (mods.ctrl and key == .v) {
+            if (ui.clipboard.get(gpa)) |text| {
+                defer gpa.free(text);
+                ui.agentText(text);
+            }
+        } else if (agentKeyOf(key, mods)) |k| try ui.agentKey(gpa, rt, k, ui.agent_cols, ui.agent_rows);
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and docks are empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
         // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).
@@ -751,6 +762,24 @@ fn debugKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.debug_pane.Key {
     };
 }
 
+/// The agent pane's key for a window key, or null: Enter, Backspace, Ctrl+U (clear the prompt), the page keys, End and Ctrl+C (stop the turn). Printable keys are text.
+fn agentKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.agent_pane.Key {
+    if (mods.alt) return null;
+    if (mods.ctrl) return switch (key) {
+        .u => .clear,
+        .c => .cancel,
+        else => null,
+    };
+    return switch (key) {
+        .enter => .enter,
+        .backspace => .backspace,
+        .page_up => .page_up,
+        .page_down => .page_down,
+        .end => .end,
+        else => null,
+    };
+}
+
 /// The diff pane's key for a window key, or null (its letters, `n`, `p` and `r`, come as text).
 fn diffKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.diff_pane.Key {
     if (mods.alt or mods.ctrl) return null;
@@ -793,6 +822,9 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
         if (keymap.debug_pane.charKey(cp)) |k| try ui.debugKey(gpa, rt, k, ui.debug_rows);
     } else if (ui.diffOwnsKeys()) {
         if (keymap.diff_pane.charKey(cp)) |k| try ui.diffKey(gpa, rt, k, ui.diff_rows);
+    } else if (ui.agentOwnsKeys()) {
+        // a typed `y`, `a` or `n` answers the agent's question while it asks; anything else is the prompt's text
+        if (!try ui.agentAnswerKey(rt, utf8[0..n])) ui.agentText(utf8[0..n]);
     } else if (ui.dockFocused() != null) {
         // A dock takes no text (it holds nothing yet): a printable key or a paste reaches no buffer.
     } else {
@@ -1195,7 +1227,8 @@ fn drawGlobalBar(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palet
     var scratch: [4096]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
     const a = fixed.allocator();
-    const bar = keymap.status.global(a, snap, ui.message.items, ui.chord.active(), ui.home) catch return;
+    var peer_names: [256]u8 = undefined; // who the listener says is attached (an agent's `lcod-mcp`)
+    const bar = keymap.status.globalWith(a, snap, ui.message.items, ui.chord.active(), ui.home, ui.listenerStatus(&peer_names)) catch return;
     const placed = placeBar(a, bar, row.x, row.w, FontMeasure{ .font = font }) catch return;
     for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(pal, part.tone));
     for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, toneColor(pal, part.tone));
@@ -1355,6 +1388,8 @@ fn drawDock(
         try drawDebugPane(canvas, shell, ui, frame, pal, r, title_h, focused);
     } else if (dock == .right and ui.diffDockShown()) {
         try drawDiffPane(canvas, shell, ui, frame, pal, r, title_h, focused);
+    } else if (dock == .left and ui.agentDockShown()) {
+        try drawAgentPane(canvas, shell, ui, frame, pal, r, title_h, focused);
     } else if (r.h > title_h) {
         const text = "empty";
         const width = @min(shell.measure(text), r.w);
@@ -1373,6 +1408,40 @@ fn drawDock(
         var veil = pal.window;
         veil.a = @intCast(@as(u32, dim_percent) * 255 / 100);
         canvas.rect(r, .{ .fill = veil, .radius = radius });
+    }
+}
+
+/// The agent pane in the left dock: the thread's rows, the status row (what the agent asks, or that it works) and the prompt row, as the shared model
+/// (`keymap.agent_pane`) made them for this dock's size in characters; the caret at the end of the prompt while the dock has the focus. What the person sent is bright, a
+/// thought, a note and the status are dim, a tool call takes the diagnostic-info colour, the agent's own text and the prompt are plain.
+fn drawAgentPane(canvas: *gris.Canvas, shell: *gris.Font, ui: *keymap.Ui, frame: std.mem.Allocator, pal: *const theme.Palette, r: gris.Rect, title_h: f32, focused: bool) !void {
+    const m = metrics(shell);
+    const digit = @max(1, shell.measure("0"));
+    const rows: usize = @intFromFloat(@max(0, @floor((r.h - title_h) / m.line_height)));
+    const cols: usize = @intFromFloat(@max(0, @floor((r.w - 16) / digit)));
+    ui.agent_cols = @max(1, cols);
+    ui.agent_rows = @max(1, rows);
+    const v = (try ui.agentView(frame, cols, rows)) orelse return;
+    for (v.lines, 0..) |line, i| {
+        if (i >= rows) break;
+        const row: gris.Rect = .{ .x = r.x + 8, .y = r.y + title_h + @as(f32, @floatFromInt(i)) * m.line_height, .w = @max(0, r.w - 16), .h = m.line_height };
+        const colour = switch (line.tone) {
+            .you => pal.text_bright,
+            .thought, .note, .status => pal.dim,
+            .tool => pal.diag_info,
+            .normal, .agent, .prompt => pal.text,
+        };
+        drawText(canvas, shell, line.text, row, false, colour);
+        // the prompt's caret: after `caret_col` characters of the last row, while the dock has the focus
+        if (focused and i + 1 == rows and line.tone == .prompt) {
+            var end: usize = 0;
+            var seen: usize = 0;
+            while (end < line.text.len and seen < v.caret_col) : (seen += 1) {
+                end += std.unicode.utf8ByteSequenceLength(line.text[end]) catch 1;
+            }
+            end = @min(end, line.text.len);
+            canvas.rect(.{ .x = row.x + shell.measure(line.text[0..end]), .y = row.y + 3, .w = 2, .h = @max(0, row.h - 6) }, .{ .fill = pal.caret });
+        }
     }
 }
 
@@ -1575,6 +1644,8 @@ const Desktop = struct {
     clip: *WindowClipboard,
     /// A chord is not typing: the text a platform may also report for the key is dropped for the rest of the frame.
     drop_text: bool = false,
+    /// What lets programs that are not the person (an agent's `lcod-mcp`) read the editor, when an agent is set (`listening.zig`); the slot is `main`'s, and stopping it makes it null.
+    listening: ?*?listening_mod.Listening = null,
     /// What the wheel has turned over a list short of a whole notch (a trackpad sends fractions).
     wheel_rest: f32 = 0,
     /// The window's panes: made at the first frame (the shared UI runs the pane commands through `ui.pane_backend`, which is this), and the snapshots of the views that have one.
@@ -1753,6 +1824,7 @@ const Desktop = struct {
         try app.ui.syncPanes(app.gpa, app.rt);
         try app.ui.debugSync(app.gpa, app.rt); // may open or close the bottom dock
         try app.ui.diffSync(app.gpa, app.rt);
+        try app.ui.agentSync(app.gpa, app.rt); // the thread of the left dock, taken again when the agent said something
         // A file the core shows takes the focus back from a terminal: its focused view or the buffer shown there changed since last frame.
         // The view's own change is what `follow` handles; a new buffer in the same view is the window's to notice.
         const core_view = app.rt.focusedView();
@@ -2441,9 +2513,17 @@ const Desktop = struct {
             }
         }
 
+        // The listener's peers are served here, on the editor's thread, at every turn: the transport's doorbell wakes nothing in this loop, so a short timer stands in for it
+        if (app.listening) |slot| if (slot.*) |*l| {
+            l.serve(rt);
+            if (l.attachedChanged()) cx.requestRedraw(); // the bar says who is attached
+            cx.wakeAfter(0.05);
+        };
         try rt.poll();
         // something the runtime did on its own that is worth showing: a message, or colours that arrived
-        const changed = rt.events().len > 0 or rt.takeRedraw();
+        // the agent said something the open pane has not drawn (`agentSync` takes the thread again when the frame draws)
+        const changed = rt.events().len > 0 or rt.takeRedraw() or (ui.agentDockShown() and ui.agent_seen != rt.agentVersion());
+        if (app.listening) |slot| if (slot.*) |*l| try l.observe(rt); // the listener copies the runtime's events before the UI reports them
         try ui.reportEvents(app.gpa, rt);
         if (!ui.running) cx.quit();
         if (rt.busy()) cx.wakeAfter(0); // a parse left unfinished: the next slice does not wait
@@ -2472,6 +2552,12 @@ const Desktop = struct {
 fn shellPath(env: *const std.process.Environ.Map) []const u8 {
     if (builtin.os.tag == .windows) return env.get("COMSPEC") orelse "cmd.exe";
     return env.get("SHELL") orelse "/bin/sh";
+}
+
+/// The listener's doorbell: this window's loop is woken by its own timer (`Desktop.update`), so the transport's threads have nothing to ring.
+fn postNothing(ctx: *anyopaque) bool {
+    _ = ctx;
+    return true;
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -2562,7 +2648,19 @@ pub fn main(init: std.process.Init) !void {
     _ = try rt.recoverRestore();
     try ui.reportEvents(gpa, &rt);
 
-    var app: Desktop = .{ .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
+    // An agent reads the editor through `lcod-mcp`, which needs the editor's socket: listen when one is set (the person's `--listen` is the terminal editor's)
+    if (rt.agent.command.len > 0 and rt.agent.tools_command.len == 0) rt.agent.tools_command = try listening_mod.siblingTool(init.arena.allocator(), io, "lcod-mcp");
+    var listening: ?listening_mod.Listening = null;
+    var listen_note: ?[]u8 = null;
+    defer if (listen_note) |n| gpa.free(n);
+    defer if (listening) |*l| l.deinit();
+    if (rt.agent.command.len > 0) {
+        listen_note = listening_mod.begin(&listening, gpa, io, init.environ_map, rt.root, &listening, postNothing);
+        if (listening != null) ui.listen = listening_mod.control(&listening);
+        if (listen_note) |n| try ui.say(gpa, "{s}", .{n});
+    }
+
+    var app: Desktop = .{ .listening = &listening, .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
     defer app.snaps.deinit(gpa);
     defer app.terms.deinit(gpa);
     defer gpa.free(app.theme_name);
@@ -5021,6 +5119,74 @@ test "a click in a dock focuses it and a click in the buffer takes the focus bac
     h.driver.release();
     h.step();
     try std.testing.expect(dockLeaf(&h, .left).?.w > dock.w + 30);
+}
+
+test "the left dock is the agent pane: typing goes to its prompt, Enter sends it, a typed y answers a question, and the pane is drawn (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 600, 300);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    try std.testing.expect(app.ui.agentOwnsKeys());
+    h.driver.text("hi");
+    h.driver.key(.o, .{});
+    h.step();
+    try std.testing.expectEqualStrings("hi", app.ui.agent_pane.prompt()); // typing reached the prompt, not the buffer
+    try std.testing.expectEqual(@as(usize, 0), try caretColumn(&app));
+    h.driver.key(.backspace, .{});
+    h.step();
+    try std.testing.expectEqualStrings("h", app.ui.agent_pane.prompt());
+    h.driver.key(.u, .{ .ctrl = true });
+    h.step();
+    try std.testing.expectEqualStrings("", app.ui.agent_pane.prompt());
+    h.driver.text("question");
+    h.driver.key(.enter, .{});
+    h.step();
+    try std.testing.expectEqualStrings("", app.ui.agent_pane.prompt()); // sent (no agent is set: the runtime only says so)
+    try std.testing.expect(std.mem.indexOf(u8, app.ui.message.items, "LCOD_ACP") != null);
+    // the pane's size is what the dock holds, in characters
+    try std.testing.expect(app.ui.agent_cols > 5 and app.ui.agent_rows > 3);
+    // a question is answered by one letter, which is not typed
+    app.ui.agent_shown = .{ .configured = true, .asking = "allow edit: a.txt? y yes, a always, n no" };
+    h.driver.text("y");
+    h.step();
+    try std.testing.expectEqualStrings("", app.ui.agent_pane.prompt());
+    h.driver.key(.escape, .{});
+    h.step();
+    try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
+}
+
+test "an agent makes the window listen: the bar says so, a proposal waits for the person, and the leader's keys answer it (headless)" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const runtime = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(runtime);
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_RUNTIME_DIR", runtime);
+
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var slot: ?listening_mod.Listening = null;
+    defer if (slot) |*l| l.deinit();
+    const note = listening_mod.begin(&slot, std.testing.allocator, std.testing.io, &env, app.rt.root, &slot, postNothing) orelse return error.NoNote;
+    defer std.testing.allocator.free(note);
+    try std.testing.expect(std.mem.startsWith(u8, note, "listening: "));
+    try std.testing.expect(slot != null);
+    app.ui.listen = listening_mod.control(&slot);
+    var names: [64]u8 = undefined;
+    try std.testing.expect(app.ui.listenerStatus(&names).listening);
+    // nothing is waiting: the review says so
+    try app.ui.runBinding(std.testing.allocator, &app.rt, .{ .shell = .proposal_show });
+    try std.testing.expect(std.mem.indexOf(u8, app.ui.message.items, "no proposal") != null);
+    // stopping listening through the leader's action closes the socket and empties the slot
+    try app.ui.runBinding(std.testing.allocator, &app.rt, .{ .shell = .listen_stop });
+    try std.testing.expect(slot == null);
 }
 
 test "an open dock is drawn, empty, and the window draws no dock when none is open (headless)" {

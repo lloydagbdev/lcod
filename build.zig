@@ -481,6 +481,17 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    // The listener as a host runs it: the transport started in place, its status for the bar, the leader's actions, the proposals' review. Both editors import it.
+    const listening = b.createModule(.{
+        .root_source_file = b.path("src/listening.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+            .{ .name = "keymap", .module = keymap },
+            .{ .name = "listen", .module = listen },
+        },
+    });
+
     // `lcod-mcp`: an MCP server (standard input and output) that lets an agent read a running editor started with `--listen`. A client of the protocol and nothing else:
     // it imports no editor code. Installed by the default install, next to `lcod`, because the editor gives it to its agent (`LCOD_MCP` names another); `zig build mcp` builds just this.
     const mcp = b.addExecutable(.{
@@ -509,6 +520,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
                 .{ .name = "tiles", .module = tiles },
+                .{ .name = "listening", .module = listening },
                 .{ .name = "dap", .module = dap },
                 .{ .name = "build_options", .module = build_options.createModule() },
             },
@@ -532,6 +544,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
                 .{ .name = "listen", .module = listen },
+                .{ .name = "listening", .module = listening },
                 .{ .name = "protocol", .module = protocol },
                 .{ .name = "build_options", .module = build_options.createModule() },
             },
@@ -591,6 +604,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = listen_tests })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = listening })).step);
     // the adapter's tests: its own, and an end-to-end one against a real runtime and transport (so this root imports the editor and the listener)
     const mcp_tests = b.createModule(.{
         .root_source_file = b.path("src/mcp/test_root.zig"),

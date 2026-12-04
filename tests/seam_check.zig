@@ -18,7 +18,7 @@ const hosts = [_][]const u8{
     "src/listen/payload.zig",
     "src/listen/conn.zig",
     "src/listen/transport.zig",
-    "src/tui/listening.zig",
+    "src/listening.zig",
 };
 
 /// What a host may not mention. Each is a piece below the facade.

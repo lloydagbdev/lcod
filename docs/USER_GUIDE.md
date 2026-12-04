@@ -819,7 +819,7 @@ the list, the file, and the marks that move with the text) is done. The palette 
 
 ## 9c. The agent
 
-The terminal editor can run a coding agent that speaks ACP (Agent Client Protocol) in a pane of the left dock. lcod does not ship one: name it with
+The terminal editor and the window editor can run a coding agent that speaks ACP (Agent Client Protocol) in a pane of the left dock (the window: `Alt+1` or `Alt+K i o`; type, Enter sends, `Ctrl+U` clears the prompt, `Ctrl+C` or `Esc` stops a turn, `y`/`a`/`n` answer a question). lcod does not ship one: name it with
 `LCOD_ACP`, for example `LCOD_ACP="opencode acp" lcod` (the agent needs its own login and settings).
 
 - `LCOD_ACP_MODEL` asks the agent for a model when a session opens (`session/set_config_option` for opencode, `session/set_model` for agents that have `models`), by the name the agent uses (for opencode, `provider/model`, see `opencode models`); the pane says `model: ...` when it took it and why when it did not. Without it the agent uses its own choice, and the pane says which when it tells.

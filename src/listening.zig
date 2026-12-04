@@ -143,6 +143,68 @@ fn oneLine(buf: []u8, text: []const u8) []const u8 {
     return buf[0..n];
 }
 
+/// The tool program `name` that sits next to this executable, else `name` itself (found on `PATH` when it is run).
+pub fn siblingTool(arena: std.mem.Allocator, io: std.Io, name: []const u8) ![]const u8 {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = std.process.executablePath(io, &buf) catch return name;
+    const dir = std.fs.path.dirname(buf[0..n]) orelse return name;
+    const path = try std.fs.path.join(arena, &.{ dir, name });
+    std.Io.Dir.cwd().access(io, path, .{}) catch return name;
+    return path;
+}
+
+/// What the keymap's listener actions and the status bar ask of a host's listener (`keymap.ListenControl`): `slot` is the optional that holds it, so stopping
+/// listening is making it null.
+pub fn control(slot: *?Listening) keymap.ListenControl {
+    return .{ .ctx = slot, .status = slotStatus, .drop = slotDrop, .allow = slotAllow, .stop = slotStop, .review = slotReview };
+}
+
+fn slotStatus(ctx: *anyopaque, names: []u8) keymap.status.Listener {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.status(names) else .{};
+}
+
+fn slotDrop(ctx: *anyopaque) usize {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.dropAll() else 0;
+}
+
+fn slotAllow(ctx: *anyopaque) void {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    if (l.*) |*live| live.allow();
+}
+
+fn slotStop(ctx: *anyopaque) void {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    if (l.*) |*live| {
+        live.deinit();
+        l.* = null;
+    }
+}
+
+fn slotReview(ctx: *anyopaque, rt: *editor.Runtime, what: keymap.Review, out: []u8) []const u8 {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.review(rt, what, out) else "not listening";
+}
+
+/// Starts listening into `slot` under `$XDG_RUNTIME_DIR` (which must be an absolute path), the way every host does. Returns a note for the person (owned by `gpa`): where it
+/// listens, or why it does not (and `slot` stays null then); null when there is nothing to say.
+pub fn begin(slot: *?Listening, gpa: std.mem.Allocator, io: std.Io, environ_map: *const std.process.Environ.Map, root: []const u8, post_ctx: *anyopaque, post: *const fn (ctx: *anyopaque) bool) ?[]u8 {
+    const runtime_dir = environ_map.get("XDG_RUNTIME_DIR") orelse "";
+    if (runtime_dir.len == 0 or runtime_dir[0] != '/') {
+        return std.fmt.allocPrint(gpa, "not listening: XDG_RUNTIME_DIR is not set to an absolute path", .{}) catch null;
+    }
+    slot.* = @as(Listening, undefined); // the transport's threads hold its address: started in place
+    var ignore_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const global_ignore = globalIgnorePath(&ignore_buf, environ_map.get("XDG_CONFIG_HOME"), environ_map.get("HOME"));
+    if (slot.*.?.start(gpa, io, runtime_dir, root, global_ignore, post_ctx, post)) |_| {
+        return std.fmt.allocPrint(gpa, "listening: {s}", .{slot.*.?.socketPath()}) catch null;
+    } else |err| {
+        slot.* = null;
+        return std.fmt.allocPrint(gpa, "not listening: {s}", .{@errorName(err)}) catch null;
+    }
+}
+
 /// Where git's global ignore file is by default: `$XDG_CONFIG_HOME/git/ignore`, else `$HOME/.config/git/ignore` (written into `buf`); null when neither variable gives an absolute
 /// directory. A `core.excludesFile` in a git config is not read.
 pub fn globalIgnorePath(buf: []u8, xdg_config_home: ?[]const u8, home: ?[]const u8) ?[]const u8 {

@@ -47,6 +47,14 @@ pub const Options = struct {
     write_files: bool = true,
 };
 
+/// An MCP server over stdio, as `session/new` lists it.
+pub const McpServer = struct {
+    name: []const u8 = "lcod",
+    command: []const u8,
+    args: []const []const u8 = &.{},
+    env: []const []const u8 = &.{},
+};
+
 pub const StopReason = enum { end_turn, max_tokens, max_turn_requests, refusal, cancelled, unknown };
 
 pub const ToolKind = enum { read, edit, delete, move, search, execute, think, fetch, switch_mode, other };
@@ -195,6 +203,9 @@ pub const Session = struct {
     /// What `begin` told the agent we offer (an answer to a request for what we did not is an error).
     read_files: bool = true,
     write_files: bool = true,
+    /// The command of a stdio MCP server to open sessions with (`mcpServers` of `session/new` and `session/load`); borrowed. Null: none.
+    tool_server: ?[]const u8 = null,
+    server_storage: McpServer = .{ .command = "" },
     /// The next request id we hand out; the first request (`initialize`) is 1.
     next_id: i64 = 1,
     init_id: i64 = 0,
@@ -287,6 +298,13 @@ pub const Session = struct {
         s.state = .starting;
     }
 
+    /// The MCP servers a session is opened with: the one in `tool_server`, if set (a stdio server named `lcod`, no arguments, no environment).
+    fn mcpServers(s: *Session) []const McpServer {
+        const command = s.tool_server orelse return &.{};
+        s.server_storage = .{ .command = command };
+        return (&s.server_storage)[0..1];
+    }
+
     /// Queues `session/new` for the workspace at `cwd` (an absolute path) with no MCP servers. `error.NotReady` before the agent
     /// answered `initialize`, `error.SessionOpen` when a session is already open.
     pub fn newSession(s: *Session, cwd: []const u8) !void {
@@ -294,7 +312,7 @@ pub const Session = struct {
         if (s.session_id != null) return error.SessionOpen;
         const params = try std.json.Stringify.valueAlloc(s.gpa, .{
             .cwd = cwd,
-            .mcpServers = &[_]rpc.json.Value{},
+            .mcpServers = s.mcpServers(),
         }, .{});
         defer s.gpa.free(params);
 
@@ -313,7 +331,7 @@ pub const Session = struct {
         const params = try std.json.Stringify.valueAlloc(s.gpa, .{
             .sessionId = id,
             .cwd = cwd,
-            .mcpServers = &[_]rpc.json.Value{},
+            .mcpServers = s.mcpServers(),
         }, .{});
         defer s.gpa.free(params);
 

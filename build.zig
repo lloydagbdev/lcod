@@ -482,7 +482,7 @@ pub fn build(b: *std.Build) void {
     });
 
     // `lcod-mcp`: an MCP server (standard input and output) that lets an agent read a running editor started with `--listen`. A client of the protocol and nothing else:
-    // it imports no editor code. Built and installed by `zig build mcp` (not by the default install: it is experimental).
+    // it imports no editor code. Installed by the default install, next to `lcod`, because the editor gives it to its agent (`LCOD_MCP` names another); `zig build mcp` builds just this.
     const mcp = b.addExecutable(.{
         .name = "lcod-mcp",
         .root_module = b.createModule(.{
@@ -514,6 +514,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    b.installArtifact(mcp);
     if (with_desktop) b.installArtifact(desktop);
     const run_desktop = b.addRunArtifact(desktop);
     run_desktop.addPassthruArgs();

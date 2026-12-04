@@ -27,6 +27,9 @@ pub const State = struct {
     /// The program and its arguments (`LCOD_ACP`, words split on spaces, tabs and line breaks). Empty: no agent. Borrowed from the arena
     /// `configure` was given (the tests set it directly).
     command: []const []const u8 = &.{},
+    /// The program of the stdio MCP server (`lcod-mcp`) the agent is given to read the editor with: `LCOD_MCP`, else what the host set (the one next to
+    /// its own executable). Empty: the agent gets none. Borrowed from the arena.
+    tools_command: []const u8 = "",
     /// The running agent; null before the first send, after `agent_new_thread` and after the process ended.
     client: ?*acp.Client = null,
     /// The thread, oldest first. Every text is owned (allocated with the runtime's allocator).
@@ -54,6 +57,7 @@ pub const State = struct {
 /// `LCOD_ACP`: the command line of the agent (`opencode acp`, or the fake in the tests). A value with no words means no agent.
 pub fn configure(s: *State, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
     s.command = &.{};
+    if (env.get("LCOD_MCP")) |m| s.tools_command = try arena.dupe(u8, m);
     const line = env.get("LCOD_ACP") orelse return;
     var argv: std.ArrayList([]const u8) = .empty;
     var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
@@ -136,6 +140,7 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
         defer e.deinit(rt.gpa);
         switch (e) {
             .initialized => {
+                if (rt.agent.tools_command.len > 0) client.session.tool_server = rt.agent.tools_command;
                 client.session.newSession(rt.root) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => {

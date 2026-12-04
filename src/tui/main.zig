@@ -2337,6 +2337,16 @@ fn postRemote(ctx: *anyopaque) bool {
 
 // What the keymap's listener actions and the status bar ask of the terminal editor's listener (`keymap.ListenControl`). `ctx` is the optional that holds it, so stopping
 // listening is making it null.
+/// The tool program `name` that sits next to this executable, else `name` itself (found on `PATH` when it is run).
+fn siblingTool(arena: std.mem.Allocator, io: std.Io, name: []const u8) ![]const u8 {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = std.process.executablePath(io, &buf) catch return name;
+    const dir = std.fs.path.dirname(buf[0..n]) orelse return name;
+    const path = try std.fs.path.join(arena, &.{ dir, name });
+    std.Io.Dir.cwd().access(io, path, .{}) catch return name;
+    return path;
+}
+
 fn listenStatus(ctx: *anyopaque, names: []u8) keymap.status.Listener {
     const l: *?Listening = @ptrCast(@alignCast(ctx));
     return if (l.*) |*live| live.status(names) else .{};
@@ -2426,6 +2436,7 @@ pub fn main(init: std.process.Init) !void {
     var rt = try editor.Runtime.init(gpa, io, ".", "untitled", "");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
+    if (rt.agent.command.len > 0 and rt.agent.tools_command.len == 0) rt.agent.tools_command = try siblingTool(init.arena.allocator(), io, "lcod-mcp");
     var settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
     // Unsaved text is kept against a crash, next to the settings file (`runtime_recover.zig`). `LCOD_NO_RECOVERY`, like the other
@@ -2439,7 +2450,8 @@ pub fn main(init: std.process.Init) !void {
     var listen_note: ?[]u8 = null;
     defer if (listen_note) |n| gpa.free(n);
     defer if (listening) |*l| l.deinit();
-    if (listen_requested) {
+    // an agent needs the socket: `lcod-mcp` reads the editor through it
+    if (listen_requested or rt.agent.command.len > 0) {
         // the directory must be absolute: a relative one would mean a different place for every working directory
         const runtime_dir = init.environ_map.get("XDG_RUNTIME_DIR") orelse "";
         if (runtime_dir.len > 0 and runtime_dir[0] == '/') {

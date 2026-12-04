@@ -614,3 +614,18 @@ test "events that were never taken are freed with the session" {
     try run.s.receive(update_head ++ "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c\",\"title\":\"t\"}}}");
     _ = try askPermission(&run.s, "4", true);
 }
+
+test "session/new lists the tool server when there is one: a stdio server named lcod with the command and no arguments" {
+    var s = try ready(.{}, "{}");
+    defer s.deinit();
+    s.tool_server = "/opt/lcod/lcod-mcp";
+    try s.newSession("/work/proj");
+    var m = try sent(&s);
+    defer m.deinit();
+    const servers = field(m.value, "params.mcpServers").?;
+    try testing.expectEqual(@as(usize, 1), servers.array.items.len);
+    try testing.expectEqualStrings("lcod", try str(servers.array.items[0], "name"));
+    try testing.expectEqualStrings("/opt/lcod/lcod-mcp", try str(servers.array.items[0], "command"));
+    try testing.expectEqual(@as(usize, 0), field(servers.array.items[0], "args").?.array.items.len);
+    try testing.expectEqual(@as(usize, 0), field(servers.array.items[0], "env").?.array.items.len);
+}

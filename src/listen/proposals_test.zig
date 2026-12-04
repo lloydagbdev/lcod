@@ -191,7 +191,7 @@ test "an agent is granted propose besides read, a script or a ui only read, and 
 
     const agent = try fx.ok(&fx.a, "session", .{ .name = "claude", .kind = "agent" });
     const g = try (try agent.field("grants")).list();
-    try testing.expectEqual(@as(usize, 2), g.len);
+    try testing.expectEqual(@as(usize, 3), g.len);
     try testing.expectEqualStrings("read", try g[0].text());
     try testing.expectEqualStrings("propose", try g[1].text());
 

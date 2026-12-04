@@ -136,7 +136,7 @@ test "nothing is answered before session; session says what the peer may do; a s
     try testing.expectEqual(@as(i64, 1), try (try s.field("session")).num());
     try testing.expectEqualStrings(fx.root, try (try s.field("root")).text());
     const grants = try (try s.field("grants")).list();
-    try testing.expectEqual(@as(usize, 2), grants.len); // an agent may also propose (`proposals_test.zig`)
+    try testing.expectEqual(@as(usize, 3), grants.len); // an agent may also propose (`proposals_test.zig`)
     try testing.expectEqualStrings("read", try grants[0].text());
     try testing.expectEqualStrings("propose", try grants[1].text());
     try testing.expectEqual(@as(i64, ops.max_read_bytes), try (try (try s.field("limits")).field("max_read_bytes")).num());
@@ -742,6 +742,46 @@ test "marks lists the user's marks with their notes and the text of the line, by
     try testing.expectEqualStrings("alpha", try (try list[0].field("text")).text());
     try testing.expectEqualStrings("b.zig", try (try list[1].field("path")).text());
     try testing.expectEqualStrings("look here", try (try list[1].field("note")).text());
+}
+
+test "an agent session marks lines under its own name, never over the user's mark, and removes only its own; a script session may not mark" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.open("a.zig", "one\ntwo\nthree\n");
+    try fx.rt.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 0 } } });
+    try fx.rt.run(.mark_toggle); // the user's mark on line 2
+    try fx.attach(); // a script: read only
+    try testing.expect((try fx.call("mark", .{ .path = "a.zig", .line = 1 })).outcome == .denied);
+    try testing.expect((try fx.call("unmark", .{ .path = "a.zig", .line = 2 })).outcome == .denied);
+
+    var other: hub_mod.Peer = .{};
+    _ = try fx.callAs(&other, "session", .{ .name = "claude", .kind = "agent" });
+    const added = try fx.callAs(&other, "mark", .{ .path = "a.zig", .line = 3, .note = "check this", .kind = "question", .author = "the user" });
+    try testing.expect(added.outcome == .ok);
+    try expectFailed(try fx.callAs(&other, "mark", .{ .path = "a.zig", .line = 2, .note = "over" }), "mark_exists");
+    try expectFailed(try fx.callAs(&other, "mark", .{ .path = "a.zig", .line = 99 }), "no_such_line");
+    try expectFailed(try fx.callAs(&other, "mark", .{ .path = "nothing.zig", .line = 1 }), "no_such_file");
+    const long: [501]u8 = @splat('x');
+    try expectFailed(try fx.callAs(&other, "mark", .{ .path = "a.zig", .line = 1, .note = @as([]const u8, &long) }), "too_big");
+    try testing.expectError(error.BadPayload, fx.callAs(&other, "mark", .{ .path = "a.zig", .line = 1, .kind = "loud" }));
+
+    const list = try (try (try fx.ok("marks", .{})).field("marks")).list();
+    try testing.expectEqual(@as(usize, 2), list.len);
+    try testing.expectEqualStrings("user", try (try list[0].field("author_kind")).text());
+    try testing.expectEqualStrings("", try (try list[0].field("author")).text());
+    try testing.expectEqualStrings("pin", try (try list[0].field("kind")).text());
+    try testing.expectEqualStrings("agent", try (try list[1].field("author_kind")).text());
+    try testing.expectEqualStrings("claude", try (try list[1].field("author")).text()); // the session's name, not the payload's
+    try testing.expectEqualStrings("question", try (try list[1].field("kind")).text());
+    try testing.expectEqualStrings("open", try (try list[1].field("status")).text());
+    try testing.expectEqualStrings("check this", try (try list[1].field("note")).text());
+    try testing.expect((try (try list[1].field("created")).num()) > 1700000000);
+
+    try expectFailed(try fx.callAs(&other, "unmark", .{ .path = "a.zig", .line = 2 }), "not_yours");
+    try expectFailed(try fx.callAs(&other, "unmark", .{ .path = "a.zig", .line = 1 }), "no_such_mark");
+    try testing.expect((try fx.callAs(&other, "unmark", .{ .path = "a.zig", .line = 3 })).outcome == .ok);
+    try testing.expectEqual(@as(usize, 1), (try (try (try fx.ok("marks", .{})).field("marks")).list()).len);
 }
 
 // ---- events ----

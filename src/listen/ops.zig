@@ -9,7 +9,8 @@
 //! | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
 //! | `selections` | `{buffer?}` | `{buffer, version, view, focused, selections: [[anchor, head]...], primary, selected_text, truncated}`: the pane that has the focus, or a pane that shows `buffer` (the focused one if it does) |
 //! | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
-//! | `marks` | `{}` | `{marks: [{path, line, note, text}], truncated}`: the user's marks (`runtime_marks.zig`) of the files that are shared, by path then line |
+//! | `marks` | `{}` | `{marks: [{path, line, note, text, author_kind, author, source, kind, status, created}], truncated}`: every mark (`runtime_marks.zig`) of the files that are shared, by path then line; `author_kind` is `user`, `agent` or `tool` |
+//! | `mark`, `unmark` | `{path, line, note?, kind?}`, `{path, line}` | a session of kind `agent` only (grant `mark`): put a mark of its own on a line (never on a line that has one; the author is the session, not the payload), take off one of its own |
 //! | `events` | `{since?}` | `{events: [...], next, dropped}`: an event for one session (`proposal_*`) is left out of the others' answers |
 //! | `propose`, `proposals`, `withdraw` | see `ops_propose.zig` | a session of kind `agent` only (grant `propose`) |
 //!
@@ -57,7 +58,7 @@ pub const max_diagnostics: usize = 1000;
 /// the user's (the caret, the view, the current buffer): only the user does, in the editor.
 pub fn grantsOf(kind: hub_mod.SessionKind) []const []const u8 {
     return switch (kind) {
-        .agent => &.{ "read", "propose" },
+        .agent => &.{ "read", "propose", "mark" },
         .script, .ui => &.{"read"},
     };
 }
@@ -79,6 +80,8 @@ pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocato
     if (std.mem.eql(u8, op, "selections")) return selectionsOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "diagnostics")) return diagnosticsOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "marks")) return marksOp(hub, rt, gpa, bytes, out);
+    if (std.mem.eql(u8, op, "mark")) return if (mayPropose(hub, peer)) markOp(hub, peer, rt, gpa, bytes, out) else .denied;
+    if (std.mem.eql(u8, op, "unmark")) return if (mayPropose(hub, peer)) unmarkOp(hub, peer, rt, gpa, bytes, out) else .denied;
     if (std.mem.eql(u8, op, "events")) return eventsOp(hub, peer, bytes, out);
     if (std.mem.eql(u8, op, "propose")) return if (mayPropose(hub, peer)) propose.proposeOp(hub, peer, rt, gpa, bytes, out) else .denied;
     if (std.mem.eql(u8, op, "proposals")) return if (mayPropose(hub, peer)) propose.proposalsOp(hub, peer, rt, gpa, bytes, out) else .denied;
@@ -427,7 +430,7 @@ fn marksOp(hub: *Hub, rt: *editor.Runtime, gpa: std.mem.Allocator, bytes: []cons
     try out.str("marks");
     try out.array(shown.items.len);
     for (shown.items) |m| {
-        try out.map(4);
+        try out.map(10);
         try out.str("path");
         _ = try payload.writeLossy(gpa, out, m.path);
         try out.str("line");
@@ -436,10 +439,105 @@ fn marksOp(hub: *Hub, rt: *editor.Runtime, gpa: std.mem.Allocator, bytes: []cons
         _ = try payload.writeLossy(gpa, out, m.note);
         try out.str("text");
         _ = try payload.writeLossy(gpa, out, m.text);
+        try out.str("author_kind");
+        try out.str(@tagName(m.meta.author_kind));
+        try out.str("author");
+        _ = try payload.writeLossy(gpa, out, m.meta.author);
+        try out.str("source");
+        _ = try payload.writeLossy(gpa, out, m.meta.source);
+        try out.str("kind");
+        try out.str(@tagName(m.meta.kind));
+        try out.str("status");
+        try out.str(@tagName(m.meta.status));
+        try out.str("created");
+        try out.int(m.meta.created);
     }
     try out.str("truncated");
     try out.boolean(truncated);
     return .ok;
+}
+
+/// The longest note an agent's mark has: a mark is a short note at a place, anything longer belongs in the agent's thread.
+pub const max_mark_note_bytes: usize = 500;
+
+/// Whose a mark is when a session made it, decided here from the session and never from the payload.
+fn authorOf(hub: *const Hub, peer: *const Peer) ?editor.MarkOwner {
+    const s = hub.session(peer.session orelse return null) orelse return null;
+    return .{ .kind = .agent, .name = s.name };
+}
+
+fn markOp(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+    const me = authorOf(hub, peer) orelse return .no_session;
+    var p = try payload.Payload.init(bytes);
+    var path: ?[]const u8 = null;
+    var line: ?u64 = null;
+    var note: []const u8 = "";
+    var kind: editor.MarkKind = .finding;
+    while (try p.key()) |k| {
+        if (std.mem.eql(u8, k, "path")) {
+            path = try p.str();
+        } else if (std.mem.eql(u8, k, "line")) {
+            line = try p.uint();
+        } else if (std.mem.eql(u8, k, "note")) {
+            note = try p.str();
+        } else if (std.mem.eql(u8, k, "kind")) {
+            kind = std.meta.stringToEnum(editor.MarkKind, try p.str()) orelse return error.BadPayload;
+        } else try p.skipValue();
+    }
+    try p.finish();
+    const rel = path orelse return error.BadPayload;
+    const n = std.math.cast(u32, line orelse return error.BadPayload) orelse return .{ .failed = "no_such_line" };
+    if (note.len > max_mark_note_bytes) return .{ .failed = "too_big" };
+    // only what the peer may read may be marked
+    const abs = std.fs.path.join(gpa, &.{ rt.root, rel }) catch return error.OutOfMemory;
+    defer gpa.free(abs);
+    if (!hub.shared(rt, abs)) return .{ .failed = "no_such_file" };
+    var source_buf: [32]u8 = undefined;
+    const source = std.fmt.bufPrint(&source_buf, "session-{d}", .{peer.session.?}) catch "";
+    const created: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .real).nanoseconds, std.time.ns_per_s));
+    const result = rt.addMark(rel, n, note, .{ .author_kind = me.kind, .author = me.name, .source = source, .kind = kind, .created = created }) catch return error.OutOfMemory;
+    return switch (result) {
+        .added => blk: {
+            try out.map(1);
+            try out.str("added");
+            try out.boolean(true);
+            break :blk .ok;
+        },
+        .exists => .{ .failed = "mark_exists" },
+        .no_line => .{ .failed = "no_such_line" },
+        .no_file => .{ .failed = "no_such_file" },
+    };
+}
+
+fn unmarkOp(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+    const me = authorOf(hub, peer) orelse return .no_session;
+    var p = try payload.Payload.init(bytes);
+    var path: ?[]const u8 = null;
+    var line: ?u64 = null;
+    while (try p.key()) |k| {
+        if (std.mem.eql(u8, k, "path")) {
+            path = try p.str();
+        } else if (std.mem.eql(u8, k, "line")) {
+            line = try p.uint();
+        } else try p.skipValue();
+    }
+    try p.finish();
+    const rel = path orelse return error.BadPayload;
+    const n = std.math.cast(u32, line orelse return error.BadPayload) orelse return .{ .failed = "no_such_mark" };
+    const abs = std.fs.path.join(gpa, &.{ rt.root, rel }) catch return error.OutOfMemory;
+    defer gpa.free(abs);
+    if (!hub.shared(rt, abs)) return .{ .failed = "no_such_mark" };
+    const result = rt.removeMark(rel, n, .{ .kind = me.kind, .name = me.name }) catch return error.OutOfMemory;
+    return switch (result) {
+        .removed => blk: {
+            try out.map(1);
+            try out.str("removed");
+            try out.boolean(true);
+            break :blk .ok;
+        },
+        .none => .{ .failed = "no_such_mark" },
+        .not_yours => .{ .failed = "not_yours" },
+    };
 }
 
 // ---- diagnostics ----

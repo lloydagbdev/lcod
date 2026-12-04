@@ -33,7 +33,7 @@ pub const RootsHook = struct {
     ask: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8,
 };
 
-const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, propose, proposals, withdraw, events };
+const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, mark, unmark, propose, proposals, withdraw, events };
 
 const Tool = struct {
     name: []const u8,
@@ -108,6 +108,26 @@ pub const tools = [_]Tool{
         .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "},\"additionalProperties\":false}",
     },
     .{
+        .name = "add_mark",
+        .op = "mark",
+        .kind = .mark,
+        .description = "Put a mark of yours on a line, with a note: a finding, a question, a todo or a change you suggest. The user sees it in the gutter and in their list of marks, " ++
+            "labelled as yours. A line that already has a mark (yours or the user's) is refused. Notes are short: anything longer belongs in your answer.",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++
+            ",\"path\":{\"type\":\"string\",\"description\":\"The file, relative to the project root.\"}" ++
+            ",\"line\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"1-based.\"}" ++
+            ",\"note\":{\"type\":\"string\"}" ++
+            ",\"kind\":{\"type\":\"string\",\"enum\":[\"todo\",\"finding\",\"question\",\"change\",\"warning\"]}},\"required\":[\"path\",\"line\"],\"additionalProperties\":false}",
+    },
+    .{
+        .name = "remove_mark",
+        .op = "unmark",
+        .kind = .unmark,
+        .description = "Take off a mark of yours. The user's marks, and other agents', are not yours to remove.",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++
+            ",\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"path\",\"line\"],\"additionalProperties\":false}",
+    },
+    .{
         .name = "propose_edit",
         .op = "propose",
         .kind = .propose,
@@ -160,6 +180,9 @@ const Args = struct {
     edits: ?[]const EditArg = null,
     state: ?[]const u8 = null,
     proposal: ?u64 = null,
+    line: ?u64 = null,
+    note: ?[]const u8 = null,
+    kind: ?[]const u8 = null,
 };
 
 const EditArg = struct { old: []const u8, new: []const u8 };
@@ -446,6 +469,33 @@ pub const Server = struct {
                     try w.str(sev);
                 }
                 try putUint(w, "limit", args.limit);
+                return .ready;
+            },
+            .mark, .unmark => {
+                const path = args.path orelse return .{ .problem = try s.gpa.dupe(u8, "path is needed: the file, relative to the project root") };
+                const line = args.line orelse return .{ .problem = try s.gpa.dupe(u8, "line is needed: 1-based") };
+                if (args.kind) |wanted| {
+                    const known = [_][]const u8{ "todo", "finding", "question", "change", "warning" };
+                    var fine = false;
+                    for (known) |k| fine = fine or std.mem.eql(u8, k, wanted);
+                    if (!fine) return .{ .problem = try s.gpa.dupe(u8, "kind is one of todo, finding, question, change, warning") };
+                }
+                const with = kind == .mark;
+                try w.map(2 + @as(usize, @intFromBool(with and args.note != null)) + @as(usize, @intFromBool(with and args.kind != null)));
+                try w.str("path");
+                try w.str(path);
+                try w.str("line");
+                try w.uint(line);
+                if (with) {
+                    if (args.note) |text| {
+                        try w.str("note");
+                        try w.str(text);
+                    }
+                    if (args.kind) |k| {
+                        try w.str("kind");
+                        try w.str(k);
+                    }
+                }
                 return .ready;
             },
             .propose => {

@@ -519,3 +519,33 @@ test "propose_edit sends the buffer, the edits and the summary; list_proposals a
     const gone = try field(try fx.callTool("withdraw_proposal", "{}"), "result");
     try testing.expect((try field(gone, "isError")).bool);
 }
+
+test "add_mark and remove_mark send the path, the line and the note and kind; a kind that is not one, and a missing argument, are told" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.callTool("add_mark", "{\"path\":\"src/a.zig\",\"line\":7,\"note\":\"why\",\"kind\":\"todo\"}");
+    try testing.expectEqualStrings("mark", fx.fake.calls.items[0]);
+    var cur = mp.Cursor.init(fx.fake.calls.items[1]);
+    try testing.expectEqual(@as(usize, 4), try cur.readMapLen());
+    try testing.expectEqualStrings("path", try cur.readStr());
+    try testing.expectEqualStrings("src/a.zig", try cur.readStr());
+    try testing.expectEqualStrings("line", try cur.readStr());
+    try testing.expectEqual(@as(u64, 7), try cur.readUint());
+    try testing.expectEqualStrings("note", try cur.readStr());
+    try testing.expectEqualStrings("why", try cur.readStr());
+    try testing.expectEqualStrings("kind", try cur.readStr());
+    try testing.expectEqualStrings("todo", try cur.readStr());
+
+    _ = try fx.callTool("remove_mark", "{\"path\":\"src/a.zig\",\"line\":7,\"note\":\"ignored\"}");
+    try testing.expectEqualStrings("unmark", fx.fake.calls.items[2]);
+    var rm = mp.Cursor.init(fx.fake.calls.items[3]);
+    try testing.expectEqual(@as(usize, 2), try rm.readMapLen());
+
+    const before = fx.fake.calls.items.len;
+    const bad = try field(try fx.callTool("add_mark", "{\"path\":\"a\",\"line\":1,\"kind\":\"loud\"}"), "result");
+    try testing.expect((try field(bad, "isError")).bool);
+    const none = try field(try fx.callTool("add_mark", "{\"path\":\"a\"}"), "result");
+    try testing.expect((try field(none, "isError")).bool);
+    try testing.expectEqual(before, fx.fake.calls.items.len);
+}

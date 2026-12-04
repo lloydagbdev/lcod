@@ -9,6 +9,7 @@
 //! | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
 //! | `selections` | `{buffer?}` | `{buffer, version, view, focused, selections: [[anchor, head]...], primary, selected_text, truncated}`: the pane that has the focus, or a pane that shows `buffer` (the focused one if it does) |
 //! | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
+//! | `marks` | `{}` | `{marks: [{path, line, note, text}], truncated}`: the user's marks (`runtime_marks.zig`) of the files that are shared, by path then line |
 //! | `events` | `{since?}` | `{events: [...], next, dropped}`: an event for one session (`proposal_*`) is left out of the others' answers |
 //! | `propose`, `proposals`, `withdraw` | see `ops_propose.zig` | a session of kind `agent` only (grant `propose`) |
 //!
@@ -77,6 +78,7 @@ pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocato
     if (std.mem.eql(u8, op, "read")) return readOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "selections")) return selectionsOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "diagnostics")) return diagnosticsOp(hub, rt, gpa, bytes, out);
+    if (std.mem.eql(u8, op, "marks")) return marksOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "events")) return eventsOp(hub, peer, bytes, out);
     if (std.mem.eql(u8, op, "propose")) return if (mayPropose(hub, peer)) propose.proposeOp(hub, peer, rt, gpa, bytes, out) else .denied;
     if (std.mem.eql(u8, op, "proposals")) return if (mayPropose(hub, peer)) propose.proposalsOp(hub, peer, rt, gpa, bytes, out) else .denied;
@@ -390,6 +392,51 @@ fn selectionsOp(hub: *Hub, rt: *const editor.Runtime, gpa: std.mem.Allocator, by
     try out.uint(carets.primary);
     try out.str("selected_text");
     if (selected) |t| _ = try payload.writeLossy(gpa, out, t) else try out.nil();
+    try out.str("truncated");
+    try out.boolean(truncated);
+    return .ok;
+}
+
+// ---- marks ----
+
+/// The most marks one `marks` answers.
+pub const max_marks: usize = 1000;
+
+fn marksOp(hub: *Hub, rt: *editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+    var p = try payload.Payload.init(bytes);
+    while (try p.key()) |_| try p.skipValue();
+    try p.finish();
+
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all = rt.markList(a) catch return error.OutOfMemory;
+    var shown: std.ArrayList(editor.MarkInfo) = .empty;
+    var truncated = false;
+    for (all) |m| {
+        // a mark names its file relative to the root; what the peer may read is decided on the whole path
+        const abs = std.fs.path.join(a, &.{ rt.root, m.path }) catch return error.OutOfMemory;
+        if (!hub.shared(rt, abs)) continue;
+        if (shown.items.len >= max_marks) {
+            truncated = true;
+            break;
+        }
+        shown.append(a, m) catch return error.OutOfMemory;
+    }
+    try out.map(2);
+    try out.str("marks");
+    try out.array(shown.items.len);
+    for (shown.items) |m| {
+        try out.map(4);
+        try out.str("path");
+        _ = try payload.writeLossy(gpa, out, m.path);
+        try out.str("line");
+        try out.uint(m.line);
+        try out.str("note");
+        _ = try payload.writeLossy(gpa, out, m.note);
+        try out.str("text");
+        _ = try payload.writeLossy(gpa, out, m.text);
+    }
     try out.str("truncated");
     try out.boolean(truncated);
     return .ok;

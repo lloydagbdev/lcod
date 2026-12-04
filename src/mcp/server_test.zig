@@ -339,8 +339,10 @@ test "get_events passes since on, and get_selection and get_workspace take nothi
     try testing.expectEqual(@as(u64, 12), try cur.readUint());
     _ = try fx.callTool("get_selection", "{}");
     try testing.expectEqualStrings("selections", fx.fake.calls.items[2]);
+    _ = try fx.callTool("get_marks", "{}");
+    try testing.expectEqualStrings("marks", fx.fake.calls.items[4]);
     _ = try fx.callTool("get_workspace", "{}");
-    try testing.expectEqualStrings("workspace", fx.fake.calls.items[4]);
+    try testing.expectEqualStrings("workspace", fx.fake.calls.items[6]);
 }
 
 test "an editor that cannot be reached is a tool error with the reason, not a protocol error" {

@@ -33,7 +33,7 @@ pub const RootsHook = struct {
     ask: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8,
 };
 
-const Kind = enum { workspace, buffers, read, selections, diagnostics, events };
+const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, events };
 
 const Tool = struct {
     name: []const u8,
@@ -98,6 +98,14 @@ pub const tools = [_]Tool{
             "line, column and byte offset (columns are bytes).",
         .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "," ++ buffer_arguments ++
             ",\"min_severity\":{\"type\":\"string\",\"enum\":[\"error\",\"warning\",\"info\",\"hint\"]},\"limit\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false}",
+    },
+    .{
+        .name = "get_marks",
+        .op = "marks",
+        .kind = .marks,
+        .description = "The marks the user put on lines of the project (a place to come back to, with an optional note): path, 1-based line, the note and the text of the line. " ++
+            "They are the user's way of pointing at code: read them when asked to look at what was marked.",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "},\"additionalProperties\":false}",
     },
     .{
         .name = "get_events",
@@ -350,7 +358,7 @@ pub const Server = struct {
 
     fn payloadFor(s: *Server, kind: Kind, args: Args, w: *mp.Writer) Error!Payload {
         switch (kind) {
-            .workspace, .buffers => {
+            .workspace, .buffers, .marks => {
                 try w.map(0);
                 return .ready;
             },

@@ -723,6 +723,27 @@ test "diagnostics of a buffer that is not shared are not given, whichever way th
     try expectFailed(try fx.call("diagnostics", .{ .buffer = far }), "no_such_buffer");
 }
 
+test "marks lists the user's marks with their notes and the text of the line, by path then line" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.open("b.zig", "one\ntwo\n");
+    try fx.rt.run(.{ .mark_note = "look here" }); // a mark with a note on the first line
+    _ = try fx.open("a.zig", "alpha\nbeta\n");
+    try fx.rt.run(.mark_toggle);
+    try fx.attach();
+    const reply = try fx.ok("marks", .{});
+    try testing.expect(!(try (try reply.field("truncated")).flag()));
+    const list = try (try reply.field("marks")).list();
+    try testing.expectEqual(@as(usize, 2), list.len);
+    try testing.expectEqualStrings("a.zig", try (try list[0].field("path")).text());
+    try testing.expectEqual(@as(i64, 1), try (try list[0].field("line")).num());
+    try testing.expectEqualStrings("", try (try list[0].field("note")).text());
+    try testing.expectEqualStrings("alpha", try (try list[0].field("text")).text());
+    try testing.expectEqualStrings("b.zig", try (try list[1].field("path")).text());
+    try testing.expectEqualStrings("look here", try (try list[1].field("note")).text());
+}
+
 // ---- events ----
 
 fn eventKinds(fx: *Fx, since: u64, kinds: *std.ArrayList([]const u8)) !Node {

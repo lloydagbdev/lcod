@@ -32,6 +32,8 @@ pub const Panel = struct {
     configured: bool = false,
     /// A turn is on: a prompt was sent (or waits for the agent to be ready) and no stop reason came yet.
     running: bool = false,
+    /// What the agent asks the person, when it waits for an answer (`LCOD_ACP_PERMISSIONS=ask`): one line with the keys that answer it; empty when it asks nothing.
+    asking: []const u8 = "",
     /// The oldest row first. Borrowed from the arena the panel was made in.
     rows: []const Row = &.{},
 };

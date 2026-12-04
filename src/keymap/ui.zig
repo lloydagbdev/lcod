@@ -420,6 +420,22 @@ pub const Ui = struct {
         return d == .left;
     }
 
+    /// While the agent asks the person something (`AgentPanel.asking`), a typed `y`, `a` or `n` (either case) answers it instead of going to the prompt: allow, allow for the
+    /// session, refuse. True when it was taken.
+    pub fn agentAnswerKey(ui: *Ui, rt: *editor.Runtime, text: []const u8) !bool {
+        if (!ui.agentOwnsKeys()) return false;
+        const panel = ui.agent_shown orelse return false;
+        if (panel.asking.len == 0 or text.len != 1) return false;
+        const answer: editor.AgentAnswer = switch (text[0]) {
+            'y', 'Y' => .allow,
+            'a', 'A' => .allow_always,
+            'n', 'N' => .deny,
+            else => return false,
+        };
+        try rt.run(.{ .agent_answer = answer });
+        return true;
+    }
+
     /// Typed or pasted text for the prompt. A no-op unless `agentOwnsKeys`.
     pub fn agentText(ui: *Ui, text: []const u8) void {
         if (!ui.agentOwnsKeys()) return;

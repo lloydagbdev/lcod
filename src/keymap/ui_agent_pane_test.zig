@@ -124,3 +124,23 @@ test "the agent menu is on i: open, cancel, new thread" {
     }
     try testing.expect(found);
 }
+
+test "while the agent asks, y a and n answer it (in either case) and are not typed; nothing else is taken; with no question they are typed" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open();
+    try testing.expect(!(try fx.ui.agentAnswerKey(&fx.rt, "y"))); // nothing is asked: it is the person's text
+    // a question as the runtime would put it in the panel
+    fx.ui.agent_shown = .{ .configured = true, .asking = "allow Edit a.txt? y yes, a always, n no" };
+    try testing.expect(!(try fx.ui.agentAnswerKey(&fx.rt, "x"))); // not an answer
+    try testing.expect(!(try fx.ui.agentAnswerKey(&fx.rt, "yes"))); // more than one character: text
+    try testing.expect(try fx.ui.agentAnswerKey(&fx.rt, "y"));
+    try testing.expect(try fx.ui.agentAnswerKey(&fx.rt, "A"));
+    try testing.expect(try fx.ui.agentAnswerKey(&fx.rt, "N"));
+    // the status row says what is asked
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const view = (try fx.ui.agentView(arena.allocator(), 60, 8)).?;
+    try testing.expectEqualStrings("allow Edit a.txt? y yes, a always, n no", view.lines[view.lines.len - 2].text);
+}

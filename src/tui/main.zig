@@ -1950,7 +1950,9 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         const size = agentDockSize(ui);
         if (agentKeyOf(key)) |k| {
             try ui.agentKey(gpa, rt, k, size.cols, size.rows);
-        } else if (typedText(key)) |text| ui.agentText(text);
+        } else if (typedText(key)) |text| {
+            if (!try ui.agentAnswerKey(rt, text)) ui.agentText(text);
+        }
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and a dock is empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
         // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).

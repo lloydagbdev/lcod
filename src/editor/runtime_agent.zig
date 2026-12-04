@@ -30,6 +30,10 @@ pub const State = struct {
     /// The program of the stdio MCP server (`lcod-mcp`) the agent is given to read the editor with: `LCOD_MCP`, else what the host set (the one next to
     /// its own executable). Empty: the agent gets none. Borrowed from the arena.
     tools_command: []const u8 = "",
+    /// `LCOD_ACP_PERMISSIONS=ask`: the agent's permission requests are put to the person (`agent_answer`) instead of being refused.
+    ask: bool = false,
+    /// The keys of the requests waiting for the person, oldest first (the session holds the requests).
+    asking: std.ArrayList(u64) = .empty,
     /// `LCOD_ACP_MODEL`: the model to ask the agent for (`session/set_model`), as the agent names it. Empty: the agent's own choice. Borrowed from the arena.
     model: []const u8 = "",
     /// The running agent; null before the first send, after `agent_new_thread` and after the process ended.
@@ -52,6 +56,7 @@ pub const State = struct {
         for (s.row_ids.items) |id| if (id) |i| gpa.free(i);
         s.row_ids.deinit(gpa);
         if (s.waiting) |w| gpa.free(w);
+        s.asking.deinit(gpa);
         s.* = .{};
     }
 };
@@ -59,6 +64,7 @@ pub const State = struct {
 /// `LCOD_ACP`: the command line of the agent (`opencode acp`, or the fake in the tests). A value with no words means no agent.
 pub fn configure(s: *State, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !void {
     s.command = &.{};
+    s.ask = if (env.get("LCOD_ACP_PERMISSIONS")) |v| std.mem.eql(u8, std.mem.trim(u8, v, " \t\r\n"), "ask") else false;
     if (env.get("LCOD_MCP")) |m| s.tools_command = try arena.dupe(u8, m);
     s.model = if (env.get("LCOD_ACP_MODEL")) |m| try arena.dupe(u8, std.mem.trim(u8, m, " \t\r\n")) else "";
     const line = env.get("LCOD_ACP") orelse return;
@@ -90,8 +96,11 @@ pub fn run(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
                 try queueWaiting(rt, text);
             }
         },
+        .agent_answer => |answer| try answerOldest(rt, answer),
         .agent_cancel => {
             const client = rt.agent.client orelse return;
+            rt.agent.asking.clearRetainingCapacity(); // the session cancels what it holds
+            rt.agent.changes +|= 1;
             if (rt.agent.waiting) |w| {
                 // The session is still opening: the prompt was not sent, so there is no turn to stop on the agent's side; drop it.
                 rt.gpa.free(w);
@@ -105,6 +114,7 @@ pub fn run(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
         },
         .agent_new_thread => {
             if (rt.agent.command.len == 0) return;
+            rt.agent.asking.clearRetainingCapacity();
             clearRows(rt);
             if (rt.agent.waiting) |w| {
                 rt.gpa.free(w);
@@ -126,6 +136,7 @@ pub fn available(rt: *const Runtime, cmd: core.Command) bool {
     return switch (cmd) {
         .agent_send, .agent_new_thread => rt.agent.command.len > 0,
         .agent_cancel => rt.agent.running,
+        .agent_answer => rt.agent.asking.items.len > 0,
         else => false,
     };
 }
@@ -169,6 +180,13 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
             .plan => {},
             .permission => |key| {
                 const title = if (client.session.permission(key)) |p| p.tool.title else "";
+                if (rt.agent.ask) {
+                    try rt.agent.asking.append(rt.gpa, key);
+                    const asked = try std.fmt.allocPrint(rt.gpa, "asks: {s}", .{title});
+                    defer rt.gpa.free(asked);
+                    try addRow(rt, .note, asked);
+                    continue;
+                }
                 const text = try std.fmt.allocPrint(rt.gpa, "refused: {s}", .{title});
                 defer rt.gpa.free(text);
                 client.session.refusePermission(key) catch |err| try ignoreAcp(err);
@@ -209,11 +227,59 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
     }
 }
 
+/// The person's answer to the oldest question that is still held: the option of the kind asked for, else the closest one (always falls back to once; refusing
+/// to the first refusal, else the session's default).
+fn answerOldest(rt: *Runtime, answer: core.AgentAnswer) Runtime.Error!void {
+    const client = rt.agent.client orelse return;
+    while (rt.agent.asking.items.len > 0) {
+        const key = rt.agent.asking.orderedRemove(0);
+        const p = client.session.permission(key) orelse continue; // gone (the turn was cancelled)
+        const want: [2]acp.session.OptionKind = switch (answer) {
+            .allow => .{ .allow_once, .allow_always },
+            .allow_always => .{ .allow_always, .allow_once },
+            .deny => .{ .reject_once, .reject_always },
+        };
+        var chosen: ?[]const u8 = null;
+        for (want) |kind| {
+            for (p.options) |o| {
+                if (o.kind == kind) {
+                    chosen = o.id;
+                    break;
+                }
+            }
+            if (chosen != null) break;
+        }
+        const title = try rt.gpa.dupe(u8, p.tool.title);
+        defer rt.gpa.free(title);
+        if (chosen) |id| {
+            client.session.answerPermission(key, .{ .select = id }) catch |err| try ignoreAcp(err);
+        } else {
+            client.session.refusePermission(key) catch |err| try ignoreAcp(err);
+        }
+        const said = switch (answer) {
+            .allow => "allowed",
+            .allow_always => "allowed for the session",
+            .deny => "refused",
+        };
+        try addNote(rt, "{s}: {s}", .{ said, title });
+        client.push();
+        return;
+    }
+}
+
 /// The thread as rows in `arena`, with the flags a host needs.
 pub fn panel(rt: *const Runtime, arena: std.mem.Allocator) std.mem.Allocator.Error!panel_mod.Panel {
     const rows = try arena.alloc(Row, rt.agent.rows.items.len);
     for (rt.agent.rows.items, rows) |r, *out| out.* = .{ .kind = r.kind, .text = try arena.dupe(u8, r.text) };
-    return .{ .configured = rt.agent.command.len > 0, .running = rt.agent.running, .rows = rows };
+    var asking: []const u8 = "";
+    if (rt.agent.client) |client| {
+        for (rt.agent.asking.items) |key| {
+            const p = client.session.permission(key) orelse continue;
+            asking = try std.fmt.allocPrint(arena, "allow {s}{s}{s}? y yes, a always, n no", .{ if (p.tool.kind == .other) "" else @tagName(p.tool.kind), if (p.tool.kind == .other) "" else ": ", if (p.tool.title.len > 0) p.tool.title else "this" });
+            break;
+        }
+    }
+    return .{ .configured = rt.agent.command.len > 0, .running = rt.agent.running, .rows = rows, .asking = asking };
 }
 
 /// A number that moves whenever `panel` would answer differently (`State.changes`).

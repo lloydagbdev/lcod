@@ -361,3 +361,53 @@ test "a message carries the context before the person's text, and the thread sho
     try testing.expect(find(p, .agent, "Workspace root:"));
     try testing.expect(find(p, .agent, "|what is open?"));
 }
+
+fn asked(q: core.AgentPanel) bool {
+    return q.asking.len > 0;
+}
+
+test "with LCOD_ACP_PERMISSIONS=ask the agent's request waits for the person, who allows it or refuses it" {
+    var fx: Fx = undefined;
+    try fx.init("edit");
+    defer fx.deinit();
+    fx.rt.agent.ask = true;
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "a" });
+    try testing.expect(!fx.rt.available(.{ .agent_answer = .allow })); // nothing is asked yet
+    try fx.rt.run(.{ .agent_send = "change it" });
+    const q = try fx.until(asked);
+    try testing.expect(q.running); // the turn waits for the answer
+    try testing.expect(std.mem.indexOf(u8, q.asking, "Edit a.txt") != null);
+    try testing.expect(std.mem.indexOf(u8, q.asking, "y yes") != null);
+    try testing.expect(find(q, .note, "asks: Edit a.txt"));
+    try testing.expect(fx.rt.available(.{ .agent_answer = .deny }));
+
+    try fx.rt.run(.{ .agent_answer = .allow }); // the fake then tries to write, which lcod still refuses: the permission is the agent's, the write seam is lcod's
+    const p = try fx.until(idle);
+    try testing.expect(find(p, .note, "allowed: Edit a.txt"));
+    try testing.expectEqualStrings("", p.asking);
+    try testing.expect(!fx.rt.available(.{ .agent_answer = .allow }));
+    var buf: [8]u8 = undefined;
+    try testing.expectEqualStrings("a", try fx.tmp.dir.readFile(testing.io, "a.txt", &buf));
+}
+
+test "a refused question ends the call, and cancelling a turn drops the questions" {
+    var fx: Fx = undefined;
+    try fx.init("edit");
+    defer fx.deinit();
+    fx.rt.agent.ask = true;
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "a" });
+    try fx.rt.run(.{ .agent_send = "change it" });
+    _ = try fx.until(asked);
+    try fx.rt.run(.{ .agent_answer = .deny });
+    const p = try fx.until(idle);
+    try testing.expect(find(p, .note, "refused: Edit a.txt"));
+    try testing.expect(find(p, .tool, "failed"));
+
+    // a second turn, cancelled while it asks
+    try fx.rt.run(.{ .agent_send = "again" });
+    _ = try fx.until(asked);
+    try fx.rt.run(.agent_cancel);
+    const c = try fx.until(idle);
+    try testing.expectEqualStrings("", c.asking);
+    try testing.expect(!fx.rt.available(.{ .agent_answer = .allow }));
+}

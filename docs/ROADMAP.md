@@ -62,10 +62,10 @@ context is one line. Tried against the real `opencode acp` (model setting and a 
 (the editor has no read-only buffer yet): a departure from decision 5 of the design.
 
 - **Now**
-  1. What opencode's own tools do outside lcod's control (they edit files without asking lcod: check its permission settings, and decide whether lcod
-     should refuse them with `session/request_permission` answers once permissions are interactive).
-  2. Interactive permissions: ask the person, with the diff, instead of refusing.
-  3. Review of a proposal as a diff (today one line: who, why, the first edit), in the diff pane; proposals in the agent pane's thread.
+  1. Interactive permissions are in (`LCOD_ACP_PERMISSIONS=ask`, answered with `y`, `a`, `n`; tried with opencode set to ask). Left: show the diff of an edit
+     with the question, make asking the default once it is comfortable, a way to see and change what "always" granted. opencode's defaults edit and run commands
+     without asking lcod (its own `permission` setting decides): say so in the first-run help.
+  2. Review of a proposal as a diff (today one line: who, why, the first edit), in the diff pane; proposals in the agent pane's thread.
 - **Next**
   4. The pane in the desktop editor (the model and `Ui` methods are shared; paint and key routing), and the review and accept keys there.
   5. Marks of agents drawn apart (gutter glyph, picker grouped by author and status), status changes (`resolved`, `dismissed`), mark events in

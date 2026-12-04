@@ -202,6 +202,7 @@ fn prefixFor(kind: editor.AgentRowKind) struct { text: []const u8, tone: Tone } 
 /// The words of the status row.
 fn statusText(panel: editor.AgentPanel) []const u8 {
     if (!panel.configured) return "no agent: set LCOD_ACP";
+    if (panel.asking.len > 0) return panel.asking;
     if (panel.running) return "working... (Esc stops it)";
     return "";
 }

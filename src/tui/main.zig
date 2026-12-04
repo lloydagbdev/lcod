@@ -17,6 +17,8 @@ const std = @import("std");
 const vaxis = @import("vaxis");
 const editor = @import("editor");
 const keymap = @import("keymap");
+const listen = @import("listen");
+const Listening = @import("listening.zig").Listening;
 const chrome = @import("chrome.zig");
 const syntax_style = @import("syntax_style.zig");
 const builtin = @import("builtin");
@@ -65,6 +67,8 @@ pub const Event = union(enum) {
     /// The terminal's light or dark theme changed, or this is its answer to the subscription.
     color_scheme: vaxis.Color.Scheme,
     tick,
+    /// A peer of the listener (`--listen`) sent something: `main` serves it before it gives events to `State.handle`, which has nothing to do with it.
+    remote,
 };
 
 /// The clipboard of a terminal editor: a register in the editor (what Ctrl+V pastes, since a terminal cannot be asked for
@@ -286,7 +290,7 @@ fn segmentStyle(seg: editor.Segment, look: chrome.Look) vaxis.Style {
         if (class == .comment) style.italic = true;
     }
     if (seg.mark) |kind| switch (kind) {
-        .syntax, .breakpoint, .execution, .user_mark => {},
+        .syntax, .breakpoint, .execution, .user_mark, .proposal => {},
         .pair => {
             // The bracket pair next to the caret: attributes only, so the text keeps its syntax colour (the colour story is closed).
             style.bold = true;
@@ -516,13 +520,13 @@ fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look) vax
     if (tints) |t| {
         switch (tone) {
             .badge_select, .badge_carets => return badgeStyle(t.badge_select),
-            .badge_rec => return badgeStyle(t.badge_rec),
+            .badge_rec, .badge_listen => return badgeStyle(t.badge_rec), // attached programs are as much to notice as a recording
             .badge_leader => return badgeStyle(t.badge_leader),
             else => {},
         }
     } else switch (tone) {
         // No colours: the badges are bold reverse video, like the bar they sit on.
-        .badge_select, .badge_carets, .badge_rec, .badge_leader => return .{ .reverse = true, .bold = true },
+        .badge_select, .badge_carets, .badge_rec, .badge_leader, .badge_listen => return .{ .reverse = true, .bold = true },
         else => {},
     }
     var out: vaxis.Style = switch (tone) {
@@ -533,7 +537,7 @@ fn toneStyle(tone: keymap.status.Tone, base: vaxis.Style, look: chrome.Look) vax
         .bad => .{ .fg = .{ .index = 1 }, .bold = true },
         .warn => .{ .fg = .{ .index = 3 } },
         .info => .{ .fg = .{ .index = 4 } },
-        .badge_select, .badge_carets, .badge_rec, .badge_leader => unreachable, // returned above
+        .badge_select, .badge_carets, .badge_rec, .badge_leader, .badge_listen => unreachable, // returned above
     };
     if (out.bg == .default) out.bg = base.bg;
     out.reverse = base.reverse;
@@ -559,7 +563,7 @@ fn globalToneStyle(tone: keymap.status.Tone, look: chrome.Look) vaxis.Style {
         .bad => .{ .fg = .{ .index = 1 }, .bold = true },
         .warn => .{ .fg = .{ .index = 3 } },
         .info => .{ .fg = .{ .index = 4 } },
-        .badge_select, .badge_carets, .badge_rec, .badge_leader => globalBadgeStyle(tone, tints),
+        .badge_select, .badge_carets, .badge_rec, .badge_leader, .badge_listen => globalBadgeStyle(tone, tints),
     };
 }
 
@@ -568,14 +572,14 @@ fn globalToneStyle(tone: keymap.status.Tone, look: chrome.Look) vaxis.Style {
 fn globalBadgeStyle(tone: keymap.status.Tone, tints: ?chrome.Tints) vaxis.Style {
     if (tints) |t| {
         const badge = switch (tone) {
-            .badge_rec => t.badge_rec,
+            .badge_rec, .badge_listen => t.badge_rec,
             .badge_leader => t.badge_leader,
             else => t.badge_select,
         };
         return .{ .fg = rgbOf(badge.bg), .bold = true };
     }
     const index: u8 = switch (tone) {
-        .badge_rec => 1,
+        .badge_rec, .badge_listen => 1,
         .badge_leader => 3,
         else => 4,
     };
@@ -618,7 +622,7 @@ test "plain chrome (like vi): reverse video bar, no caret-line tint, palette gre
     try std.testing.expect(onCurrentLine(.{ .fg = .{ .index = 5 } }, plain_look).bg == .default); // nothing is tinted
     try std.testing.expect(statusBase(plain_look).reverse);
     try std.testing.expect(statusBase(mono_look).reverse);
-    for ([_]keymap.status.Tone{ .badge_select, .badge_rec, .badge_leader, .badge_carets }) |b| {
+    for ([_]keymap.status.Tone{ .badge_select, .badge_rec, .badge_leader, .badge_carets, .badge_listen }) |b| {
         const own = toneStyle(b, statusBase(plain_look), plain_look);
         try std.testing.expect(own.reverse and own.bold);
         try std.testing.expect(toneStyle(b, statusBase(mono_look), mono_look).reverse);
@@ -1517,7 +1521,8 @@ fn drawBars(
 /// line on the left, or the message in their place; the states and the chord in progress on the right.
 fn drawGlobalBar(win: vaxis.Window, snap: *const editor.Snapshot, ui: *const keymap.Ui, frame: std.mem.Allocator, look: chrome.Look) !void {
     const row = win.child(.{ .y_off = @intCast(win.height -| 1), .height = 1 });
-    const bar = try keymap.status.global(frame, snap, ui.message.items, ui.chord.active(), ui.home);
+    var peer_names: [256]u8 = undefined; // who the listener says is attached (`--listen`)
+    const bar = try keymap.status.globalWith(frame, snap, ui.message.items, ui.chord.active(), ui.home, ui.listenerStatus(&peer_names));
     try drawBar(row, bar, .{}, look, .global, true, frame);
 }
 
@@ -2276,6 +2281,7 @@ pub const State = struct {
                 st.vx.queryColor(st.out, .fg) catch {};
                 st.vx.queryColor(st.out, .bg) catch {};
             },
+            .remote => return false,
             .tick => {
                 try st.rt.poll();
                 // A tick that found nothing changed draws nothing; the agent thread is the one change the runtime reports no event for.
@@ -2323,12 +2329,50 @@ const Trace = struct {
     }
 };
 
+/// What the listener's doorbell calls from its threads: queues one `.remote` event in the loop (vaxis's queue is thread-safe), and says whether it was queued.
+fn postRemote(ctx: *anyopaque) bool {
+    const loop: *vaxis.Loop(Event) = @ptrCast(@alignCast(ctx));
+    return loop.tryPostEvent(.remote) catch false;
+}
+
+// What the keymap's listener actions and the status bar ask of the terminal editor's listener (`keymap.ListenControl`). `ctx` is the optional that holds it, so stopping
+// listening is making it null.
+fn listenStatus(ctx: *anyopaque, names: []u8) keymap.status.Listener {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.status(names) else .{};
+}
+
+fn listenDrop(ctx: *anyopaque) usize {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.dropAll() else 0;
+}
+
+fn listenAllow(ctx: *anyopaque) void {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    if (l.*) |*live| live.allow();
+}
+
+fn listenStop(ctx: *anyopaque) void {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    if (l.*) |*live| {
+        live.deinit();
+        l.* = null;
+    }
+}
+
+/// Reports the runtime's events (`Ui.reportEvents` clears them) after the listener has copied them: the only place the listener looks at them, so each is told once.
+fn reportEvents(listening: *?Listening, ui: *keymap.Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+    if (listening.*) |*l| try l.observe(rt);
+    try ui.reportEvents(gpa, rt);
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
 
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cli_buffer: [4096]u8 = undefined;
+    var listen_requested = false;
     const files = switch (try keymap.cli.parse(init.arena.allocator(), args)) {
         .version => {
             var out = std.Io.File.stdout().writerStreaming(io, &cli_buffer);
@@ -2347,6 +2391,10 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(2);
         },
         .embed => |files| return embed.run(init, files),
+        .listen => |files| blk: {
+            listen_requested = true;
+            break :blk files;
+        },
         .run => |files| files,
     };
 
@@ -2385,6 +2433,31 @@ pub fn main(init: std.process.Init) !void {
     if (init.environ_map.get("LCOD_NO_RECOVERY") == null) try rt.recoverEnable();
     rt.vcs.enabled = init.environ_map.get("LCOD_NO_VCS") == null;
 
+    // `--listen`: the socket other programs read the editor through (`docs/design-listen.md`). Failing to listen is a note after the first frame, and the editor is the same
+    // without it. Declared after the runtime and the loop, so it is stopped before either goes.
+    var listening: ?Listening = null;
+    var listen_note: ?[]u8 = null;
+    defer if (listen_note) |n| gpa.free(n);
+    defer if (listening) |*l| l.deinit();
+    if (listen_requested) {
+        // the directory must be absolute: a relative one would mean a different place for every working directory
+        const runtime_dir = init.environ_map.get("XDG_RUNTIME_DIR") orelse "";
+        if (runtime_dir.len > 0 and runtime_dir[0] == '/') {
+            const dir = runtime_dir;
+            listening = @as(Listening, undefined); // the transport's threads hold its address: started in place
+            var ignore_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const global_ignore = @import("listening.zig").globalIgnorePath(&ignore_buf, init.environ_map.get("XDG_CONFIG_HOME"), init.environ_map.get("HOME"));
+            if (listening.?.start(gpa, io, dir, rt.root, global_ignore, &loop, postRemote)) |_| {
+                listen_note = std.fmt.allocPrint(gpa, "listening: {s}", .{listening.?.socketPath()}) catch null;
+            } else |err| {
+                listening = null;
+                listen_note = std.fmt.allocPrint(gpa, "not listening: {s}", .{@errorName(err)}) catch null;
+            }
+        } else {
+            listen_note = std.fmt.allocPrint(gpa, "not listening: XDG_RUNTIME_DIR is not set to an absolute path", .{}) catch null;
+        }
+    }
+
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
     defer term_clipboard.register.deinit();
     var ui: keymap.Ui = .{ .clipboard = term_clipboard.clipboard() };
@@ -2395,6 +2468,8 @@ pub fn main(init: std.process.Init) !void {
         init.environ_map.get("USERPROFILE") orelse ""
     else
         init.environ_map.get("HOME") orelse "");
+    // the status bar says who is attached, and two actions cut them off (`keymap.ListenControl`): only when this editor listens
+    if (listening != null) ui.listen = .{ .ctx = &listening, .status = listenStatus, .drop = listenDrop, .allow = listenAllow, .stop = listenStop };
     // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `LCOD_SYNTAX` names, else the settings
     // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;
@@ -2472,9 +2547,17 @@ pub fn main(init: std.process.Init) !void {
                 wheel_lines += if (event.mouse.button == .wheel_up) -3 else 3;
             }
             // a tick that changed nothing skips the report and the frame, not the rest of the batch
-            if (try state.handle(event)) {
+            // peers of the listener are served here, on the editor's thread: on the doorbell, and on every tick in case a doorbell was dropped
+            const remote = event == .remote;
+            if (remote or event == .tick) {
+                if (listening) |*l| {
+                    l.serve(&rt);
+                    if (l.attachedChanged()) acted = true; // the bar says who is attached: it is drawn again when that changes
+                }
+            }
+            if (!remote and try state.handle(event)) {
                 acted = true;
-                if (first_frame) try ui.reportEvents(gpa, &rt);
+                if (first_frame) try reportEvents(&listening, &ui, gpa, &rt);
                 if (!ui.running) break;
                 // a parse left unfinished: the next slice does not wait for the next tick
                 if (rt.busy()) _ = loop.tryPostEvent(.tick) catch false;
@@ -2485,7 +2568,7 @@ pub fn main(init: std.process.Init) !void {
         }
         const had_wheel = state.wheel.target != null;
         try state.flushWheel();
-        if (had_wheel) try ui.reportEvents(gpa, &rt);
+        if (had_wheel) try reportEvents(&listening, &ui, gpa, &rt);
 
         var draw_us: u64 = 0;
         if (acted and ui.running) {
@@ -2502,7 +2585,7 @@ pub fn main(init: std.process.Init) !void {
             // What opening the files said is reported once the first frame is on the screen, and the next tick draws it: a
             // message takes the place's line in the status bar, and the first frame shows the place as usual.
             if (first_frame and !startup_reported) {
-                try ui.reportEvents(gpa, &rt);
+                try reportEvents(&listening, &ui, gpa, &rt);
                 startup_reported = true;
                 rt.redraw = true;
             }
@@ -2521,6 +2604,12 @@ pub fn main(init: std.process.Init) !void {
                 try rt.setNote("{s}", .{problem});
                 gpa.free(problem);
                 bindings_problem = null;
+            }
+        } else if (listen_note) |note| {
+            if (first_frame and ui.running) {
+                try rt.setNote("{s}", .{note});
+                gpa.free(note);
+                listen_note = null;
             }
         }
         const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));

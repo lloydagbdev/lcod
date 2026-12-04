@@ -28,6 +28,11 @@ pub const Info = struct {
     path: ?[]const u8,
     /// The file changed (or went away) on disk while the buffer had unsaved changes: a save would overwrite it.
     conflict: bool,
+    /// The buffer's text version (`Runtime.versionOf`): it changes whenever the text does, and a peer that read the text at one version knows by it whether what it
+    /// holds is still what the buffer holds.
+    version: u64,
+    /// The size of the text in bytes.
+    bytes: usize,
 };
 
 /// What a file looked like when it was last read or written. A change in either means it changed on disk.
@@ -207,6 +212,8 @@ pub const Workspace = struct {
             .current = i == ws.cur,
             .path = e.path,
             .conflict = e.conflict,
+            .version = e.ed.textVersion(),
+            .bytes = e.ed.text().len(),
         };
         return out;
     }

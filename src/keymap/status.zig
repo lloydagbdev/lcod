@@ -23,6 +23,8 @@ pub const Tone = enum {
     badge_rec,
     badge_leader,
     badge_carets,
+    /// Programs are attached to the editor through its listener (`--listen`): the one thing in the bar a user must not miss.
+    badge_listen,
     /// A message of the editor's own (saved, not found, ...), shown instead of the place.
     message,
 };
@@ -66,6 +68,36 @@ pub fn diagnosticWord(kind: editor.DecorationKind) []const u8 {
         .diagnostic_info => "info",
         else => "hint",
     };
+}
+
+/// What the bar says of the editor's listener (`lcod --listen`). The host fills it from what it listens with; the default is a host that does not.
+pub const Listener = struct {
+    listening: bool = false,
+    /// It listens and turns every new connection away (the user disconnected the agents): `Alt+K i r` lets them in again.
+    paused: bool = false,
+    /// How many programs are attached, and their names joined with ", " (for display only: a program names itself).
+    peers: usize = 0,
+    names: []const u8 = "",
+};
+
+/// The most of the peers' names the bar shows: the rest is left out, not cut in the middle of a name.
+pub const max_names_shown: usize = 40;
+
+/// Who is attached, first among the global bar's states (a long message, or a narrow window, must not push it out of sight): nothing for a host that
+/// does not listen, `listening`, `listening (paused)`, or `AGENTS {n}: {names}` in a tone that is noticed, since attached programs read the buffers.
+fn listening(frame: std.mem.Allocator, right: *std.ArrayList(Part), listener: Listener) !void {
+    if (!listener.listening) return;
+    if (listener.paused) return state(frame, right, .notice, "listening (paused)");
+    if (listener.peers == 0) return state(frame, right, .dim, "listening");
+    const names = shown(listener.names);
+    try state(frame, right, .badge_listen, try std.fmt.allocPrint(frame, "AGENTS {d}: {s}{s}", .{ listener.peers, names, if (names.len < listener.names.len) ", ..." else "" }));
+}
+
+/// The names that fit `max_names_shown`, whole names only.
+fn shown(names: []const u8) []const u8 {
+    if (names.len <= max_names_shown) return names;
+    const cut = std.mem.lastIndexOf(u8, names[0..max_names_shown], ", ") orelse return names[0..0];
+    return names[0..cut];
 }
 
 /// A bar with a left side and a right side: the host draws `left` from the left edge and `right` ending at the right edge (the parts carry their own margins: a space first on the
@@ -131,6 +163,11 @@ fn isSep(c: u8) bool {
 /// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `CRLF`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
 /// progress. Allocated from `frame`.
 pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool, home: []const u8) !Bar {
+    return globalWith(frame, snap, message, leader, home, .{});
+}
+
+/// `global` with what the editor's listener is doing (`Listener`).
+pub fn globalWith(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool, home: []const u8, listener: Listener) !Bar {
     var left: std.ArrayList(Part) = .empty;
     try left.append(frame, .{ .text = " ", .tone = .plain });
     if (message.len > 0) {
@@ -164,6 +201,7 @@ pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: [
         }
     }
     var right: std.ArrayList(Part) = .empty;
+    try listening(frame, &right, listener);
     if (snap.selection_count > 1) try state(frame, &right, .badge_carets, try std.fmt.allocPrint(frame, "{d} carets", .{snap.selection_count}));
     if (snap.selecting) try state(frame, &right, .badge_select, "SELECT");
     if (snap.recording) try state(frame, &right, .badge_rec, "REC");
@@ -362,4 +400,44 @@ test "where the view is in the text: All, Top, Bot, or how much of the rest is a
         .{ .top = 0, .visible = 0, .total = 5, .want = "Top" },
     };
     for (cases) |c| try std.testing.expectEqualStrings(c.want, try scrollPlace(a, c.top, c.visible, c.total));
+}
+
+test "the global bar says that the editor listens, and who is attached, and clips a long list at a whole name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    snap.name = "main.zig";
+
+    // a host that does not listen: the bar is as it was
+    const plain = try global(a, &snap, "", false, "");
+    try std.testing.expectEqualStrings("● ", try joined(a, plain.right));
+
+    const idle = try globalWith(a, &snap, "", false, "", .{ .listening = true });
+    try std.testing.expectEqualStrings("listening  ● ", try joined(a, idle.right));
+    try std.testing.expect(hasTone(idle.right, .dim, "listening"));
+
+    const two = try globalWith(a, &snap, "", false, "", .{ .listening = true, .peers = 2, .names = "claude-code, opencode" });
+    try std.testing.expect(hasTone(two.right, .badge_listen, "AGENTS 2: claude-code, opencode"));
+
+    const many = try globalWith(a, &snap, "", false, "", .{ .listening = true, .peers = 5, .names = "claude-code, opencode, a-long-name-one, a-long-name-two" });
+    try std.testing.expect(hasTone(many.right, .badge_listen, "AGENTS 5: claude-code, opencode, a-long-name-one, ..."));
+    // a single name longer than the room is left out and the count is still told
+    const long_name: [60]u8 = @splat('x');
+    const huge = try globalWith(a, &snap, "", false, "", .{ .listening = true, .peers = 1, .names = &long_name });
+    try std.testing.expect(hasTone(huge.right, .badge_listen, "AGENTS 1: , ..."));
+
+    // paused: it listens, and refuses; the bar says so, in a tone that is noticed, since agents that want in are being turned away
+    const paused = try globalWith(a, &snap, "", false, "", .{ .listening = true, .paused = true });
+    try std.testing.expectEqualStrings("listening (paused)  ● ", try joined(a, paused.right));
+    try std.testing.expect(hasTone(paused.right, .notice, "listening (paused)"));
+
+    // a message of the editor's own replaces the left side and does not hide who is attached
+    const said = try globalWith(a, &snap, "saved", false, "", .{ .listening = true, .peers = 1, .names = "a" });
+    try std.testing.expect(hasTone(said.left, .message, "saved"));
+    try std.testing.expect(hasTone(said.right, .badge_listen, "AGENTS 1: a"));
+    const lead = try globalWith(a, &snap, "", true, "", .{ .listening = true, .peers = 1, .names = "a" });
+    try std.testing.expect(hasTone(lead.right, .badge_listen, "AGENTS 1: a"));
+    try std.testing.expect(hasTone(lead.right, .badge_leader, "LEADER"));
 }

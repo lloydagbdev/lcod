@@ -15,6 +15,19 @@ const guards = @import("guards.zig");
 const file_info = @import("file_info.zig");
 const path_complete = @import("path_complete.zig");
 
+/// What a host that listens (`docs/design-listen.md`) gives the keymap: plain functions, because the keymap knows nothing of sockets.
+pub const ListenControl = struct {
+    ctx: *anyopaque,
+    /// Whether it listens now and who is attached; the names (joined with ", ") are written into `names`.
+    status: *const fn (ctx: *anyopaque, names: []u8) keymap.status.Listener,
+    /// Closes the connection of every peer and refuses new ones until `allow`; how many there were.
+    drop: *const fn (ctx: *anyopaque) usize,
+    /// Accepts connections again.
+    allow: *const fn (ctx: *anyopaque) void,
+    /// Stops listening: the socket is closed and removed.
+    stop: *const fn (ctx: *anyopaque) void,
+};
+
 pub const Ui = struct {
     /// The user's home folder as the host got it from its environment ("" when it has none): the global bar shows the root as `~/...` under it.
     home: []const u8 = "",
@@ -104,6 +117,9 @@ pub const Ui = struct {
     terminal_supported: bool = false,
     /// What a chord, the palette or a pane command asked of the host's terminals, until it takes it (`takeTerminalRequest`).
     terminal_request: ?TerminalRequest = null,
+    /// What the host listens with, when it does (`lcod --listen` in the terminal editor): the bar says who is attached, and two actions cut them off. Null in a host that
+    /// does not listen, whose actions then say so.
+    listen: ?ListenControl = null,
     /// The panes (split views): the tree of which view is drawn where (`keymap.panes`), made on the first `syncPanes`. The host says how big the place for
     /// the panes is (`setPaneArea`) and draws each of `placedPanes`; the core's views are what `syncPanes` follows.
     panes: ?keymap.panes.Layout = null,
@@ -660,6 +676,12 @@ pub const Ui = struct {
         return ui.question != null or ui.picker.open or ui.files.open or ui.prompt.open or ui.finder.open;
     }
 
+    /// What the status bar says of the listener, for the frame about to be drawn: `names` is the room the names are written into. A host that does not listen says nothing.
+    pub fn listenerStatus(ui: *const Ui, names: []u8) keymap.status.Listener {
+        const l = ui.listen orelse return .{};
+        return l.status(l.ctx, names);
+    }
+
     pub fn say(ui: *Ui, gpa: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
         ui.message.clearRetainingCapacity();
         try ui.message.print(gpa, fmt, args);
@@ -1205,6 +1227,32 @@ pub const Ui = struct {
                         return ui.say(gpa, "no name under the caret to rename", .{});
                     defer gpa.free(word);
                     try ui.prompt.show(gpa, .rename, word);
+                },
+                .listen_drop => {
+                    var names: [256]u8 = undefined;
+                    const l = ui.listen orelse return ui.say(gpa, "not listening here: the terminal editor does, started with --listen", .{});
+                    const st = l.status(l.ctx, &names);
+                    if (!st.listening) return ui.say(gpa, "not listening", .{});
+                    if (st.paused) return ui.say(gpa, "already paused: Alt+K i r lets agents connect again", .{});
+                    const n = l.drop(l.ctx);
+                    if (n == 0) return ui.say(gpa, "no program is attached; new connections are refused until Alt+K i r", .{});
+                    try ui.say(gpa, "disconnected {d} program{s}; new connections are refused until Alt+K i r", .{ n, if (n == 1) "" else "s" });
+                },
+                .listen_resume => {
+                    var names: [256]u8 = undefined;
+                    const l = ui.listen orelse return ui.say(gpa, "not listening here: the terminal editor does, started with --listen", .{});
+                    const st = l.status(l.ctx, &names);
+                    if (!st.listening) return ui.say(gpa, "not listening", .{});
+                    if (!st.paused) return ui.say(gpa, "not paused: agents may connect", .{});
+                    l.allow(l.ctx);
+                    try ui.say(gpa, "agents may connect again", .{});
+                },
+                .listen_stop => {
+                    var names: [256]u8 = undefined;
+                    const l = ui.listen orelse return ui.say(gpa, "not listening here: the terminal editor does, started with --listen", .{});
+                    if (!l.status(l.ctx, &names).listening) return ui.say(gpa, "not listening", .{});
+                    l.stop(l.ctx);
+                    try ui.say(gpa, "stopped listening: the socket is closed", .{});
                 },
                 .syntax_next_density => try ui.cycleSyntax(gpa, .density),
                 .syntax_next_variant => try ui.cycleSyntax(gpa, .variant),
@@ -4367,4 +4415,105 @@ test "copy path and copy relative path of the current file; a buffer with no fil
     try std.testing.expectEqualStrings("src" ++ std.fs.path.sep_str ++ "nowhere.txt", mem.text.items);
     try ui.runBinding(gpa, &rt, .{ .shell = .copy_path });
     try std.testing.expectEqualStrings(rt.currentPath().?, mem.text.items);
+}
+
+/// A listener for the tests below: what it says, and what was asked of it.
+const FakeListener = struct {
+    listening: bool = true,
+    paused: bool = false,
+    peers: usize = 2,
+    names: []const u8 = "claude-code, opencode",
+    dropped: usize = 0,
+    allowed: usize = 0,
+    stopped: usize = 0,
+
+    fn control(f: *FakeListener) ListenControl {
+        return .{ .ctx = f, .status = status, .drop = drop, .allow = allow, .stop = stop };
+    }
+
+    fn status(ctx: *anyopaque, names: []u8) keymap.status.Listener {
+        const f: *FakeListener = @ptrCast(@alignCast(ctx));
+        const n = @min(names.len, f.names.len);
+        @memcpy(names[0..n], f.names[0..n]);
+        return .{ .listening = f.listening, .paused = f.paused, .peers = f.peers, .names = names[0..n] };
+    }
+
+    fn drop(ctx: *anyopaque) usize {
+        const f: *FakeListener = @ptrCast(@alignCast(ctx));
+        f.dropped += 1;
+        f.paused = true;
+        const n = f.peers;
+        f.peers = 0;
+        return n;
+    }
+
+    fn allow(ctx: *anyopaque) void {
+        const f: *FakeListener = @ptrCast(@alignCast(ctx));
+        f.allowed += 1;
+        f.paused = false;
+    }
+
+    fn stop(ctx: *anyopaque) void {
+        const f: *FakeListener = @ptrCast(@alignCast(ctx));
+        f.stopped += 1;
+        f.listening = false;
+        f.paused = false;
+        f.peers = 0;
+    }
+};
+
+test "the listener's actions: disconnect pauses, resume allows, stop closes; a host that does not listen says so" {
+    const gpa = std.testing.allocator;
+    var rt = try editor.Runtime.init(gpa, std.testing.io, ".", "x", "");
+    defer rt.deinit();
+
+    var plain: Ui = .{};
+    defer plain.deinit(gpa);
+    for ([_]keymap.Shell{ .listen_drop, .listen_resume, .listen_stop }) |action| {
+        try plain.runBinding(gpa, &rt, .{ .shell = action });
+        try std.testing.expect(std.mem.indexOf(u8, plain.message.items, "not listening here") != null);
+    }
+    var buf: [64]u8 = undefined;
+    try std.testing.expect(!plain.listenerStatus(&buf).listening);
+
+    var fake: FakeListener = .{};
+    var ui: Ui = .{ .listen = fake.control() };
+    defer ui.deinit(gpa);
+    const before = ui.listenerStatus(&buf);
+    try std.testing.expect(before.listening and !before.paused);
+    try std.testing.expectEqual(@as(usize, 2), before.peers);
+    try std.testing.expectEqualStrings("claude-code, opencode", before.names);
+
+    // resuming what is not paused changes nothing
+    try ui.runBinding(gpa, &rt, .{ .shell = .listen_resume });
+    try std.testing.expectEqualStrings("not paused: agents may connect", ui.message.items);
+    try std.testing.expectEqual(@as(usize, 0), fake.allowed);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .listen_drop });
+    try std.testing.expectEqualStrings("disconnected 2 programs; new connections are refused until Alt+K i r", ui.message.items);
+    try std.testing.expect(ui.listenerStatus(&buf).paused);
+    try ui.runBinding(gpa, &rt, .{ .shell = .listen_drop });
+    try std.testing.expectEqualStrings("already paused: Alt+K i r lets agents connect again", ui.message.items);
+    try std.testing.expectEqual(@as(usize, 1), fake.dropped); // the second one asked nothing of the listener
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .listen_resume });
+    try std.testing.expectEqualStrings("agents may connect again", ui.message.items);
+    try std.testing.expect(!ui.listenerStatus(&buf).paused);
+
+    // with nobody attached, a disconnect still pauses, and says so
+    try ui.runBinding(gpa, &rt, .{ .shell = .listen_drop });
+    try std.testing.expectEqualStrings("no program is attached; new connections are refused until Alt+K i r", ui.message.items);
+    try std.testing.expectEqual(@as(usize, 2), fake.dropped);
+
+    try ui.runBinding(gpa, &rt, .{ .shell = .listen_stop });
+    try std.testing.expectEqualStrings("stopped listening: the socket is closed", ui.message.items);
+    try std.testing.expectEqual(@as(usize, 1), fake.stopped);
+    // it no longer listens: all three say so, and nothing more is asked of it
+    for ([_]keymap.Shell{ .listen_drop, .listen_resume, .listen_stop }) |action| {
+        try ui.runBinding(gpa, &rt, .{ .shell = action });
+        try std.testing.expectEqualStrings("not listening", ui.message.items);
+    }
+    try std.testing.expectEqual(@as(usize, 1), fake.stopped);
+    try std.testing.expectEqual(@as(usize, 2), fake.dropped);
+    try std.testing.expect(!ui.listenerStatus(&buf).listening);
 }

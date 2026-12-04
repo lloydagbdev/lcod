@@ -469,6 +469,34 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    // What a program that is not the user may ask of a running editor (read-only ops, sessions, the sequence of events): host code both interfaces share.
+    // It reaches the editor only through `Runtime`, and the protocol only for its MessagePack reader and writer. The terminal editor imports it; the desktop editor does not yet.
+    const listen = b.createModule(.{
+        .root_source_file = b.path("src/listen/root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+            .{ .name = "protocol", .module = protocol },
+            .{ .name = "vcs", .module = vcs },
+        },
+    });
+
+    // `lcod-mcp`: an MCP server (standard input and output) that lets an agent read a running editor started with `--listen`. A client of the protocol and nothing else:
+    // it imports no editor code. Built and installed by `zig build mcp` (not by the default install: it is experimental).
+    const mcp = b.addExecutable(.{
+        .name = "lcod-mcp",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/mcp/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "protocol", .module = protocol },
+                .{ .name = "build_options", .module = build_options.createModule() },
+            },
+        }),
+    });
+    b.step("mcp", "Build lcod-mcp, the MCP server for agents, into zig-out/bin").dependOn(&b.addInstallArtifact(mcp, .{}).step);
+
     // The desktop editor, on gris: `lcod-desktop`, and `zig build run-desktop`.
     const desktop = b.addExecutable(.{
         .name = "lcod-desktop",
@@ -502,6 +530,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "vaxis", .module = vaxis },
                 .{ .name = "editor", .module = editor },
                 .{ .name = "keymap", .module = keymap },
+                .{ .name = "listen", .module = listen },
                 .{ .name = "protocol", .module = protocol },
                 .{ .name = "build_options", .module = build_options.createModule() },
             },
@@ -531,6 +560,8 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check", "Compile the desktop and terminal editors without running them");
     check_step.dependOn(&desktop.step);
     check_step.dependOn(&tui.step);
+    // the adapter for agents has no Windows build yet (it looks for editors by a pid and a unix socket)
+    if (target.result.os.tag != .windows) check_step.dependOn(&mcp.step);
 
     const test_step = b.step("test", "Run tests");
     // the editor's own tests also know where the fake language server is (the module is the same file, with one import more)
@@ -547,6 +578,30 @@ pub fn build(b: *std.Build) void {
         },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = editor_tests })).step);
+    // the listener's tests run against a real runtime and the fake language server
+    const listen_tests = b.createModule(.{
+        .root_source_file = b.path("src/listen/root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+            .{ .name = "protocol", .module = protocol },
+            .{ .name = "vcs", .module = vcs },
+            .{ .name = "test_options", .module = editor_test_options.createModule() },
+        },
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = listen_tests })).step);
+    // the adapter's tests: its own, and an end-to-end one against a real runtime and transport (so this root imports the editor and the listener)
+    const mcp_tests = b.createModule(.{
+        .root_source_file = b.path("src/mcp/test_root.zig"),
+        .target = target,
+        .imports = &.{
+            .{ .name = "editor", .module = editor },
+            .{ .name = "listen", .module = listen },
+            .{ .name = "protocol", .module = protocol },
+            .{ .name = "build_options", .module = build_options.createModule() },
+        },
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mcp_tests })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = syntax })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rpc })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vcs })).step);
@@ -679,6 +734,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "options", .module = tui_options.createModule() },
+                .{ .name = "protocol", .module = protocol },
             },
         }),
     }));

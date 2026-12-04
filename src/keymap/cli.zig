@@ -12,6 +12,9 @@ pub const Parsed = union(enum) {
     /// The terminal editor with no terminal (`--embed`): speak the protocol on stdin and stdout, with these files opened. The desktop editor
     /// has no such mode and reports the option as unknown.
     embed: []const []const u8,
+    /// The terminal editor that also listens on a socket (`--listen`), so other programs can read it (`docs/design-listen.md`), with these files opened. The desktop editor has
+    /// no listener yet and reports the option as unknown.
+    listen: []const []const u8,
     /// Print the version and the target, then exit 0.
     version,
     /// Print the usage, then exit 0.
@@ -28,6 +31,7 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
     errdefer files.deinit(allocator);
     var options = true;
     var embedded = false;
+    var listening = false;
     const rest = if (argv.len > 1) argv[1..] else argv[0..0];
     for (rest) |arg| {
         if (options and std.mem.eql(u8, arg, "--")) {
@@ -40,6 +44,8 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
             return .version;
         } else if (options and std.mem.eql(u8, arg, "--embed")) {
             embedded = true;
+        } else if (options and std.mem.eql(u8, arg, "--listen")) {
+            listening = true;
         } else if (options and arg.len > 1 and arg[0] == '-') {
             files.deinit(allocator);
             return .{ .unknown = arg };
@@ -47,8 +53,13 @@ pub fn parse(allocator: std.mem.Allocator, argv: []const []const u8) std.mem.All
             try files.append(allocator, arg);
         }
     }
+    // `--embed` is the editor with no terminal and `--listen` one that has a terminal and a socket: they are not combined
+    if (embedded and listening) {
+        files.deinit(allocator);
+        return .{ .unknown = "--listen" };
+    }
     const list = try files.toOwnedSlice(allocator);
-    return if (embedded) .{ .embed = list } else .{ .run = list };
+    return if (embedded) .{ .embed = list } else if (listening) .{ .listen = list } else .{ .run = list };
 }
 
 /// `lcod 0.0.1ab` and, on the next line, the target the binary was built for (`linux x86_64`).
@@ -71,6 +82,7 @@ pub fn writeUsage(w: *std.Io.Writer, program: []const u8, env: []const []const u
         \\  -h, --help       show this help and exit
         \\  -V, --version    show the version and exit
         \\  --embed          run with no terminal: speak the protocol on stdin and stdout
+        \\  --listen         also listen on a socket in $XDG_RUNTIME_DIR/lcod, so other programs can read the editor
         \\  --               end the options; the arguments after it are files, even if they start with -
         \\
         \\Files are opened in the editor; with none, it starts with an empty untitled buffer.
@@ -115,6 +127,17 @@ test "the command line: files, help, version, an unknown option, and --" {
     const mixed = try parse(gpa, &.{ "lcod", "a.txt", "--", "-b.txt" });
     defer gpa.free(mixed.run);
     try std.testing.expectEqual(@as(usize, 2), mixed.run.len);
+
+    // `--listen` is the same editor with a socket; it is not combined with `--embed`
+    const listening = try parse(gpa, &.{ "lcod", "--listen", "a.txt" });
+    defer gpa.free(listening.listen);
+    try std.testing.expectEqual(@as(usize, 1), listening.listen.len);
+    try std.testing.expectEqualStrings("a.txt", listening.listen[0]);
+    const both = try parse(gpa, &.{ "lcod", "--embed", "--listen" });
+    try std.testing.expectEqualStrings("--listen", both.unknown);
+    const after = try parse(gpa, &.{ "lcod", "--", "--listen" }); // after `--` it is a file
+    defer gpa.free(after.run);
+    try std.testing.expectEqualStrings("--listen", after.run[0]);
 
     // no argument at all: no files, and the editor starts an empty untitled buffer
     const none = try parse(gpa, &.{"lcod"});

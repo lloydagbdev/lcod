@@ -1232,6 +1232,7 @@ fn toneColor(pal: *const theme.Palette, tone: keymap.status.Tone) gris.Color {
         .badge_carets => pal.caret_extra,
         .badge_rec => pal.badge_rec,
         .badge_leader => pal.badge_leader,
+        .badge_listen => pal.badge_rec,
     };
 }
 
@@ -2500,6 +2501,13 @@ pub fn main(init: std.process.Init) !void {
         .embed => {
             var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
             try keymap.cli.writeUnknown(&out.interface, "lcod-desktop", "--embed");
+            try out.flush();
+            std.process.exit(2);
+        },
+        // the listener is the terminal editor's so far (the desktop's loop is gris's: the transport only needs a doorbell into it)
+        .listen => {
+            var out = std.Io.File.stderr().writerStreaming(io, &cli_buffer);
+            try keymap.cli.writeUnknown(&out.interface, "lcod-desktop", "--listen");
             try out.flush();
             std.process.exit(2);
         },

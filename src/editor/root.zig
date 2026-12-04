@@ -117,6 +117,14 @@ pub const Segment = @import("snapshot.zig").Segment;
 pub const segments = @import("snapshot.zig").segments;
 /// What a picker or a tab bar shows for one open buffer (`Runtime.buffers`).
 pub const BufferInfo = @import("workspace.zig").Info;
+/// What a peer that is not the user reads of a buffer by its id (`Runtime.readBytes`, `lineSpan`, `positionOf`, `diagnosticsOf`): see `runtime_read.zig`.
+pub const EditError = @import("runtime_edit.zig").EditError;
+pub const Anchor = @import("runtime_edit.zig").Anchor;
+pub const BufferText = @import("runtime_read.zig").BufferText;
+pub const LineSpan = @import("runtime_read.zig").LineSpan;
+pub const TextPosition = @import("runtime_read.zig").TextPosition;
+pub const DiagnosticSeverity = @import("runtime_read.zig").DiagnosticSeverity;
+pub const DiagnosticItem = @import("runtime_read.zig").DiagnosticItem;
 
 // ---- below the seam: the editor's own pieces (hosts do not name these) ----
 
@@ -593,6 +601,11 @@ pub const Command = union(enum) {
 /// A replacement: `[start, end)` becomes `text`.
 pub const Edit = struct { start: usize, end: usize, text: []const u8 };
 
+/// Who made a change to a buffer's text: 0 is the user (typing, commands, the editor's own features), any other number is a peer the host named (a session of
+/// a listener). The editor never trusts or shows the number as a name: the host that issued it keeps the names.
+pub const Author = u32;
+pub const user_author: Author = 0;
+
 /// What the selections are afterwards.
 const After = enum {
     /// One caret after the text each edit wrote (typing, deleting, sequences).
@@ -611,12 +624,17 @@ const Transaction = struct {
     after_len: usize,
     primary_before: usize,
     primary_after: usize,
-    /// The view that made the change: undo puts its carets back (see `docs/design-views.md`, decision 2).
+    /// The view that made the change: undo puts its carets back (see `docs/design-views.md`, decision 2). A change by a peer (`author != user_author`) has no
+    /// view (`no_view`): undoing it moves every view's carets through the undo, like an edit made in another pane, and restores none.
     view: ViewId = first_view,
     /// Names this step for good (undo and redo move the same step; a new edit gets a new number): `isDirty` compares the step on top of the
     /// history with the one that was on top when the text was saved.
     serial: u64 = 0,
+    author: Author = user_author,
 };
+
+/// The view of a change nobody's pane made: never a real view (ids count up from `first_view` and are not reused).
+const no_view: ViewId = @fromBackingInt(@as(u32, std.math.maxInt(u32)));
 
 /// Where the primary caret is, in the terms every interface needs for a status line.
 pub const Position = struct {
@@ -785,8 +803,9 @@ pub fn BufferOf(comptime Store: type) type {
             ed.store.deinit();
         }
 
-        /// Replaces what `owner` has said about the text: ranges in bytes from the start of the text, on codepoint boundaries.
-        /// Empty ranges are dropped, the rest clipped to the text and sorted by start. Nothing changes if it runs out of memory.
+        /// Replaces what `owner` has said about the text: ranges in bytes from the start of the text (the caller's, so not checked for codepoint
+        /// boundaries: a peer's anchors are bytes as sent). Empty ranges are dropped, the rest clipped to the text and sorted by start. Nothing
+        /// changes if it runs out of memory.
         pub fn setDecorations(ed: *Self, owner: decoration.Owner, items: []const Decoration) !void {
             const gpa = ed.store.gpa;
             const list = ed.decos.getPtr(owner);
@@ -833,8 +852,8 @@ pub fn BufferOf(comptime Store: type) type {
         /// range for now: the real store is searched.
         pub fn decorationsBetween(ed: *const Self, gpa: std.mem.Allocator, ls: usize, le: usize, out: *std.ArrayList(Decoration)) !void {
             for (ed.decos.values, 0..) |list, owner| {
-                if (owner == @backingInt(decoration.Owner.debug)) continue; // line marks: the snapshot flags the row, they are not ranges to draw
-                if (owner == @backingInt(decoration.Owner.mark)) continue; // the user's line marks too
+                // line marks and proposal anchors are not ranges to draw: the snapshot flags a row from the former, and the latter are the listener's
+                if (owner == @backingInt(decoration.Owner.debug) or owner == @backingInt(decoration.Owner.mark) or owner == @backingInt(decoration.Owner.proposal)) continue;
                 for (list.items) |d| {
                     if (d.start > le) break; // sorted by start: nothing after this one reaches the line
                     if (d.end <= ls) continue;
@@ -1764,9 +1783,12 @@ pub fn BufferOf(comptime Store: type) type {
 
         // ---- the one place text changes ----
 
+        /// `transact`, with the change marked as `author`'s. For `user_author` it is `transact` exactly (the view that made it is the focused one). For a peer the
+        /// undo step has no view (`no_view`), so undoing it maps every view's carets and restores none; `topUndoAuthor` says whose it is.
+        ///
         /// Applies `edits` (ascending and not overlapping) as one undo step. Everything that can fail is done before
         /// anything changes, so on an error nothing has.
-        pub fn transact(ed: *Self, edits: []const Edit, after: After) !void {
+        pub fn transactBy(ed: *Self, edits: []const Edit, after: After, author: Author) !void {
             if (edits.len == 0) return;
             const gpa = ed.store.gpa;
 
@@ -1855,12 +1877,18 @@ pub fn BufferOf(comptime Store: type) type {
                 .after_len = ed.sels.items.len,
                 .primary_before = primary_before,
                 .primary_after = ed.primary,
-                .view = ed.active_view,
+                .view = if (author == user_author) ed.active_view else no_view,
                 .serial = ed.next_serial,
+                .author = author,
             });
             ed.next_serial +%= 1;
             for (ed.redo_stack.items) |t| freeTransaction(gpa, t);
             ed.redo_stack.clearRetainingCapacity();
+        }
+
+        /// The user's own change: `transactBy` with `user_author`, so the view that made it gets its carets back on undo.
+        pub fn transact(ed: *Self, edits: []const Edit, after: After) !void {
+            return ed.transactBy(edits, after, user_author);
         }
 
         fn mapStart(edits: []const Edit, off: usize) usize {
@@ -1887,6 +1915,12 @@ pub fn BufferOf(comptime Store: type) type {
                 return @intCast(@as(isize, @intCast(e.start)) + delta + @as(isize, @intCast(e.text.len))); // inside: its end
             }
             return @intCast(@as(isize, @intCast(off)) + delta);
+        }
+
+        /// Whose change `undo` would take back now: null when there is nothing to undo.
+        pub fn topUndoAuthor(ed: *const Self) ?Author {
+            if (ed.undo_stack.items.len == 0) return null;
+            return ed.undo_stack.items[ed.undo_stack.items.len - 1].author;
         }
 
         fn undo(ed: *Self) !void {
@@ -2525,6 +2559,8 @@ test {
     _ = @import("runtime_root_test.zig");
     _ = @import("runtime_tidy_test.zig");
     _ = @import("runtime_bytes_test.zig");
+    _ = @import("runtime_read_test.zig");
+    _ = @import("runtime_edit_test.zig");
     _ = @import("settings.zig");
     _ = @import("atomic_write.zig");
     _ = @import("width.zig");

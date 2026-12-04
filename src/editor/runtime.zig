@@ -52,6 +52,8 @@ const runtime_recover = @import("runtime_recover.zig");
 const diff_view = @import("diff_view.zig");
 const runtime_agent = @import("runtime_agent.zig");
 const runtime_search = @import("runtime_search.zig");
+const runtime_read = @import("runtime_read.zig");
+const runtime_edit = @import("runtime_edit.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const watcher = @import("watcher.zig");
 const atomic_write = @import("atomic_write.zig");
@@ -1694,6 +1696,21 @@ pub const Runtime = struct {
         if (std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, binary_probe)], 0) != null) return error.Binary;
         return .{ .bytes = bytes, .disk = disk };
     }
+
+    // ---- reading a buffer by its id (`runtime_read.zig`) ----
+
+    pub const versionOf = runtime_read.versionOf;
+    pub const readBytes = runtime_read.readBytes;
+    pub const lineSpan = runtime_read.lineSpan;
+    pub const positionOf = runtime_read.positionOf;
+    pub const diagnosticsOf = runtime_read.diagnosticsOf;
+
+    // ---- changing a buffer by its id, for a peer (`runtime_edit.zig`) ----
+
+    pub const applyEdits = runtime_edit.applyEdits;
+    pub const setAnchors = runtime_edit.setAnchors;
+    pub const anchors = runtime_edit.anchors;
+    pub const undoAuthor = runtime_edit.undoAuthor;
 
     // ---- the concern files ----
 

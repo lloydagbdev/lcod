@@ -120,7 +120,7 @@ test "the agent menu is on i: open, cancel, new thread" {
         };
         var keys: [8]u8 = undefined;
         for (menu, 0..) |m, i| keys[i] = m.key;
-        try testing.expectEqualStrings("ocn", keys[0..menu.len]);
+        try testing.expectEqualStrings("ocndrs", keys[0..menu.len]); // open, cancel, new thread; then the listener's: disconnect, resume, stop
     }
     try testing.expect(found);
 }

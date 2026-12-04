@@ -13,7 +13,7 @@
 const std = @import("std");
 
 /// Who set a group of decorations. Setting a group replaces what that owner set before.
-pub const Owner = enum { syntax, diagnostics, search, debug, pair, mark };
+pub const Owner = enum { syntax, diagnostics, search, debug, pair, mark, proposal };
 
 pub const Kind = enum {
     /// Coloring from the grammar: see `Class`.
@@ -36,6 +36,9 @@ pub const Kind = enum {
     /// breakpoint and a mark on one line are two things. Like them it covers the first byte of its line and the snapshot turns it
     /// into `Row.user_mark` instead of putting it in `Row.decorations`.
     user_mark,
+    /// A range a proposal from a peer wants to replace (`Runtime.setAnchors`): it follows the text as it is edited and is not drawn yet, so it never
+    /// reaches a row (`Buffer.decorationsBetween` leaves it out). `Decoration.id` says which proposal edit it is for; the listener keeps that list.
+    proposal,
 };
 
 /// What a `.syntax` decoration says a range is. A fixed small set the themes know; a grammar maps its captures onto it.

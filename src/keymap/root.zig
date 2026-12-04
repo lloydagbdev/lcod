@@ -59,6 +59,7 @@ pub const languages = @import("languages.zig");
 pub const Ui = @import("ui.zig").Ui;
 pub const Review = @import("ui.zig").Review;
 pub const ListenControl = @import("ui.zig").ListenControl;
+pub const Diff = @import("ui.zig").Diff;
 
 /// What a text-size key or chord asks of the window: the buffer text one pixel bigger, one smaller, or the size of the setting. The terminal has none (the terminal owns its font).
 pub const FontAction = enum { bigger, smaller, reset };

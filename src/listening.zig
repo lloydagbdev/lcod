@@ -78,16 +78,8 @@ pub const Listening = struct {
 
     /// The user's answer to the oldest pending proposal (`Alt+K i v`, `y`, `x`): what to say, written into `out`. Accepting applies it as one undo step marked as the
     /// proposer's; a proposal the text moved under is refused and says so.
-    pub fn review(self: *Listening, rt: *editor.Runtime, what: keymap.Review, out: []u8) []const u8 {
-        listen.proposals.sync(&self.hub, rt) catch return "out of memory";
-        var found: ?*const listen.proposals.Proposal = null;
-        for (self.hub.proposals.items.items) |*p| {
-            if (p.state == .pending) {
-                found = p;
-                break;
-            }
-        }
-        const p = found orelse return "no proposal is waiting";
+    pub fn review(self: *Listening, rt: *editor.Runtime, what: keymap.Review, id_wanted: u32, out: []u8) []const u8 {
+        const p = self.pendingProposal(rt, id_wanted) orelse return if (id_wanted == 0) "no proposal is waiting" else "that proposal is not pending any more";
         const id = p.id;
         switch (what) {
             .show => {
@@ -110,6 +102,24 @@ pub const Listening = struct {
                 return "rejected; the agent is told";
             },
         }
+    }
+
+    /// The pending proposal `id` (the oldest one when 0), after the ones the text moved under are dropped.
+    fn pendingProposal(self: *Listening, rt: *editor.Runtime, id: u32) ?*const listen.proposals.Proposal {
+        listen.proposals.sync(&self.hub, rt) catch return null;
+        for (self.hub.proposals.items.items) |*p| {
+            if (p.state == .pending and (id == 0 or p.id == id)) return p;
+        }
+        return null;
+    }
+
+    /// The oldest pending proposal as the review shows it: a `@` header (who, why), then each edit with its removed (`-`) and added (`+`) lines. Long proposals are cut.
+    pub fn diff(self: *Listening, rt: *editor.Runtime, gpa: std.mem.Allocator) ?keymap.Diff {
+        const p = self.pendingProposal(rt, 0) orelse return null;
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(gpa);
+        diffText(&text, gpa, p.*) catch return null;
+        return .{ .id = p.id, .text = text.toOwnedSlice(gpa) catch return null };
     }
 
     /// Closes every peer's connection and refuses new ones until `allow`: the user has cut the agents off, and a program that connects again at once would make that nothing.
@@ -153,10 +163,43 @@ pub fn siblingTool(arena: std.mem.Allocator, io: std.Io, name: []const u8) ![]co
     return path;
 }
 
+/// The most the review's text holds: a proposal bigger than this shows its first part and says so.
+const max_diff_bytes: usize = 48 * 1024;
+
+fn diffText(text: *std.ArrayList(u8), gpa: std.mem.Allocator, p: listen.proposals.Proposal) std.mem.Allocator.Error!void {
+    try text.print(gpa, "@ #{d} {s}: {s}\n", .{ p.id, p.name, p.summary });
+    for (p.edits, 0..) |e, i| {
+        try text.print(gpa, "@@ edit {d} of {d}\n", .{ i + 1, p.edits.len });
+        try diffSide(text, gpa, '-', e.old);
+        try diffSide(text, gpa, '+', e.new);
+        if (text.items.len > max_diff_bytes) {
+            try text.appendSlice(gpa, "@ the rest is not shown\n");
+            return;
+        }
+    }
+}
+
+/// `side` in front of each line of `part` (tabs as four spaces, carriage returns dropped); a part that is empty has no line.
+fn diffSide(text: *std.ArrayList(u8), gpa: std.mem.Allocator, side: u8, part: []const u8) std.mem.Allocator.Error!void {
+    if (part.len == 0) return;
+    const body = if (part[part.len - 1] == '\n') part[0 .. part.len - 1] else part;
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    while (lines.next()) |line| {
+        if (text.items.len > max_diff_bytes) return;
+        try text.append(gpa, side);
+        for (line) |c| switch (c) {
+            '\r' => {},
+            '\t' => try text.appendSlice(gpa, "    "),
+            else => try text.append(gpa, c),
+        };
+        try text.append(gpa, '\n');
+    }
+}
+
 /// What the keymap's listener actions and the status bar ask of a host's listener (`keymap.ListenControl`): `slot` is the optional that holds it, so stopping
 /// listening is making it null.
 pub fn control(slot: *?Listening) keymap.ListenControl {
-    return .{ .ctx = slot, .status = slotStatus, .drop = slotDrop, .allow = slotAllow, .stop = slotStop, .review = slotReview };
+    return .{ .ctx = slot, .status = slotStatus, .drop = slotDrop, .allow = slotAllow, .stop = slotStop, .review = slotReview, .diff = slotDiff };
 }
 
 fn slotStatus(ctx: *anyopaque, names: []u8) keymap.status.Listener {
@@ -182,9 +225,14 @@ fn slotStop(ctx: *anyopaque) void {
     }
 }
 
-fn slotReview(ctx: *anyopaque, rt: *editor.Runtime, what: keymap.Review, out: []u8) []const u8 {
+fn slotReview(ctx: *anyopaque, rt: *editor.Runtime, what: keymap.Review, id: u32, out: []u8) []const u8 {
     const l: *?Listening = @ptrCast(@alignCast(ctx));
-    return if (l.*) |*live| live.review(rt, what, out) else "not listening";
+    return if (l.*) |*live| live.review(rt, what, id, out) else "not listening";
+}
+
+fn slotDiff(ctx: *anyopaque, rt: *editor.Runtime, gpa: std.mem.Allocator) ?keymap.Diff {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.diff(rt, gpa) else null;
 }
 
 /// Starts listening into `slot` under `$XDG_RUNTIME_DIR` (which must be an absolute path), the way every host does. Returns a note for the person (owned by `gpa`): where it
@@ -222,4 +270,17 @@ test "git's global ignore file: XDG_CONFIG_HOME first, then HOME, and only an ab
     try std.testing.expectEqualStrings("/home/u/.config/git/ignore", globalIgnorePath(&buf, "relative", "/home/u").?);
     try std.testing.expect(globalIgnorePath(&buf, null, null) == null);
     try std.testing.expect(globalIgnorePath(&buf, null, "relative") == null);
+}
+
+test "the review text lists each edit's removed and added lines, tabs spread, and says when it cuts" {
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    var old = "a\n\tb\n".*;
+    var new = "x\r\n".*;
+    var edits = [_]listen.proposals.Edit{.{ .old = &old, .new = &new, .tag = 1 }};
+    var name = "oc".*;
+    var summary = "why".*;
+    try diffText(&text, gpa, .{ .id = 3, .session = 1, .name = &name, .buffer = 1, .state = .pending, .summary = &summary, .created_ms = 0, .edits = &edits });
+    try std.testing.expectEqualStrings("@ #3 oc: why\n@@ edit 1 of 1\n-a\n-    b\n+x\n", text.items);
 }

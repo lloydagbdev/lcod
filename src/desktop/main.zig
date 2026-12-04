@@ -677,7 +677,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
     } else if (key == .f3) {
         const step: editor.Command = if (mods.shift) .search_previous else .search_next;
         if (rt.available(step)) try rt.run(step);
-    } else if (key == .escape and ui.agentOwnsKeys() and try ui.agentEscape(rt)) {
+    } else if (key == .escape and ui.agentOwnsKeys() and try ui.agentEscape(gpa, rt)) {
         // Esc stopped the agent's turn
     } else if (key == .escape and try ui.escape(gpa, rt)) {
         // Esc ended the search; the carets are left alone
@@ -824,7 +824,7 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
         if (keymap.diff_pane.charKey(cp)) |k| try ui.diffKey(gpa, rt, k, ui.diff_rows);
     } else if (ui.agentOwnsKeys()) {
         // a typed `y`, `a` or `n` answers the agent's question while it asks; anything else is the prompt's text
-        if (!try ui.agentAnswerKey(rt, utf8[0..n])) ui.agentText(utf8[0..n]);
+        if (!try ui.agentAnswerKey(gpa, rt, utf8[0..n])) ui.agentText(utf8[0..n]);
     } else if (ui.dockFocused() != null) {
         // A dock takes no text (it holds nothing yet): a printable key or a paste reaches no buffer.
     } else {
@@ -1428,7 +1428,9 @@ fn drawAgentPane(canvas: *gris.Canvas, shell: *gris.Font, ui: *keymap.Ui, frame:
         const colour = switch (line.tone) {
             .you => pal.text_bright,
             .thought, .note, .status => pal.dim,
-            .tool => pal.diag_info,
+            .tool, .header => pal.diag_info,
+            .added => pal.vcs_added,
+            .removed => pal.vcs_removed,
             .normal, .agent, .prompt => pal.text,
         };
         drawText(canvas, shell, line.text, row, false, colour);

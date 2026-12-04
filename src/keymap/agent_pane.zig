@@ -35,7 +35,7 @@ pub const Effect = union(enum) {
     cancel,
 };
 
-pub const Tone = enum { normal, you, agent, thought, tool, note, status, prompt };
+pub const Tone = enum { normal, you, agent, thought, tool, note, status, prompt, header, added, removed };
 
 pub const Line = struct {
     tone: Tone,
@@ -182,6 +182,58 @@ pub const Pane = struct {
         return .none;
     }
 };
+
+/// A proposal's diff as rows, for the review that takes the pane's place (`Ui` shows it): `text` is lines whose first character says what they are (`@` a header, `+` added,
+/// `-` removed, anything else context). A line longer than `cols` code points goes on in the rows after it, with two spaces in front; the tone is the line's. Made in `frame`.
+pub fn reviewLines(frame: std.mem.Allocator, text: []const u8, cols: usize) ![]Line {
+    var list: std.ArrayList(Line) = .empty;
+    errdefer list.deinit(frame);
+    const width = @max(cols, 4);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const tone: Tone = if (line.len == 0) .normal else switch (line[0]) {
+            '@' => .header,
+            '+' => .added,
+            '-' => .removed,
+            else => .normal,
+        };
+        var at: usize = 0;
+        var first = true;
+        while (first or at < line.len) {
+            const room = if (first) width else width - 2;
+            var end = at;
+            var n: usize = 0;
+            while (end < line.len and n < room) : (n += 1) end += codePointLen(line, end);
+            const row = if (first) try frame.dupe(u8, line[at..end]) else try std.fmt.allocPrint(frame, "  {s}", .{line[at..end]});
+            try list.append(frame, .{ .tone = tone, .text = row });
+            at = end;
+            first = false;
+        }
+    }
+    return list.toOwnedSlice(frame);
+}
+
+/// How many diff rows a review of `rows` pane rows shows: all but the two footer rows (at least one).
+pub fn reviewArea(rows: usize) usize {
+    return if (rows > footer_rows) rows - footer_rows else 1;
+}
+
+/// The review as the pane's rows: the diff from row `scroll` (clamped), then a status row `head` and a hint row. The caret is off the row (`caret_col == cols`): the review has no prompt.
+pub fn reviewView(frame: std.mem.Allocator, lines: []const Line, scroll: usize, head: []const u8, cols: usize, rows: usize) !View {
+    if (rows == 0) return .{ .lines = &.{}, .caret_col = 0 };
+    const out = try frame.alloc(Line, rows);
+    const hint: Line = .{ .tone = .status, .text = "y accepts, x rejects, Esc closes, PgUp/PgDn scroll" };
+    if (rows < footer_rows) {
+        out[0] = .{ .tone = .status, .text = head };
+        return .{ .lines = out, .caret_col = cols };
+    }
+    const area = rows - footer_rows;
+    const start = @min(scroll, lines.len -| @max(area, 1));
+    for (0..area) |i| out[i] = if (start + i < lines.len) lines[start + i] else .{ .tone = .normal, .text = "" };
+    out[area] = .{ .tone = .status, .text = head };
+    out[rows - 1] = hint;
+    return .{ .lines = out, .caret_col = cols };
+}
 
 /// How many lines a page key moves the thread by: the thread area less one row, but at least one.
 fn pageStep(area: usize) usize {

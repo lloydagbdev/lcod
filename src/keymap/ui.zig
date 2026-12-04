@@ -26,9 +26,14 @@ pub const ListenControl = struct {
     allow: *const fn (ctx: *anyopaque) void,
     /// Stops listening: the socket is closed and removed.
     stop: *const fn (ctx: *anyopaque) void,
-    /// What the user asked of the oldest pending proposal of an agent; the sentence to say, written into `out` (or a literal).
-    review: *const fn (ctx: *anyopaque, rt: *editor.Runtime, what: Review, out: []u8) []const u8,
+    /// What the user asked of a pending proposal of an agent (`id`, or the oldest when it is 0); the sentence to say, written into `out` (or a literal).
+    review: *const fn (ctx: *anyopaque, rt: *editor.Runtime, what: Review, id: u32, out: []u8) []const u8,
+    /// The oldest pending proposal as the lines of its diff (`@` header, `-` removed, `+` added), in `gpa`'s memory; null when none waits.
+    diff: *const fn (ctx: *anyopaque, rt: *editor.Runtime, gpa: std.mem.Allocator) ?Diff,
 };
+
+/// A proposal's diff for the review: its id and the text (owned by the caller).
+pub const Diff = struct { id: u32, text: []u8 };
 
 /// What a proposal action asks.
 pub const Review = enum { show, accept, reject };
@@ -150,6 +155,10 @@ pub const Ui = struct {
     agent_pane: keymap.agent_pane.Pane = .{},
     agent_arena: ?std.heap.ArenaAllocator = null,
     agent_shown: ?editor.AgentPanel = null,
+    /// The proposal under review, which takes the place of the agent pane's thread: its id, its diff text (owned) and the row the diff is scrolled to. Null text: none.
+    review_id: u32 = 0,
+    review_text: ?[]u8 = null,
+    review_scroll: usize = 0,
     agent_seen: u64 = std.math.maxInt(u64),
     /// The core was told the pane is shown (`Command.debug_inspect` `panel`).
     debug_told: bool = false,
@@ -391,6 +400,7 @@ pub const Ui = struct {
             ui.agent_shown = null;
             ui.agent_seen = std.math.maxInt(u64);
             ui.agent_pane.reset();
+            ui.reviewClose(gpa);
             return;
         }
         const version = rt.agentVersion();
@@ -412,6 +422,12 @@ pub const Ui = struct {
     /// The pane's lines for a dock `cols` wide and `rows` tall, in `frame`'s memory; null when `agentDockShown` is false or `agentSync` has not run since it opened.
     pub fn agentView(ui: *Ui, frame: std.mem.Allocator, cols: usize, rows: usize) !?keymap.agent_pane.View {
         if (!ui.agentDockShown()) return null;
+        if (ui.review_text) |text| {
+            const lines = try keymap.agent_pane.reviewLines(frame, text, cols);
+            ui.review_scroll = @min(ui.review_scroll, lines.len -| keymap.agent_pane.reviewArea(rows));
+            const head = try std.fmt.allocPrint(frame, "proposal #{d}", .{ui.review_id});
+            return try keymap.agent_pane.reviewView(frame, lines, ui.review_scroll, head, cols, rows);
+        }
         const panel = ui.agent_shown orelse return null;
         return try ui.agent_pane.view(frame, panel, cols, rows);
     }
@@ -425,8 +441,23 @@ pub const Ui = struct {
 
     /// While the agent asks the person something (`AgentPanel.asking`), a typed `y`, `a` or `n` (either case) answers it instead of going to the prompt: allow, allow for the
     /// session, refuse. True when it was taken.
-    pub fn agentAnswerKey(ui: *Ui, rt: *editor.Runtime, text: []const u8) !bool {
+    pub fn agentAnswerKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, text: []const u8) !bool {
         if (!ui.agentOwnsKeys()) return false;
+        if (ui.review_text != null) {
+            // under review: `y` accepts the proposal, `x` or `n` rejects it, nothing else is typed
+            if (text.len != 1) return true;
+            const what: Review = switch (text[0]) {
+                'y', 'Y' => .accept,
+                'x', 'X', 'n', 'N' => .reject,
+                else => return true,
+            };
+            const id = ui.review_id;
+            ui.reviewClose(gpa);
+            const l = ui.listen orelse return true;
+            var out: [400]u8 = undefined;
+            try ui.say(gpa, "{s}", .{l.review(l.ctx, rt, what, id, &out)});
+            return true;
+        }
         const panel = ui.agent_shown orelse return false;
         if (panel.asking.len == 0 or text.len != 1) return false;
         const answer: editor.AgentAnswer = switch (text[0]) {
@@ -441,14 +472,28 @@ pub const Ui = struct {
 
     /// Typed or pasted text for the prompt. A no-op unless `agentOwnsKeys`.
     pub fn agentText(ui: *Ui, text: []const u8) void {
-        if (!ui.agentOwnsKeys()) return;
+        if (!ui.agentOwnsKeys() or ui.review_text != null) return;
         ui.agent_pane.insert(text);
     }
 
     /// A key for the pane: scrolls, edits the prompt, sends it (`Command.agent_send`) or stops the turn (`Command.agent_cancel`). A no-op unless `agentOwnsKeys`.
     pub fn agentKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, k: keymap.agent_pane.Key, cols: usize, rows: usize) !void {
-        _ = gpa;
         if (!ui.agentOwnsKeys()) return;
+        if (ui.review_text) |text| {
+            // under review the page keys scroll the diff and the rest does nothing
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const lines = try keymap.agent_pane.reviewLines(arena.allocator(), text, cols);
+            const area = keymap.agent_pane.reviewArea(rows);
+            const last = lines.len -| area;
+            switch (k) {
+                .page_down => ui.review_scroll = @min(ui.review_scroll + @max(area -| 1, 1), last),
+                .page_up => ui.review_scroll -|= @max(area -| 1, 1),
+                .end => ui.review_scroll = last,
+                else => {},
+            }
+            return;
+        }
         const panel = ui.agent_shown orelse editor.AgentPanel{};
         switch (ui.agent_pane.key(k, panel, cols, rows)) {
             .none => {},
@@ -458,14 +503,40 @@ pub const Ui = struct {
     }
 
     /// What Esc does in the pane: while a turn runs it stops the turn and answers true (the host does nothing more); else false (the host gives the focus back).
-    pub fn agentEscape(ui: *Ui, rt: *editor.Runtime) !bool {
+    pub fn agentEscape(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
+        if (ui.review_text != null) {
+            ui.reviewClose(gpa); // Esc closes the review first
+            return true;
+        }
         const panel = ui.agent_shown orelse return false;
         if (!panel.running) return false;
         try rt.run(.agent_cancel);
         return true;
     }
 
+    /// Opens the review of the oldest pending proposal in the agent pane (the left dock is shown and takes the focus), or says none waits.
+    fn reviewOpen(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        const l = ui.listen orelse return ui.say(gpa, "no proposals here: an editor listens when an agent is set (LCOD_ACP) or with --listen", .{});
+        const diff = l.diff(l.ctx, rt, gpa) orelse return ui.say(gpa, "no proposal is waiting", .{});
+        if (!ui.agentOwnsKeys()) {
+            if (ui.dockOpen(.left)) try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }); // hidden, to be shown with the focus
+            try ui.paneAction(gpa, rt, .{ .dock_toggle = .left });
+        }
+        ui.reviewClose(gpa);
+        ui.review_id = diff.id;
+        ui.review_text = diff.text;
+    }
+
+    /// Ends the review: the pane shows the thread again.
+    fn reviewClose(ui: *Ui, gpa: std.mem.Allocator) void {
+        if (ui.review_text) |t| gpa.free(t);
+        ui.review_text = null;
+        ui.review_id = 0;
+        ui.review_scroll = 0;
+    }
+
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
+        ui.reviewClose(gpa);
         if (ui.agent_arena) |*a| a.deinit();
         if (ui.diff_arena) |*a| a.deinit();
         if (ui.panes) |*p| p.deinit();
@@ -1272,14 +1343,15 @@ pub const Ui = struct {
                     try ui.say(gpa, "agents may connect again", .{});
                 },
                 .proposal_show, .proposal_accept, .proposal_reject => |action| {
-                    const l = ui.listen orelse return ui.say(gpa, "no proposals here: the terminal editor listens when it is started with --listen or an agent", .{});
+                    if (action == .proposal_show) return ui.reviewOpen(gpa, rt);
+                    const l = ui.listen orelse return ui.say(gpa, "no proposals here: an editor listens when an agent is set (LCOD_ACP) or with --listen", .{});
                     var out: [400]u8 = undefined;
                     const what: Review = switch (action) {
                         .proposal_show => .show,
                         .proposal_accept => .accept,
                         else => .reject,
                     };
-                    try ui.say(gpa, "{s}", .{l.review(l.ctx, rt, what, &out)});
+                    try ui.say(gpa, "{s}", .{l.review(l.ctx, rt, what, 0, &out)});
                 },
                 .listen_stop => {
                     var names: [256]u8 = undefined;
@@ -4462,7 +4534,7 @@ const FakeListener = struct {
     stopped: usize = 0,
 
     fn control(f: *FakeListener) ListenControl {
-        return .{ .ctx = f, .status = status, .drop = drop, .allow = allow, .stop = stop, .review = review };
+        return .{ .ctx = f, .status = status, .drop = drop, .allow = allow, .stop = stop, .review = review, .diff = diff };
     }
 
     fn status(ctx: *anyopaque, names: []u8) keymap.status.Listener {
@@ -4472,8 +4544,13 @@ const FakeListener = struct {
         return .{ .listening = f.listening, .paused = f.paused, .peers = f.peers, .names = names[0..n] };
     }
 
-    fn review(_: *anyopaque, _: *editor.Runtime, what: Review, _: []u8) []const u8 {
+    fn review(_: *anyopaque, _: *editor.Runtime, what: Review, _: u32, _: []u8) []const u8 {
         return @tagName(what);
+    }
+
+    fn diff(_: *anyopaque, _: *editor.Runtime, gpa: std.mem.Allocator) ?Diff {
+        const text = gpa.dupe(u8, "@ #7 fake: rename\n-old line\n+new line\n context") catch return null;
+        return .{ .id = 7, .text = text };
     }
 
     fn drop(ctx: *anyopaque) usize {

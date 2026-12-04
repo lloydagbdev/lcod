@@ -94,7 +94,7 @@ test "escape is the pane's only while a turn runs" {
     try fx.init();
     defer fx.deinit();
     try fx.open();
-    try testing.expect(!(try fx.ui.agentEscape(&fx.rt))); // idle: the host gives the focus back
+    try testing.expect(!(try fx.ui.agentEscape(testing.allocator, &fx.rt))); // idle: the host gives the focus back
 }
 
 test "closing the dock drops the prompt" {
@@ -130,17 +130,108 @@ test "while the agent asks, y a and n answer it (in either case) and are not typ
     try fx.init();
     defer fx.deinit();
     try fx.open();
-    try testing.expect(!(try fx.ui.agentAnswerKey(&fx.rt, "y"))); // nothing is asked: it is the person's text
+    try testing.expect(!(try fx.ui.agentAnswerKey(testing.allocator, &fx.rt, "y"))); // nothing is asked: it is the person's text
     // a question as the runtime would put it in the panel
     fx.ui.agent_shown = .{ .configured = true, .asking = "allow Edit a.txt? y yes, a always, n no" };
-    try testing.expect(!(try fx.ui.agentAnswerKey(&fx.rt, "x"))); // not an answer
-    try testing.expect(!(try fx.ui.agentAnswerKey(&fx.rt, "yes"))); // more than one character: text
-    try testing.expect(try fx.ui.agentAnswerKey(&fx.rt, "y"));
-    try testing.expect(try fx.ui.agentAnswerKey(&fx.rt, "A"));
-    try testing.expect(try fx.ui.agentAnswerKey(&fx.rt, "N"));
+    try testing.expect(!(try fx.ui.agentAnswerKey(testing.allocator, &fx.rt, "x"))); // not an answer
+    try testing.expect(!(try fx.ui.agentAnswerKey(testing.allocator, &fx.rt, "yes"))); // more than one character: text
+    try testing.expect(try fx.ui.agentAnswerKey(testing.allocator, &fx.rt, "y"));
+    try testing.expect(try fx.ui.agentAnswerKey(testing.allocator, &fx.rt, "A"));
+    try testing.expect(try fx.ui.agentAnswerKey(testing.allocator, &fx.rt, "N"));
     // the status row says what is asked
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const view = (try fx.ui.agentView(arena.allocator(), 60, 8)).?;
     try testing.expectEqualStrings("allow Edit a.txt? y yes, a always, n no", view.lines[view.lines.len - 2].text);
+}
+
+/// A listener with one proposal waiting, which records what was decided.
+const Waiting = struct {
+    decided: ?keymap.Review = null,
+    decided_id: u32 = 0,
+
+    fn control(w: *Waiting) keymap.ListenControl {
+        return .{ .ctx = w, .status = status, .drop = drop, .allow = allow, .stop = stop, .review = review, .diff = diff };
+    }
+    fn status(_: *anyopaque, _: []u8) keymap.status.Listener {
+        return .{ .listening = true };
+    }
+    fn drop(_: *anyopaque) usize {
+        return 0;
+    }
+    fn allow(_: *anyopaque) void {}
+    fn stop(_: *anyopaque) void {}
+    fn review(ctx: *anyopaque, _: *editor.Runtime, what: keymap.Review, id: u32, _: []u8) []const u8 {
+        const w: *Waiting = @ptrCast(@alignCast(ctx));
+        w.decided = what;
+        w.decided_id = id;
+        return "decided";
+    }
+    fn diff(_: *anyopaque, _: *editor.Runtime, a: std.mem.Allocator) ?keymap.Diff {
+        var text: std.ArrayList(u8) = .empty;
+        text.appendSlice(a, "@ #7 opencode: rename\n@@ edit 1 of 1\n") catch return null;
+        for (0..30) |i| text.print(a, "{c}line {d}\n", .{ @as(u8, if (i % 2 == 0) '-' else '+'), i }) catch return null;
+        return .{ .id = 7, .text = text.toOwnedSlice(a) catch return null };
+    }
+};
+
+test "the review shows a proposal's diff in the pane, scrolls, and y or x decides it by its id" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    var w: Waiting = .{};
+    fx.ui.listen = w.control();
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .proposal_show }); // the dock opens by itself
+    try fx.turn();
+    try testing.expect(fx.ui.agentOwnsKeys());
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var view = (try fx.ui.agentView(a, 40, 10)).?;
+    try testing.expectEqual(@as(usize, 10), view.lines.len);
+    try testing.expectEqual(keymap.agent_pane.Tone.header, view.lines[0].tone);
+    try testing.expectEqualStrings("-line 0", view.lines[2].text);
+    try testing.expectEqual(keymap.agent_pane.Tone.removed, view.lines[2].tone);
+    try testing.expectEqual(keymap.agent_pane.Tone.added, view.lines[3].tone);
+    try testing.expectEqualStrings("proposal #7", view.lines[8].text);
+    try testing.expectEqual(@as(usize, 40), view.caret_col); // no prompt: no caret
+    // typing goes nowhere, the page keys scroll
+    fx.ui.agentText("hello");
+    try testing.expectEqualStrings("", fx.ui.agent_pane.prompt());
+    try fx.ui.agentKey(gpa, &fx.rt, .page_down, 40, 10);
+    view = (try fx.ui.agentView(a, 40, 10)).?;
+    try testing.expectEqualStrings("+line 5", view.lines[0].text); // a page is the diff area less one row: 7 (the header takes two)
+    try fx.ui.agentKey(gpa, &fx.rt, .end, 40, 10);
+    view = (try fx.ui.agentView(a, 40, 10)).?;
+    try testing.expectEqualStrings("+line 29", view.lines[6].text);
+    // Esc closes the review first; the thread is back
+    try testing.expect(try fx.ui.agentEscape(gpa, &fx.rt));
+    try testing.expect(fx.ui.review_text == null);
+    try testing.expect(!(try fx.ui.agentEscape(gpa, &fx.rt)));
+    // opened again: another letter is swallowed, y accepts proposal 7 and closes
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .proposal_show });
+    try testing.expect(try fx.ui.agentAnswerKey(gpa, &fx.rt, "q"));
+    try testing.expect(w.decided == null);
+    try testing.expect(try fx.ui.agentAnswerKey(gpa, &fx.rt, "y"));
+    try testing.expectEqual(@as(?keymap.Review, .accept), w.decided);
+    try testing.expectEqual(@as(u32, 7), w.decided_id);
+    try testing.expect(fx.ui.review_text == null);
+    try testing.expectEqualStrings("decided", fx.ui.message.items);
+    // and x rejects
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .proposal_show });
+    try testing.expect(try fx.ui.agentAnswerKey(gpa, &fx.rt, "x"));
+    try testing.expectEqual(@as(?keymap.Review, .reject), w.decided);
+}
+
+test "reviewLines wraps long lines under their own tone and keeps blank ones" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const lines = try keymap.agent_pane.reviewLines(arena.allocator(), "+abcdefghij\n\n context", 6);
+    try testing.expectEqual(@as(usize, 6), lines.len);
+    try testing.expectEqualStrings("+abcde", lines[0].text);
+    try testing.expectEqualStrings("  fghi", lines[1].text);
+    try testing.expectEqualStrings("  j", lines[2].text);
+    try testing.expectEqual(keymap.agent_pane.Tone.added, lines[2].tone);
+    try testing.expectEqualStrings("", lines[3].text);
+    try testing.expectEqualStrings(" conte", lines[4].text);
 }

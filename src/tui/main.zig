@@ -1408,7 +1408,9 @@ fn drawAgentPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, fo
         const style: vaxis.Style = switch (line.tone) {
             .you => .{ .bold = true },
             .thought, .note, .status => globalToneStyle(.dim, look),
-            .tool => globalToneStyle(.name, look),
+            .tool, .header => globalToneStyle(.name, look),
+            .added => .{ .fg = .{ .index = 2 } },
+            .removed => .{ .fg = .{ .index = 1 } },
             .normal, .agent, .prompt => .{},
         };
         const row = box.child(.{ .y_off = @intCast(i + 1), .height = 1 });
@@ -1937,7 +1939,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         if (rt.available(.search_next)) try rt.run(.search_next);
     } else if (key.matches(vaxis.Key.f3, .{ .shift = true })) {
         if (rt.available(.search_previous)) try rt.run(.search_previous);
-    } else if (key.matches(vaxis.Key.escape, .{}) and ui.agentOwnsKeys() and try ui.agentEscape(rt)) {
+    } else if (key.matches(vaxis.Key.escape, .{}) and ui.agentOwnsKeys() and try ui.agentEscape(gpa, rt)) {
         // Esc stopped the agent's turn; the focus stays with the pane
     } else if (key.matches(vaxis.Key.escape, .{}) and try ui.escape(gpa, rt)) {
         // Esc left a dock, dismissed a hover box or ended the search; the carets are left alone
@@ -1952,7 +1954,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         if (agentKeyOf(key)) |k| {
             try ui.agentKey(gpa, rt, k, size.cols, size.rows);
         } else if (typedText(key)) |text| {
-            if (!try ui.agentAnswerKey(rt, text)) ui.agentText(text);
+            if (!try ui.agentAnswerKey(gpa, rt, text)) ui.agentText(text);
         }
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and a dock is empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the

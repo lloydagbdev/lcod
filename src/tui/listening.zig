@@ -59,7 +59,7 @@ pub const Listening = struct {
             @memcpy(names[w..][0..s.name.len], s.name);
             w += s.name.len;
         }
-        return .{ .listening = true, .paused = self.transport.isPaused(), .peers = self.hub.sessions.items.len, .names = names[0..w] };
+        return .{ .listening = true, .paused = self.transport.isPaused(), .peers = self.hub.sessions.items.len, .names = names[0..w], .proposals = listen.proposals.pendingCount(&self.hub) };
     }
 
     /// Whether who is attached (the status bar's words) is not what it was when this last looked: the bar is drawn again, since nothing else would make it. A name is hashed,
@@ -74,6 +74,42 @@ pub const Listening = struct {
         const changed = now != self.shown;
         self.shown = now;
         return changed;
+    }
+
+    /// The user's answer to the oldest pending proposal (`Alt+K i v`, `y`, `x`): what to say, written into `out`. Accepting applies it as one undo step marked as the
+    /// proposer's; a proposal the text moved under is refused and says so.
+    pub fn review(self: *Listening, rt: *editor.Runtime, what: keymap.Review, out: []u8) []const u8 {
+        listen.proposals.sync(&self.hub, rt) catch return "out of memory";
+        var found: ?*const listen.proposals.Proposal = null;
+        for (self.hub.proposals.items.items) |*p| {
+            if (p.state == .pending) {
+                found = p;
+                break;
+            }
+        }
+        const p = found orelse return "no proposal is waiting";
+        const id = p.id;
+        switch (what) {
+            .show => {
+                var first: [60]u8 = undefined;
+                var second: [60]u8 = undefined;
+                const old = oneLine(&first, if (p.edits.len > 0) p.edits[0].old else "");
+                const new = oneLine(&second, if (p.edits.len > 0) p.edits[0].new else "");
+                return std.fmt.bufPrint(out, "#{d} {s}: \"{s}\" ({d} edit{s}) {s} => {s}  [Alt+K i y accepts, i x rejects]", .{ id, p.name, p.summary, p.edits.len, if (p.edits.len == 1) "" else "s", old, new }) catch "a proposal is waiting";
+            },
+            .accept => {
+                listen.proposals.accept(&self.hub, rt, id) catch |err| return switch (err) {
+                    error.Conflicted => "the text changed under that proposal: it is dropped",
+                    error.NotPending => "that proposal is not pending any more",
+                    error.OutOfMemory => "out of memory",
+                };
+                return "accepted: it is one undo step, marked as the agent's";
+            },
+            .reject => {
+                listen.proposals.reject(&self.hub, rt, id) catch return "that proposal is not pending any more";
+                return "rejected; the agent is told";
+            },
+        }
     }
 
     /// Closes every peer's connection and refuses new ones until `allow`: the user has cut the agents off, and a program that connects again at once would make that nothing.
@@ -99,6 +135,13 @@ pub const Listening = struct {
         return self.transport.socketPath();
     }
 };
+
+/// `text` on one line, cut to fit `buf` (line breaks written as `\n` marks are not needed: they become spaces).
+fn oneLine(buf: []u8, text: []const u8) []const u8 {
+    const n = @min(buf.len, text.len);
+    for (text[0..n], 0..) |c, i| buf[i] = if (c == '\n' or c == '\r' or c == '\t') ' ' else c;
+    return buf[0..n];
+}
 
 /// Where git's global ignore file is by default: `$XDG_CONFIG_HOME/git/ignore`, else `$HOME/.config/git/ignore` (written into `buf`); null when neither variable gives an absolute
 /// directory. A `core.excludesFile` in a git config is not read.

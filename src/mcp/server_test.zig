@@ -490,3 +490,32 @@ test "get_selection takes a buffer by path or id, and with none asks for the pan
     const missing = try field(try fx.callTool("get_selection", "{\"path\":\"nope.txt\"}"), "result");
     try testing.expect((try field(missing, "isError")).bool);
 }
+
+test "propose_edit sends the buffer, the edits and the summary; list_proposals and withdraw_proposal pass their arguments on; missing ones are told" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.callTool("propose_edit", "{\"buffer\":4,\"summary\":\"rename\",\"edits\":[{\"old\":\"foo\",\"new\":\"bar\"},{\"old\":\"x\",\"new\":\"y\"}]}");
+    try testing.expectEqualStrings("propose", fx.fake.calls.items[0]);
+    var cur = mp.Cursor.init(fx.fake.calls.items[1]);
+    try testing.expectEqual(@as(usize, 3), try cur.readMapLen());
+    try testing.expectEqualStrings("buffer", try cur.readStr());
+    try testing.expectEqual(@as(u64, 4), try cur.readUint());
+    try testing.expectEqualStrings("edits", try cur.readStr());
+    try testing.expectEqual(@as(usize, 2), try cur.readArrayLen());
+    try testing.expectEqual(@as(usize, 2), try cur.readMapLen());
+    try testing.expectEqualStrings("old", try cur.readStr());
+    try testing.expectEqualStrings("foo", try cur.readStr());
+    try testing.expectEqualStrings("new", try cur.readStr());
+    try testing.expectEqualStrings("bar", try cur.readStr());
+
+    const before = fx.fake.calls.items.len;
+    const missing = try field(try fx.callTool("propose_edit", "{\"buffer\":4}"), "result");
+    try testing.expect((try field(missing, "isError")).bool);
+    try testing.expectEqual(before, fx.fake.calls.items.len); // nothing was asked of the editor
+
+    _ = try fx.callTool("list_proposals", "{\"state\":\"pending\"}");
+    _ = try fx.callTool("withdraw_proposal", "{\"proposal\":9}");
+    const gone = try field(try fx.callTool("withdraw_proposal", "{}"), "result");
+    try testing.expect((try field(gone, "isError")).bool);
+}

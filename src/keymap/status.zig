@@ -78,6 +78,8 @@ pub const Listener = struct {
     /// How many programs are attached, and their names joined with ", " (for display only: a program names itself).
     peers: usize = 0,
     names: []const u8 = "",
+    /// Proposals of agents waiting for the user (`Alt+K i v` shows the oldest).
+    proposals: usize = 0,
 };
 
 /// The most of the peers' names the bar shows: the rest is left out, not cut in the middle of a name.
@@ -87,6 +89,9 @@ pub const max_names_shown: usize = 40;
 /// does not listen, `listening`, `listening (paused)`, or `AGENTS {n}: {names}` in a tone that is noticed, since attached programs read the buffers.
 fn listening(frame: std.mem.Allocator, right: *std.ArrayList(Part), listener: Listener) !void {
     if (!listener.listening) return;
+    if (listener.proposals > 0) {
+        try state(frame, right, .notice, try std.fmt.allocPrint(frame, "{d} proposal{s}: Alt+K i v", .{ listener.proposals, if (listener.proposals == 1) "" else "s" }));
+    }
     if (listener.paused) return state(frame, right, .notice, "listening (paused)");
     if (listener.peers == 0) return state(frame, right, .dim, "listening");
     const names = shown(listener.names);

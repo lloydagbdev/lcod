@@ -118,9 +118,9 @@ test "the agent menu is on i: open, cancel, new thread" {
             .menu => |m| m,
             else => return error.TestUnexpectedResult,
         };
-        var keys: [8]u8 = undefined;
+        var keys: [16]u8 = undefined;
         for (menu, 0..) |m, i| keys[i] = m.key;
-        try testing.expectEqualStrings("ocndrs", keys[0..menu.len]); // open, cancel, new thread; then the listener's: disconnect, resume, stop
+        try testing.expectEqualStrings("ocnvyxdrs", keys[0..menu.len]); // open, cancel, new thread; then proposals: review, accept, reject; then the listener's: disconnect, resume, stop
     }
     try testing.expect(found);
 }

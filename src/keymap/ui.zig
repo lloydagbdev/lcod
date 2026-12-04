@@ -26,7 +26,12 @@ pub const ListenControl = struct {
     allow: *const fn (ctx: *anyopaque) void,
     /// Stops listening: the socket is closed and removed.
     stop: *const fn (ctx: *anyopaque) void,
+    /// What the user asked of the oldest pending proposal of an agent; the sentence to say, written into `out` (or a literal).
+    review: *const fn (ctx: *anyopaque, rt: *editor.Runtime, what: Review, out: []u8) []const u8,
 };
+
+/// What a proposal action asks.
+pub const Review = enum { show, accept, reject };
 
 pub const Ui = struct {
     /// The user's home folder as the host got it from its environment ("" when it has none): the global bar shows the root as `~/...` under it.
@@ -1246,6 +1251,16 @@ pub const Ui = struct {
                     if (!st.paused) return ui.say(gpa, "not paused: agents may connect", .{});
                     l.allow(l.ctx);
                     try ui.say(gpa, "agents may connect again", .{});
+                },
+                .proposal_show, .proposal_accept, .proposal_reject => |action| {
+                    const l = ui.listen orelse return ui.say(gpa, "no proposals here: the terminal editor listens when it is started with --listen or an agent", .{});
+                    var out: [400]u8 = undefined;
+                    const what: Review = switch (action) {
+                        .proposal_show => .show,
+                        .proposal_accept => .accept,
+                        else => .reject,
+                    };
+                    try ui.say(gpa, "{s}", .{l.review(l.ctx, rt, what, &out)});
                 },
                 .listen_stop => {
                     var names: [256]u8 = undefined;
@@ -4428,7 +4443,7 @@ const FakeListener = struct {
     stopped: usize = 0,
 
     fn control(f: *FakeListener) ListenControl {
-        return .{ .ctx = f, .status = status, .drop = drop, .allow = allow, .stop = stop };
+        return .{ .ctx = f, .status = status, .drop = drop, .allow = allow, .stop = stop, .review = review };
     }
 
     fn status(ctx: *anyopaque, names: []u8) keymap.status.Listener {
@@ -4436,6 +4451,10 @@ const FakeListener = struct {
         const n = @min(names.len, f.names.len);
         @memcpy(names[0..n], f.names[0..n]);
         return .{ .listening = f.listening, .paused = f.paused, .peers = f.peers, .names = names[0..n] };
+    }
+
+    fn review(_: *anyopaque, _: *editor.Runtime, what: Review, _: []u8) []const u8 {
+        return @tagName(what);
     }
 
     fn drop(ctx: *anyopaque) usize {

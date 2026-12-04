@@ -33,7 +33,7 @@ pub const RootsHook = struct {
     ask: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8,
 };
 
-const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, events };
+const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, propose, proposals, withdraw, events };
 
 const Tool = struct {
     name: []const u8,
@@ -108,6 +108,33 @@ pub const tools = [_]Tool{
         .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "},\"additionalProperties\":false}",
     },
     .{
+        .name = "propose_edit",
+        .op = "propose",
+        .kind = .propose,
+        .description = "Propose a change to an open buffer. Nothing is changed: the user sees the proposal in the editor and accepts or rejects it. Each edit replaces `old`, text that " ++
+            "occurs exactly once in the buffer as it is now, with `new`; edits must not overlap. A text that is missing or ambiguous is refused: read the buffer again and give more " ++
+            "context. Use list_proposals to see what became of it.",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "," ++ buffer_arguments ++
+            ",\"summary\":{\"type\":\"string\",\"description\":\"Why, in a sentence: shown with the proposal.\"}" ++
+            ",\"edits\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"object\",\"properties\":{\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}}," ++
+            "\"required\":[\"old\",\"new\"],\"additionalProperties\":false}}},\"required\":[\"edits\"],\"additionalProperties\":false}",
+    },
+    .{
+        .name = "list_proposals",
+        .op = "proposals",
+        .kind = .proposals,
+        .description = "Your proposals and what became of each: pending, accepted, rejected, withdrawn or stale (the text moved under it).",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ ",\"state\":{\"type\":\"string\",\"enum\":[\"pending\",\"accepted\",\"rejected\",\"withdrawn\",\"stale\"]}}," ++
+            "\"additionalProperties\":false}",
+    },
+    .{
+        .name = "withdraw_proposal",
+        .op = "withdraw",
+        .kind = .withdraw,
+        .description = "Take back one of your proposals that is still pending.",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ ",\"proposal\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"proposal\"],\"additionalProperties\":false}",
+    },
+    .{
         .name = "get_events",
         .op = "events",
         .kind = .events,
@@ -129,7 +156,13 @@ const Args = struct {
     min_severity: ?[]const u8 = null,
     limit: ?u64 = null,
     since: ?u64 = null,
+    summary: ?[]const u8 = null,
+    edits: ?[]const EditArg = null,
+    state: ?[]const u8 = null,
+    proposal: ?u64 = null,
 };
+
+const EditArg = struct { old: []const u8, new: []const u8 };
 
 const Envelope = struct {
     jsonrpc: ?[]const u8 = null,
@@ -241,7 +274,7 @@ pub const Server = struct {
             s.gpa,
             "{{\"protocolVersion\":\"{s}\",\"capabilities\":{{\"tools\":{{\"listChanged\":false}}}}," ++
                 "\"serverInfo\":{{\"name\":\"lcod\",\"version\":{s}}}," ++
-                "\"instructions\":\"Read-only access to a running lcod editor (started with lcod --listen): its open buffers with unsaved text, the user's selection, and the language server's diagnostics. Nothing here edits. If a tool says no editor works in your directory, call it again with project set to your project directory.\"}}",
+                "\"instructions\":\"Access to a running lcod editor (started with lcod --listen): its open buffers with unsaved text, the user's selection, the user's marks and the language server's diagnostics, all read-only. Nothing here edits a buffer: propose_edit makes a proposal that the user accepts or rejects in the editor. If a tool says no editor works in your directory, call it again with project set to your project directory.\"}}",
             .{ asked, version_json },
         );
         defer s.gpa.free(result);
@@ -413,6 +446,46 @@ pub const Server = struct {
                     try w.str(sev);
                 }
                 try putUint(w, "limit", args.limit);
+                return .ready;
+            },
+            .propose => {
+                const id = switch (try s.resolve(args, true)) {
+                    .id => |v| v,
+                    .all => unreachable,
+                    .problem => |m| return .{ .problem = m },
+                };
+                const edits = args.edits orelse return .{ .problem = try s.gpa.dupe(u8, "edits is needed: a list of {old, new}") };
+                try w.map(2 + @as(usize, @intFromBool(args.summary != null)));
+                try w.str("buffer");
+                try w.uint(id);
+                try w.str("edits");
+                try w.array(edits.len);
+                for (edits) |e| {
+                    try w.map(2);
+                    try w.str("old");
+                    try w.str(e.old);
+                    try w.str("new");
+                    try w.str(e.new);
+                }
+                if (args.summary) |text| {
+                    try w.str("summary");
+                    try w.str(text);
+                }
+                return .ready;
+            },
+            .proposals => {
+                try w.map(@intFromBool(args.state != null));
+                if (args.state) |st| {
+                    try w.str("state");
+                    try w.str(st);
+                }
+                return .ready;
+            },
+            .withdraw => {
+                const id = args.proposal orelse return .{ .problem = try s.gpa.dupe(u8, "proposal is needed: the number propose_edit answered") };
+                try w.map(1);
+                try w.str("proposal");
+                try w.uint(id);
                 return .ready;
             },
             .events => {

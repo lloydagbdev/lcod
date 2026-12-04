@@ -2352,6 +2352,11 @@ fn listenStatus(ctx: *anyopaque, names: []u8) keymap.status.Listener {
     return if (l.*) |*live| live.status(names) else .{};
 }
 
+fn listenReview(ctx: *anyopaque, rt: *editor.Runtime, what: keymap.Review, out: []u8) []const u8 {
+    const l: *?Listening = @ptrCast(@alignCast(ctx));
+    return if (l.*) |*live| live.review(rt, what, out) else "not listening";
+}
+
 fn listenDrop(ctx: *anyopaque) usize {
     const l: *?Listening = @ptrCast(@alignCast(ctx));
     return if (l.*) |*live| live.dropAll() else 0;
@@ -2481,7 +2486,7 @@ pub fn main(init: std.process.Init) !void {
     else
         init.environ_map.get("HOME") orelse "");
     // the status bar says who is attached, and two actions cut them off (`keymap.ListenControl`): only when this editor listens
-    if (listening != null) ui.listen = .{ .ctx = &listening, .status = listenStatus, .drop = listenDrop, .allow = listenAllow, .stop = listenStop };
+    if (listening != null) ui.listen = .{ .ctx = &listening, .status = listenStatus, .drop = listenDrop, .allow = listenAllow, .stop = listenStop, .review = listenReview };
     // The syntax colours are this host's own: the window editor's are its theme's. The setting is the style `LCOD_SYNTAX` names, else the settings
     // file's, else the default, and the palette actions cycle it.
     ui.syntax_supported = true;

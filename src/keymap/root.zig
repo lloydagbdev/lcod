@@ -57,6 +57,7 @@ pub const cli = @import("cli.zig");
 pub const languages = @import("languages.zig");
 /// All of that and the logic over it, in one place for the hosts: quit guard, keys for the pickers, the status message.
 pub const Ui = @import("ui.zig").Ui;
+pub const Review = @import("ui.zig").Review;
 
 /// What a text-size key or chord asks of the window: the buffer text one pixel bigger, one smaller, or the size of the setting. The terminal has none (the terminal owns its font).
 pub const FontAction = enum { bigger, smaller, reset };
@@ -171,6 +172,10 @@ pub const Shell = enum {
     dock_send_bottom,
     /// The listener of the terminal editor (`lcod --listen`): disconnect every peer and refuse new ones, accept them again, and stop listening altogether (the socket
     /// is closed and removed until the editor is started again with `--listen`). In a host that does not listen they say so.
+    /// Proposals of agents (`--listen`): show the oldest one waiting, accept it (one undo step, marked as the agent's), reject it.
+    proposal_show,
+    proposal_accept,
+    proposal_reject,
     listen_drop,
     listen_resume,
     listen_stop,
@@ -374,6 +379,9 @@ pub const root: []const Entry = &.{
         .{ .key = 'o', .label = "open or hide the agent pane", .node = .{ .run = .{ .shell = .agent_pane } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "agent.cancel" } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "agent.new_thread" } } },
+        .{ .key = 'v', .label = "review the oldest proposal of an agent", .node = .{ .run = .{ .shell = .proposal_show } } },
+        .{ .key = 'y', .label = "accept that proposal", .node = .{ .run = .{ .shell = .proposal_accept } } },
+        .{ .key = 'x', .label = "reject that proposal", .node = .{ .run = .{ .shell = .proposal_reject } } },
         .{ .key = 'd', .label = "disconnect every peer and refuse new ones", .node = .{ .run = .{ .shell = .listen_drop } } },
         .{ .key = 'r', .label = "let agents connect again", .node = .{ .run = .{ .shell = .listen_resume } } },
         .{ .key = 's', .label = "stop listening", .node = .{ .run = .{ .shell = .listen_stop } } },
@@ -454,6 +462,9 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_exchange_right => "Exchange pane right",
         .pane_exchange_up => "Exchange pane up",
         .pane_exchange_down => "Exchange pane down",
+        .proposal_show => "Review an agent's proposal",
+        .proposal_accept => "Accept an agent's proposal",
+        .proposal_reject => "Reject an agent's proposal",
         .listen_drop => "Disconnect agents and other peers",
         .listen_resume => "Let agents connect again",
         .listen_stop => "Stop listening for agents",
@@ -531,6 +542,9 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_exchange_right => "Trade places with the pane on the right of this one.",
         .pane_exchange_up => "Trade places with the pane on the up of this one.",
         .pane_exchange_down => "Trade places with the pane on the down of this one.",
+        .proposal_show => "Say what the oldest pending proposal of an agent would change: who, why, and the first edit. Needs `--listen` or an agent.",
+        .proposal_accept => "Apply the oldest pending proposal of an agent as one undo step marked as the agent's. Refused when the text changed under it.",
+        .proposal_reject => "Reject the oldest pending proposal of an agent; the agent is told.",
         .listen_drop => "Close the connection of every program that is attached to this editor through `--listen`, and refuse new ones until they are allowed again.",
         .listen_resume => "Accept connections again, after they were refused by disconnecting the agents.",
         .listen_stop => "Stop listening: close the socket and remove it, until the editor is started again with `--listen`.",
@@ -1031,6 +1045,9 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wfl", .runs = "shell:pane_focus_right" },
     .{ .chord = "wmh", .runs = "shell:pane_exchange_left" },
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
+    .{ .chord = "iv", .runs = "shell:proposal_show" },
+    .{ .chord = "iy", .runs = "shell:proposal_accept" },
+    .{ .chord = "ix", .runs = "shell:proposal_reject" },
     .{ .chord = "id", .runs = "shell:listen_drop" },
     .{ .chord = "ir", .runs = "shell:listen_resume" },
     .{ .chord = "is", .runs = "shell:listen_stop" },

@@ -36,6 +36,13 @@ pub const State = struct {
     asking: std.ArrayList(u64) = .empty,
     /// `LCOD_ACP_MODEL`: the model to ask the agent for (`session/set_model`), as the agent names it. Empty: the agent's own choice. Borrowed from the arena.
     model: []const u8 = "",
+    /// What `agent_set_command` and `agent_set_model` made (owned): the text `command` points into, its words, and the model.
+    command_text: ?[]u8 = null,
+    command_words: ?[][]const u8 = null,
+    model_text: ?[]u8 = null,
+    /// The models the agent offered (`Event.models`: lines of `id`, a tab, the name) and the one in use; owned. Empty until a session opens.
+    models: ?[]u8 = null,
+    current_model: ?[]u8 = null,
     /// The running agent; null before the first send, after `agent_new_thread` and after the process ended.
     client: ?*acp.Client = null,
     /// The thread, oldest first. Every text is owned (allocated with the runtime's allocator).
@@ -57,6 +64,11 @@ pub const State = struct {
         s.row_ids.deinit(gpa);
         if (s.waiting) |w| gpa.free(w);
         s.asking.deinit(gpa);
+        if (s.command_text) |t| gpa.free(t);
+        if (s.command_words) |w| gpa.free(w);
+        if (s.model_text) |t| gpa.free(t);
+        if (s.models) |t| gpa.free(t);
+        if (s.current_model) |t| gpa.free(t);
         s.* = .{};
     }
 };
@@ -78,7 +90,7 @@ pub fn configure(s: *State, arena: std.mem.Allocator, env: *const std.process.En
 pub fn run(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
     switch (cmd) {
         .agent_send => |text| {
-            if (rt.agent.command.len == 0) return rt.setNote("no agent: set LCOD_ACP", .{});
+            if (rt.agent.command.len == 0) return rt.setNote("no agent: set LCOD_ACP, or choose one with Alt+K i a", .{});
             const client = (try startClient(rt)) orelse return;
             try addRow(rt, .you, text);
             setRunning(rt, true);
@@ -97,6 +109,8 @@ pub fn run(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
             }
         },
         .agent_answer => |answer| try answerOldest(rt, answer),
+        .agent_set_command => |line| try setCommand(rt, line),
+        .agent_set_model => |model| try setModel(rt, model),
         .agent_cancel => {
             const client = rt.agent.client orelse return;
             rt.agent.asking.clearRetainingCapacity(); // the session cancels what it holds
@@ -137,6 +151,7 @@ pub fn available(rt: *const Runtime, cmd: core.Command) bool {
         .agent_send, .agent_new_thread => rt.agent.command.len > 0,
         .agent_cancel => rt.agent.running,
         .agent_answer => rt.agent.asking.items.len > 0,
+        .agent_set_command, .agent_set_model => true,
         else => false,
     };
 }
@@ -171,7 +186,15 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
             },
             .session_ready => try sendWaiting(rt, client),
             .session_loaded => {},
-            .model_changed => |model| try addNote(rt, "model: {s}", .{model}),
+            .models => |text| {
+                if (rt.agent.models) |old| rt.gpa.free(old);
+                rt.agent.models = try rt.gpa.dupe(u8, text);
+            },
+            .model_changed => |model| {
+                if (rt.agent.current_model) |old| rt.gpa.free(old);
+                rt.agent.current_model = try rt.gpa.dupe(u8, model);
+                try addNote(rt, "model: {s}", .{model});
+            },
             .model_refused => |message| try addNote(rt, "the agent did not change its model: {s}", .{message}),
             .agent_text => |text| try extendRow(rt, .agent, text),
             .agent_thought => |text| try extendRow(rt, .thought, text),
@@ -229,6 +252,85 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
 
 /// The person's answer to the oldest question that is still held: the option of the kind asked for, else the closest one (always falls back to once; refusing
 /// to the first refusal, else the session's default).
+/// `agent_set_command`: the words of `line` are the agent from now on. The running agent and its thread go (a thread belongs to one agent), and so do its models and the
+/// model asked for (they are that agent's names).
+fn setCommand(rt: *Runtime, line: []const u8) Runtime.Error!void {
+    var words: std.ArrayList([]const u8) = .empty;
+    errdefer words.deinit(rt.gpa);
+    const text = try rt.gpa.dupe(u8, std.mem.trim(u8, line, " \t\r\n"));
+    errdefer rt.gpa.free(text);
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (it.next()) |w| try words.append(rt.gpa, w);
+    if (words.items.len == 0) return rt.setNote("no agent command given", .{});
+    try run(rt, .agent_new_thread); // stops the running one (a no-op with no agent set yet: the next lines do the rest)
+    forgetAgent(rt);
+    rt.agent.command = words.items;
+    rt.agent.command_words = try words.toOwnedSlice(rt.gpa);
+    rt.agent.command = rt.agent.command_words.?;
+    rt.agent.command_text = text;
+    rt.agent.model = "";
+    rt.agent.changes +|= 1;
+    try rt.setNote("agent: {s}", .{text});
+}
+
+/// Drops what the last `agent_set_command` owned and what the agent told about itself.
+fn forgetAgent(rt: *Runtime) void {
+    if (rt.agent.client) |c| {
+        c.deinit();
+        rt.agent.client = null;
+    }
+    if (rt.agent.command_text) |t| rt.gpa.free(t);
+    if (rt.agent.command_words) |w| rt.gpa.free(w);
+    if (rt.agent.model_text) |t| rt.gpa.free(t);
+    rt.agent.command_text = null;
+    rt.agent.command_words = null;
+    rt.agent.model_text = null;
+    if (rt.agent.models) |t| rt.gpa.free(t);
+    if (rt.agent.current_model) |t| rt.gpa.free(t);
+    rt.agent.models = null;
+    rt.agent.current_model = null;
+}
+
+/// `agent_set_model`: asks the running session for `model`, or keeps it to ask when the session opens.
+fn setModel(rt: *Runtime, model: []const u8) Runtime.Error!void {
+    const wanted = std.mem.trim(u8, model, " \t\r\n");
+    if (wanted.len == 0) return rt.setNote("no model given", .{});
+    if (rt.agent.command.len == 0) return rt.setNote("no agent: set LCOD_ACP or pick one with Alt+K i a", .{});
+    const owned = try rt.gpa.dupe(u8, wanted);
+    if (rt.agent.model_text) |old| rt.gpa.free(old);
+    rt.agent.model_text = owned;
+    rt.agent.model = owned;
+    if (rt.agent.client) |client| {
+        client.session.model = owned;
+        const asked = client.session.changeModel(owned) catch |err| return ignoreAcp(err);
+        if (asked) {
+            client.push();
+            return; // `model_changed` or `model_refused` says how it went
+        }
+    }
+    try rt.setNote("model {s}: asked when the agent starts", .{owned});
+}
+
+/// The models the agent offered, in its order, made in `arena`; empty before a session opened or when the agent lists none.
+pub fn models(rt: *const Runtime, arena: std.mem.Allocator) std.mem.Allocator.Error![]core.AgentModel {
+    const text = rt.agent.models orelse return &.{};
+    var list: std.ArrayList(core.AgentModel) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse line.len;
+        const id = line[0..tab];
+        const current = if (rt.agent.current_model) |c| std.mem.eql(u8, c, id) else false;
+        try list.append(arena, .{ .id = try arena.dupe(u8, id), .name = try arena.dupe(u8, if (tab < line.len) line[tab + 1 ..] else ""), .current = current });
+    }
+    return list.items;
+}
+
+/// The agent's command line as one string (made in `arena`); empty with no agent.
+pub fn commandLine(rt: *const Runtime, arena: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
+    return std.mem.join(arena, " ", rt.agent.command);
+}
+
 fn answerOldest(rt: *Runtime, answer: core.AgentAnswer) Runtime.Error!void {
     const client = rt.agent.client orelse return;
     while (rt.agent.asking.items.len > 0) {

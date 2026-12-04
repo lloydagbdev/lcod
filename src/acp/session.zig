@@ -168,6 +168,8 @@ pub const Event = union(enum) {
     model_changed: []u8,
     /// The agent refused `session/set_model`: its message.
     model_refused: []u8,
+    /// The models the agent offers, when `session/new` said: one per line, `id` then a tab then the name (the name may be empty).
+    models: []u8,
     /// The turn ended.
     stopped: StopReason,
     /// An error the agent answered a request with, or a version we cannot speak. The message is the agent's.
@@ -176,7 +178,7 @@ pub const Event = union(enum) {
     pub fn deinit(e: *Event, gpa: std.mem.Allocator) void {
         switch (e.*) {
             .initialized, .session_loaded, .permission, .read_file, .write_file, .stopped => {},
-            .session_ready, .agent_text, .agent_thought, .user_text, .failed, .model_changed, .model_refused => |text| gpa.free(text),
+            .session_ready, .agent_text, .agent_thought, .user_text, .failed, .model_changed, .model_refused, .models => |text| gpa.free(text),
             .tool_call => |call| {
                 var c = call;
                 c.deinit(gpa);
@@ -213,6 +215,8 @@ pub const Session = struct {
     model: ?[]const u8 = null,
     /// The id of the `session/set_model` request that is out, and the model it asked for (owned).
     model_request: ?struct { id: i64, model: []u8 } = null,
+    /// The agent offers its model as a config option (else as `models`): how a change is asked.
+    model_as_option: bool = false,
     server_storage: McpServer = .{ .command = "" },
     /// The next request id we hand out; the first request (`initialize`) is 1.
     next_id: i64 = 1,
@@ -704,6 +708,8 @@ pub const Session = struct {
             s.session_id = owned;
             // an agent offers its model as a config option (`configOptions`, opencode) or as `models` (`session/set_model`); the first is the newer way
             const option = modelOption(result);
+            s.model_as_option = option != null;
+            if (try choicesText(s.gpa, result, option)) |text| try s.emit(.{ .models = text });
             if (s.model) |want| {
                 try s.askModel(id, want, option != null);
             } else if (option) |o| {
@@ -726,6 +732,45 @@ pub const Session = struct {
             if (rpc.json.getString(o, "category")) |cat| if (std.mem.eql(u8, cat, "model")) return o;
         }
         return null;
+    }
+
+    /// The models `session/new` offered, as `Event.models` says; null when it offered none.
+    fn choicesText(gpa: std.mem.Allocator, result: rpc.json.Value, option: ?rpc.json.Value) !?[]u8 {
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(gpa);
+        if (option) |o| {
+            if (rpc.json.get(o, "options")) |list| try appendChoices(gpa, &text, list, "value");
+        } else if (rpc.json.get(result, "models")) |models| {
+            if (rpc.json.get(models, "availableModels")) |list| try appendChoices(gpa, &text, list, "modelId");
+        }
+        if (text.items.len == 0) {
+            text.deinit(gpa);
+            return null;
+        }
+        return try text.toOwnedSlice(gpa);
+    }
+
+    /// Adds the entries of `list` (`{key, name}`; a group has its own `options`) as lines.
+    fn appendChoices(gpa: std.mem.Allocator, text: *std.ArrayList(u8), list: rpc.json.Value, key: []const u8) !void {
+        if (list != .array) return;
+        for (list.array.items) |item| {
+            if (rpc.json.get(item, "options")) |inner| {
+                try appendChoices(gpa, text, inner, key);
+                continue;
+            }
+            const id = rpc.json.getString(item, key) orelse continue;
+            if (id.len == 0 or std.mem.indexOfAny(u8, id, "\t\n") != null) continue;
+            var name = rpc.json.getString(item, "name") orelse "";
+            if (std.mem.indexOfAny(u8, name, "\t\n\r") != null) name = "";
+            try text.print(gpa, "{s}\t{s}\n", .{ id, std.mem.trim(u8, name, " \t\r\n") });
+        }
+    }
+
+    /// Asks the agent to change the model of the session now (the answer is `model_changed` or `model_refused`). False when there is no session yet.
+    pub fn changeModel(s: *Session, model: []const u8) !bool {
+        const id = s.session_id orelse return false;
+        try s.askModel(id, model, s.model_as_option);
+        return true;
     }
 
     /// Queues the request that sets the model of the session just made: `session/set_config_option` when the agent offers the model as a config option,

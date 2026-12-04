@@ -411,3 +411,36 @@ test "a refused question ends the call, and cancelling a turn drops the question
     try testing.expectEqualStrings("", c.asking);
     try testing.expect(!fx.rt.available(.{ .agent_answer = .allow }));
 }
+
+test "an agent and a model chosen at run time: the command line becomes the agent, the model waits for the session, an empty one says so, the models the agent listed are read back" {
+    var fx: Fx = undefined;
+    try fx.init(null);
+    defer fx.deinit();
+    const rt = &fx.rt;
+    // no agent yet: a model cannot be asked for
+    try rt.run(.{ .agent_set_model = "x/y" });
+    try testing.expect(std.mem.indexOf(u8, rt.note, "no agent") != null);
+    try rt.run(.{ .agent_set_command = "   " });
+    try testing.expectEqual(@as(usize, 0), rt.agent.command.len);
+    try testing.expect(std.mem.indexOf(u8, rt.note, "no agent command") != null);
+    try rt.run(.{ .agent_set_command = "opencode  acp\n" });
+    try testing.expectEqual(@as(usize, 2), rt.agent.command.len);
+    try testing.expectEqualStrings("opencode", rt.agent.command[0]);
+    try testing.expectEqualStrings("acp", rt.agent.command[1]);
+    const line = try rt.agentCommandLine(fx.arena.allocator());
+    try testing.expectEqualStrings("opencode acp", line);
+    try rt.run(.{ .agent_set_model = " provider/cheap " });
+    try testing.expectEqualStrings("provider/cheap", rt.agent.model);
+    // another agent: the model was the first one's name
+    try rt.run(.{ .agent_set_command = "other --acp" });
+    try testing.expectEqualStrings("", rt.agent.model);
+    try testing.expectEqualStrings("other", rt.agent.command[0]);
+    // the models the session offered
+    rt.agent.models = try testing.allocator.dupe(u8, "a/one\tOne\nb/two\t\n");
+    rt.agent.current_model = try testing.allocator.dupe(u8, "b/two");
+    const list = try rt.agentModels(fx.arena.allocator());
+    try testing.expectEqual(@as(usize, 2), list.len);
+    try testing.expectEqualStrings("One", list[0].name);
+    try testing.expect(!list[0].current);
+    try testing.expect(list[1].current);
+}

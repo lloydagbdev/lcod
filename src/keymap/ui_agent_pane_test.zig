@@ -120,7 +120,7 @@ test "the agent menu is on i: open, cancel, new thread" {
         };
         var keys: [16]u8 = undefined;
         for (menu, 0..) |m, i| keys[i] = m.key;
-        try testing.expectEqualStrings("ocnvyxdrs", keys[0..menu.len]); // open, cancel, new thread; then proposals: review, accept, reject; then the listener's: disconnect, resume, stop
+        try testing.expectEqualStrings("ocnmavyxdrs", keys[0..menu.len]); // open, cancel, new thread; then proposals: review, accept, reject; then the listener's: disconnect, resume, stop
     }
     try testing.expect(found);
 }
@@ -234,4 +234,36 @@ test "reviewLines wraps long lines under their own tone and keeps blank ones" {
     try testing.expectEqual(keymap.agent_pane.Tone.added, lines[2].tone);
     try testing.expectEqualStrings("", lines[3].text);
     try testing.expectEqualStrings(" conte", lines[4].text);
+}
+
+test "Alt+K i a lists the running agent and the presets and Enter on one makes it the agent; Alt+K i m asks for a model id when none is listed, else lists them" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    // the agents: no current one, so presets then the free row
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .agent_program });
+    try testing.expect(fx.ui.finder.open);
+    try testing.expectEqual(Ui.agent_presets.len + 1, fx.ui.finder.count());
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter); // the first: opencode acp
+    try testing.expect(!fx.ui.finder.open);
+    try testing.expectEqualStrings("opencode", fx.rt.agent.command[0]);
+    // now it is the current one, listed first
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .agent_program });
+    try testing.expectEqualStrings("current", fx.ui.finder.at(0).?.detail);
+    fx.ui.hideFinder(gpa);
+    // models: none listed yet, so the prompt opens at once, and Enter asks for it
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .agent_model });
+    try testing.expect(fx.ui.prompt.open);
+    try fx.ui.prompt.insert(gpa, "p/cheap");
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try testing.expectEqualStrings("p/cheap", fx.rt.agent.model);
+    // listed: a picker with the current one chosen, and the free row last
+    fx.rt.agent.models = try gpa.dupe(u8, "a/one\tOne\nb/two\tTwo\n");
+    fx.rt.agent.current_model = try gpa.dupe(u8, "b/two");
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .agent_model });
+    try testing.expect(fx.ui.finder.open);
+    try testing.expectEqual(@as(usize, 3), fx.ui.finder.count());
+    try testing.expectEqual(@as(usize, 1), fx.ui.finder.selected);
+    _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
+    try testing.expectEqualStrings("b/two", fx.rt.agent.model);
 }

@@ -711,3 +711,44 @@ test "an agent that offers its model as a config option (opencode) is asked with
     defer told.deinit(testing.allocator);
     try testing.expectEqualStrings("opencode-go/glm-5.4", told.model_changed);
 }
+
+test "the models a session offers are an event (config option, grouped or flat, or `models`), and changeModel asks for another one on the open session" {
+    var s = try ready(.{}, "{}");
+    defer s.deinit();
+    try s.newSession("/work");
+    var m = try sent(&s);
+    defer m.deinit();
+    try feed(&s, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"abc\",\"configOptions\":[{{\"id\":\"model\",\"currentValue\":\"a/one\",\"options\":[{{\"value\":\"a/one\",\"name\":\"One\"}},{{\"group\":\"g\",\"name\":\"G\",\"options\":[{{\"value\":\"b/two\",\"name\":\"Two\"}}]}}]}}]}}}}", .{try num(m.value, "id")});
+    var models = try event(&s);
+    defer models.deinit(testing.allocator);
+    try testing.expectEqualStrings("a/one\tOne\nb/two\tTwo\n", models.models);
+    var current = try event(&s);
+    current.deinit(testing.allocator);
+    var ready_event = try event(&s);
+    ready_event.deinit(testing.allocator);
+    try testing.expect(try s.changeModel("b/two"));
+    var set = try sent(&s);
+    defer set.deinit();
+    try testing.expectEqualStrings("session/set_config_option", try str(set.value, "method"));
+    try testing.expectEqualStrings("b/two", try str(set.value, "params.value"));
+
+    // the other shape, and no session yet
+    var n = try ready(.{}, "{}");
+    defer n.deinit();
+    try testing.expect(!(try n.changeModel("x")));
+    try n.newSession("/work");
+    var nm = try sent(&n);
+    defer nm.deinit();
+    try feed(&n, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"y\",\"models\":{{\"currentModelId\":\"m1\",\"availableModels\":[{{\"modelId\":\"m1\",\"name\":\"M1\"}},{{\"modelId\":\"m2\"}}]}}}}}}", .{try num(nm.value, "id")});
+    var listed = try event(&n);
+    defer listed.deinit(testing.allocator);
+    try testing.expectEqualStrings("m1\tM1\nm2\t\n", listed.models);
+    var t = try event(&n);
+    t.deinit(testing.allocator);
+    var r = try event(&n);
+    r.deinit(testing.allocator);
+    try testing.expect(try n.changeModel("m2"));
+    var set2 = try sent(&n);
+    defer set2.deinit();
+    try testing.expectEqualStrings("session/set_model", try str(set2.value, "method"));
+}

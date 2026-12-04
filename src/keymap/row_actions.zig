@@ -132,7 +132,7 @@ pub fn open(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !bool {
         const item = ui.finder.chosen() orelse return false;
         switch (ui.finder_kind) {
             // a choice of actions or a style: no row to act on
-            .palette, .syntax_style, .code_actions, .language_report, .themes, .marks => return false,
+            .palette, .syntax_style, .code_actions, .language_report, .themes, .marks, .agent_models, .agents => return false,
             .launch => {
                 if (item.value >= ui.launch_items.entries.len) return false; // the built-in and create rows have no menu
                 m.title = try gpa.dupe(u8, ui.launch_items.entries[item.value].name);

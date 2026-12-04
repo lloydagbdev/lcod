@@ -1648,6 +1648,9 @@ const Desktop = struct {
     drop_text: bool = false,
     /// What lets programs that are not the person (an agent's `lcod-mcp`) read the editor, when an agent is set (`listening.zig`); the slot is `main`'s, and stopping it makes it null.
     listening: ?*?listening_mod.Listening = null,
+    /// The environment, for starting the listener when an agent is chosen after the start (`listen_tried`: it is tried once).
+    environ: ?*const std.process.Environ.Map = null,
+    listen_tried: bool = false,
     /// What the wheel has turned over a list short of a whole notch (a trackpad sends fractions).
     wheel_rest: f32 = 0,
     /// The window's panes: made at the first frame (the shared UI runs the pane commands through `ui.pane_backend`, which is this), and the snapshots of the views that have one.
@@ -2515,6 +2518,16 @@ const Desktop = struct {
             }
         }
 
+        if (!app.listen_tried and app.rt.agent.command.len > 0) {
+            app.listen_tried = true;
+            if (app.listening) |slot| if (slot.* == null) if (app.environ) |env| {
+                if (listening_mod.begin(slot, app.gpa, app.rt.io, env, app.rt.root, slot, postNothing)) |note| {
+                    defer app.gpa.free(note);
+                    try app.ui.say(app.gpa, "{s}", .{note});
+                }
+                if (slot.* != null) app.ui.listen = listening_mod.control(slot);
+            };
+        }
         // The listener's peers are served here, on the editor's thread, at every turn: the transport's doorbell wakes nothing in this loop, so a short timer stands in for it
         if (app.listening) |slot| if (slot.*) |*l| {
             l.serve(rt);
@@ -2651,7 +2664,7 @@ pub fn main(init: std.process.Init) !void {
     try ui.reportEvents(gpa, &rt);
 
     // An agent reads the editor through `lcod-mcp`, which needs the editor's socket: listen when one is set (the person's `--listen` is the terminal editor's)
-    if (rt.agent.command.len > 0 and rt.agent.tools_command.len == 0) rt.agent.tools_command = try listening_mod.siblingTool(init.arena.allocator(), io, "lcod-mcp");
+    if (rt.agent.tools_command.len == 0) rt.agent.tools_command = try listening_mod.siblingTool(init.arena.allocator(), io, "lcod-mcp");
     var listening: ?listening_mod.Listening = null;
     var listen_note: ?[]u8 = null;
     defer if (listen_note) |n| gpa.free(n);
@@ -2662,7 +2675,7 @@ pub fn main(init: std.process.Init) !void {
         if (listen_note) |n| try ui.say(gpa, "{s}", .{n});
     }
 
-    var app: Desktop = .{ .listening = &listening, .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
+    var app: Desktop = .{ .environ = init.environ_map, .listen_tried = rt.agent.command.len > 0, .listening = &listening, .gpa = gpa, .rt = &rt, .ui = &ui, .snap = &snap, .pointer = &pointer, .frame_arena = &frame_arena, .clip = &window_clipboard };
     defer app.snaps.deinit(gpa);
     defer app.terms.deinit(gpa);
     defer gpa.free(app.theme_name);

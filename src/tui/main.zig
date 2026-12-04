@@ -2406,7 +2406,7 @@ pub fn main(init: std.process.Init) !void {
     var rt = try editor.Runtime.init(gpa, io, ".", "untitled", "");
     defer rt.deinit();
     try rt.configureServers(init.arena.allocator(), init.environ_map);
-    if (rt.agent.command.len > 0 and rt.agent.tools_command.len == 0) rt.agent.tools_command = try listening_mod.siblingTool(init.arena.allocator(), io, "lcod-mcp");
+    if (rt.agent.tools_command.len == 0) rt.agent.tools_command = try listening_mod.siblingTool(init.arena.allocator(), io, "lcod-mcp");
     var settings_problem = try rt.loadSettings(init.environ_map);
     defer if (settings_problem) |p| gpa.free(p);
     // Unsaved text is kept against a crash, next to the settings file (`runtime_recover.zig`). `LCOD_NO_RECOVERY`, like the other
@@ -2421,6 +2421,8 @@ pub fn main(init: std.process.Init) !void {
     defer if (listen_note) |n| gpa.free(n);
     defer if (listening) |*l| l.deinit();
     // an agent needs the socket: `lcod-mcp` reads the editor through it
+    // An agent chosen later (`Alt+K i a`) makes the editor listen then: the one attempt is made once, at the start or when the first agent is set.
+    var listen_tried = listen_requested or rt.agent.command.len > 0;
     if (listen_requested or rt.agent.command.len > 0) listen_note = listening_mod.begin(&listening, gpa, io, init.environ_map, rt.root, &loop, postRemote);
 
     var term_clipboard: TermClipboard = .{ .gpa = gpa, .register = .init(gpa), .vx = &vx, .tty = &tty };
@@ -2576,6 +2578,14 @@ pub fn main(init: std.process.Init) !void {
                 gpa.free(note);
                 listen_note = null;
             }
+        }
+        if (listening == null and !listen_tried and rt.agent.command.len > 0) {
+            listen_tried = true;
+            if (listening_mod.begin(&listening, gpa, io, init.environ_map, rt.root, &loop, postRemote)) |note| {
+                defer gpa.free(note);
+                try rt.setNote("{s}", .{note});
+            }
+            if (listening != null) ui.listen = listening_mod.control(&listening);
         }
         const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(rt.io, .awake).nanoseconds, std.time.ns_per_ms));
         trace.line(now_ms, batch, wheels, wheel_lines, draw_us);

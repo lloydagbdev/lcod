@@ -47,6 +47,10 @@ pub const Prompt = struct {
         debug_input,
         /// The note of the mark on the caret's line (`mark_note`; empty leaves the mark with no note).
         mark_note,
+        /// A model id for the agent (`agent_set_model`).
+        agent_model,
+        /// The command line of an ACP agent (`agent_set_command`).
+        agent_command,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -69,6 +73,8 @@ pub const Prompt = struct {
             .debug_log => "Log message (empty clears)",
             .debug_input => "Program input",
             .mark_note => "Mark note",
+            .agent_model => "Agent model (as the agent names it)",
+            .agent_command => "Agent command line (ACP)",
         };
     }
 

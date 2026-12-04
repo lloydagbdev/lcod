@@ -846,7 +846,7 @@ pub const Runtime = struct {
             .auto_complete => try rt.toggleAutoComplete(),
             .disk_checks => try rt.toggleDiskChecks(),
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
-            .agent_send, .agent_cancel, .agent_new_thread, .agent_answer => try runtime_agent.run(rt, cmd),
+            .agent_send, .agent_cancel, .agent_new_thread, .agent_answer, .agent_set_command, .agent_set_model => try runtime_agent.run(rt, cmd),
             .vcs_revert_hunk => try rt.revertHunk(),
             .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => try rt.runMarks(cmd),
             else => try rt.ws.run(cmd),
@@ -881,7 +881,7 @@ pub const Runtime = struct {
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete, .disk_checks => return true,
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
-            .agent_send, .agent_cancel, .agent_new_thread, .agent_answer => return runtime_agent.available(rt, cmd),
+            .agent_send, .agent_cancel, .agent_new_thread, .agent_answer, .agent_set_command, .agent_set_model => return runtime_agent.available(rt, cmd),
             .vcs_revert_hunk => return rt.revertHunkAvailable(),
             .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => return rt.marksAvailable(cmd),
             else => return rt.ws.available(cmd),
@@ -1724,6 +1724,9 @@ pub const Runtime = struct {
     /// The agent thread as plain rows for a host's pane, made in `arena`; `agentVersion` changes whenever they would be different.
     pub const agentPanel = runtime_agent.panel;
     pub const agentVersion = runtime_agent.version;
+    /// The models the agent offered when its session opened, and the command line it runs; see `runtime_agent`.
+    pub const agentModels = runtime_agent.models;
+    pub const agentCommandLine = runtime_agent.commandLine;
     const completionReady = runtime_lsp.completionReady;
     const requestCompletion = runtime_lsp.requestCompletion;
     const hoverShown = runtime_lsp.hoverShown;

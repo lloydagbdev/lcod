@@ -41,6 +41,8 @@ pub const DebugPanel = @import("debug_panel.zig").Panel;
 pub const AgentPanel = @import("agent_panel.zig").Panel;
 pub const AgentRow = @import("agent_panel.zig").Row;
 pub const AgentAnswer = enum { allow, allow_always, deny };
+/// A model the agent offers, as `Runtime.agentModels` lists them: its id (what `agent_set_model` takes), its name (may be empty) and whether it is the one in use.
+pub const AgentModel = struct { id: []const u8, name: []const u8, current: bool };
 pub const AgentRowKind = @import("agent_panel.zig").RowKind;
 pub const DiffView = @import("diff_view.zig").View;
 pub const DiffHunk = @import("diff_view.zig").Hunk;
@@ -583,6 +585,10 @@ pub const Command = union(enum) {
     agent_new_thread,
     /// The person's answer to the agent's oldest question (`LCOD_ACP_PERMISSIONS=ask`): allow it once, allow it for the session, or refuse it.
     agent_answer: AgentAnswer,
+    /// Makes this command line (`opencode acp`: words split on spaces) the agent: the running one is stopped, the thread starts afresh, the model is the new agent's own.
+    agent_set_command: []const u8,
+    /// Asks for this model, as the agent names it: the running session changes at once, else it is asked for when the session opens.
+    agent_set_model: []const u8,
 
     undo,
     redo,
@@ -1070,7 +1076,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .agent_send, .agent_cancel, .agent_new_thread, .agent_answer, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .agent_send, .agent_cancel, .agent_new_thread, .agent_answer, .agent_set_command, .agent_set_model, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -1219,7 +1225,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .agent_send, .agent_cancel, .agent_new_thread, .agent_answer, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .agent_send, .agent_cancel, .agent_new_thread, .agent_answer, .agent_set_command, .agent_set_model, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }

@@ -175,6 +175,9 @@ pub const Shell = enum {
     /// The listener of the terminal editor (`lcod --listen`): disconnect every peer and refuse new ones, accept them again, and stop listening altogether (the socket
     /// is closed and removed until the editor is started again with `--listen`). In a host that does not listen they say so.
     /// Proposals of agents (`--listen`): show the oldest one waiting, accept it (one undo step, marked as the agent's), reject it.
+    /// The agent's model and the agent itself, chosen at runtime (`Alt+K i m` and `Alt+K i a`); the environment (`LCOD_ACP_MODEL`, `LCOD_ACP`) only sets the first ones.
+    agent_model,
+    agent_program,
     proposal_show,
     proposal_accept,
     proposal_reject,
@@ -381,6 +384,8 @@ pub const root: []const Entry = &.{
         .{ .key = 'o', .label = "open or hide the agent pane", .node = .{ .run = .{ .shell = .agent_pane } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "agent.cancel" } } },
         .{ .key = 'n', .node = .{ .run = .{ .editor = "agent.new_thread" } } },
+        .{ .key = 'm', .label = "choose the agent's model", .node = .{ .run = .{ .shell = .agent_model } } },
+        .{ .key = 'a', .label = "choose the agent", .node = .{ .run = .{ .shell = .agent_program } } },
         .{ .key = 'v', .label = "review the oldest proposal of an agent", .node = .{ .run = .{ .shell = .proposal_show } } },
         .{ .key = 'y', .label = "accept that proposal", .node = .{ .run = .{ .shell = .proposal_accept } } },
         .{ .key = 'x', .label = "reject that proposal", .node = .{ .run = .{ .shell = .proposal_reject } } },
@@ -464,6 +469,8 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_exchange_right => "Exchange pane right",
         .pane_exchange_up => "Exchange pane up",
         .pane_exchange_down => "Exchange pane down",
+        .agent_model => "Choose the agent's model",
+        .agent_program => "Choose the agent",
         .proposal_show => "Review an agent's proposal",
         .proposal_accept => "Accept an agent's proposal",
         .proposal_reject => "Reject an agent's proposal",
@@ -544,6 +551,8 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_exchange_right => "Trade places with the pane on the right of this one.",
         .pane_exchange_up => "Trade places with the pane on the up of this one.",
         .pane_exchange_down => "Trade places with the pane on the down of this one.",
+        .agent_model => "List the models the agent offers and ask it for the one chosen (or type a model id); it changes at once, and is kept for new threads.",
+        .agent_program => "Choose which ACP agent runs (opencode, gemini, ... or any command line); the thread starts afresh. The environment's LCOD_ACP is only the one it starts with.",
         .proposal_show => "Say what the oldest pending proposal of an agent would change: who, why, and the first edit. Needs `--listen` or an agent.",
         .proposal_accept => "Apply the oldest pending proposal of an agent as one undo step marked as the agent's. Refused when the text changed under it.",
         .proposal_reject => "Reject the oldest pending proposal of an agent; the agent is told.",
@@ -1047,6 +1056,8 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wfl", .runs = "shell:pane_focus_right" },
     .{ .chord = "wmh", .runs = "shell:pane_exchange_left" },
     .{ .chord = "wmj", .runs = "shell:pane_exchange_down" },
+    .{ .chord = "im", .runs = "shell:agent_model" },
+    .{ .chord = "ia", .runs = "shell:agent_program" },
     .{ .chord = "iv", .runs = "shell:proposal_show" },
     .{ .chord = "iy", .runs = "shell:proposal_accept" },
     .{ .chord = "ix", .runs = "shell:proposal_reject" },

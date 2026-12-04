@@ -214,7 +214,7 @@ pub const Ui = struct {
         text: []const u8,
     };
 
-    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, changed_files, marks, languages, language_report, launch, themes };
+    pub const FinderKind = enum { palette, quick_open, project_hits, syntax_style, code_actions, recent_files, recent_dirs, changed_files, marks, languages, language_report, launch, themes, agent_models, agents };
 
     /// Whether Enter in a list of this kind leaves it open. A list of places the user looks through (`project_hits`: search in files, references,
     /// and the lists that follow it) stays: Enter opens the place and the list keeps its rows, its filter and its selected row until Esc. A list
@@ -941,6 +941,13 @@ pub const Ui = struct {
                     pr.hide(gpa);
                     try rt.run(.{ .debug_inspect = .{ .program_input = text } });
                 },
+                .agent_model, .agent_command => {
+                    const kind = pr.kind;
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    try rt.run(if (kind == .agent_model) .{ .agent_set_model = text } else .{ .agent_set_command = text });
+                },
                 .mark_note => {
                     // the note of the mark on the caret's line (the mark is made when there is none); an empty note leaves the mark with none
                     const text = try gpa.dupe(u8, pr.text());
@@ -1342,6 +1349,8 @@ pub const Ui = struct {
                     l.allow(l.ctx);
                     try ui.say(gpa, "agents may connect again", .{});
                 },
+                .agent_model => try ui.showAgentModels(gpa, rt),
+                .agent_program => try ui.showAgents(gpa, rt),
                 .proposal_show, .proposal_accept, .proposal_reject => |action| {
                     if (action == .proposal_show) return ui.reviewOpen(gpa, rt);
                     const l = ui.listen orelse return ui.say(gpa, "no proposals here: an editor listens when an agent is set (LCOD_ACP) or with --listen", .{});
@@ -2447,6 +2456,56 @@ pub const Ui = struct {
         ui.finder.selected = @min(current_row, ui.finder.shown.items.len -| 1);
     }
 
+    /// The agents the list offers besides the one running: a name and the command line that starts it.
+    pub const agent_presets = [_]struct { name: []const u8, command: []const u8 }{
+        .{ .name = "opencode", .command = "opencode acp" },
+        .{ .name = "Gemini CLI", .command = "gemini --experimental-acp" },
+        .{ .name = "Claude Code (Zed's adapter)", .command = "claude-code-acp" },
+    };
+
+    /// `Alt+K i a`: the agents to choose from (the running one first, then the presets) and a row to type any command line. Enter makes the choice the agent.
+    pub fn showAgents(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.modal()) return ui.say(gpa, "agent: close the prompt first", .{});
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const current = try rt.agentCommandLine(a);
+        ui.hideFinder(gpa);
+        errdefer ui.hideFinder(gpa);
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        if (current.len > 0) try rows.append(a, .{ .label = current, .detail = "current", .value = 0 });
+        for (agent_presets, 0..) |p, i| {
+            if (std.mem.eql(u8, p.command, current)) continue;
+            try rows.append(a, .{ .label = p.command, .detail = p.name, .value = i + 1 });
+        }
+        try rows.append(a, .{ .label = "another command...", .detail = "type a command line", .value = std.math.maxInt(usize) });
+        ui.finder_kind = .agents;
+        try ui.finder.show(gpa, "Agent", rows.items);
+    }
+
+    /// `Alt+K i m`: the models the running agent offered (the one in use is marked) and a row to type a model id. With no list (no session yet, or an agent that lists none)
+    /// it asks for the id at once.
+    pub fn showAgentModels(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.modal()) return ui.say(gpa, "agent: close the prompt first", .{});
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const models = try rt.agentModels(a);
+        ui.hideFinder(gpa);
+        if (models.len == 0) return ui.prompt.show(gpa, .agent_model, "");
+        errdefer ui.hideFinder(gpa);
+        var rows: std.ArrayList(keymap.FinderItem) = .empty;
+        var current_row: usize = 0;
+        for (models, 0..) |m, i| {
+            if (m.current) current_row = i;
+            try rows.append(a, .{ .label = m.id, .detail = if (m.current) try std.fmt.allocPrint(a, "{s} (current)", .{m.name}) else m.name, .value = i });
+        }
+        try rows.append(a, .{ .label = "another model...", .detail = "type a model id", .value = std.math.maxInt(usize) });
+        ui.finder_kind = .agent_models;
+        try ui.finder.show(gpa, "Agent model", rows.items);
+        ui.finder.selected = @min(current_row, ui.finder.shown.items.len -| 1);
+    }
+
     /// `Alt+K a l`: asks the host to read the theme in force again (the request is its name). In the terminal: `themes are a window editor feature`. With no theme in force yet: `no theme to reload`.
     fn askThemeReload(ui: *Ui, gpa: std.mem.Allocator) !void {
         if (!ui.theme_supported) return ui.say(gpa, "themes are a window editor feature", .{});
@@ -2648,6 +2707,20 @@ pub const Ui = struct {
                             ui.hideFinder(gpa);
                             try rt.run(.debug_create_launch);
                             try ui.showLaunchPicker(gpa, rt); // the file is there now: the picker of its new list
+                        }
+                    },
+                    .agent_models, .agents => {
+                        const other = item.value == std.math.maxInt(usize);
+                        const kind = ui.finder_kind;
+                        const text = try gpa.dupe(u8, item.label);
+                        defer gpa.free(text);
+                        ui.hideFinder(gpa);
+                        if (other) {
+                            const command = try rt.agentCommandLine(gpa);
+                            defer gpa.free(command);
+                            try ui.prompt.show(gpa, if (kind == .agents) .agent_command else .agent_model, if (kind == .agents) command else "");
+                        } else {
+                            try rt.run(if (kind == .agents) .{ .agent_set_command = text } else .{ .agent_set_model = text });
                         }
                     },
                     .language_report => {}, // a report is read, not chosen from: Esc goes back

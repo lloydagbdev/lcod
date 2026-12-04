@@ -107,6 +107,9 @@ pub const Row = @import("snapshot.zig").Row;
 pub const ChangedFile = @import("runtime_vcs.zig").ChangedFile;
 pub const ChangeStatus = @import("runtime_vcs.zig").ChangeStatus;
 /// A user mark as the list shows it (`Runtime.markList`).
+pub const MarkAddOutcome = @import("runtime_marks.zig").AddOutcome;
+pub const MarkOwner = @import("runtime_marks.zig").Owner;
+pub const MarkRemoveOutcome = @import("runtime_marks.zig").RemoveOutcome;
 pub const MarkInfo = @import("runtime_marks.zig").MarkInfo;
 /// What kind of breakpoint a row has: plain, conditional or a logpoint (`Row.breakpoint_kind`).
 pub const BreakpointKind = @import("snapshot.zig").BreakpointKind;
@@ -682,6 +685,45 @@ pub const BreakpointDetail = struct {
 pub const MarkNote = struct {
     id: u32,
     note: []u8 = &.{},
+    /// Who made the mark and what it is (`MarkMeta`); owned strings. A mark the person made, a pin and open has none of this: it has an entry only when it has a note.
+    author: []u8 = &.{},
+    source: []u8 = &.{},
+    author_kind: MarkAuthorKind = .user,
+    kind: MarkKind = .pin,
+    status: MarkStatus = .open,
+    created: i64 = 0,
+
+    pub fn deinit(m: MarkNote, gpa: std.mem.Allocator) void {
+        gpa.free(m.note);
+        gpa.free(m.author);
+        gpa.free(m.source);
+    }
+
+    /// Whether the entry says nothing but its note (so an empty note makes it useless).
+    pub fn plain(m: MarkNote) bool {
+        return m.author_kind == .user and m.kind == .pin and m.status == .open and m.author.len == 0 and m.source.len == 0 and m.created == 0;
+    }
+};
+
+/// Who a mark is from: the person, an agent (`author` is its name) or another tool. `docs/design-annotations.md`; a host never lets a caller choose it.
+pub const MarkAuthorKind = enum { user, agent, tool };
+
+/// What a mark is for. `pin` is the person's plain mark.
+pub const MarkKind = enum { pin, todo, finding, question, change, warning };
+
+pub const MarkStatus = enum { open, resolved, dismissed };
+
+/// What a mark says besides its line and note, as the lists and the file have it. Strings are borrowed.
+pub const MarkMeta = struct {
+    author_kind: MarkAuthorKind = .user,
+    /// The agent's or tool's name; "" for the person.
+    author: []const u8 = "",
+    /// The thread or connection the mark came from; "" when none.
+    source: []const u8 = "",
+    kind: MarkKind = .pin,
+    status: MarkStatus = .open,
+    /// Unix seconds; 0 when not known (a mark the person made has none).
+    created: i64 = 0,
 };
 
 /// The active search of a buffer: the query, the matches (absolute byte ranges, in order), which one is current, and the
@@ -789,7 +831,7 @@ pub fn BufferOf(comptime Store: type) type {
                 gpa.free(d.log_message);
             }
             ed.breakpoint_details.deinit(gpa);
-            for (ed.mark_notes.items) |m| gpa.free(m.note);
+            for (ed.mark_notes.items) |m| m.deinit(gpa);
             ed.mark_notes.deinit(gpa);
             ed.change_marks.deinit(gpa);
             if (ed.search) |*st| st.deinit(gpa);
@@ -837,7 +879,7 @@ pub fn BufferOf(comptime Store: type) type {
             }
             if (ed.breakpoint_details.items.len > 0) any = true;
             ed.breakpoint_details.clearRetainingCapacity();
-            for (ed.mark_notes.items) |m| gpa.free(m.note);
+            for (ed.mark_notes.items) |m| m.deinit(gpa);
             if (ed.mark_notes.items.len > 0) any = true;
             ed.mark_notes.clearRetainingCapacity();
             if (any) ed.version_counter +%= 1;
@@ -1496,7 +1538,7 @@ pub fn BufferOf(comptime Store: type) type {
                         ed.mark_notes.items[n] = note;
                         n += 1;
                     } else {
-                        gpa.free(note.note);
+                        note.deinit(gpa);
                     }
                 }
                 ed.mark_notes.shrinkRetainingCapacity(n);
@@ -1723,6 +1765,8 @@ pub fn BufferOf(comptime Store: type) type {
         pub const toggleUserMark = MarksOf(Self).toggleUserMark;
         pub const removeUserMarkLine = MarksOf(Self).removeUserMarkLine;
         pub const setMarkNote = MarksOf(Self).setMarkNote;
+        pub const addMarkWithMeta = MarksOf(Self).addMarkWithMeta;
+        pub const markMetaOnLine = MarksOf(Self).markMetaOnLine;
         pub const markNoteOnLine = MarksOf(Self).markNoteOnLine;
         pub const userMarkIdOnLine = MarksOf(Self).userMarkIdOnLine;
         pub const userMarkEntries = MarksOf(Self).userMarkEntries;

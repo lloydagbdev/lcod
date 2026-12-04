@@ -19,13 +19,18 @@ pub fn MarksOf(comptime Self: type) type {
         pub const MarkEntry = struct {
             line: u32,
             note: []const u8 = "",
+            meta: core.MarkMeta = .{},
         };
 
         /// A mark to put in a buffer (`applyUserMarks`): a 1-based line and its note.
         pub const MarkSpec = struct {
             line: u32,
             note: []const u8 = "",
+            meta: core.MarkMeta = .{},
         };
+
+        /// What `addMarkWithMeta` did.
+        pub const AddResult = enum { added, exists, no_line };
 
         /// Sets what the gutter shows for each line against the committed text (a copy; one mark per line, `vcs.diff.marks`), replacing what was there. Not
         /// an edit: no undo step, no change of the text's version, but the buffer's `version_counter` rises so a host redraws. Marks do not move with
@@ -142,7 +147,9 @@ pub fn MarksOf(comptime Self: type) type {
             if (text.len == 0) {
                 if (at) |i| {
                     gpa.free(ed.mark_notes.items[i].note);
-                    _ = ed.mark_notes.orderedRemove(i);
+                    ed.mark_notes.items[i].note = &.{};
+                    // an entry that says nothing else goes with its note
+                    if (ed.mark_notes.items[i].plain()) _ = ed.mark_notes.orderedRemove(i);
                 }
             } else {
                 const copy = try gpa.dupe(u8, text);
@@ -158,6 +165,39 @@ pub fn MarksOf(comptime Self: type) type {
             }
             ed.version_counter +%= 1;
             return true;
+        }
+
+        /// Puts a mark with `note` and `meta` (who made it, what it is) on `line` (1-based) unless the line has one: `exists` then, and nothing changes, so an agent never
+        /// overwrites a mark of the person's. `no_line` for a line the text does not have or the empty last line. The strings are copied.
+        pub fn addMarkWithMeta(ed: *Self, line: u32, note: []const u8, meta: core.MarkMeta) !AddResult {
+            if (Marks.userMarkIdOnLine(ed, line) != null) return .exists;
+            const id = (try Marks.addUserMarkOnLine(ed, line)) orelse return .no_line;
+            errdefer _ = Marks.removeUserMarkLine(ed, line) catch {};
+            const entry = try Marks.makeNote(ed.store.gpa, id, note, meta);
+            errdefer entry.deinit(ed.store.gpa);
+            if (!entry.plain() or note.len > 0) try ed.mark_notes.append(ed.store.gpa, entry) else entry.deinit(ed.store.gpa);
+            ed.version_counter +%= 1;
+            return .added;
+        }
+
+        fn makeNote(gpa: std.mem.Allocator, id: u32, note: []const u8, meta: core.MarkMeta) !core.MarkNote {
+            const n = try gpa.dupe(u8, note);
+            errdefer gpa.free(n);
+            const a = try gpa.dupe(u8, meta.author);
+            errdefer gpa.free(a);
+            const src = try gpa.dupe(u8, meta.source);
+            return .{ .id = id, .note = n, .author = a, .source = src, .author_kind = meta.author_kind, .kind = meta.kind, .status = meta.status, .created = meta.created };
+        }
+
+        /// The meta of the mark on `line` (1-based), borrowed: null when there is no mark; the default (the person's pin) when it has none of its own.
+        pub fn markMetaOnLine(ed: *const Self, line: u32) ?core.MarkMeta {
+            const id = Marks.userMarkIdOnLine(ed, line) orelse return null;
+            const at = Marks.markNoteIndex(ed, id) orelse return .{};
+            return Marks.metaOf(ed.mark_notes.items[at]);
+        }
+
+        fn metaOf(m: core.MarkNote) core.MarkMeta {
+            return .{ .author_kind = m.author_kind, .author = m.author, .source = m.source, .kind = m.kind, .status = m.status, .created = m.created };
         }
 
         /// The note of the mark on `line` (1-based), borrowed; "" when there is no mark or it has none.
@@ -192,8 +232,9 @@ pub fn MarksOf(comptime Self: type) type {
                     if (m.line == line) seen = true;
                 }
                 if (seen) continue;
-                const note = if (Marks.markNoteIndex(ed, d.id)) |at| ed.mark_notes.items[at].note else "";
-                try out.append(gpa, .{ .line = line, .note = note });
+                const at = Marks.markNoteIndex(ed, d.id);
+                const note = if (at) |i| ed.mark_notes.items[i].note else "";
+                try out.append(gpa, .{ .line = line, .note = note, .meta = if (at) |i| Marks.metaOf(ed.mark_notes.items[i]) else .{} });
             }
             std.mem.sort(MarkEntry, out.items, {}, struct {
                 fn less(_: void, a: MarkEntry, b: MarkEntry) bool {
@@ -216,7 +257,7 @@ pub fn MarksOf(comptime Self: type) type {
         pub fn clearUserMarks(ed: *Self) !void {
             if (ed.decos.get(.mark).items.len == 0 and ed.mark_notes.items.len == 0) return;
             try ed.setDecorations(.mark, &.{});
-            for (ed.mark_notes.items) |m| ed.store.gpa.free(m.note);
+            for (ed.mark_notes.items) |m| m.deinit(ed.store.gpa);
             ed.mark_notes.clearRetainingCapacity();
         }
 
@@ -231,7 +272,7 @@ pub fn MarksOf(comptime Self: type) type {
             var items: std.ArrayList(core.Decoration) = .empty;
             var notes: std.ArrayList(core.MarkNote) = .empty;
             errdefer {
-                for (notes.items) |m| gpa.free(m.note);
+                for (notes.items) |m| m.deinit(gpa);
                 notes.deinit(gpa);
             }
             for (marks) |m| {
@@ -247,16 +288,18 @@ pub fn MarksOf(comptime Self: type) type {
                 if (seen) continue;
                 const id = Marks.nextMarkId(ed);
                 try items.append(a, .{ .start = ls, .end = ls + 1, .kind = .user_mark, .id = id });
-                if (m.note.len > 0) {
-                    const copy = try gpa.dupe(u8, m.note);
-                    notes.append(gpa, .{ .id = id, .note = copy }) catch |err| {
-                        gpa.free(copy);
+                const entry = try Marks.makeNote(gpa, id, m.note, m.meta);
+                if (entry.plain() and m.note.len == 0) {
+                    entry.deinit(gpa);
+                } else {
+                    notes.append(gpa, entry) catch |err| {
+                        entry.deinit(gpa);
                         return err;
                     };
                 }
             }
             try ed.setDecorations(.mark, items.items);
-            for (ed.mark_notes.items) |m| gpa.free(m.note);
+            for (ed.mark_notes.items) |m| m.deinit(gpa);
             ed.mark_notes.deinit(gpa);
             ed.mark_notes = notes;
         }
@@ -295,7 +338,7 @@ pub fn MarksOf(comptime Self: type) type {
         fn forgetMarkNote(ed: *Self, id: u32) void {
             const at = Marks.markNoteIndex(ed, id) orelse return;
             const m = ed.mark_notes.orderedRemove(at);
-            ed.store.gpa.free(m.note);
+            m.deinit(ed.store.gpa);
         }
 
         /// Toggles a breakpoint on the line of the primary caret and says whether there is one now. A line mark that moves with the text (it is

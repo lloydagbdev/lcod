@@ -17,6 +17,8 @@ pub const MarkInfo = struct {
     note: []const u8,
     /// The text of that line (for a file that is not open, as it is on disk), trimmed of blanks at both ends and cut to a short length: what a picker shows beside the note.
     text: []const u8,
+    /// Who made it and what it is (`core.MarkMeta`); the strings are copied like the others.
+    meta: core.MarkMeta = .{},
 };
 
 /// How much of a marked line's text the list keeps: enough to tell two lines apart in a picker.
@@ -31,6 +33,21 @@ const StoredMark = struct {
     path: []u8,
     line: u32,
     note: []u8,
+    author: []u8,
+    source: []u8,
+    author_kind: core.MarkAuthorKind = .user,
+    kind: core.MarkKind = .pin,
+    status: core.MarkStatus = .open,
+    created: i64 = 0,
+
+    fn meta(m: StoredMark) core.MarkMeta {
+        return .{ .author_kind = m.author_kind, .author = m.author, .source = m.source, .kind = m.kind, .status = m.status, .created = m.created };
+    }
+
+    fn plain(m: StoredMark) bool {
+        const note: core.MarkNote = .{ .id = 0, .author_kind = m.author_kind, .author = m.author, .source = m.source, .kind = m.kind, .status = m.status, .created = m.created };
+        return note.plain();
+    }
 };
 
 /// The marks of the project, and the file they are written to. Kept in `Runtime.marks` (`runtime.zig`).
@@ -88,6 +105,7 @@ pub fn markList(rt: *Runtime, arena: std.mem.Allocator) Runtime.Error![]const Ma
                 .line = m.line,
                 .note = try arena.dupe(u8, m.note),
                 .text = try lineTextOfBuffer(ed, m.line, arena),
+                .meta = try dupeMeta(arena, m.meta),
             });
         }
     }
@@ -99,6 +117,7 @@ pub fn markList(rt: *Runtime, arena: std.mem.Allocator) Runtime.Error![]const Ma
             .line = m.line,
             .note = try arena.dupe(u8, m.note),
             .text = try lineTextOfFile(rt, m.path, m.line, arena),
+            .meta = try dupeMeta(arena, m.meta()),
         });
     }
     std.mem.sort(MarkInfo, out.items, {}, struct {
@@ -111,6 +130,108 @@ pub fn markList(rt: *Runtime, arena: std.mem.Allocator) Runtime.Error![]const Ma
         }
     }.less);
     return out.toOwnedSlice(arena);
+}
+
+fn dupeMeta(arena: std.mem.Allocator, m: core.MarkMeta) Runtime.Error!core.MarkMeta {
+    var out = m;
+    out.author = try arena.dupe(u8, m.author);
+    out.source = try arena.dupe(u8, m.source);
+    return out;
+}
+
+// ---------------------------------------------------------------- marks from others
+
+/// What `addMark` did.
+pub const AddOutcome = enum { added, exists, no_line, no_file };
+
+/// Whose marks a caller may remove.
+pub const Owner = struct { kind: core.MarkAuthorKind, name: []const u8 };
+
+/// What `removeMark` did.
+pub const RemoveOutcome = enum { removed, none, not_yours };
+
+/// The file `path` names (relative to the root, or absolute inside it) as the marks have it, or null when it is outside the root.
+fn insideName(rt: *Runtime, arena: std.mem.Allocator, path: []const u8) Runtime.Error!?[]const u8 {
+    const abs = try rt.resolve(path);
+    defer rt.gpa.free(abs);
+    const name = rt.nameFor(abs);
+    if (name.ptr == abs.ptr) return null; // not under the root
+    return try arena.dupe(u8, name);
+}
+
+/// Puts a mark on `line` (1-based) of `path` for someone who is not the person (`meta` says who: the host sets it, never the caller). A line that has a mark is left as it
+/// is (`exists`). The file need not be open: an open one gets the mark in its buffer (it moves with the text), another is read for the line and the mark is kept in the store.
+pub fn addMark(rt: *Runtime, path: []const u8, line: u32, note: []const u8, meta: core.MarkMeta) Runtime.Error!AddOutcome {
+    var arena: std.heap.ArenaAllocator = .init(rt.gpa);
+    defer arena.deinit();
+    const name = (try insideName(rt, arena.allocator(), path)) orelse return .no_file;
+    const abs = try rt.resolve(name);
+    defer rt.gpa.free(abs);
+    if (rt.ws.findByPath(abs)) |id| {
+        const ed = rt.ws.bufferOf(id) orelse return .no_file;
+        const result = try ed.addMarkWithMeta(line, note, meta);
+        try sync(rt);
+        return switch (result) {
+            .added => .added,
+            .exists => .exists,
+            .no_line => .no_line,
+        };
+    }
+    for (rt.marks.marks.items) |m| {
+        if (m.line == line and std.mem.eql(u8, m.path, name)) return .exists;
+    }
+    const r = rt.read(abs) catch return .no_file;
+    defer rt.gpa.free(r.bytes);
+    // the line must have a byte to mark: a 1-based line of at most the number of line starts, and not the empty one after the final newline
+    var start: usize = 0;
+    var l: u32 = 1;
+    while (l < line) : (l += 1) {
+        const nl = std.mem.indexOfScalar(u8, r.bytes[start..], '\n') orelse return .no_line;
+        start += nl + 1;
+    }
+    if (line == 0 or start >= r.bytes.len) return .no_line;
+    const p = try rt.gpa.dupe(u8, name);
+    errdefer rt.gpa.free(p);
+    const stored = try storedOf(rt.gpa, p, line, note, meta);
+    errdefer freeStored(rt.gpa, stored);
+    try rt.marks.marks.append(rt.gpa, stored);
+    std.mem.sort(StoredMark, rt.marks.marks.items, {}, storedLess);
+    writeState(rt);
+    return .added;
+}
+
+/// Takes the mark on `line` of `path` off, when it is the caller's: `only_by` is the author a mark must have (kind and name), so an agent can remove its own marks and
+/// nothing else; null removes whoever's it is (the person).
+pub fn removeMark(rt: *Runtime, path: []const u8, line: u32, only_by: ?Owner) Runtime.Error!RemoveOutcome {
+    var arena: std.heap.ArenaAllocator = .init(rt.gpa);
+    defer arena.deinit();
+    const name = (try insideName(rt, arena.allocator(), path)) orelse return .none;
+    const abs = try rt.resolve(name);
+    defer rt.gpa.free(abs);
+    if (rt.ws.findByPath(abs)) |id| {
+        const ed = rt.ws.bufferOf(id) orelse return .none;
+        const meta = ed.markMetaOnLine(line) orelse return .none;
+        if (only_by) |who| if (meta.author_kind != who.kind or !std.mem.eql(u8, meta.author, who.name)) return .not_yours;
+        _ = try ed.removeUserMarkLine(line);
+        try sync(rt);
+        return .removed;
+    }
+    for (rt.marks.marks.items) |m| {
+        if (m.line != line or !std.mem.eql(u8, m.path, name)) continue;
+        if (only_by) |who| if (m.author_kind != who.kind or !std.mem.eql(u8, m.author, who.name)) return .not_yours;
+        removeStored(rt, name, line);
+        writeState(rt);
+        return .removed;
+    }
+    return .none;
+}
+
+fn storedLess(_: void, a: StoredMark, b: StoredMark) bool {
+    return switch (std.mem.order(u8, a.path, b.path)) {
+        .lt => true,
+        .gt => false,
+        .eq => a.line < b.line,
+    };
 }
 
 // ---------------------------------------------------------------- the file
@@ -151,13 +272,19 @@ pub fn load(rt: *Runtime) Runtime.Error!void {
     for (parsed.marks) |m| {
         if (m.line == 0) continue;
         const path = try rt.gpa.dupe(u8, m.path);
-        const note = rt.gpa.dupe(u8, m.note) catch |err| {
+        const stored = storedOf(rt.gpa, path, m.line, m.note, .{
+            .author_kind = m.author_kind,
+            .author = m.author,
+            .source = m.source,
+            .kind = m.kind,
+            .status = m.status,
+            .created = m.created,
+        }) catch |err| {
             rt.gpa.free(path);
             return err;
         };
-        fresh.append(rt.gpa, .{ .path = path, .line = m.line, .note = note }) catch |err| {
-            rt.gpa.free(path);
-            rt.gpa.free(note);
+        fresh.append(rt.gpa, stored) catch |err| {
+            freeStored(rt.gpa, stored);
             return err;
         };
     }
@@ -171,12 +298,19 @@ fn writeState(rt: *Runtime) void {
     var out: std.Io.Writer.Allocating = .init(rt.gpa);
     defer out.deinit();
     const w = &out.writer;
-    emit(w, ".{\n    .marks = .{\n") catch return;
+    emit(w, ".{\n    .version = 2,\n    .marks = .{\n") catch return;
     for (rt.marks.marks.items) |m| {
         emit(w, "        .{ .path = ") catch return;
         emitString(w, m.path) catch return;
         w.print(", .line = {d}, .note = ", .{m.line}) catch return;
         emitString(w, m.note) catch return;
+        if (!m.plain()) {
+            w.print(", .author_kind = .{s}, .author = ", .{@tagName(m.author_kind)}) catch return;
+            emitString(w, m.author) catch return;
+            emit(w, ", .source = ") catch return;
+            emitString(w, m.source) catch return;
+            w.print(", .kind = .{s}, .status = .{s}, .created = {d}", .{ @tagName(m.kind), @tagName(m.status), m.created }) catch return;
+        }
         emit(w, " },\n") catch return;
     }
     emit(w, "    },\n}\n") catch return;
@@ -231,17 +365,39 @@ const ZonMark = struct {
     path: []const u8 = "",
     line: u32 = 0,
     note: []const u8 = "",
+    // what version 2 of the file adds; a version 1 file has none of it and every mark is the person's pin
+    author_kind: core.MarkAuthorKind = .user,
+    author: []const u8 = "",
+    source: []const u8 = "",
+    kind: core.MarkKind = .pin,
+    status: core.MarkStatus = .open,
+    created: i64 = 0,
 };
 
 const ZonFile = struct {
+    version: u32 = 1,
     marks: []const ZonMark = &.{},
 };
 
+fn freeStored(gpa: std.mem.Allocator, m: StoredMark) void {
+    gpa.free(m.path);
+    gpa.free(m.note);
+    gpa.free(m.author);
+    gpa.free(m.source);
+}
+
+/// A stored mark with copies of the note and the meta's strings; `path` is taken as it is (the caller frees it when this fails).
+fn storedOf(gpa: std.mem.Allocator, path: []u8, line: u32, note: []const u8, meta: core.MarkMeta) std.mem.Allocator.Error!StoredMark {
+    const n = try gpa.dupe(u8, note);
+    errdefer gpa.free(n);
+    const a = try gpa.dupe(u8, meta.author);
+    errdefer gpa.free(a);
+    const src = try gpa.dupe(u8, meta.source);
+    return .{ .path = path, .line = line, .note = n, .author = a, .source = src, .author_kind = meta.author_kind, .kind = meta.kind, .status = meta.status, .created = meta.created };
+}
+
 fn freeList(gpa: std.mem.Allocator, list: *std.ArrayList(StoredMark)) void {
-    for (list.items) |m| {
-        gpa.free(m.path);
-        gpa.free(m.note);
-    }
+    for (list.items) |m| freeStored(gpa, m);
     list.deinit(gpa);
     list.* = .empty;
 }
@@ -267,7 +423,7 @@ pub fn applyToBuffer(rt: *Runtime, id: core.BufferId) Runtime.Error!void {
     defer specs.deinit(rt.gpa);
     for (rt.marks.marks.items) |m| {
         if (!std.mem.eql(u8, m.path, name)) continue;
-        try specs.append(rt.gpa, .{ .line = m.line, .note = m.note });
+        try specs.append(rt.gpa, .{ .line = m.line, .note = m.note, .meta = m.meta() });
     }
     try ed.applyUserMarks(specs.items);
 }
@@ -286,12 +442,12 @@ fn sync(rt: *Runtime) Runtime.Error!void {
         const name = rt.nameFor(path);
         const entries = try ed.userMarkEntries(rt.gpa);
         defer rt.gpa.free(entries);
-        for (entries) |m| try appendStored(rt.gpa, &fresh, name, m.line, m.note);
+        for (entries) |m| try appendStored(rt.gpa, &fresh, name, m.line, m.note, m.meta);
     }
     // Marks of files that are not open are the ones written last.
     for (rt.marks.marks.items) |m| {
         if (isOpen(rt, m.path)) continue;
-        try appendStored(rt.gpa, &fresh, m.path, m.line, m.note);
+        try appendStored(rt.gpa, &fresh, m.path, m.line, m.note, m.meta());
     }
     std.mem.sort(StoredMark, fresh.items, {}, struct {
         fn less(_: void, a: StoredMark, b: StoredMark) bool {
@@ -312,13 +468,12 @@ fn sync(rt: *Runtime) Runtime.Error!void {
     writeState(rt);
 }
 
-fn appendStored(gpa: std.mem.Allocator, list: *std.ArrayList(StoredMark), path: []const u8, line: u32, note: []const u8) Runtime.Error!void {
+fn appendStored(gpa: std.mem.Allocator, list: *std.ArrayList(StoredMark), path: []const u8, line: u32, note: []const u8, meta: core.MarkMeta) Runtime.Error!void {
     const p = try gpa.dupe(u8, path);
     errdefer gpa.free(p);
-    const n = try gpa.dupe(u8, note);
-    list.append(gpa, .{ .path = p, .line = line, .note = n }) catch |err| {
-        gpa.free(p);
-        gpa.free(n);
+    const stored = try storedOf(gpa, p, line, note, meta);
+    list.append(gpa, stored) catch |err| {
+        freeStored(gpa, stored);
         return err;
     };
 }
@@ -327,6 +482,8 @@ fn same(a: []const StoredMark, b: []const StoredMark) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| {
         if (x.line != y.line or !std.mem.eql(u8, x.path, y.path) or !std.mem.eql(u8, x.note, y.note)) return false;
+        if (x.author_kind != y.author_kind or x.kind != y.kind or x.status != y.status or x.created != y.created) return false;
+        if (!std.mem.eql(u8, x.author, y.author) or !std.mem.eql(u8, x.source, y.source)) return false;
     }
     return true;
 }
@@ -447,9 +604,7 @@ fn removeStored(rt: *Runtime, path: []const u8, line: u32) void {
     while (i < rt.marks.marks.items.len) {
         const m = rt.marks.marks.items[i];
         if (m.line == line and std.mem.eql(u8, m.path, path)) {
-            const gone = rt.marks.marks.orderedRemove(i);
-            rt.gpa.free(gone.path);
-            rt.gpa.free(gone.note);
+            freeStored(rt.gpa, rt.marks.marks.orderedRemove(i));
             continue;
         }
         i += 1;

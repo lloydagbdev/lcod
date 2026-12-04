@@ -1796,6 +1796,8 @@ pub const Runtime = struct {
     const runMarks = runtime_marks.runMarks;
     /// The user's markers of every file, by path then line (`runtime_marks.zig`): copied into `arena`, which the caller owns.
     pub const markList = runtime_marks.markList;
+    pub const addMark = runtime_marks.addMark;
+    pub const removeMark = runtime_marks.removeMark;
     const debugAvailable = runtime_dap.debugAvailable;
     const runDebug = runtime_dap.runDebug;
     const serviceDap = runtime_dap.serviceDap;

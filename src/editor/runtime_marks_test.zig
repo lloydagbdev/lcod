@@ -318,3 +318,98 @@ test "the commands are available when they would do something" {
     try testing.expect(fx.rt.available(.{ .mark_note = "x" }));
     try testing.expect(fx.rt.available(.{ .mark_goto = 0 }));
 }
+
+const agent_meta: core.MarkMeta = .{ .author_kind = .agent, .author = "opencode", .source = "session-3", .kind = .finding, .created = 1700000000 };
+
+test "an agent's mark on an open file has its author and kind, never replaces the person's mark, and moves with the text" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.mark(2); // the person's mark on line 2
+    try testing.expectEqual(core.MarkAddOutcome.exists, try fx.rt.addMark("a.zig", 2, "agent note", agent_meta));
+    try testing.expectEqual(core.MarkAddOutcome.added, try fx.rt.addMark("a.zig", 5, "five calls this", agent_meta));
+    try testing.expectEqual(core.MarkAddOutcome.no_line, try fx.rt.addMark("a.zig", 99, "", agent_meta));
+    try testing.expectEqual(core.MarkAddOutcome.no_line, try fx.rt.addMark("a.zig", 0, "", agent_meta));
+    try testing.expectEqual(core.MarkAddOutcome.no_file, try fx.rt.addMark("nothing.zig", 1, "", agent_meta));
+    try testing.expectEqual(core.MarkAddOutcome.no_file, try fx.rt.addMark("../outside.zig", 1, "", agent_meta));
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var list = try fx.rt.markList(arena.allocator());
+    try testing.expectEqual(@as(usize, 2), list.len);
+    try testing.expectEqual(core.MarkAuthorKind.user, list[0].meta.author_kind); // the person's, untouched
+    try testing.expectEqualStrings("", list[0].note);
+    try testing.expectEqual(core.MarkAuthorKind.agent, list[1].meta.author_kind);
+    try testing.expectEqualStrings("opencode", list[1].meta.author);
+    try testing.expectEqualStrings("session-3", list[1].meta.source);
+    try testing.expectEqual(core.MarkKind.finding, list[1].meta.kind);
+    try testing.expectEqual(@as(i64, 1700000000), list[1].meta.created);
+    try testing.expectEqualStrings("five calls this", list[1].note);
+
+    try fx.line(1);
+    try fx.rt.run(.{ .insert = "new\n" }); // the agent's mark moves with its line and keeps who made it
+    list = try fx.rt.markList(arena.allocator());
+    try testing.expectEqual(@as(u32, 6), list[1].line);
+    try testing.expectEqualStrings("opencode", list[1].meta.author);
+}
+
+test "an agent's marks are kept in the file with their author and read back; a file without them is the person's pins" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.mark(3);
+    try fx.rt.run(.{ .mark_note = "mine" });
+    try testing.expectEqual(core.MarkAddOutcome.added, try fx.rt.addMark("a.zig", 6, "theirs", agent_meta));
+    // a file that is not open: the mark is kept in the store, with the line checked against the file
+    try testing.expectEqual(core.MarkAddOutcome.added, try fx.rt.addMark("b.zig", 2, "b note", agent_meta));
+    try testing.expectEqual(core.MarkAddOutcome.exists, try fx.rt.addMark("b.zig", 2, "again", agent_meta));
+    try testing.expectEqual(core.MarkAddOutcome.no_line, try fx.rt.addMark("b.zig", 5, "", agent_meta)); // the empty line after the last newline
+    const kept = try fx.tmp.dir.readFileAlloc(testing.io, ".lcod/marks.zon", testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(kept);
+    try testing.expect(std.mem.indexOf(u8, kept, ".version = 2") != null);
+    try testing.expect(std.mem.indexOf(u8, kept, ".author = \"opencode\"") != null);
+
+    fx.stop();
+    try fx.start();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const list = try fx.rt.markList(arena.allocator());
+    try testing.expectEqual(@as(usize, 3), list.len);
+    try testing.expectEqual(core.MarkAuthorKind.user, list[0].meta.author_kind);
+    try testing.expectEqualStrings("mine", list[0].note);
+    try testing.expectEqual(core.MarkAuthorKind.agent, list[1].meta.author_kind);
+    try testing.expectEqual(@as(u32, 6), list[1].line);
+    try testing.expectEqual(core.MarkKind.finding, list[1].meta.kind);
+    try testing.expectEqualStrings("b.zig", list[2].path);
+    try testing.expectEqualStrings("session-3", list[2].meta.source);
+
+    // version 1, today's file: no author, no kind
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = ".lcod/marks.zon", .data = ".{ .marks = .{ .{ .path = \"a.zig\", .line = 2, .note = \"old\" } } }" });
+    fx.stop();
+    try fx.start();
+    const old = try fx.rt.markList(arena.allocator());
+    try testing.expectEqual(@as(usize, 1), old.len);
+    try testing.expectEqual(core.MarkAuthorKind.user, old[0].meta.author_kind);
+    try testing.expectEqual(core.MarkKind.pin, old[0].meta.kind);
+    try testing.expectEqual(core.MarkStatus.open, old[0].meta.status);
+}
+
+test "an agent removes its own marks only; the person removes any" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.mark(2);
+    _ = try fx.rt.addMark("a.zig", 4, "x", agent_meta);
+    _ = try fx.rt.addMark("b.zig", 1, "y", agent_meta);
+    const me: core.MarkOwner = .{ .kind = .agent, .name = "opencode" };
+    const other: core.MarkOwner = .{ .kind = .agent, .name = "someone else" };
+    try testing.expectEqual(core.MarkRemoveOutcome.not_yours, try fx.rt.removeMark("a.zig", 2, me)); // the person's
+    try testing.expectEqual(core.MarkRemoveOutcome.not_yours, try fx.rt.removeMark("a.zig", 4, other));
+    try testing.expectEqual(core.MarkRemoveOutcome.none, try fx.rt.removeMark("a.zig", 7, me));
+    try testing.expectEqual(core.MarkRemoveOutcome.removed, try fx.rt.removeMark("a.zig", 4, me));
+    try testing.expectEqual(core.MarkRemoveOutcome.removed, try fx.rt.removeMark("b.zig", 1, me)); // a file that is not open
+    try testing.expectEqual(core.MarkRemoveOutcome.removed, try fx.rt.removeMark("a.zig", 2, null)); // the person's own call
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(usize, 0), (try fx.rt.markList(arena.allocator())).len);
+}

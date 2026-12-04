@@ -50,6 +50,7 @@ const runtime_marks = @import("runtime_marks.zig");
 const runtime_session = @import("runtime_session.zig");
 const runtime_recover = @import("runtime_recover.zig");
 const diff_view = @import("diff_view.zig");
+const runtime_agent = @import("runtime_agent.zig");
 const runtime_search = @import("runtime_search.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
 const watcher = @import("watcher.zig");
@@ -145,6 +146,8 @@ pub const Runtime = struct {
     lsp: runtime_lsp.State = .{},
     /// Debugging: see `runtime_dap.zig`.
     dap: runtime_dap.State = .{},
+    /// The agent thread and its process: see `runtime_agent.zig`.
+    agent: runtime_agent.State = .{},
     /// Version control: the branch, and the committed text and change marks of the open files. Off unless the host turns it on: see `runtime_vcs.zig`.
     vcs: runtime_vcs.State = .{},
     /// The user's marks of the project and the file they are kept in: see `runtime_marks.zig`.
@@ -206,6 +209,7 @@ pub const Runtime = struct {
         rt.gpa.free(rt.note);
         rt.lsp.deinit(rt.gpa);
         rt.dap.deinit(rt.gpa);
+        rt.agent.deinit(rt.gpa);
         rt.vcs.deinit(rt.gpa);
         rt.marks.deinit(rt.gpa);
         rt.recovery.deinit(rt.gpa, rt.io);
@@ -337,6 +341,7 @@ pub const Runtime = struct {
         rt.dap.enabled = env.get("LCOD_NO_DAP") == null;
         rt.lsp.path = if (env.get("PATH")) |path| try arena.dupe(u8, path) else null;
         rt.dap.command_from_env = false;
+        try runtime_agent.configure(&rt.agent, arena, env);
         if (env.get("LCOD_DAP")) |line| {
             var argv: std.ArrayList([]const u8) = .empty;
             var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
@@ -839,6 +844,7 @@ pub const Runtime = struct {
             .auto_complete => try rt.toggleAutoComplete(),
             .disk_checks => try rt.toggleDiskChecks(),
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => try rt.runDebug(cmd),
+            .agent_send, .agent_cancel, .agent_new_thread => try runtime_agent.run(rt, cmd),
             .vcs_revert_hunk => try rt.revertHunk(),
             .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => try rt.runMarks(cmd),
             else => try rt.ws.run(cmd),
@@ -873,6 +879,7 @@ pub const Runtime = struct {
             .definition_back => return rt.lsp.jumps.items.len > 0,
             .auto_complete, .disk_checks => return true,
             .debug_inspect, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop => return rt.debugAvailable(cmd),
+            .agent_send, .agent_cancel, .agent_new_thread => return runtime_agent.available(rt, cmd),
             .vcs_revert_hunk => return rt.revertHunkAvailable(),
             .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note => return rt.marksAvailable(cmd),
             else => return rt.ws.available(cmd),
@@ -1192,6 +1199,7 @@ pub const Runtime = struct {
     pub fn poll(rt: *Runtime) Error!void {
         if (rt.syn.busy) try rt.serviceSyntax(); // a parse in slices goes on at every call, not once per interval
         try rt.serviceDap(); // the adapter, if there is one
+        try rt.serviceAgent(); // the agent, if one runs
         try rt.serviceLsp(); // servers are listened to at every call: one poll of a pipe when there is nothing
         // One read of the watcher per poll: the disk check and version control read the same answer.
         rt.watch_changed = false;
@@ -1345,6 +1353,7 @@ pub const Runtime = struct {
     /// How many programs the runtime runs now (language servers that are up, the debug adapter).
     fn serviceCount(rt: *const Runtime) usize {
         var n: usize = if (rt.dap.client != null) 1 else 0;
+        if (rt.agent.client != null) n += 1;
         for (rt.lsp.servers.items) |sv| {
             if (sv.client != null) n += 1;
         }
@@ -1356,6 +1365,7 @@ pub const Runtime = struct {
     fn serviceWatchFds(rt: *const Runtime, out: []i32) usize {
         var n: usize = 0;
         var two: [2]i32 = undefined;
+        n += runtime_agent.watchFds(rt, out[n..]);
         if (rt.dap.client) |c| for (c.watchFds(&two)) |fd| {
             if (n == out.len) return n;
             out[n] = fd;
@@ -1692,6 +1702,10 @@ pub const Runtime = struct {
     const serviceSyntax = runtime_syntax.serviceSyntax;
     const lspSaved = runtime_lsp.lspSaved;
     const serviceLsp = runtime_lsp.serviceLsp;
+    const serviceAgent = runtime_agent.service;
+    /// The agent thread as plain rows for a host's pane, made in `arena`; `agentVersion` changes whenever they would be different.
+    pub const agentPanel = runtime_agent.panel;
+    pub const agentVersion = runtime_agent.version;
     const completionReady = runtime_lsp.completionReady;
     const requestCompletion = runtime_lsp.requestCompletion;
     const hoverShown = runtime_lsp.hoverShown;

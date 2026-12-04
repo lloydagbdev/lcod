@@ -37,6 +37,10 @@ pub const LaunchList = @import("launch_info.zig").LaunchList;
 pub const LaunchPlan = @import("launch_info.zig").LaunchPlan;
 /// What the debug pane shows (`Runtime.fillDebugPanel`, see `debug_panel.zig`) and the actions on it (`Command.debug_inspect`).
 pub const DebugPanel = @import("debug_panel.zig").Panel;
+/// What the agent pane shows (`Runtime.agentPanel`, see `agent_panel.zig`) and the actions on it (`Command.agent_send`).
+pub const AgentPanel = @import("agent_panel.zig").Panel;
+pub const AgentRow = @import("agent_panel.zig").Row;
+pub const AgentRowKind = @import("agent_panel.zig").RowKind;
 pub const DiffView = @import("diff_view.zig").View;
 pub const DiffHunk = @import("diff_view.zig").Hunk;
 pub const DiffLine = @import("diff_view.zig").Line;
@@ -557,6 +561,14 @@ pub const Command = union(enum) {
     /// Sets the note of the mark on the caret's line (creating the mark when there is none); an empty note leaves the mark with no note.
     mark_note: []const u8,
 
+    /// The agent thread (`runtime_agent.zig`, docs/design-agents.md): the runtime's. Sends this text to the agent, starting it on first use.
+    /// With no agent configured it only sets a note.
+    agent_send: []const u8,
+    /// Asks the agent to stop the turn it is on.
+    agent_cancel,
+    /// Drops the thread and the agent process; the next `agent_send` starts a new one.
+    agent_new_thread,
+
     undo,
     redo,
 
@@ -993,7 +1005,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_next, .completion_previous, .completion_accept, .completion_dismiss => ed.completion_open,
                 .undo => ed.undo_stack.items.len > 0,
                 .redo => ed.redo_stack.items.len > 0,
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .agent_send, .agent_cancel, .agent_new_thread, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => false, // a buffer on its own has no other buffers, no files and no server; a `Workspace` or a `Runtime` answers
                 .record_start => !ed.recording,
                 .record_stop => ed.recording,
                 .replay => !ed.recording and ed.macro.items.len > 0,
@@ -1142,7 +1154,7 @@ pub fn BufferOf(comptime Store: type) type {
                 .completion_dismiss => ed.closeCompletion(),
                 .undo => try ed.undo(),
                 .redo => try ed.redo(),
-                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
+                .buffer, .view, .file, .complete, .hover, .definition, .definition_back, .auto_complete, .disk_checks, .format, .format_selection, .references, .symbols, .type_definition, .implementations, .workspace_symbols, .rename, .code_actions, .code_action, .debug_inspect, .vcs_revert_hunk, .mark_toggle, .mark_next, .mark_previous, .mark_clear_file, .mark_goto, .mark_remove, .mark_note, .agent_send, .agent_cancel, .agent_new_thread, .debug_breakpoint, .debug_start, .debug_start_with, .debug_start_builtin, .debug_create_launch, .debug_continue, .debug_next, .debug_step_in, .debug_step_out, .debug_stop, .goto_pair, .select_pair, .expand_selection, .shrink_selection => {}, // the workspace's and the runtime's
                 .record_start, .record_stop, .replay => {},
             }
         }
@@ -2458,6 +2470,7 @@ test {
     _ = @import("completion.zig");
     _ = @import("completion_buffer_test.zig");
     _ = @import("debug_buffer_test.zig");
+    _ = @import("runtime_agent_test.zig");
     _ = @import("runtime_completion_test.zig");
     _ = @import("runtime_debug_test.zig");
     _ = @import("runtime_navigation_test.zig");

@@ -9,7 +9,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 
-pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, language, debug, macro, vcs, mark };
+pub const Group = enum { move, select, cursor, edit, text, history, buffer, file, search, completion, language, debug, macro, vcs, mark, agent };
 
 pub const Action = struct {
     /// Stable, dotted, lower case: `text.upper`. A host's settings refer to actions by it, so it never changes.
@@ -158,6 +158,10 @@ pub const catalog = [_]Action{
     .{ .id = "debug.step_out", .group = .debug, .label = "Step out", .description = "Run until this function returns.", .command = .debug_step_out },
     .{ .id = "debug.stop", .group = .debug, .label = "Stop debugging", .description = "End the program and the debugging.", .command = .debug_stop },
 
+    // agent (the runtime does them: the process and the thread are its)
+    .{ .id = "agent.new_thread", .group = .agent, .label = "New agent thread", .description = "Forget the conversation with the agent and end its process; the next message starts a new one.", .command = .agent_new_thread },
+    .{ .id = "agent.cancel", .group = .agent, .label = "Cancel agent turn", .description = "Ask the agent to stop what it is doing.", .command = .agent_cancel },
+
     // macro
     .{ .id = "macro.record", .group = .macro, .label = "Start recording", .description = "Record the commands that follow.", .command = .record_start },
     .{ .id = "macro.stop", .group = .macro, .label = "Stop recording", .description = "Stop recording.", .command = .record_stop },
@@ -173,7 +177,7 @@ pub fn byId(id: []const u8) ?*const Action {
 }
 
 /// Commands that take their argument from the moment and so are not in the catalog.
-const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename", "code_action", "workspace_symbols", "debug_start_with", "debug_inspect", "mark_goto", "mark_remove", "mark_note" };
+const not_catalogued = [_][]const u8{ "insert", "paste", "scroll_lines", "select_word_at", "select_line_at", "search", "replace_current", "replace_all", "rename", "code_action", "workspace_symbols", "debug_start_with", "debug_inspect", "mark_goto", "mark_remove", "mark_note", "agent_send" };
 
 test "ids are unique, lower case and dotted, with a label and a description" {
     for (catalog, 0..) |a, i| {

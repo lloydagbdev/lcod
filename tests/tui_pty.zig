@@ -19,6 +19,18 @@ const pr_set_pdeathsig = 1;
 const tui_path: [*:0]const u8 = (options.tui_bin ++ "\x00")[0..options.tui_bin.len :0];
 const fake_lsp_path: [*:0]const u8 = (options.fake_lsp ++ "\x00")[0..options.fake_lsp.len :0];
 const fake_dap_path: [*:0]const u8 = (options.fake_dap ++ "\x00")[0..options.fake_dap.len :0];
+/// `LCOD_ACP` for a test: the fake agent (as an absolute path: the editor runs in another directory) running one scenario; the header of
+/// tests/fake_acp.zig lists them.
+fn acpCommand(comptime scenario: []const u8) [*:0]const u8 {
+    const Own = struct {
+        var buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    };
+    var real: [std.fs.max_path_bytes]u8 = undefined;
+    const path: [*:0]const u8 = (options.fake_acp ++ "\x00")[0..options.fake_acp.len :0];
+    const got = std.c.realpath(path, &real) orelse @panic("the fake agent is not built");
+    const text = std.fmt.bufPrint(&Own.buf, "{s} " ++ scenario ++ "\x00", .{std.mem.span(got)}) catch unreachable;
+    return @ptrCast(text.ptr);
+}
 
 // ---- keys, as a terminal sends them ----
 
@@ -2981,7 +2993,7 @@ test "the panes follow a resize" {
     try s.waitForText("\u{2502}");
 }
 
-test "Alt+1 shows the left dock empty; typing reaches no buffer; Alt+Right gives the focus back; Alt+1 hides it" {
+test "Alt+1 shows the left dock (the agent pane); typing reaches no buffer; Alt+Right gives the focus back; Alt+1 hides it" {
     var d = try Dir.init(&.{.{ "a.txt", pane_text }});
     defer d.deinit();
     var s = try paneSession(&d);
@@ -2989,12 +3001,10 @@ test "Alt+1 shows the left dock empty; typing reaches no buffer; Alt+Right gives
     try s.waitForText("1 alpha");
 
     try s.send(key.alt_1);
-    try s.waitForText("empty");
-    try expectRow(&s, 0, " left"); // the dock's title, on its first row
-    try expectRow(&s, 1, " empty"); // and what it holds: nothing yet
+    try s.waitForText("no agent: set LCOD_ACP"); // the left dock holds the agent pane; with no agent configured its status row says so
     try expectRow(&s, 0, "alpha"); // the pane is beside it, still showing the text
 
-    // The dock has the focus: a printable key, Enter, Backspace, Delete and a paste would go nowhere (a dock is empty).
+    // The dock has the focus: typed text goes to the pane's prompt, never to the buffer.
     try s.send("x");
     _ = try s.pump(200);
     try std.testing.expect(!try s.screenHas("xalpha"));
@@ -3011,14 +3021,14 @@ test "Alt+1 shows the left dock empty; typing reaches no buffer; Alt+Right gives
     try s.send(key.click(2, 1));
     try s.send("z");
     _ = try s.pump(200);
-    try std.testing.expect(!try s.screenHas("z"));
+    try std.testing.expect(!try s.screenHas("zyalpha"));
     try s.send(key.click(35, 1)); // the pane's text starts at column 35 (the dock, the gap and the gutter are left of it)
     try s.send("w");
     try s.waitForText("wyalpha");
-    try std.testing.expect(!try s.screenHas("z"));
+    try std.testing.expect(!try s.screenHas("wzyalpha"));
 
     try s.send(key.alt_1);
-    try s.waitForTextGone("empty");
+    try s.waitForTextGone("no agent: set LCOD_ACP");
     try expectRow(&s, 0, "1 wyalpha"); // the panes have the whole area again
 }
 
@@ -3036,9 +3046,8 @@ test "Alt+2 and Alt+3 show the right and bottom docks; Alt+Shift+1 sends the foc
     try s.waitForText("Breakpoints");
     // Alt+Shift+1 (a US layout's Alt+!): the bottom dock's contents go to the left dock, which opens; the bottom one closes
     try s.send(key.alt_shift_1);
-    try s.waitForText(" left");
+    try s.waitForText("no agent: set LCOD_ACP"); // the left dock is the agent pane's
     try s.waitForTextGone("Breakpoints");
-    try std.testing.expect(try s.screenHas("empty"));
 }
 
 test "the leader's list and the palette span the whole window, not the focused pane" {
@@ -3338,4 +3347,61 @@ test "a prompt takes the window's last row; the panes' bars stay where they are"
     try s.send(key.escape);
     try waitForRowCount(&s, status_row, " lines", 2);
     try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, global_row, "Find:"));
+}
+
+// ---- the agent pane (left dock): docs/design-agents.md; the model is `keymap.agent_pane`, the thread is the runtime's ----
+
+test "the leader has an agent menu on i, and its first entry opens the pane, which says there is no agent" {
+    var s = try Session.start(std.testing.allocator, 24, 80);
+    defer s.deinit();
+    try s.send(key.leader);
+    try s.waitForText("LEADER");
+    try std.testing.expect(try s.screenHas("agent >"));
+    try s.send("i");
+    try s.waitForText("open or hide the agent pane");
+    try s.send("o");
+    try s.waitForText("no agent: set LCOD_ACP"); // the pane is open (its status row), the editor did not fail
+    try s.send("hi"); // typing goes to the pane's prompt, not the buffer
+    try s.waitForText("> hi");
+    try s.send(key.escape); // idle: Esc gives the focus back
+    try s.send("x"); // now it is the buffer's
+    try s.waitForText("x");
+}
+
+test "a message streams the agent's answer into the pane with no further key" {
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 100, null, &.{}, "1:1", null, .{ "LCOD_ACP", acpCommand("chat") });
+    defer s.deinit();
+    try s.send(key.leader);
+    try s.send("io");
+    try s.waitForText("> ");
+    try s.send("hi\r");
+    try s.waitForText("you: hi");
+    try s.waitForText("Hello world"); // arrives on its own: the host wakes on the agent's pipe
+    try s.waitForText("end_turn");
+}
+
+test "Esc stops a running turn and the pane says it was cancelled" {
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 100, null, &.{}, "1:1", null, .{ "LCOD_ACP", acpCommand("slow") });
+    defer s.deinit();
+    try s.send(key.leader);
+    try s.send("io");
+    try s.waitForText("> ");
+    try s.send("wait\r");
+    try s.waitForText("working");
+    try s.send(key.escape);
+    try s.waitForText("cancelled");
+    try s.waitForTextGone("working");
+}
+
+test "the agent menu's new thread empties the pane" {
+    var s = try Session.startWithEnv(std.testing.allocator, 24, 100, null, &.{}, "1:1", null, .{ "LCOD_ACP", acpCommand("chat") });
+    defer s.deinit();
+    try s.send(key.leader);
+    try s.send("io");
+    try s.waitForText("> ");
+    try s.send("hi\r");
+    try s.waitForText("Hello world");
+    try s.send(key.leader);
+    try s.send("in");
+    try s.waitForTextGone("Hello world");
 }

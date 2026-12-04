@@ -124,6 +124,12 @@ pub const Ui = struct {
     diff_arena: ?std.heap.ArenaAllocator = null,
     diff_shown: ?editor.DiffView = null,
     diff_seen: u64 = std.math.maxInt(u64),
+    /// The agent pane in the left dock: its prompt and scroll, the thread it shows (made in `agent_arena`, again when the core's `agentVersion` moves) and the
+    /// version it was made for.
+    agent_pane: keymap.agent_pane.Pane = .{},
+    agent_arena: ?std.heap.ArenaAllocator = null,
+    agent_shown: ?editor.AgentPanel = null,
+    agent_seen: u64 = std.math.maxInt(u64),
     /// The core was told the pane is shown (`Command.debug_inspect` `panel`).
     debug_told: bool = false,
     /// The bottom dock was opened by `debugSync` when a session began (it is closed when the session ends, unless the user closed it first or it was open before).
@@ -350,7 +356,77 @@ pub const Ui = struct {
         }
     }
 
+    // ---- the agent pane in the left dock ----
+
+    /// Called each frame after `syncPanes`. While the left dock is open it takes the thread again when the core's `agentVersion` moved; while it is closed it keeps
+    /// nothing and the pane starts afresh (prompt and scroll) the next time. The agent keeps running and keeps the thread in the core.
+    pub fn agentSync(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (!ui.agentDockShown()) {
+            if (ui.agent_arena) |*a| a.deinit();
+            ui.agent_arena = null;
+            ui.agent_shown = null;
+            ui.agent_seen = std.math.maxInt(u64);
+            ui.agent_pane.reset();
+            return;
+        }
+        const version = rt.agentVersion();
+        if (ui.agent_shown != null and version == ui.agent_seen) return;
+        var fresh: std.heap.ArenaAllocator = .init(gpa);
+        errdefer fresh.deinit();
+        const made = try rt.agentPanel(fresh.allocator());
+        if (ui.agent_arena) |*a| a.deinit();
+        ui.agent_arena = fresh;
+        ui.agent_shown = made;
+        ui.agent_seen = version;
+    }
+
+    /// The left dock is open: it shows the agent pane.
+    pub fn agentDockShown(ui: *Ui) bool {
+        return ui.dockOpen(.left);
+    }
+
+    /// The pane's lines for a dock `cols` wide and `rows` tall, in `frame`'s memory; null when `agentDockShown` is false or `agentSync` has not run since it opened.
+    pub fn agentView(ui: *Ui, frame: std.mem.Allocator, cols: usize, rows: usize) !?keymap.agent_pane.View {
+        if (!ui.agentDockShown()) return null;
+        const panel = ui.agent_shown orelse return null;
+        return try ui.agent_pane.view(frame, panel, cols, rows);
+    }
+
+    /// The left dock has the focus and shows the pane: the host sends typed text to `agentText` and its other keys to `agentKey` instead of swallowing them.
+    pub fn agentOwnsKeys(ui: *Ui) bool {
+        if (!ui.agentDockShown()) return false;
+        const d = ui.dockFocused() orelse return false;
+        return d == .left;
+    }
+
+    /// Typed or pasted text for the prompt. A no-op unless `agentOwnsKeys`.
+    pub fn agentText(ui: *Ui, text: []const u8) void {
+        if (!ui.agentOwnsKeys()) return;
+        ui.agent_pane.insert(text);
+    }
+
+    /// A key for the pane: scrolls, edits the prompt, sends it (`Command.agent_send`) or stops the turn (`Command.agent_cancel`). A no-op unless `agentOwnsKeys`.
+    pub fn agentKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, k: keymap.agent_pane.Key, cols: usize, rows: usize) !void {
+        _ = gpa;
+        if (!ui.agentOwnsKeys()) return;
+        const panel = ui.agent_shown orelse editor.AgentPanel{};
+        switch (ui.agent_pane.key(k, panel, cols, rows)) {
+            .none => {},
+            .send => |text| try rt.run(.{ .agent_send = text }),
+            .cancel => try rt.run(.agent_cancel),
+        }
+    }
+
+    /// What Esc does in the pane: while a turn runs it stops the turn and answers true (the host does nothing more); else false (the host gives the focus back).
+    pub fn agentEscape(ui: *Ui, rt: *editor.Runtime) !bool {
+        const panel = ui.agent_shown orelse return false;
+        if (!panel.running) return false;
+        try rt.run(.agent_cancel);
+        return true;
+    }
+
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
+        if (ui.agent_arena) |*a| a.deinit();
         if (ui.diff_arena) |*a| a.deinit();
         if (ui.panes) |*p| p.deinit();
         if (ui.debug_panel) |*p| p.deinit();
@@ -1166,6 +1242,7 @@ pub const Ui = struct {
                 .pane_exchange_down => try ui.paneAction(gpa, rt, .{ .exchange = .down }),
                 .pane_move => try ui.paneMoveBegin(gpa, rt),
                 .diff_pane => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
+                .agent_pane => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
                 .dock_left => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
                 .dock_right => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
                 .dock_bottom => try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom }),

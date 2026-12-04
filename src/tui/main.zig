@@ -844,6 +844,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     try ui.syncPanes(snaps.gpa, rt);
     try ui.debugSync(snaps.gpa, rt); // may open or close the bottom dock: the docks below are placed after it
     try ui.diffSync(snaps.gpa, rt); // the diff of the right dock, made again when the text or the commit moved
+    try ui.agentSync(snaps.gpa, rt); // the thread of the left dock, taken again when the agent said something
 
     // The list, when one is open, is drawn over the bottom of the panes' area (not over their bars): the focused pane is snapshotted with the
     // rows above it, so the core keeps the caret (and the line it opened) off the rows the list covers.
@@ -948,6 +949,8 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
         win.showCursor(@intCast(win.gwidth(head) + win.gwidth(ui.prompt.text()[0..ui.prompt.caret])), win.height - 1);
     } else if (shown_overlay != null) {
         win.hideCursor();
+    } else if (ui.agentOwnsKeys()) {
+        // the agent pane's caret is its own (`drawAgentPane`), not the buffer's
     } else for (snap.rows(), 0..) |snap_row, row_i| {
         if (snap_row.primary) |at| {
             // the terminal cursor is the focused pane's, and only when it is inside it
@@ -1297,6 +1300,10 @@ fn drawDock(win: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, dock: k
         try drawDiffPane(box, ui, frame, dock.focused, look);
         return;
     }
+    if (dock.dock == .left and ui.agentDockShown()) {
+        try drawAgentPane(box, ui, frame, dock.focused, look);
+        return;
+    }
     _ = box.child(.{ .height = 1 }).print(&.{.{ .text = switch (dock.dock) {
         .left => " left",
         .right => " right",
@@ -1369,6 +1376,70 @@ fn drawDiffPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, foc
             try std.fmt.allocPrint(frame, " {c} {s}", .{ line.sign, line.text });
         _ = row.print(&.{.{ .text = text, .style = style }}, .{ .wrap = .none });
     }
+}
+
+/// The agent pane in the left dock: the dock's title row, then the thread's rows, the status row and the prompt row (the shared model's
+/// `keymap.agent_pane` says what they are); the caret sits at the end of the prompt while the dock has the focus. The tones are the pane's
+/// own: what the person sent is bold, a thought, a note and the status are dim, a tool call takes the name colour, and the agent's own text
+/// and the prompt are plain.
+fn drawAgentPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look) !void {
+    const rows: usize = if (box.height > 1) box.height - 1 else 0;
+    var title = globalToneStyle(.name, look);
+    if (!focused) title.dim = true;
+    const title_row = box.child(.{ .height = 1 });
+    title_row.clear();
+    _ = title_row.print(&.{.{ .text = " agent", .style = title }}, .{ .wrap = .none });
+    if (rows == 0) {
+        if (focused) box.hideCursor();
+        return;
+    }
+    const cols: usize = box.width;
+    const v = (try ui.agentView(frame, cols, rows)) orelse {
+        if (focused) box.hideCursor();
+        return;
+    };
+    for (v.lines, 0..) |line, i| {
+        if (i >= rows) break;
+        const style: vaxis.Style = switch (line.tone) {
+            .you => .{ .bold = true },
+            .thought, .note, .status => globalToneStyle(.dim, look),
+            .tool => globalToneStyle(.name, look),
+            .normal, .agent, .prompt => .{},
+        };
+        const row = box.child(.{ .y_off = @intCast(i + 1), .height = 1 });
+        // The model pads and shrinks its lines (a status that ends, a thread that is dropped): clear the row so no older text stays.
+        row.clear();
+        _ = row.print(&.{.{ .text = line.text, .style = style }}, .{ .wrap = .none });
+    }
+    // The prompt's caret, on the last row: the terminal's own cursor while the dock has the focus.
+    if (focused) {
+        if (v.caret_col < cols) box.showCursor(@intCast(v.caret_col), @intCast(rows)) else box.hideCursor();
+    }
+}
+
+/// The left dock's width and the rows the agent pane's contents have: what its keys wrap and page by.
+fn agentDockSize(ui: *keymap.Ui) struct { cols: usize, rows: usize } {
+    var buf: [3]keymap.Ui.PlacedDock = undefined;
+    var cols: usize = 0;
+    for (ui.placedDocks(&buf)) |p| {
+        if (p.dock == .left) cols = p.rect.w;
+    }
+    return .{ .cols = cols, .rows = ui.dockRows(.left) };
+}
+
+/// The agent pane's key for a terminal key, or null: Enter, Backspace, Ctrl+U (clear the prompt), the page keys, End and Ctrl+C (cancel
+/// the turn). Everything else that is printable is the prompt's text.
+fn agentKeyOf(key: vaxis.Key) ?keymap.agent_pane.Key {
+    const none: vaxis.Key.Modifiers = .{};
+    const ctrl: vaxis.Key.Modifiers = .{ .ctrl = true };
+    if (key.matches(vaxis.Key.enter, none)) return .enter;
+    if (key.matches(vaxis.Key.backspace, none)) return .backspace;
+    if (key.matches('u', ctrl)) return .clear;
+    if (key.matches(vaxis.Key.page_up, none)) return .page_up;
+    if (key.matches(vaxis.Key.page_down, none)) return .page_down;
+    if (key.matches(vaxis.Key.end, none)) return .end;
+    if (key.matches('c', ctrl)) return .cancel;
+    return null;
 }
 
 /// The diff pane's key for a terminal key, or null: the arrows, Home/End, Page keys, Enter and the letters `n`, `p` and `r`.
@@ -1860,6 +1931,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         if (rt.available(.search_next)) try rt.run(.search_next);
     } else if (key.matches(vaxis.Key.f3, .{ .shift = true })) {
         if (rt.available(.search_previous)) try rt.run(.search_previous);
+    } else if (key.matches(vaxis.Key.escape, .{}) and ui.agentOwnsKeys() and try ui.agentEscape(rt)) {
+        // Esc stopped the agent's turn; the focus stays with the pane
     } else if (key.matches(vaxis.Key.escape, .{}) and try ui.escape(gpa, rt)) {
         // Esc left a dock, dismissed a hover box or ended the search; the carets are left alone
     } else if (ui.debugOwnsKeys()) {
@@ -1867,6 +1940,12 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         if (debugKeyOf(key)) |k| try ui.debugKey(gpa, rt, k, ui.dockRows(.bottom));
     } else if (ui.diffOwnsKeys()) {
         if (diffKeyOf(key)) |k| try ui.diffKey(gpa, rt, k, ui.dockRows(.right));
+    } else if (ui.agentOwnsKeys()) {
+        // The agent pane is in the focused dock: its keys edit and send the prompt; nothing else reaches a buffer.
+        const size = agentDockSize(ui);
+        if (agentKeyOf(key)) |k| {
+            try ui.agentKey(gpa, rt, k, size.cols, size.rows);
+        } else if (typedText(key)) |text| ui.agentText(text);
     } else if (ui.dockFocused() != null) {
         // A dock has the focus and a dock is empty: typing, Enter, Backspace, Delete and a paste go nowhere. The leader, the palette, the
         // Alt chords above and Esc still work (a click in a pane, or Esc, gives the focus back).
@@ -2100,6 +2179,12 @@ pub const State = struct {
         st.wheel.lines += if (mouse.button == .wheel_up) -3 else 3;
     }
 
+    /// Whether the agent thread moved since the left dock's pane last read it: the runtime reports no event for it, and a tick that saw a
+    /// change must draw for `agentSync` to take the thread again.
+    fn agentThreadMoved(st: *const State) bool {
+        return st.ui.agentDockShown() and st.ui.agent_seen != st.rt.agentVersion();
+    }
+
     /// Handles one event, as the loop body did for each. False when it left nothing to report or draw: a tick that found
     /// no change. Wheel turns are only gathered here; the batch's turns run as one scroll when the next event is not a
     /// wheel, and at the end of the batch.
@@ -2115,11 +2200,13 @@ pub const State = struct {
                 } else if (key.text) |text| {
                     try p.appendSlice(st.gpa, text);
                 }
-            } else try handleKey(st.gpa, st.rt, st.ui, key),
+            } else {
+                try handleKey(st.gpa, st.rt, st.ui, key);
+            },
             .paste => |text| {
                 defer st.gpa.free(text);
                 st.ui.beginKey();
-                try st.ui.pasted(st.gpa, st.rt, text);
+                if (st.ui.agentOwnsKeys()) st.ui.agentText(text) else try st.ui.pasted(st.gpa, st.rt, text);
             },
             .paste_start => st.pasting.* = .empty,
             .paste_end => if (st.pasting.*) |*p| {
@@ -2128,7 +2215,7 @@ pub const State = struct {
                     st.pasting.* = null;
                 }
                 st.ui.beginKey();
-                try st.ui.pasted(st.gpa, st.rt, p.items);
+                if (st.ui.agentOwnsKeys()) st.ui.agentText(p.items) else try st.ui.pasted(st.gpa, st.rt, p.items);
             },
             .mouse => |mouse| {
                 if (mouse.type == .release and mouse.button == .left) {
@@ -2191,7 +2278,8 @@ pub const State = struct {
             },
             .tick => {
                 try st.rt.poll();
-                if (st.rt.events().len == 0 and !st.rt.takeRedraw()) return false; // nothing changed: nothing to draw
+                // A tick that found nothing changed draws nothing; the agent thread is the one change the runtime reports no event for.
+                if (st.rt.events().len == 0 and !st.rt.takeRedraw() and !st.agentThreadMoved()) return false;
             },
         }
         return true;

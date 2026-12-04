@@ -32,6 +32,7 @@ pub const hover = @import("hover.zig");
 pub const panes = @import("panes.zig");
 /// The debug pane's model: sections, rows, the cursor and what a key does (pure; both editors draw it).
 pub const debug_pane = @import("debug_pane.zig");
+pub const agent_pane = @import("agent_pane.zig");
 pub const diff_pane = @import("diff_pane.zig");
 /// The user's markers, as a list to choose from.
 pub const marks = @import("marks.zig");
@@ -160,6 +161,8 @@ pub const Shell = enum {
     pane_exchange_down,
     /// Docks: show or hide the left, right or bottom dock (`Alt+1`, `Alt+2`, `Alt+3`), and send the focused dock's contents to another dock (`Alt+Shift+1/2/3`).
     diff_pane,
+    /// The agent pane in the left dock: show it (and give it the focus) or hide it.
+    agent_pane,
     dock_left,
     dock_right,
     dock_bottom,
@@ -362,6 +365,11 @@ pub const root: []const Entry = &.{
         .{ .key = 't', .label = "themes...", .node = .{ .run = .{ .shell = .theme_pick } } },
         .{ .key = 'l', .label = "reload theme", .node = .{ .run = .{ .shell = .theme_reload } } },
     } } },
+    .{ .key = 'i', .label = "agent", .node = .{ .menu = &.{
+        .{ .key = 'o', .label = "open or hide the agent pane", .node = .{ .run = .{ .shell = .agent_pane } } },
+        .{ .key = 'c', .node = .{ .run = .{ .editor = "agent.cancel" } } },
+        .{ .key = 'n', .node = .{ .run = .{ .editor = "agent.new_thread" } } },
+    } } },
     .{ .key = 'v', .node = .{ .run = .{ .editor = "select.toggle_mode" } } },
     .{ .key = 'p', .label = "command palette", .node = .{ .run = .{ .shell = .palette } } },
     .{ .key = 'q', .label = "quit", .node = .{ .run = .{ .shell = .quit } } },
@@ -420,6 +428,7 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_split_up => "Split pane up",
         .pane_split_down => "Split pane down",
         .diff_pane => "Diff view",
+        .agent_pane => "Agent pane",
         .terminal_open => "Open terminal",
         .terminal_lock => "Lock terminal input",
         .dock_left => "Left dock",
@@ -496,6 +505,7 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_split_up => "Show the current buffer in a new pane on the up of this one.",
         .pane_split_down => "Show the current buffer in a new pane on the down of this one.",
         .diff_pane => "Show the current file against its last commit in the right dock (hunks with context), or hide it. In it: Up/Down, PageUp/PageDown, n and p for the next and previous hunk, Enter goes to the line, r reverts the hunk.",
+        .agent_pane => "Show the agent pane in the left dock and give it the focus, or hide it. Type a message and press Enter to send it; Esc stops a running turn. Needs LCOD_ACP to name an agent.",
         .dock_left => "Show the left dock, or hide it when it is shown. A dock is empty until something is put in it.",
         .dock_right => "Show the right dock, or hide it when it is shown. A dock is empty until something is put in it.",
         .dock_bottom => "Show the bottom dock, or hide it when it is shown. A dock is empty until something is put in it.",
@@ -985,6 +995,9 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "hr", .runs = "vcs.revert_hunk" },
     .{ .chord = "hf", .runs = "shell:changed_files" },
     .{ .chord = "hd", .runs = "shell:diff_pane" },
+    .{ .chord = "io", .runs = "shell:agent_pane" },
+    .{ .chord = "ic", .runs = "agent.cancel" },
+    .{ .chord = "in", .runs = "agent.new_thread" },
     .{ .chord = "mt", .runs = "mark.toggle" },
     .{ .chord = "mn", .runs = "mark.next" },
     .{ .chord = "mp", .runs = "mark.previous" },
@@ -1071,7 +1084,7 @@ test "the leader tree is exactly the golden chord map, in both directions" {
 test "the top menu is in this order, and its menus are named" {
     var keys: [32]u8 = undefined;
     for (root, 0..) |e, i| keys[i] = e.key;
-    try std.testing.expectEqualStrings("fbetsglcdhmrwavpq", keys[0..root.len]); // `a` is the window's appearance menu (text size now, themes later)
+    try std.testing.expectEqualStrings("fbetsglcdhmrwaivpq", keys[0..root.len]); // `i` is the agent menu; `a` is the window's appearance menu (text size now, themes later)
     const names = [_]struct { key: u8, label: []const u8 }{
         .{ .key = 'f', .label = "files" },
         .{ .key = 'b', .label = "buffers" },
@@ -1149,6 +1162,8 @@ test {
     _ = @import("docks_extra_test.zig");
     _ = @import("debug_pane_test.zig");
     _ = @import("diff_pane_test.zig");
+    _ = @import("agent_pane_test.zig");
+    _ = @import("ui_agent_pane_test.zig");
     _ = @import("changed_test.zig");
     _ = @import("marks_test.zig");
     _ = @import("ui_debug_pane_test.zig");

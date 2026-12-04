@@ -822,7 +822,7 @@ the list, the file, and the marks that move with the text) is done. The palette 
 The terminal editor can run a coding agent that speaks ACP (Agent Client Protocol) in a pane of the left dock. lcod does not ship one: name it with
 `LCOD_ACP`, for example `LCOD_ACP="opencode acp" lcod` (the agent needs its own login and settings).
 
-- `LCOD_ACP_MODEL` asks the agent for a model when a session opens (`session/set_model`), by the name the agent uses (for opencode, `provider/model`, see `opencode models`); the pane says `model: ...` when it took it and why when it did not. Without it the agent uses its own choice, and the pane says which when it tells.
+- `LCOD_ACP_MODEL` asks the agent for a model when a session opens (`session/set_config_option` for opencode, `session/set_model` for agents that have `models`), by the name the agent uses (for opencode, `provider/model`, see `opencode models`); the pane says `model: ...` when it took it and why when it did not. Without it the agent uses its own choice, and the pane says which when it tells.
 - `Alt+K i o` opens or hides the pane and gives it the focus; type and press Enter to send; `Esc` leaves the pane. `Alt+K i c` cancels the turn, `Alt+K i n` starts a new thread.
 - The agent reads the editor through **`lcod-mcp`**, an MCP server `zig build` installs next to `lcod`. With `LCOD_ACP` set, the editor listens on a socket in
   `$XDG_RUNTIME_DIR/lcod/` (so that variable must be set to an absolute path) and gives the agent `lcod-mcp` when it opens a session. `LCOD_MCP` names another program.

@@ -702,8 +702,12 @@ pub const Session = struct {
                 return err;
             };
             s.session_id = owned;
+            // an agent offers its model as a config option (`configOptions`, opencode) or as `models` (`session/set_model`); the first is the newer way
+            const option = modelOption(result);
             if (s.model) |want| {
-                try s.askModel(id, want);
+                try s.askModel(id, want, option != null);
+            } else if (option) |o| {
+                if (rpc.json.getString(o, "currentValue")) |current| try s.emit(.{ .model_changed = try s.gpa.dupe(u8, current) });
             } else if (rpc.json.get(result, "models")) |models| {
                 if (rpc.json.getString(models, "currentModelId")) |current| try s.emit(.{ .model_changed = try s.gpa.dupe(u8, current) });
             }
@@ -713,13 +717,28 @@ pub const Session = struct {
         try s.emit(.{ .failed = try s.gpa.dupe(u8, "session/new answered without a session id") });
     }
 
-    /// Queues `session/set_model` for the session just made.
-    fn askModel(s: *Session, session_id: []const u8, model: []const u8) !void {
-        const params = try std.json.Stringify.valueAlloc(s.gpa, .{ .sessionId = session_id, .modelId = model }, .{});
+    /// The config option that is the agent's model (`id` "model" or `category` "model"), in the answer to `session/new`.
+    fn modelOption(result: rpc.json.Value) ?rpc.json.Value {
+        const options = rpc.json.get(result, "configOptions") orelse return null;
+        if (options != .array) return null;
+        for (options.array.items) |o| {
+            if (rpc.json.getString(o, "id")) |name| if (std.mem.eql(u8, name, "model")) return o;
+            if (rpc.json.getString(o, "category")) |cat| if (std.mem.eql(u8, cat, "model")) return o;
+        }
+        return null;
+    }
+
+    /// Queues the request that sets the model of the session just made: `session/set_config_option` when the agent offers the model as a config option,
+    /// else `session/set_model`.
+    fn askModel(s: *Session, session_id: []const u8, model: []const u8, as_option: bool) !void {
+        const params = if (as_option)
+            try std.json.Stringify.valueAlloc(s.gpa, .{ .sessionId = session_id, .configId = "model", .value = model }, .{})
+        else
+            try std.json.Stringify.valueAlloc(s.gpa, .{ .sessionId = session_id, .modelId = model }, .{});
         defer s.gpa.free(params);
         const owned = try s.gpa.dupe(u8, model);
         errdefer s.gpa.free(owned);
-        const id = try s.requestJson("session/set_model", params);
+        const id = try s.requestJson(if (as_option) "session/set_config_option" else "session/set_model", params);
         if (s.model_request) |old| s.gpa.free(old.model);
         s.model_request = .{ .id = id, .model = owned };
     }
@@ -732,7 +751,10 @@ pub const Session = struct {
             try s.emit(.{ .model_refused = try s.gpa.dupe(u8, text) });
             return;
         }
-        try s.emit(.{ .model_changed = try s.gpa.dupe(u8, model) });
+        // an agent that answers with its options says which model is now in force
+        const result = rpc.json.get(msg, "result") orelse rpc.json.Value{ .null = {} };
+        const now = if (modelOption(result)) |o| rpc.json.getString(o, "currentValue") orelse model else model;
+        try s.emit(.{ .model_changed = try s.gpa.dupe(u8, now) });
     }
 
     fn handlePromptReply(s: *Session, msg: rpc.json.Value) !void {

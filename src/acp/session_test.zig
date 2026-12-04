@@ -678,3 +678,36 @@ test "a model asked for is set with session/set_model once the session is open; 
     defer told.deinit(testing.allocator);
     try testing.expectEqualStrings("big/model", told.model_changed);
 }
+
+test "an agent that offers its model as a config option (opencode) is asked with session/set_config_option, and the answer says which model is in force" {
+    var s = try ready(.{}, "{}");
+    defer s.deinit();
+    s.model = "opencode-go/deepseek-v4.1-flash";
+    try s.newSession("/work");
+    var m = try sent(&s);
+    defer m.deinit();
+    try feed(&s, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"abc\",\"configOptions\":[{{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"build\"}},{{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"opencode-go/glm-5.4\"}}]}}}}", .{try num(m.value, "id")});
+    var set = try sent(&s);
+    defer set.deinit();
+    try testing.expectEqualStrings("session/set_config_option", try str(set.value, "method"));
+    try testing.expectEqualStrings("abc", try str(set.value, "params.sessionId"));
+    try testing.expectEqualStrings("model", try str(set.value, "params.configId"));
+    try testing.expectEqualStrings("opencode-go/deepseek-v4.1-flash", try str(set.value, "params.value"));
+    var ready_event = try event(&s);
+    ready_event.deinit(testing.allocator);
+    try feed(&s, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"configOptions\":[{{\"id\":\"model\",\"currentValue\":\"opencode-go/deepseek-v4.1-flash\"}}]}}}}", .{try num(set.value, "id")});
+    var changed = try event(&s);
+    defer changed.deinit(testing.allocator);
+    try testing.expectEqualStrings("opencode-go/deepseek-v4.1-flash", changed.model_changed);
+
+    // none asked: the option's current value is told
+    var n = try ready(.{}, "{}");
+    defer n.deinit();
+    try n.newSession("/work");
+    var nm = try sent(&n);
+    defer nm.deinit();
+    try feed(&n, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"sessionId\":\"y\",\"configOptions\":[{{\"id\":\"model\",\"currentValue\":\"opencode-go/glm-5.4\"}}]}}}}", .{try num(nm.value, "id")});
+    var told = try event(&n);
+    defer told.deinit(testing.allocator);
+    try testing.expectEqualStrings("opencode-go/glm-5.4", told.model_changed);
+}

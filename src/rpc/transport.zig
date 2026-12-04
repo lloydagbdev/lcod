@@ -45,6 +45,7 @@ pub const Transport = struct {
     io: std.Io,
     child: std.process.Child,
     framer: frame.Framer,
+    mode: frame.Mode = .content_length,
     /// Framed bytes not yet written; `out_off` of them are.
     out: std.ArrayListUnmanaged(u8) = .empty,
     out_off: usize = 0,
@@ -76,6 +77,18 @@ pub const Transport = struct {
         cwd: []const u8,
         environ: ?*const std.process.Environ.Map,
     ) !Transport {
+        return startWith(gpa, io, argv, cwd, environ, .content_length);
+    }
+
+    /// `start` for a protocol that cuts its messages another way (`frame.Mode`).
+    pub fn startWith(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        argv: []const []const u8,
+        cwd: []const u8,
+        environ: ?*const std.process.Environ.Map,
+        mode: frame.Mode,
+    ) !Transport {
         // a server that is not installed is refused here: spawning it would leave a zombie (see program.zig)
         if (argv.len == 0 or !program.available(io, argv[0], environ)) return error.FileNotFound;
         const child = try std.process.spawn(io, .{
@@ -88,7 +101,7 @@ pub const Transport = struct {
             // Windows: no console window flashing up (and taking the focus) behind a GUI program
             .create_no_window = true,
         });
-        return .{ .gpa = gpa, .io = io, .child = child, .framer = frame.Framer.init(gpa) };
+        return .{ .gpa = gpa, .io = io, .child = child, .framer = frame.Framer.initMode(gpa, mode), .mode = mode };
     }
 
     pub fn deinit(self: *Transport) void {
@@ -100,7 +113,7 @@ pub const Transport = struct {
     /// Frames `body` and queues it; `pump` writes it.
     pub fn send(self: *Transport, body: []const u8) !void {
         if (self.eof) return error.ServerGone;
-        const framed = try frame.frame(self.gpa, body);
+        const framed = try frame.encode(self.gpa, self.mode, body);
         defer self.gpa.free(framed);
         try self.out.appendSlice(self.gpa, framed);
     }

@@ -1,6 +1,7 @@
-//! What a language server and a debug adapter have in common: they are programs we start, that speak JSON messages framed with a
-//! `Content-Length` header over their standard input and output. The framing (`frame`), the process and its pipes, polled and never
-//! blocking (`Transport`), and whether a program can be started at all (`program`). The two protocols are `lsp` and `dap`. Ported from the
+//! What a language server, a debug adapter and an agent have in common: they are programs we start, that speak JSON messages over their
+//! standard input and output, framed with a `Content-Length` header (language server, debug adapter) or one per line (an agent speaking the
+//! Agent Client Protocol; its session says which with `pub const framing`). The framing (`frame`), the process and its pipes, polled and never
+//! blocking (`Transport`), and whether a program can be started at all (`program`). The protocols are `lsp`, `dap` and `acp`. Ported from the
 //! author's fcod.
 pub const frame = @import("frame.zig");
 /// Small helpers over `std.json.Value` for reading protocol messages.

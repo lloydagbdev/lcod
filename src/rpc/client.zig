@@ -31,11 +31,13 @@ pub fn Client(comptime Session: type, comptime Hooks: type) type {
             cwd_or_root: []const u8,
             environ: ?*const std.process.Environ.Map,
         ) !*@This() {
+            // A protocol that is not framed with `Content-Length` says so: `pub const framing: rpc.frame.Mode = .lines;`
+            const framing: frame.Mode = if (@hasDecl(Session, "framing")) Session.framing else .content_length;
             const c = try gpa.create(@This());
             errdefer gpa.destroy(c);
             c.* = .{
                 .gpa = gpa,
-                .transport = try Transport.start(gpa, io, argv, cwd_or_root, environ),
+                .transport = try Transport.startWith(gpa, io, argv, cwd_or_root, environ, framing),
                 .session = Session.init(gpa),
             };
             errdefer c.transport.deinit();

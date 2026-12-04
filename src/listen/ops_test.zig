@@ -784,6 +784,32 @@ test "an agent session marks lines under its own name, never over the user's mar
     try testing.expectEqual(@as(usize, 1), (try (try (try fx.ok("marks", .{})).field("marks")).list()).len);
 }
 
+test "changes gives the runs of changed lines of the open buffers, and nothing outside a repository for the files" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const id = try fx.open("a.zig", "l1\nl2\nl3\nl4\nl5\nl6\n");
+    try fx.attach();
+    const none = try fx.ok("changes", .{});
+    try testing.expectEqual(@as(usize, 0), (try (try none.field("files")).list()).len); // no repository here
+    try testing.expectEqual(@as(usize, 0), (try (try none.field("hunks")).list()).len);
+    try testing.expectEqualStrings("", try (try none.field("branch")).text());
+
+    // the marks the runtime makes against the commit, set directly
+    try fx.rt.ws.bufferOf(id).?.setChangeMarks(&.{ .none, .added, .added, .modified, .none, .removed });
+    const some = try fx.ok("changes", .{});
+    const hunks = try (try some.field("hunks")).list();
+    try testing.expectEqual(@as(usize, 3), hunks.len);
+    try testing.expectEqualStrings("a.zig", try (try hunks[0].field("path")).text());
+    try testing.expectEqual(@as(i64, 2), try (try hunks[0].field("from_line")).num());
+    try testing.expectEqual(@as(i64, 3), try (try hunks[0].field("to_line")).num());
+    try testing.expectEqualStrings("added", try (try hunks[0].field("kind")).text());
+    try testing.expectEqualStrings("modified", try (try hunks[1].field("kind")).text());
+    try testing.expectEqual(@as(i64, 4), try (try hunks[1].field("from_line")).num());
+    try testing.expectEqualStrings("removed", try (try hunks[2].field("kind")).text());
+    try testing.expectEqual(@as(i64, 6), try (try hunks[2].field("from_line")).num());
+}
+
 // ---- events ----
 
 fn eventKinds(fx: *Fx, since: u64, kinds: *std.ArrayList([]const u8)) !Node {

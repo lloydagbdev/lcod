@@ -476,79 +476,15 @@ fn ignoreAcp(err: anyerror) Runtime.Error!void {
     if (err == error.OutOfMemory) return error.OutOfMemory;
 }
 
-/// Most buffers the context lists (past it a line says how many more there are).
-pub const max_context_buffers = 50;
-
-/// Most bytes of the selection the context carries (a longer one is cut and says so).
-pub const max_context_selection_bytes = 4096;
-
-/// What the agent is told about the editor with each message, as one text made in `arena` (the thread does not show it):
+/// What the agent is told about the editor with each message, as one text made in `arena` (the thread does not show it): one line. What is open, the
+/// caret and the selection are not pushed, because the agent pulls them when it needs them (`docs/design-agents.md`): with the `lcod` tool server the line says
+/// the tools exist, without it the line says how to read a buffer's unsaved text.
 ///
-///     Editor context (lcod). Workspace root: <root>
-///     Open buffers:
-///     - <name> (current, unsaved)        <- the flags only when they apply: `current`, `unsaved`
-///     - <name>
-///     Caret: <name> line <n>, column <m>   <- 1-based, in the current buffer
-///     Selection (<k> bytes):               <- only when something is selected
-///     <the selected text, cut at max_context_selection_bytes with a last line "[cut]">
-///     To see a buffer's text, including unsaved changes, read its path with fs/read_text_file.
-///
-/// At most `max_context_buffers` buffers are listed, then "- ... and <n> more".
+///     Editor context (lcod). Workspace root: <root>. <how to see the editor>
 pub fn contextText(rt: *Runtime, arena: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(arena);
-    defer out.deinit();
-    writeContext(rt, arena, &out.writer) catch |err| switch (err) {
-        // An allocating writer only fails when it cannot grow its buffer.
-        error.WriteFailed => return error.OutOfMemory,
-        else => |e| return e,
-    };
-    return out.toOwnedSlice();
-}
-
-/// The body of `contextText`: the fixed lines around the buffers, the caret and the selection.
-fn writeContext(rt: *Runtime, arena: std.mem.Allocator, w: *std.Io.Writer) !void {
-    try w.print("Editor context (lcod). Workspace root: {s}\n", .{rt.root});
-
-    try w.writeAll("Open buffers:\n");
-    const infos = try rt.ws.buffers(arena);
-    defer arena.free(infos);
-    const shown = @min(infos.len, max_context_buffers);
-    for (infos[0..shown]) |info| {
-        try w.print("- {s}", .{info.name});
-        if (info.current or info.dirty) {
-            try w.writeAll(" (");
-            if (info.current) try w.writeAll("current");
-            if (info.current and info.dirty) try w.writeAll(", ");
-            if (info.dirty) try w.writeAll("unsaved");
-            try w.writeAll(")");
-        }
-        try w.writeAll("\n");
+    if (rt.agent.tools_command.len > 0) {
+        return std.fmt.allocPrint(arena, "Editor context (lcod). Workspace root: {s}. The user's editor is reachable through the `lcod` MCP tools (list_buffers, read_buffer with unsaved text, " ++
+            "get_selection, get_marks, get_diagnostics, get_changes, propose_edit, add_mark): use them to see what is open or selected instead of guessing.\n", .{rt.root});
     }
-    if (infos.len > shown) try w.print("- ... and {d} more\n", .{infos.len - shown});
-
-    const pos = rt.ws.current().position();
-    try w.print("Caret: {s} line {d}, column {d}\n", .{ rt.ws.currentName(), pos.line + 1, pos.col + 1 });
-
-    if (try rt.copyText(arena)) |selection| {
-        try w.print("Selection ({d} bytes):\n", .{selection.len});
-        const end = utf8Cut(selection, max_context_selection_bytes);
-        try w.writeAll(selection[0..end]);
-        const ends_line = end > 0 and selection[end - 1] == '\n';
-        if (end < selection.len) {
-            if (!ends_line) try w.writeAll("\n");
-            try w.writeAll("[cut]\n");
-        } else if (!ends_line) {
-            try w.writeAll("\n");
-        }
-    }
-
-    try w.writeAll("To see a buffer's text, including unsaved changes, read its path with fs/read_text_file.\n");
-}
-
-/// How much of `text` fits in `max` bytes without splitting a UTF-8 sequence (a continuation byte is `10xxxxxx`).
-fn utf8Cut(text: []const u8, max: usize) usize {
-    if (text.len <= max) return text.len;
-    var end = max;
-    while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
-    return end;
+    return std.fmt.allocPrint(arena, "Editor context (lcod). Workspace root: {s}. To see a buffer's text, including unsaved changes, read its path with fs/read_text_file.\n", .{rt.root});
 }

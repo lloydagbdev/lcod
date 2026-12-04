@@ -33,7 +33,7 @@ pub const RootsHook = struct {
     ask: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8,
 };
 
-const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, mark, unmark, propose, proposals, withdraw, events };
+const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, changes, mark, unmark, propose, proposals, withdraw, events };
 
 const Tool = struct {
     name: []const u8,
@@ -106,6 +106,14 @@ pub const tools = [_]Tool{
         .description = "The marks the user put on lines of the project (a place to come back to, with an optional note): path, 1-based line, the note and the text of the line. " ++
             "They are the user's way of pointing at code: read them when asked to look at what was marked.",
         .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ "},\"additionalProperties\":false}",
+    },
+    .{
+        .name = "get_changes",
+        .op = "changes",
+        .kind = .changes,
+        .description = "What differs from the last commit: the branch, the changed files with their status (modified, added, deleted, renamed, untracked, conflicted), and for open " ++
+            "buffers the runs of added, modified or removed lines (1-based). Read it to see what the user has been changing; read_buffer gives the text.",
+        .schema = no_arguments,
     },
     .{
         .name = "add_mark",
@@ -414,7 +422,7 @@ pub const Server = struct {
 
     fn payloadFor(s: *Server, kind: Kind, args: Args, w: *mp.Writer) Error!Payload {
         switch (kind) {
-            .workspace, .buffers, .marks => {
+            .workspace, .buffers, .marks, .changes => {
                 try w.map(0);
                 return .ready;
             },

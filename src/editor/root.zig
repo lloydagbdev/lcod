@@ -107,6 +107,7 @@ pub const Row = @import("snapshot.zig").Row;
 pub const ChangedFile = @import("runtime_vcs.zig").ChangedFile;
 pub const ChangeStatus = @import("runtime_vcs.zig").ChangeStatus;
 /// A user mark as the list shows it (`Runtime.markList`).
+pub const ChangeRun = @import("runtime_read.zig").ChangeRun;
 pub const MarkAddOutcome = @import("runtime_marks.zig").AddOutcome;
 pub const MarkOwner = @import("runtime_marks.zig").Owner;
 pub const MarkRemoveOutcome = @import("runtime_marks.zig").RemoveOutcome;

@@ -324,54 +324,26 @@ test "cancel before the agent is ready drops the waiting prompt and ends the tur
     try testing.expect(!find(try fx.panel(), .agent, "Hello"));
 }
 
-test "the context lists the buffers with their flags, the caret and the selection" {
+test "the context is one line: the root, and either the tools that exist or how to read unsaved text; no buffers, caret or selection are pushed" {
     var fx: Fx = undefined;
     try fx.init(null);
     defer fx.deinit();
-    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "one\ntwo\nthree\n" });
-    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.txt", .data = "bee" });
+    try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "one\ntwo\n" });
     _ = try fx.rt.open("a.txt");
-    _ = try fx.rt.open("b.txt");
-    _ = try fx.rt.open("a.txt"); // a.txt is current again
-    try fx.rt.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 2 } } });
-    try fx.rt.run(.{ .insert = "X" }); // a.txt is now unsaved
-    const a = fx.arena.allocator();
-    const text = try runtime_agent.contextText(&fx.rt, a);
-    try testing.expect(std.mem.indexOf(u8, text, "Workspace root: ") != null);
-    try testing.expect(std.mem.indexOf(u8, text, fx.root) != null);
-    try testing.expect(std.mem.indexOf(u8, text, "Open buffers:") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "- a.txt (current, unsaved)") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "- b.txt\n") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "Caret: a.txt line 2, column 4") != null); // after "twoX"
-    try testing.expect(std.mem.indexOf(u8, text, "Selection") == null);
-    try testing.expect(std.mem.indexOf(u8, text, "fs/read_text_file") != null);
-    // a selection is carried
-    try fx.rt.run(.{ .move = .{ .to_line_cell = .{ .line = 2, .cell = 0 } } });
-    try fx.rt.run(.{ .extend = .line_end });
-    const with = try runtime_agent.contextText(&fx.rt, a);
-    try testing.expect(std.mem.indexOf(u8, with, "Selection (5 bytes):\nthree") != null);
-}
-
-test "a long selection is cut, and many buffers are not all listed" {
-    var fx: Fx = undefined;
-    try fx.init(null);
-    defer fx.deinit();
-    const a = fx.arena.allocator();
-    const big = try a.alloc(u8, runtime_agent.max_context_selection_bytes * 2);
-    @memset(big, 'z');
-    try fx.rt.run(.{ .insert = big });
     try fx.rt.run(.select_all);
-    const text = try runtime_agent.contextText(&fx.rt, a);
-    try testing.expect(text.len < runtime_agent.max_context_selection_bytes + 1500);
-    try testing.expect(std.mem.indexOf(u8, text, "[cut]") != null);
-    var i: usize = 0;
-    while (i < runtime_agent.max_context_buffers + 5) : (i += 1) {
-        const name = try std.fmt.allocPrint(a, "f{d}.txt", .{i});
-        try fx.tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "x" });
-        _ = try fx.rt.open(name);
-    }
-    const many = try runtime_agent.contextText(&fx.rt, a);
-    try testing.expect(std.mem.indexOf(u8, many, "and 6 more") != null); // the scratch buffer and the 55 files: 56, 50 listed
+    const a = fx.arena.allocator();
+    const plain = try runtime_agent.contextText(&fx.rt, a);
+    try testing.expect(std.mem.indexOf(u8, plain, fx.root) != null);
+    try testing.expect(std.mem.indexOf(u8, plain, "fs/read_text_file") != null);
+    try testing.expect(std.mem.indexOf(u8, plain, "a.txt") == null); // what is open is not pushed
+    try testing.expect(std.mem.indexOf(u8, plain, "Selection") == null);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, plain, "\n"));
+
+    fx.rt.agent.tools_command = "/opt/lcod/lcod-mcp";
+    const tools = try runtime_agent.contextText(&fx.rt, a);
+    try testing.expect(std.mem.indexOf(u8, tools, "get_selection") != null);
+    try testing.expect(std.mem.indexOf(u8, tools, "fs/read_text_file") == null);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, tools, "\n"));
 }
 
 test "a message carries the context before the person's text, and the thread shows only the text" {
@@ -386,6 +358,6 @@ test "a message carries the context before the person's text, and the thread sho
     try testing.expect(!find(p, .you, "Editor context")); // the person's row is only what they typed
     // the fake joins the prompt's text blocks with a bar: context first, then the question
     try testing.expect(find(p, .agent, "Editor context (lcod)"));
-    try testing.expect(find(p, .agent, "- a.txt (current)"));
+    try testing.expect(find(p, .agent, "Workspace root:"));
     try testing.expect(find(p, .agent, "|what is open?"));
 }

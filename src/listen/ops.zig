@@ -9,6 +9,7 @@
 //! | `read` | `{buffer, from_line?, line_count?, from_byte?, byte_count?}` | `{buffer, version, from_byte, to_byte, from_line, to_line, total_bytes, total_lines, text, truncated, lossy}` |
 //! | `selections` | `{buffer?}` | `{buffer, version, view, focused, selections: [[anchor, head]...], primary, selected_text, truncated}`: the pane that has the focus, or a pane that shows `buffer` (the focused one if it does) |
 //! | `diagnostics` | `{buffer?, min_severity?, limit?}` | `{diagnostics: [{buffer, path, version, start, end, severity, message}], truncated}` |
+//! | `changes` | `{}` | `{branch, files: [{path, status}], hunks: [{buffer, path, from_line, to_line, kind}], truncated}`: what differs from the last commit: the changed files (by path, as git says) and, for open buffers, runs of added, modified or removed lines (1-based) |
 //! | `marks` | `{}` | `{marks: [{path, line, note, text, author_kind, author, source, kind, status, created}], truncated}`: every mark (`runtime_marks.zig`) of the files that are shared, by path then line; `author_kind` is `user`, `agent` or `tool` |
 //! | `mark`, `unmark` | `{path, line, note?, kind?}`, `{path, line}` | a session of kind `agent` only (grant `mark`): put a mark of its own on a line (never on a line that has one; the author is the session, not the payload), take off one of its own |
 //! | `events` | `{since?}` | `{events: [...], next, dropped}`: an event for one session (`proposal_*`) is left out of the others' answers |
@@ -79,6 +80,7 @@ pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocato
     if (std.mem.eql(u8, op, "read")) return readOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "selections")) return selectionsOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "diagnostics")) return diagnosticsOp(hub, rt, gpa, bytes, out);
+    if (std.mem.eql(u8, op, "changes")) return changesOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "marks")) return marksOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "mark")) return if (mayPropose(hub, peer)) markOp(hub, peer, rt, gpa, bytes, out) else .denied;
     if (std.mem.eql(u8, op, "unmark")) return if (mayPropose(hub, peer)) unmarkOp(hub, peer, rt, gpa, bytes, out) else .denied;
@@ -395,6 +397,82 @@ fn selectionsOp(hub: *Hub, rt: *const editor.Runtime, gpa: std.mem.Allocator, by
     try out.uint(carets.primary);
     try out.str("selected_text");
     if (selected) |t| _ = try payload.writeLossy(gpa, out, t) else try out.nil();
+    try out.str("truncated");
+    try out.boolean(truncated);
+    return .ok;
+}
+
+// ---- changes ----
+
+/// The most files and the most hunks one `changes` answers.
+pub const max_changed: usize = 500;
+
+fn changesOp(hub: *Hub, rt: *editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+    var p = try payload.Payload.init(bytes);
+    while (try p.key()) |_| try p.skipValue();
+    try p.finish();
+
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all = rt.changedFiles(a) catch return error.OutOfMemory;
+    var files: std.ArrayList(editor.ChangedFile) = .empty;
+    var truncated = false;
+    for (all) |f| {
+        const abs = std.fs.path.join(a, &.{ rt.root, f.path }) catch return error.OutOfMemory;
+        if (!hub.shared(rt, abs)) continue;
+        if (files.items.len >= max_changed) {
+            truncated = true;
+            break;
+        }
+        files.append(a, f) catch return error.OutOfMemory;
+    }
+
+    const Hunk = struct { buffer: editor.BufferId, path: []const u8, run: editor.ChangeRun };
+    var hunks: std.ArrayList(Hunk) = .empty;
+    const list = try rt.buffers(gpa);
+    defer gpa.free(list);
+    gather: for (list) |b| {
+        const abs = b.path orelse continue;
+        if (!hub.shared(rt, abs)) continue;
+        const runs = (try rt.changeRuns(gpa, b.id)) orelse continue;
+        defer gpa.free(runs);
+        for (runs) |r| {
+            if (hunks.items.len >= max_changed) {
+                truncated = true;
+                break :gather;
+            }
+            hunks.append(a, .{ .buffer = b.id, .path = access.displayPath(rt, abs).path, .run = r }) catch return error.OutOfMemory;
+        }
+    }
+
+    try out.map(4);
+    try out.str("branch");
+    _ = try payload.writeLossy(gpa, out, rt.vcsBranch());
+    try out.str("files");
+    try out.array(files.items.len);
+    for (files.items) |f| {
+        try out.map(2);
+        try out.str("path");
+        _ = try payload.writeLossy(gpa, out, f.path);
+        try out.str("status");
+        try out.str(@tagName(f.status));
+    }
+    try out.str("hunks");
+    try out.array(hunks.items.len);
+    for (hunks.items) |h| {
+        try out.map(5);
+        try out.str("buffer");
+        try out.uint(@backingInt(h.buffer));
+        try out.str("path");
+        _ = try payload.writeLossy(gpa, out, h.path);
+        try out.str("from_line");
+        try out.uint(h.run.from_line);
+        try out.str("to_line");
+        try out.uint(h.run.to_line);
+        try out.str("kind");
+        try out.str(@tagName(h.run.kind));
+    }
     try out.str("truncated");
     try out.boolean(truncated);
     return .ok;

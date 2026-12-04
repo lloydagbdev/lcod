@@ -1704,6 +1704,7 @@ pub const Runtime = struct {
     pub const lineSpan = runtime_read.lineSpan;
     pub const positionOf = runtime_read.positionOf;
     pub const diagnosticsOf = runtime_read.diagnosticsOf;
+    pub const changeRuns = runtime_read.changeRuns;
 
     // ---- changing a buffer by its id, for a peer (`runtime_edit.zig`) ----
 

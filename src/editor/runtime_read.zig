@@ -6,6 +6,7 @@
 const std = @import("std");
 const core = @import("root.zig");
 const Runtime = @import("runtime.zig").Runtime;
+const vcs = @import("vcs");
 
 /// A stretch of a buffer's text, cut from the bytes as they are (not valid UTF-8 included).
 pub const BufferText = struct {
@@ -77,6 +78,35 @@ pub fn positionOf(rt: *const Runtime, id: core.BufferId, offset: usize) ?TextPos
     const at = @min(offset, text.len());
     const line = text.lineOf(at);
     return .{ .line = line, .col = at - text.lineStart(line) };
+}
+
+/// One run of consecutive lines the gutter marks the same way against the last commit.
+pub const ChangeRun = struct {
+    /// 1-based, both included.
+    from_line: u32,
+    to_line: u32,
+    kind: vcs.diff.Mark,
+};
+
+/// The runs of changed lines of buffer `id` against the last commit (`Buffer.changeMarks`, which may be a little behind the text while the user types); empty when
+/// the buffer has no marks or is not in a repository; null for an id that is not open. The caller frees the slice.
+pub fn changeRuns(rt: *const Runtime, gpa: std.mem.Allocator, id: core.BufferId) std.mem.Allocator.Error!?[]ChangeRun {
+    const ed = rt.ws.bufferOf(id) orelse return null;
+    var out: std.ArrayList(ChangeRun) = .empty;
+    errdefer out.deinit(gpa);
+    for (ed.changeMarks(), 0..) |mark, i| {
+        if (mark == .none) continue;
+        const line: u32 = @intCast(i + 1);
+        if (out.items.len > 0) {
+            const last = &out.items[out.items.len - 1];
+            if (last.kind == mark and last.to_line + 1 == line) {
+                last.to_line = line;
+                continue;
+            }
+        }
+        try out.append(gpa, .{ .from_line = line, .to_line = line, .kind = mark });
+    }
+    return try out.toOwnedSlice(gpa);
 }
 
 /// The diagnostics a language server gave for buffer `id`, in the order of their ranges, following the text as it is now (they move with typing). The caller frees the

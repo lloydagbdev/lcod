@@ -51,25 +51,27 @@ Each track has **Now** (in progress or next to start), **Next** (decided, in ord
 
 ### Agents (the editor hosts an agent over ACP; `docs/design-agents.md`)
 
-Built: `src/acp` (the protocol as a state machine, a process on pipes, one JSON message per line), the fake agent and 36 tests; `src/editor/runtime_agent.zig`
-(`LCOD_ACP` names the agent, started on the first message; text, thoughts and tool calls stream into a read-only thread; permission requests and writes
-are refused; `fs/read_text_file` answers from the open buffer, inside the root); the shared pane model (`keymap/agent_pane.zig`) and the terminal
-editor's left dock (`Alt+K i o`, `i c`, `i n`; Esc stops a turn). The thread is panel data with a version counter, not a real buffer (the editor has no
-read-only buffer yet): a departure from decision 5 of the design.
+Built: `src/acp` (the protocol as a state machine, a process on pipes, one JSON message per line), the fake agent and its tests; `src/editor/runtime_agent.zig`
+(`LCOD_ACP` names the agent, started on the first message; `LCOD_ACP_MODEL` asks it for a model with `session/set_config_option` or `session/set_model`; text,
+thoughts and tool calls stream into a read-only thread; permission requests and writes are refused; `fs/read_text_file` answers from the open buffer, inside
+the root); the shared pane model (`keymap/agent_pane.zig`) and the terminal editor's left dock (`Alt+K i o`, `i c`, `i n`; Esc stops a turn).
+The editor listens when an agent is set and hands it `lcod-mcp` in `session/new`: read tools (`get_workspace`, `list_buffers`, `read_buffer`, `get_selection`,
+`get_diagnostics`, `get_marks`, `get_changes`, `get_events`), `propose_edit` / `list_proposals` / `withdraw_proposal` (the person reviews with `Alt+K i v`,
+accepts with `i y`, rejects with `i x`), and `add_mark` / `remove_mark` (marks carry author, kind, status and time; `marks.zon` is version 2). The message
+context is one line. Tried against the real `opencode acp` (model setting and a reply). The thread is panel data with a version counter, not a real buffer
+(the editor has no read-only buffer yet): a departure from decision 5 of the design.
 
 - **Now**
-  1. **Editor tools for the agent, pulled when it needs them**: merge `origin/claude/listen` (`--listen`, the MCP server, proposals; it was `fugon-mcp`) into
-     this branch, rename it to lcod, start the editor's socket when an agent is configured, pass the MCP server in `session/new`'s `mcpServers`, and add what
-     is missing (version control: status and the changed hunks). Decide what stays of the "context with every message" block, which is a push the design
-     avoids: at most one line saying tools exist.
-  2. A smoke test against the real `opencode acp` (only the fake has run), and what opencode's own tools do outside lcod's control (they edit files without
-     asking lcod: check its permission settings).
+  1. What opencode's own tools do outside lcod's control (they edit files without asking lcod: check its permission settings, and decide whether lcod
+     should refuse them with `session/request_permission` answers once permissions are interactive).
+  2. Interactive permissions: ask the person, with the diff, instead of refusing.
+  3. Review of a proposal as a diff (today one line: who, why, the first edit), in the diff pane; proposals in the agent pane's thread.
 - **Next**
-  4. The pane in the desktop editor (the model and `Ui` methods are shared; paint and key routing).
-  5. Interactive permissions: ask the person, with the diff, instead of refusing.
-  6. The fs write seam and **propose-first**: an agent's edit becomes marks the person applies or refuses, one undo step per file (`design-agents.md`,
-     `design-annotations.md`).
-  7. The terminal editor wakes on the agent's pipe (today it redraws on its 250 ms tick).
+  4. The pane in the desktop editor (the model and `Ui` methods are shared; paint and key routing), and the review and accept keys there.
+  5. Marks of agents drawn apart (gutter glyph, picker grouped by author and status), status changes (`resolved`, `dismissed`), mark events in
+     `get_events`, a mark with a suggestion (`design-annotations.md`, steps 2 to 4).
+  6. The terminal editor wakes on the agent's pipe (today it redraws on its 250 ms tick).
+  7. A choice of model from the pane (the agent lists its options in `configOptions`).
 - **Later**
   Markers as annotations (an agent's session marks, replies, suggestions); resume a thread (`session/load`) and keep threads in the session; attach the selection or
   the current file on request; a real thread buffer (needs a read-only buffer and writes into an unfocused one); a second agent or several threads;

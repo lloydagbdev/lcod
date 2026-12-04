@@ -826,7 +826,7 @@ The terminal editor can run a coding agent that speaks ACP (Agent Client Protoco
 - `Alt+K i o` opens or hides the pane and gives it the focus; type and press Enter to send; `Esc` leaves the pane. `Alt+K i c` cancels the turn, `Alt+K i n` starts a new thread.
 - The agent reads the editor through **`lcod-mcp`**, an MCP server `zig build` installs next to `lcod`. With `LCOD_ACP` set, the editor listens on a socket in
   `$XDG_RUNTIME_DIR/lcod/` (so that variable must be set to an absolute path) and gives the agent `lcod-mcp` when it opens a session. `LCOD_MCP` names another program.
-- Read tools: `get_workspace`, `list_buffers`, `read_buffer` (including unsaved text), `get_selection`, `get_marks`, `get_diagnostics`, `get_events`.
+- Read tools: `get_workspace`, `list_buffers`, `read_buffer` (including unsaved text), `get_selection`, `get_marks`, `get_changes` (the changed files and the changed lines against the last commit), `get_diagnostics`, `get_events`.
 - The agent can leave marks of its own: `add_mark` (path, line, note, kind `todo`/`finding`/`question`/`change`/`warning`) and `remove_mark`. They go in the same list as yours (`get_marks` shows who made each, its kind and status), never on a line that already has a mark, and the agent can remove only its own. `.lcod/marks.zon` keeps the author.
 - `propose_edit` (with `list_proposals` and `withdraw_proposal`) lets the agent propose a change to an open buffer. The bar says `N proposals`; `Alt+K i v` shows the oldest, `Alt+K i y` accepts it (one undo step, marked as the agent's), `Alt+K i x` rejects it.
 - lcod refuses the agent's permission and file-write requests. The agent's own file and shell tools are its own and do not go through lcod.

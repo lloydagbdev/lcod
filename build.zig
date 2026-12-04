@@ -403,9 +403,41 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "rpc", .module = rpc }},
         }),
     });
+    // an Agent Client Protocol client: the protocol and a process on pipes (no editor types; names no agent)
+    const acp = b.addModule("acp", .{
+        .root_source_file = b.path("src/acp/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "rpc", .module = rpc }},
+    });
+    // an agent for the tests: speaks ACP on its standard input and output and does the scenario its first argument names
+    const fake_acp = b.addExecutable(.{
+        .name = "fake-acp",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/fake_acp.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    const acp_test_options = b.addOptions();
+    acp_test_options.addOptionPath("fake_acp", fake_acp.getEmittedBin());
+    // the ACP client's tests also know where the fake agent is (the module is the same file, with one import more)
+    const acp_tests = b.createModule(.{
+        .root_source_file = b.path("src/acp/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "rpc", .module = rpc },
+            .{ .name = "test_options", .module = acp_test_options.createModule() },
+        },
+    });
     const editor_test_options = b.addOptions();
     editor_test_options.addOptionPath("fake_lsp", fake_lsp.getEmittedBin());
     editor_test_options.addOptionPath("fake_dap", fake_dap.getEmittedBin());
+    editor_test_options.addOptionPath("fake_acp", fake_acp.getEmittedBin());
 
     const editor = b.createModule(.{
         .root_source_file = b.path("src/editor/root.zig"),
@@ -415,6 +447,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lsp", .module = lsp },
             .{ .name = "dap", .module = dap },
             .{ .name = "vcs", .module = vcs },
+            .{ .name = "acp", .module = acp },
         },
     });
 
@@ -507,6 +540,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "lsp", .module = lsp },
             .{ .name = "dap", .module = dap },
             .{ .name = "vcs", .module = vcs },
+            .{ .name = "acp", .module = acp },
             .{ .name = "test_options", .module = editor_test_options.createModule() },
         },
     });
@@ -517,6 +551,9 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = protocol })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lsp })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dap })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = acp_tests })).step);
+    // the same, alone and quick (the ACP client while it is being written)
+    b.step("test-acp", "Run the ACP client's tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = acp_tests })).step);
     // the keymap's tests also drive the fake debug adapter (the debug pane in the dock)
     const keymap_tests = b.createModule(.{
         .root_source_file = b.path("src/keymap/root.zig"),
@@ -632,6 +669,7 @@ pub fn build(b: *std.Build) void {
     tui_options.addOptionPath("tui_bin", tui.getEmittedBin());
     tui_options.addOptionPath("fake_lsp", fake_lsp.getEmittedBin());
     tui_options.addOptionPath("fake_dap", fake_dap.getEmittedBin());
+    tui_options.addOptionPath("fake_acp", fake_acp.getEmittedBin());
     const run_tui_tests = b.addRunArtifact(b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/tui_pty.zig"),

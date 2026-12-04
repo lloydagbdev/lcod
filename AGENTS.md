@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Instructions for coding agents (and a quick orientation for people) working in this repository. Read this first; `docs/ROADMAP.md` has the
-design and the reasons, `docs/design-vcs.md` the git awareness, `docs/design-agents.md` the agent decisions (ACP and `--listen`),
+design and the reasons, `docs/design-vcs.md` the git awareness, `docs/design-agents.md` the agent decisions (ACP and `--listen`), `docs/design-annotations.md` markers as annotations (author, kind, status),
 `docs/USER_GUIDE.md` what the editors do for the user.
 
 ## What this is
@@ -24,13 +24,14 @@ src/syntax    tree-sitter, for one document.          src/vcs       the line dif
 src/protocol  the protocol a host speaks with a tool (messages, codecs, pictures, the service loop); `lcod --embed` speaks it. Imports only std. See docs/PROTOCOL.md.
 src/rpc       what language servers and debug adapters share: framing, the process on pipes, one generic client.
 src/lsp       the language-server client (protocol as a state machine).     src/dap   the debug-adapter client.
+src/acp       the Agent Client Protocol client (a session state machine and a process on pipes; one JSON message per line; imports only `rpc`; the editor does not use it yet).
 src/term      the terminal pane's lower layer: a program on a pseudo-terminal and a terminal emulator (ghostty-vt). Knows no
               window, pane or editor; imports only std and the emulator module.
 tests/        fake language server and debug adapter, the terminal driven through a pty, real-zls and real-lldb-dap tests, the seam check.
 vendor/       the tree-sitter C runtime and grammars' headers.         scripts/   check.sh and the release scripts.
 ```
 
-Dependencies point one way: `tui`/`desktop` -> `keymap` -> `editor` -> (`lsp`, `dap`) -> `rpc`; `editor` -> `syntax`, `vcs`; `desktop` -> `tiles` -> `gris` (only `gris.Rect`);
+Dependencies point one way: `tui`/`desktop` -> `keymap` -> `editor` -> (`lsp`, `dap`, later `acp`) -> `rpc`; `editor` -> `syntax`, `vcs`; `desktop` -> `tiles` -> `gris` (only `gris.Rect`);
 `desktop` -> `term` (the terminal pane's lower layer, when the pane lands). Nothing below imports anything above.
 
 ## Build, test, check
@@ -41,6 +42,7 @@ zig build run -- file                  # the terminal editor           zig build
 zig build test --summary none          # unit tests of every module, headless desktop tests (skipped without a GPU/window)
 zig build check                        # compile both editors;  zig build check -Dtarget=x86_64-windows-gnu  (Windows must keep compiling)
 zig build test-tui --summary none      # the terminal editor in a pseudo-terminal (POSIX only)
+zig build test-acp                     # the ACP client alone: a session, and a process on pipes against tests/fake_acp.zig
 zig build test-zls / test-dap          # against the real zls / lldb-dap (skipped when not installed)
 zig build test-clangd                  # against the real clangd (skipped when not installed; never seen green yet: clangd was not on the machine it was written on)
 scripts/check.sh                       # fmt, test, check, Windows cross-compile, test-tui: what a change must pass

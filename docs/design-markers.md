@@ -3,6 +3,9 @@
 A user marker is a place in the code the user marks, with an optional short note. It is listed, gone to, removed, and kept with the
 project rather than in the file. The specification is `src/editor/runtime_marks_test.zig`; the core is `src/editor/runtime_marks.zig`.
 
+What the marker can become (an author, a kind, a status, filters, events for agents and `--listen`) is proposed in
+[design-annotations.md](design-annotations.md); this file stays the description of what exists.
+
 This document records the decisions the core makes. The hosts (leader chords, the picker, the gutter glyph) are a later unit; the
 core already has every command and `Runtime.markList` for them.
 

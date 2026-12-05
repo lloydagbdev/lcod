@@ -429,9 +429,15 @@ pub const Ui = struct {
             const lines = try keymap.agent_pane.reviewLines(frame, text, cols);
             ui.review_scroll = @min(ui.review_scroll, lines.len -| keymap.agent_pane.reviewArea(rows));
             const head = try std.fmt.allocPrint(frame, "proposal #{d}", .{ui.review_id});
-            return try keymap.agent_pane.reviewView(frame, lines, ui.review_scroll, head, cols, rows);
+            return try keymap.agent_pane.reviewView(frame, lines, ui.review_scroll, head, "y accepts, x rejects, Esc closes, PgUp/PgDn scroll", cols, rows);
         }
         const panel = ui.agent_shown orelse return null;
+        if (panel.asking.len > 0 and panel.ask_diff.len > 0) {
+            // the agent asks about a change: it is shown as a diff where the thread was
+            const lines = try keymap.agent_pane.reviewLines(frame, panel.ask_diff, cols);
+            ui.review_scroll = @min(ui.review_scroll, lines.len -| keymap.agent_pane.reviewArea(rows));
+            return try keymap.agent_pane.reviewView(frame, lines, ui.review_scroll, panel.asking, "Esc stops the turn, PgUp/PgDn scroll", cols, rows);
+        }
         return try ui.agent_pane.view(frame, panel, cols, rows);
     }
 
@@ -470,6 +476,7 @@ pub const Ui = struct {
             else => return false,
         };
         try rt.run(.{ .agent_answer = answer });
+        ui.review_scroll = 0; // the next question starts at its top
         return true;
     }
 
@@ -482,8 +489,10 @@ pub const Ui = struct {
     /// A key for the pane: scrolls, edits the prompt, sends it (`Command.agent_send`) or stops the turn (`Command.agent_cancel`). A no-op unless `agentOwnsKeys`.
     pub fn agentKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, k: keymap.agent_pane.Key, cols: usize, rows: usize) !void {
         if (!ui.agentOwnsKeys()) return;
-        if (ui.review_text) |text| {
-            // under review the page keys scroll the diff and the rest does nothing
+        const asked = if (ui.agent_shown) |p| (if (p.asking.len > 0 and p.ask_diff.len > 0) p.ask_diff else null) else null;
+        if (ui.review_text orelse asked) |text| {
+            // under review (or while a question shows its diff) the page keys scroll the diff and the rest does nothing; Ctrl+C still stops the turn
+            if (k == .cancel and asked != null) return ui.agentKeyThread(rt, k, cols, rows);
             var arena: std.heap.ArenaAllocator = .init(gpa);
             defer arena.deinit();
             const lines = try keymap.agent_pane.reviewLines(arena.allocator(), text, cols);
@@ -497,6 +506,15 @@ pub const Ui = struct {
             }
             return;
         }
+        const panel = ui.agent_shown orelse editor.AgentPanel{};
+        switch (ui.agent_pane.key(k, panel, cols, rows)) {
+            .none => {},
+            .send => |text| try rt.run(.{ .agent_send = text }),
+            .cancel => try rt.run(.agent_cancel),
+        }
+    }
+
+    fn agentKeyThread(ui: *Ui, rt: *editor.Runtime, k: keymap.agent_pane.Key, cols: usize, rows: usize) !void {
         const panel = ui.agent_shown orelse editor.AgentPanel{};
         switch (ui.agent_pane.key(k, panel, cols, rows)) {
             .none => {},

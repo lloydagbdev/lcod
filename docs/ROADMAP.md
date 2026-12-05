@@ -68,7 +68,7 @@ context is one line. Tried against the real `opencode acp` (model setting and a 
   2. Review of a proposal as a diff (today one line: who, why, the first edit), in the diff pane; proposals in the agent pane's thread.
 - **Next**
   4. (done, untried on a real display) The pane in the desktop editor: paint, keys, questions, the listener and `lcod-mcp` when an agent is set, the bar's `AGENTS` and
-     `proposals` words, the review keys. Left: a mouse (click in the prompt, wheel on the thread), the desktop's own `--listen`. The diff review of proposals is in (`Alt+K i v` shows it in the pane); permission questions still show only the title.
+     `proposals` words, the review keys. Left: a mouse (click in the prompt, wheel on the thread), the desktop's own `--listen`. The diff review of proposals is in (`Alt+K i v` shows it in the pane); permission questions show the change as a diff (not yet a command's text from `rawInput`).
   5. Marks of agents drawn apart (gutter glyph, picker grouped by author and status), status changes (`resolved`, `dismissed`), mark events in
      `get_events`, a mark with a suggestion (`design-annotations.md`, steps 2 to 4).
   6. The terminal editor wakes on the agent's pipe (today it redraws on its 250 ms tick).

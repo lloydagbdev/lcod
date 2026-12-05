@@ -219,10 +219,10 @@ pub fn reviewArea(rows: usize) usize {
 }
 
 /// The review as the pane's rows: the diff from row `scroll` (clamped), then a status row `head` and a hint row. The caret is off the row (`caret_col == cols`): the review has no prompt.
-pub fn reviewView(frame: std.mem.Allocator, lines: []const Line, scroll: usize, head: []const u8, cols: usize, rows: usize) !View {
+pub fn reviewView(frame: std.mem.Allocator, lines: []const Line, scroll: usize, head: []const u8, hint_text: []const u8, cols: usize, rows: usize) !View {
     if (rows == 0) return .{ .lines = &.{}, .caret_col = 0 };
     const out = try frame.alloc(Line, rows);
-    const hint: Line = .{ .tone = .status, .text = "y accepts, x rejects, Esc closes, PgUp/PgDn scroll" };
+    const hint: Line = .{ .tone = .status, .text = hint_text };
     if (rows < footer_rows) {
         out[0] = .{ .tone = .status, .text = head };
         return .{ .lines = out, .caret_col = cols };

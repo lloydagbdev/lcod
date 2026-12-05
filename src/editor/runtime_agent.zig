@@ -461,19 +461,83 @@ fn answerOldest(rt: *Runtime, answer: core.AgentAnswer) Runtime.Error!void {
     }
 }
 
+/// The most lines of context kept round a change, and of the changed lines shown (the rest is counted).
+const ask_context = 3;
+const ask_max_changed = 200;
+
+/// What a permission request is about as diff lines (`Panel.ask_diff`): each file change as its changed lines with a few lines of context (the agent may send the
+/// whole file as old and new text: only what differs is shown), or, for a call with no change, its title and text (a command). Made in `arena`; empty when there is nothing.
+pub fn askDiffText(arena: std.mem.Allocator, tool: acp.session.ToolCall) std.mem.Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    if (tool.diffs.len == 0) {
+        if (tool.text.len == 0) return "";
+        try out.print(arena, "@ {s}\n", .{tool.title});
+        var lines = std.mem.splitScalar(u8, tool.text, '\n');
+        var n: usize = 0;
+        while (lines.next()) |line| : (n += 1) {
+            if (n >= ask_max_changed) {
+                try out.appendSlice(arena, "@ the rest is not shown\n");
+                break;
+            }
+            try out.print(arena, " {s}\n", .{line});
+        }
+        return out.items;
+    }
+    for (tool.diffs) |d| {
+        try out.print(arena, "@ {s}{s}\n", .{ d.path, if (d.old_text == null) " (new file)" else "" });
+        const old = d.old_text orelse "";
+        var a: std.ArrayList([]const u8) = .empty;
+        var b: std.ArrayList([]const u8) = .empty;
+        var ia = std.mem.splitScalar(u8, old, '\n');
+        while (ia.next()) |l| try a.append(arena, l);
+        var ib = std.mem.splitScalar(u8, d.new_text, '\n');
+        while (ib.next()) |l| try b.append(arena, l);
+        var head: usize = 0;
+        while (head < a.items.len and head < b.items.len and std.mem.eql(u8, a.items[head], b.items[head])) head += 1;
+        var tail: usize = 0;
+        while (tail < a.items.len - head and tail < b.items.len - head and std.mem.eql(u8, a.items[a.items.len - 1 - tail], b.items[b.items.len - 1 - tail])) tail += 1;
+        const first = head -| ask_context;
+        try out.print(arena, "@@ line {d}\n", .{first + 1});
+        for (a.items[first..head]) |l| try out.print(arena, " {s}\n", .{l});
+        try askSide(&out, arena, '-', a.items[head .. a.items.len - tail]);
+        try askSide(&out, arena, '+', b.items[head .. b.items.len - tail]);
+        const after = @min(ask_context, tail);
+        for (a.items[a.items.len - tail ..][0..after]) |l| try out.print(arena, " {s}\n", .{l});
+    }
+    return out.items;
+}
+
+fn askSide(out: *std.ArrayList(u8), arena: std.mem.Allocator, sign: u8, lines: []const []const u8) std.mem.Allocator.Error!void {
+    for (lines, 0..) |l, i| {
+        if (i >= ask_max_changed) {
+            try out.print(arena, "@ {d} more lines not shown\n", .{lines.len - i});
+            return;
+        }
+        try out.append(arena, sign);
+        for (l) |c| switch (c) {
+            '\r' => {},
+            '\t' => try out.appendSlice(arena, "    "),
+            else => try out.append(arena, c),
+        };
+        try out.append(arena, '\n');
+    }
+}
+
 /// The thread as rows in `arena`, with the flags a host needs.
 pub fn panel(rt: *const Runtime, arena: std.mem.Allocator) std.mem.Allocator.Error!panel_mod.Panel {
     const rows = try arena.alloc(Row, rt.agent.rows.items.len);
     for (rt.agent.rows.items, rows) |r, *out| out.* = .{ .kind = r.kind, .text = try arena.dupe(u8, r.text) };
     var asking: []const u8 = "";
+    var ask_diff: []const u8 = "";
     if (rt.agent.client) |client| {
         for (rt.agent.asking.items) |key| {
             const p = client.session.permission(key) orelse continue;
             asking = try std.fmt.allocPrint(arena, "allow {s}{s}{s}? y yes, a always, n no", .{ if (p.tool.kind == .other) "" else @tagName(p.tool.kind), if (p.tool.kind == .other) "" else ": ", if (p.tool.title.len > 0) p.tool.title else "this" });
+            ask_diff = try askDiffText(arena, p.tool);
             break;
         }
     }
-    return .{ .configured = rt.agent.command.len > 0, .running = rt.agent.running, .rows = rows, .asking = asking };
+    return .{ .configured = rt.agent.command.len > 0, .running = rt.agent.running, .rows = rows, .asking = asking, .ask_diff = ask_diff };
 }
 
 /// A number that moves whenever `panel` would answer differently (`State.changes`).

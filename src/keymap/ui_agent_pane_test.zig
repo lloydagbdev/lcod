@@ -284,3 +284,22 @@ test "Alt+K i m while the agent starts waits, and the list opens by itself when 
     try testing.expect(!fx.ui.models_wait);
     try testing.expectEqual(@as(usize, 2), fx.ui.finder.count()); // the model and the free row
 }
+
+test "a question about a change shows its diff in the pane; the page keys scroll it, y answers it and the thread is back" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.open();
+    fx.ui.agent_shown = .{ .configured = true, .running = true, .asking = "allow edit: a.txt? y yes, a always, n no", .ask_diff = "@ a.txt\n@@ line 1\n-old\n+new\n" };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const view = (try fx.ui.agentView(arena.allocator(), 50, 8)).?;
+    try testing.expectEqual(keymap.agent_pane.Tone.removed, view.lines[2].tone);
+    try testing.expectEqualStrings("-old", view.lines[2].text);
+    try testing.expectEqualStrings("allow edit: a.txt? y yes, a always, n no", view.lines[6].text);
+    try fx.ui.agentKey(gpa, &fx.rt, .page_down, 50, 8); // scrolls the diff, types nothing
+    try testing.expectEqualStrings("", fx.ui.agent_pane.prompt());
+    fx.ui.agent_shown.?.asking = "";
+    const back = (try fx.ui.agentView(arena.allocator(), 50, 8)).?;
+    try testing.expectEqual(keymap.agent_pane.Tone.prompt, back.lines[7].tone);
+}

@@ -506,3 +506,27 @@ test "agent_connect opens a session without a message, and the models it offered
     try fx.rt.run(.{ .agent_set_command = "other --acp" });
     try testing.expectEqual(core.AgentModelState.idle, fx.rt.agentModelState());
 }
+
+test "a permission question about an edit shows only what differs, with a little context; a command shows its text; a call with nothing to show has no diff" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d = [_]@import("acp").session.Diff{.{ .path = @constCast("a.txt"), .old_text = @constCast("1\n2\n3\n4\n5\n6\n7\n8"), .new_text = @constCast("1\n2\n3\n4\nFIVE\n6\n7\n8") }};
+    var call: @import("acp").session.ToolCall = .{ .id = @constCast("c"), .title = @constCast("Edit a.txt"), .kind = .edit, .status = .pending, .diffs = &d, .text = @constCast("") };
+    const text = try runtime_agent.askDiffText(a, call);
+    try testing.expectEqualStrings("@ a.txt\n@@ line 2\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8\n", text);
+    // a new file
+    d[0].old_text = null;
+    d[0].new_text = @constCast("x\ny");
+    const fresh = try runtime_agent.askDiffText(a, call);
+    try testing.expect(std.mem.indexOf(u8, fresh, "(new file)") != null);
+    try testing.expect(std.mem.indexOf(u8, fresh, "+x\n+y\n") != null);
+    // a command: its title and text
+    call.diffs = &.{};
+    call.kind = .execute;
+    call.title = @constCast("Run ls");
+    call.text = @constCast("ls -la\nrm x");
+    try testing.expectEqualStrings("@ Run ls\n ls -la\n rm x\n", try runtime_agent.askDiffText(a, call));
+    call.text = @constCast("");
+    try testing.expectEqualStrings("", try runtime_agent.askDiffText(a, call));
+}

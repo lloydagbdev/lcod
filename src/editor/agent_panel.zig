@@ -34,6 +34,9 @@ pub const Panel = struct {
     running: bool = false,
     /// What the agent asks the person, when it waits for an answer (`LCOD_ACP_PERMISSIONS=ask`): one line with the keys that answer it; empty when it asks nothing.
     asking: []const u8 = "",
+    /// What the question is about, as a diff for the host to show (lines whose first character is `@` for a header, `-` removed, `+` added, a space for context), when the
+    /// agent's request has a change or a command to show; empty otherwise.
+    ask_diff: []const u8 = "",
     /// The oldest row first. Borrowed from the arena the panel was made in.
     rows: []const Row = &.{},
 };

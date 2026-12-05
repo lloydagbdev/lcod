@@ -2192,7 +2192,7 @@ pub const State = struct {
     /// Whether the agent thread moved since the left dock's pane last read it: the runtime reports no event for it, and a tick that saw a
     /// change must draw for `agentSync` to take the thread again.
     fn agentThreadMoved(st: *const State) bool {
-        return st.ui.agentDockShown() and st.ui.agent_seen != st.rt.agentVersion();
+        return st.ui.agentWatching() and st.ui.agent_seen != st.rt.agentVersion();
     }
 
     /// Handles one event, as the loop body did for each. False when it left nothing to report or draw: a tick that found

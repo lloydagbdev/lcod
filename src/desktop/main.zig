@@ -2537,7 +2537,7 @@ const Desktop = struct {
         try rt.poll();
         // something the runtime did on its own that is worth showing: a message, or colours that arrived
         // the agent said something the open pane has not drawn (`agentSync` takes the thread again when the frame draws)
-        const changed = rt.events().len > 0 or rt.takeRedraw() or (ui.agentDockShown() and ui.agent_seen != rt.agentVersion());
+        const changed = rt.events().len > 0 or rt.takeRedraw() or (ui.agentWatching() and ui.agent_seen != rt.agentVersion());
         if (app.listening) |slot| if (slot.*) |*l| try l.observe(rt); // the listener copies the runtime's events before the UI reports them
         try ui.reportEvents(app.gpa, rt);
         if (!ui.running) cx.quit();

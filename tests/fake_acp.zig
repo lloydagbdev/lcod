@@ -11,6 +11,7 @@
 //!   Selected `yes`: sends request 101 `fs/write_text_file` (path /work/a.txt, content "b"), waits for its answer, then sends
 //!   `tool_call_update` c1 `completed` if that answer was a result and `failed` if it was an error. Anything else (`no`, cancelled):
 //!   `tool_call_update` c1 `failed`. Then answers the prompt `end_turn`.
+//! - `models`: like `chat`, and `session/new` offers models `fake/a` (current) and `fake/b` as a config option.
 //! - `slow`: sends `agent_message_chunk` "waiting", then waits; on the `session/cancel` notification it answers the prompt `cancelled`.
 //! - `read`: sends request 200 `fs/read_text_file` (path /work/in.txt), waits for its answer, sends `agent_message_chunk` "read: " and
 //!   the content (or "none" when the answer was an error), then answers the prompt `end_turn`.
@@ -347,7 +348,17 @@ pub fn main(init: std.process.Init) !void {
                 gpa.free(session_id);
                 session_id = copy;
             }
-            try emit(gpa, out, .{ .jsonrpc = "2.0", .id = id, .result = .{ .sessionId = default_session } });
+            if (std.mem.eql(u8, scenario, "models")) {
+                // an agent that offers its model as a config option, like opencode
+                try emit(gpa, out, .{ .jsonrpc = "2.0", .id = id, .result = .{ .sessionId = default_session, .configOptions = .{.{
+                    .id = "model",
+                    .category = "model",
+                    .currentValue = "fake/a",
+                    .options = .{ .{ .value = "fake/a", .name = "A" }, .{ .value = "fake/b", .name = "B" } },
+                }} } });
+            } else {
+                try emit(gpa, out, .{ .jsonrpc = "2.0", .id = id, .result = .{ .sessionId = default_session } });
+            }
         } else if (std.mem.eql(u8, method, "session/load")) {
             const id = request_id orelse continue;
             try loadScenario(gpa, out, &session_id, id, params);

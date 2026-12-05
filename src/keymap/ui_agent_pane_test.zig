@@ -251,7 +251,8 @@ test "Alt+K i a lists the running agent and the presets and Enter on one makes i
     try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .agent_program });
     try testing.expectEqualStrings("current", fx.ui.finder.at(0).?.detail);
     fx.ui.hideFinder(gpa);
-    // models: none listed yet, so the prompt opens at once, and Enter asks for it
+    // models: the agent cannot start here (no such program), so there is no list to wait for: the prompt opens, and Enter asks for the id
+    fx.rt.agent.command = &.{"/nonexistent/lcod-test-agent"};
     try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .agent_model });
     try testing.expect(fx.ui.prompt.open);
     try fx.ui.prompt.insert(gpa, "p/cheap");
@@ -266,4 +267,20 @@ test "Alt+K i a lists the running agent and the presets and Enter on one makes i
     try testing.expectEqual(@as(usize, 1), fx.ui.finder.selected);
     _ = try fx.ui.modalKey(gpa, &fx.rt, .enter);
     try testing.expectEqualStrings("b/two", fx.rt.agent.model);
+}
+
+test "Alt+K i m while the agent starts waits, and the list opens by itself when the models are in; typing a model is kept for an agent that lists none" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.ui.models_wait = true; // as `showAgentModels` leaves it while the session opens
+    try fx.turn();
+    try testing.expect(!fx.ui.finder.open); // `idle` here: nothing runs, the wait ends with a message
+    try testing.expect(!fx.ui.models_wait);
+    fx.ui.models_wait = true;
+    fx.rt.agent.models = try gpa.dupe(u8, "a/one\tOne\n");
+    try fx.turn();
+    try testing.expect(fx.ui.finder.open);
+    try testing.expect(!fx.ui.models_wait);
+    try testing.expectEqual(@as(usize, 2), fx.ui.finder.count()); // the model and the free row
 }

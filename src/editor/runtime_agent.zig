@@ -122,6 +122,10 @@ pub fn run(rt: *Runtime, cmd: core.Command) Runtime.Error!void {
         .agent_answer => |answer| try answerOldest(rt, answer),
         .agent_set_command => |line| try setCommand(rt, line),
         .agent_set_model => |model| try setModel(rt, model),
+        .agent_connect => {
+            if (rt.agent.command.len == 0) return rt.setNote("no agent: set LCOD_ACP, or choose one with Alt+K i a", .{});
+            _ = try startClient(rt);
+        },
         .agent_cancel => {
             const client = rt.agent.client orelse return;
             rt.agent.asking.clearRetainingCapacity(); // the session cancels what it holds
@@ -162,7 +166,7 @@ pub fn available(rt: *const Runtime, cmd: core.Command) bool {
         .agent_send, .agent_new_thread => rt.agent.command.len > 0,
         .agent_cancel => rt.agent.running,
         .agent_answer => rt.agent.asking.items.len > 0,
-        .agent_set_command, .agent_set_model => true,
+        .agent_set_command, .agent_set_model, .agent_connect => true,
         else => false,
     };
 }
@@ -198,6 +202,7 @@ pub fn service(rt: *Runtime) Runtime.Error!void {
             .session_ready => try sendWaiting(rt, client),
             .session_loaded => {},
             .models => |text| {
+                rt.agent.changes +|= 1;
                 if (rt.agent.models) |old| rt.gpa.free(old);
                 rt.agent.models = try rt.gpa.dupe(u8, text);
             },
@@ -404,6 +409,13 @@ pub fn models(rt: *const Runtime, arena: std.mem.Allocator) std.mem.Allocator.Er
         try list.append(arena, .{ .id = try arena.dupe(u8, id), .name = try arena.dupe(u8, if (tab < line.len) line[tab + 1 ..] else ""), .current = current });
     }
     return list.items;
+}
+
+/// Whether the agent's models are known: `listed`, `none` (a session is open and offered no list), `loading` (the agent is starting or its session opening) or `idle`.
+pub fn modelState(rt: *const Runtime) core.AgentModelState {
+    if (rt.agent.models != null) return .listed;
+    const client = rt.agent.client orelse return .idle;
+    return if (client.session.session_id != null) .none else .loading;
 }
 
 /// The agent's command line as one string (made in `arena`); empty with no agent.

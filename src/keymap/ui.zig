@@ -159,6 +159,8 @@ pub const Ui = struct {
     review_id: u32 = 0,
     review_text: ?[]u8 = null,
     review_scroll: usize = 0,
+    /// `Alt+K i m` started the agent and waits for its models (`agentSync` opens the list).
+    models_wait: bool = false,
     agent_seen: u64 = std.math.maxInt(u64),
     /// The core was told the pane is shown (`Command.debug_inspect` `panel`).
     debug_told: bool = false,
@@ -394,6 +396,7 @@ pub const Ui = struct {
     /// Called each frame after `syncPanes`. While the left dock is open it takes the thread again when the core's `agentVersion` moved; while it is closed it keeps
     /// nothing and the pane starts afresh (prompt and scroll) the next time. The agent keeps running and keeps the thread in the core.
     pub fn agentSync(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.models_wait) try ui.modelsArrived(gpa, rt);
         if (!ui.agentDockShown()) {
             if (ui.agent_arena) |*a| a.deinit();
             ui.agent_arena = null;
@@ -2483,17 +2486,62 @@ pub const Ui = struct {
         try ui.finder.show(gpa, "Agent", rows.items);
     }
 
-    /// `Alt+K i m`: the models the running agent offered (the one in use is marked) and a row to type a model id. With no list (no session yet, or an agent that lists none)
-    /// it asks for the id at once.
+    /// `Alt+K i m`: the models the agent offers, as a list (the one in use is selected) with a row to type an id. The list comes from the agent's session: when none is open
+    /// the agent is started (nothing is sent) and the list shows when it has answered (`agentSync`). Pressed again while waiting, or for an agent that lists none, it asks for the id.
     pub fn showAgentModels(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         if (ui.modal()) return ui.say(gpa, "agent: close the prompt first", .{});
+        ui.hideFinder(gpa);
+        switch (rt.agentModelState()) {
+            .listed => try ui.openModelPicker(gpa, rt),
+            .none => try ui.prompt.show(gpa, .agent_model, ""),
+            .loading => {
+                if (ui.models_wait) {
+                    ui.models_wait = false;
+                    return ui.prompt.show(gpa, .agent_model, "");
+                }
+                ui.models_wait = true;
+                try ui.say(gpa, "asking the agent for its models... (Alt+K i m again to type one)", .{});
+            },
+            .idle => {
+                try rt.run(.agent_connect);
+                if (rt.agentModelState() == .loading) {
+                    ui.models_wait = true;
+                    try ui.say(gpa, "asking the agent for its models... (Alt+K i m again to type one)", .{});
+                } else if (rt.agent.command.len > 0) {
+                    try ui.prompt.show(gpa, .agent_model, ""); // it did not start (the thread says why)
+                }
+            },
+        }
+    }
+
+    /// The waiting for the agent's models (`showAgentModels`) ends here, once a frame: the list opens when it is in, the prompt when the agent has none.
+    fn modelsArrived(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (ui.modal()) {
+            ui.models_wait = false; // the person went on to something else
+            return;
+        }
+        switch (rt.agentModelState()) {
+            .loading => {},
+            .listed => {
+                ui.models_wait = false;
+                try ui.openModelPicker(gpa, rt);
+            },
+            .none => {
+                ui.models_wait = false;
+                try ui.prompt.show(gpa, .agent_model, "");
+            },
+            .idle => {
+                ui.models_wait = false;
+                try ui.say(gpa, "the agent stopped before it listed its models", .{});
+            },
+        }
+    }
+
+    fn openModelPicker(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
         const models = try rt.agentModels(a);
-        ui.hideFinder(gpa);
-        if (models.len == 0) return ui.prompt.show(gpa, .agent_model, "");
-        errdefer ui.hideFinder(gpa);
         var rows: std.ArrayList(keymap.FinderItem) = .empty;
         var current_row: usize = 0;
         for (models, 0..) |m, i| {
@@ -2504,6 +2552,11 @@ pub const Ui = struct {
         ui.finder_kind = .agent_models;
         try ui.finder.show(gpa, "Agent model", rows.items);
         ui.finder.selected = @min(current_row, ui.finder.shown.items.len -| 1);
+    }
+
+    /// Whether the agent's thread or models are being waited for: the host draws again when the core's `agentVersion` moves.
+    pub fn agentWatching(ui: *Ui) bool {
+        return ui.models_wait or ui.dockOpen(.left);
     }
 
     /// `Alt+K a l`: asks the host to read the theme in force again (the request is its name). In the terminal: `themes are a window editor feature`. With no theme in force yet: `no theme to reload`.

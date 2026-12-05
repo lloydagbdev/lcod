@@ -480,3 +480,29 @@ test "the agent and model chosen are kept next to the settings file and come bac
     try testing.expectEqualStrings("mine", third.agent.command[0]);
     try testing.expectEqualStrings("m/env", third.agent.model);
 }
+
+test "agent_connect opens a session without a message, and the models it offered are listed, the current one marked" {
+    var fx: Fx = undefined;
+    try fx.init("models");
+    defer fx.deinit();
+    try testing.expectEqual(core.AgentModelState.idle, fx.rt.agentModelState());
+    try fx.rt.run(.agent_connect);
+    try testing.expectEqual(core.AgentModelState.loading, fx.rt.agentModelState());
+    var tries: usize = 0;
+    while (fx.rt.agentModelState() == .loading and tries < 500) : (tries += 1) {
+        try fx.rt.poll();
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try testing.expectEqual(core.AgentModelState.listed, fx.rt.agentModelState());
+    const list = try fx.rt.agentModels(fx.arena.allocator());
+    try testing.expectEqual(@as(usize, 2), list.len);
+    try testing.expectEqualStrings("fake/a", list[0].id);
+    try testing.expectEqualStrings("B", list[1].name);
+    try testing.expect(list[0].current);
+    // nothing was sent: no turn is on
+    const p = try fx.panel();
+    try testing.expect(!p.running);
+    // a different agent has other models: they are forgotten with it
+    try fx.rt.run(.{ .agent_set_command = "other --acp" });
+    try testing.expectEqual(core.AgentModelState.idle, fx.rt.agentModelState());
+}

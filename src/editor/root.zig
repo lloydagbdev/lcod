@@ -1781,6 +1781,7 @@ pub fn BufferOf(comptime Store: type) type {
         pub const setMarkNote = MarksOf(Self).setMarkNote;
         pub const addMarkWithMeta = MarksOf(Self).addMarkWithMeta;
         pub const markMetaOnLine = MarksOf(Self).markMetaOnLine;
+        pub const userMarkIsAgent = MarksOf(Self).userMarkIsAgent;
         pub const markNoteOnLine = MarksOf(Self).markNoteOnLine;
         pub const userMarkIdOnLine = MarksOf(Self).userMarkIdOnLine;
         pub const userMarkEntries = MarksOf(Self).userMarkEntries;

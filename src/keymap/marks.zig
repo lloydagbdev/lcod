@@ -18,10 +18,15 @@ pub fn show(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
     var items: std.ArrayList(keymap.FinderItem) = .empty;
     defer items.deinit(gpa);
     for (list, 0..) |m, i| {
-        const label = if (m.note.len > 0)
-            try std.fmt.allocPrint(arena.allocator(), "{s}:{d}  {s}  | {s}", .{ m.path, m.line, m.note, m.text })
+        // an agent's mark says so (and its kind), so it is not taken for the person's own: `a.zig:12  [agent opencode, suggestion]  note  | the line`
+        const who = if (m.meta.author_kind == .agent)
+            try std.fmt.allocPrint(arena.allocator(), "  [agent {s}{s}{s}]", .{ m.meta.author, if (m.meta.kind == .pin) "" else ", ", if (m.meta.kind == .pin) "" else @tagName(m.meta.kind) })
         else
-            try std.fmt.allocPrint(arena.allocator(), "{s}:{d}  | {s}", .{ m.path, m.line, m.text });
+            "";
+        const label = if (m.note.len > 0)
+            try std.fmt.allocPrint(arena.allocator(), "{s}:{d}{s}  {s}  | {s}", .{ m.path, m.line, who, m.note, m.text })
+        else
+            try std.fmt.allocPrint(arena.allocator(), "{s}:{d}{s}  | {s}", .{ m.path, m.line, who, m.text });
         try items.append(gpa, .{ .label = label, .value = i });
     }
     ui.finder_kind = .marks;

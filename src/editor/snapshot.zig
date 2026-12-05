@@ -44,6 +44,8 @@ pub const Row = struct {
     breakpoint_unverified: bool = false,
     /// The line has a user mark (`Command.mark_toggle`): drawn in the gutter's first column, below the debugger's marks in priority.
     user_mark: bool = false,
+    /// The mark on the line is an agent's (`user_mark` is true too): a host draws it apart from the person's own.
+    agent_mark: bool = false,
     /// What kind of breakpoint is on the line (when `breakpoint`): a plain one, one with a condition, or a logpoint (it has a log message, whatever else it has).
     breakpoint_kind: BreakpointKind = .plain,
     execution: bool = false,
@@ -254,7 +256,7 @@ pub const Snapshot = struct {
     /// Per row, where its pieces start in the pools, while the rows are being built.
     drafts: std.ArrayList(Draft) = .empty,
 
-    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, bp_kind: core.BreakpointKind, ex: bool, um: bool };
+    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, bp_kind: core.BreakpointKind, ex: bool, um: bool, am: bool };
 
     pub fn init(gpa: std.mem.Allocator) Snapshot {
         return .{ .gpa = gpa };
@@ -354,10 +356,14 @@ pub const Snapshot = struct {
             }
             // the user's line marks: the same first byte of the line, from their own owner and kind
             var um = false;
+            var am = false;
             for (ed.decos.get(.mark).items) |d| {
                 if (d.start < ls) continue;
                 if (d.start > ls + text_len) break;
-                if (d.kind == .user_mark) um = true;
+                if (d.kind == .user_mark) {
+                    um = true;
+                    if (ed.userMarkIsAgent(d.id)) am = true;
+                }
             }
             s.drafts.appendAssumeCapacity(.{
                 .line = line,
@@ -374,6 +380,7 @@ pub const Snapshot = struct {
                 .bp_kind = bp_kind,
                 .ex = ex,
                 .um = um,
+                .am = am,
             });
             ls += text_len + 1;
         }
@@ -396,6 +403,7 @@ pub const Snapshot = struct {
             .breakpoint_kind = d.bp_kind,
             .execution = d.ex,
             .user_mark = d.um,
+            .agent_mark = d.am,
             .change = if (d.line < s.line_changes.items.len) s.line_changes.items[d.line] else .none,
             .tab_width = s.tab_width,
             .left = s.left,

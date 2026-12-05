@@ -413,3 +413,16 @@ test "an agent removes its own marks only; the person removes any" {
     defer arena.deinit();
     try testing.expectEqual(@as(usize, 0), (try fx.rt.markList(arena.allocator())).len);
 }
+
+test "the row of an agent's mark says so, and the person's mark on another line does not" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.mark(2);
+    try testing.expectEqual(core.MarkAddOutcome.added, try fx.rt.addMark("a.zig", 5, "look", agent_meta));
+    try fx.snapshot();
+    const rows = fx.snap.rows();
+    try testing.expect(rows[1].user_mark and !rows[1].agent_mark);
+    try testing.expect(rows[4].user_mark and rows[4].agent_mark);
+    try testing.expect(!rows[2].agent_mark);
+}

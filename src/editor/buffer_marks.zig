@@ -200,6 +200,12 @@ pub fn MarksOf(comptime Self: type) type {
             return .{ .author_kind = m.author_kind, .author = m.author, .source = m.source, .kind = m.kind, .status = m.status, .created = m.created };
         }
 
+        /// Whether the user mark `id` was made by an agent (the gutter draws it apart).
+        pub fn userMarkIsAgent(ed: *const Self, id: u32) bool {
+            const at = Marks.markNoteIndex(ed, id) orelse return false;
+            return ed.mark_notes.items[at].author_kind == .agent;
+        }
+
         /// The note of the mark on `line` (1-based), borrowed; "" when there is no mark or it has none.
         pub fn markNoteOnLine(ed: *const Self, line: u32) []const u8 {
             const id = Marks.userMarkIdOnLine(ed, line) orelse return "";

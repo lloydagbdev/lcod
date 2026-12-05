@@ -976,6 +976,17 @@ fn drawLineMarks(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palet
         const side = markSide(font, r, 2);
         const x = metrics(font).cell_width / 2 - side / 2;
         const y = r.y + r.h / 2 - side / 2;
+        if (snap_row.agent_mark) {
+            // an agent's mark: a diamond, in its own colour, so it is not taken for the person's flag
+            const mid = x + side / 2;
+            path.moveTo(alloc, mid, y) catch return;
+            path.lineTo(alloc, x + side, y + side / 2) catch return;
+            path.lineTo(alloc, mid, y + side) catch return;
+            path.lineTo(alloc, x, y + side / 2) catch return;
+            path.close(alloc) catch return;
+            canvas.fillPath(&path, pal.syntax_keyword); // the keyword hue (purple): a colour no other gutter mark has, kept readable by every theme
+            return;
+        }
         path.moveTo(alloc, x, y) catch return;
         path.lineTo(alloc, x + side, y + side / 2) catch return;
         path.lineTo(alloc, x, y + side) catch return;

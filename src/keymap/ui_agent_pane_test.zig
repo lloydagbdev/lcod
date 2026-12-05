@@ -303,3 +303,22 @@ test "a question about a change shows its diff in the pane; the page keys scroll
     const back = (try fx.ui.agentView(arena.allocator(), 50, 8)).?;
     try testing.expectEqual(keymap.agent_pane.Tone.prompt, back.lines[7].tone);
 }
+
+test "the marks list names the agent that made a mark and its kind" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.rt.open("a.txt");
+    try fx.rt.run(.{ .paste = "one\ntwo\nthree\n" });
+    _ = try fx.rt.addMark("a.txt", 3, "mine", .{});
+    _ = try fx.rt.addMark("a.txt", 2, "check", .{ .author_kind = .agent, .author = "opencode", .kind = .todo });
+    try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .marks_list });
+    try testing.expect(fx.ui.finder.open);
+    var seen_agent = false;
+    var seen_plain = false;
+    for (0..fx.ui.finder.count()) |i| {
+        const label = fx.ui.finder.at(i).?.label;
+        if (std.mem.indexOf(u8, label, "[agent opencode, todo]") != null) seen_agent = true else seen_plain = true;
+    }
+    try testing.expect(seen_agent and seen_plain);
+}

@@ -529,4 +529,9 @@ test "a permission question about an edit shows only what differs, with a little
     try testing.expectEqualStrings("@ Run ls\n ls -la\n rm x\n", try runtime_agent.askDiffText(a, call));
     call.text = @constCast("");
     try testing.expectEqualStrings("", try runtime_agent.askDiffText(a, call));
+    // a command from rawInput: the title, then the command as `$` lines (a second line continues with `>`), then any text
+    call.command = @constCast("rm -rf build\n&& ls");
+    try testing.expectEqualStrings("@ Run ls\n$ rm -rf build\n> && ls\n", try runtime_agent.askDiffText(a, call));
+    call.text = @constCast("clean up");
+    try testing.expectEqualStrings("@ Run ls\n$ rm -rf build\n> && ls\n clean up\n", try runtime_agent.askDiffText(a, call));
 }

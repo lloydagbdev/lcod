@@ -752,3 +752,29 @@ test "the models a session offers are an event (config option, grouped or flat, 
     defer set2.deinit();
     try testing.expectEqualStrings("session/set_model", try str(set2.value, "method"));
 }
+
+test "a permission request keeps the command of its rawInput, and a later update without one leaves it" {
+    var run = try running(.{}, "{}");
+    defer run.s.deinit();
+    const s = &run.s;
+    try s.receive("{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"sess-1\"," ++
+        "\"toolCall\":{\"toolCallId\":\"c1\",\"title\":\"bash\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"rm -rf build\",\"description\":\"clean\"}}," ++
+        "\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}");
+    var e = try event(s);
+    defer e.deinit(testing.allocator);
+    const p = s.permission(e.permission).?;
+    try testing.expectEqualStrings("rm -rf build", p.tool.command);
+    // rawInput that is not an object, or has no string command, gives an empty command
+    try s.receive("{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"sess-1\"," ++
+        "\"toolCall\":{\"toolCallId\":\"c2\",\"title\":\"read\",\"rawInput\":{\"command\":7}}," ++
+        "\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}");
+    var e2 = try event(s);
+    defer e2.deinit(testing.allocator);
+    try testing.expectEqualStrings("", s.permission(e2.permission).?.tool.command);
+    try s.receive("{\"jsonrpc\":\"2.0\",\"id\":52,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"sess-1\"," ++
+        "\"toolCall\":{\"toolCallId\":\"c3\",\"title\":\"x\",\"rawInput\":\"text\"}," ++
+        "\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}");
+    var e3 = try event(s);
+    defer e3.deinit(testing.allocator);
+    try testing.expectEqualStrings("", s.permission(e3.permission).?.tool.command);
+}

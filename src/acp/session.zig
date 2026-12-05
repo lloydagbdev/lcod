@@ -80,12 +80,15 @@ pub const ToolCall = struct {
     diffs: []Diff,
     /// The text of every `content` item whose block is text, joined with a new line; empty when there is none.
     text: []u8,
+    /// The `command` string of the call's `rawInput` (a shell command the agent wants to run); empty when there is none.
+    command: []u8 = &.{},
 
     pub fn deinit(c: *ToolCall, gpa: std.mem.Allocator) void {
         gpa.free(c.id);
         gpa.free(c.title);
         freeDiffs(gpa, c.diffs);
         gpa.free(c.text);
+        gpa.free(c.command);
     }
 };
 
@@ -945,6 +948,7 @@ pub const Session = struct {
         if (rpc.json.getString(obj, "status")) |status| {
             if (toolStatusOf(status)) |value| call.status = value;
         }
+        try s.applyRawCommand(call, obj);
         if (rpc.json.get(obj, "content")) |content| {
             if (content == .array) {
                 const parsed = try parseContent(s.gpa, content);
@@ -956,6 +960,16 @@ pub const Session = struct {
         }
     }
 
+    /// Merges `obj`'s `rawInput.command` (a string) into `call.command`: absent or not a string leaves it as it was.
+    fn applyRawCommand(s: *Session, call: *ToolCall, obj: rpc.json.Value) !void {
+        const raw = rpc.json.get(obj, "rawInput") orelse return;
+        if (raw != .object) return;
+        const command = rpc.json.getString(raw, "command") orelse return;
+        const owned = try s.gpa.dupe(u8, command);
+        s.gpa.free(call.command);
+        call.command = owned;
+    }
+
     fn newToolCall(gpa: std.mem.Allocator, id: []const u8) !ToolCall {
         const owned_id = try gpa.dupe(u8, id);
         errdefer gpa.free(owned_id);
@@ -963,6 +977,8 @@ pub const Session = struct {
         errdefer gpa.free(title);
         const text = try gpa.dupe(u8, "");
         errdefer gpa.free(text);
+        const command = try gpa.dupe(u8, "");
+        errdefer gpa.free(command);
         return .{
             .id = owned_id,
             .title = title,
@@ -970,6 +986,7 @@ pub const Session = struct {
             .status = .pending,
             .diffs = try gpa.alloc(Diff, 0),
             .text = text,
+            .command = command,
         };
     }
 
@@ -980,6 +997,8 @@ pub const Session = struct {
         errdefer gpa.free(title);
         const text = try gpa.dupe(u8, call.text);
         errdefer gpa.free(text);
+        const command = try gpa.dupe(u8, call.command);
+        errdefer gpa.free(command);
 
         var diffs: std.ArrayList(Diff) = .empty;
         errdefer {
@@ -1002,6 +1021,7 @@ pub const Session = struct {
             .status = call.status,
             .diffs = try diffs.toOwnedSlice(gpa),
             .text = text,
+            .command = command,
         };
     }
 

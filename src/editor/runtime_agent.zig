@@ -470,10 +470,22 @@ const ask_max_changed = 200;
 pub fn askDiffText(arena: std.mem.Allocator, tool: acp.session.ToolCall) std.mem.Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     if (tool.diffs.len == 0) {
-        if (tool.text.len == 0) return "";
+        if (tool.command.len == 0 and tool.text.len == 0) return "";
         try out.print(arena, "@ {s}\n", .{tool.title});
-        var lines = std.mem.splitScalar(u8, tool.text, '\n');
         var n: usize = 0;
+        var cmd = std.mem.splitScalar(u8, tool.command, '\n');
+        while (tool.command.len > 0) {
+            const line = cmd.next() orelse break;
+            if (n >= ask_max_changed) {
+                try out.appendSlice(arena, "@ the rest is not shown\n");
+                return out.items;
+            }
+            try out.print(arena, "{s} {s}\n", .{ if (n == 0) "$" else ">", line });
+            n += 1;
+        }
+        var lines = std.mem.splitScalar(u8, tool.text, '\n');
+        if (tool.text.len == 0) return out.items;
+        n = 0;
         while (lines.next()) |line| : (n += 1) {
             if (n >= ask_max_changed) {
                 try out.appendSlice(arena, "@ the rest is not shown\n");

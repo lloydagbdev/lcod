@@ -33,7 +33,7 @@ pub const RootsHook = struct {
     ask: *const fn (ctx: *anyopaque, gpa: std.mem.Allocator) anyerror![][]u8,
 };
 
-const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, changes, mark, unmark, propose, proposals, withdraw, events };
+const Kind = enum { workspace, buffers, read, selections, diagnostics, marks, changes, mark, unmark, mark_status, propose, proposals, withdraw, events };
 
 const Tool = struct {
     name: []const u8,
@@ -136,6 +136,16 @@ pub const tools = [_]Tool{
             ",\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"path\",\"line\"],\"additionalProperties\":false}",
     },
     .{
+        .name = "set_mark_status",
+        .op = "mark_status",
+        .kind = .mark_status,
+        .description = "Change the status of a mark of yours: open (still to look at), resolved when done, dismissed when it no longer applies. The user's marks, and " ++
+            "other agents', are not yours to change.",
+        .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++
+            ",\"path\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\",\"minimum\":1}" ++
+            ",\"status\":{\"type\":\"string\",\"enum\":[\"open\",\"resolved\",\"dismissed\"]}},\"required\":[\"path\",\"line\",\"status\"],\"additionalProperties\":false}",
+    },
+    .{
         .name = "propose_edit",
         .op = "propose",
         .kind = .propose,
@@ -166,8 +176,9 @@ pub const tools = [_]Tool{
         .name = "get_events",
         .op = "events",
         .kind = .events,
-        .description = "What happened in the editor since an event number: buffers opened, closed, changed or saved, new diagnostics. Pass the `next` of the last answer " ++
-            "as since (0 for everything held). `dropped` true means events were lost: read again what you care about.",
+        .description = "What happened in the editor since an event number: buffers opened, closed, changed or saved, new diagnostics, and `marks_changed` when a mark was added, " ++
+            "changed or removed (read get_marks again). Pass the `next` of the last answer as since (0 for everything held). `dropped` true means events were lost: read again what " ++
+            "you care about.",
         .schema = "{\"type\":\"object\",\"properties\":{" ++ project_argument ++ ",\"since\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":false}",
     },
 };
@@ -191,6 +202,7 @@ const Args = struct {
     line: ?u64 = null,
     note: ?[]const u8 = null,
     kind: ?[]const u8 = null,
+    status: ?[]const u8 = null,
 };
 
 const EditArg = struct { old: []const u8, new: []const u8 };
@@ -504,6 +516,23 @@ pub const Server = struct {
                         try w.str(k);
                     }
                 }
+                return .ready;
+            },
+            .mark_status => {
+                const path = args.path orelse return .{ .problem = try s.gpa.dupe(u8, "path is needed: the file, relative to the project root") };
+                const line = args.line orelse return .{ .problem = try s.gpa.dupe(u8, "line is needed: 1-based") };
+                const status = args.status orelse return .{ .problem = try s.gpa.dupe(u8, "status is needed: open, resolved or dismissed") };
+                const known = [_][]const u8{ "open", "resolved", "dismissed" };
+                var fine = false;
+                for (known) |k| fine = fine or std.mem.eql(u8, k, status);
+                if (!fine) return .{ .problem = try s.gpa.dupe(u8, "status is one of open, resolved, dismissed") };
+                try w.map(3);
+                try w.str("path");
+                try w.str(path);
+                try w.str("line");
+                try w.uint(line);
+                try w.str("status");
+                try w.str(status);
                 return .ready;
             },
             .propose => {

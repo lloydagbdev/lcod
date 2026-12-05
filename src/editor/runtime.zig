@@ -1804,6 +1804,7 @@ pub const Runtime = struct {
     pub const markList = runtime_marks.markList;
     pub const addMark = runtime_marks.addMark;
     pub const removeMark = runtime_marks.removeMark;
+    pub const setMarkStatus = runtime_marks.setMarkStatus;
     const debugAvailable = runtime_dap.debugAvailable;
     const runDebug = runtime_dap.runDebug;
     const serviceDap = runtime_dap.serviceDap;

@@ -12,6 +12,7 @@
 //! | `changes` | `{}` | `{branch, files: [{path, status}], hunks: [{buffer, path, from_line, to_line, kind}], truncated}`: what differs from the last commit: the changed files (by path, as git says) and, for open buffers, runs of added, modified or removed lines (1-based) |
 //! | `marks` | `{}` | `{marks: [{path, line, note, text, author_kind, author, source, kind, status, created}], truncated}`: every mark (`runtime_marks.zig`) of the files that are shared, by path then line; `author_kind` is `user`, `agent` or `tool` |
 //! | `mark`, `unmark` | `{path, line, note?, kind?}`, `{path, line}` | a session of kind `agent` only (grant `mark`): put a mark of its own on a line (never on a line that has one; the author is the session, not the payload), take off one of its own |
+//! | `mark_status` | `{path, line, status}` | a session of kind `agent` only (grant `mark`): set the status of a mark of its own to `open`, `resolved` or `dismissed` |
 //! | `events` | `{since?}` | `{events: [...], next, dropped}`: an event for one session (`proposal_*`) is left out of the others' answers |
 //! | `propose`, `proposals`, `withdraw` | see `ops_propose.zig` | a session of kind `agent` only (grant `propose`) |
 //!
@@ -84,6 +85,7 @@ pub fn answer(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocato
     if (std.mem.eql(u8, op, "marks")) return marksOp(hub, rt, gpa, bytes, out);
     if (std.mem.eql(u8, op, "mark")) return if (mayPropose(hub, peer)) markOp(hub, peer, rt, gpa, bytes, out) else .denied;
     if (std.mem.eql(u8, op, "unmark")) return if (mayPropose(hub, peer)) unmarkOp(hub, peer, rt, gpa, bytes, out) else .denied;
+    if (std.mem.eql(u8, op, "mark_status")) return if (mayPropose(hub, peer)) markStatusOp(hub, peer, rt, gpa, bytes, out) else .denied;
     if (std.mem.eql(u8, op, "events")) return eventsOp(hub, peer, bytes, out);
     if (std.mem.eql(u8, op, "propose")) return if (mayPropose(hub, peer)) propose.proposeOp(hub, peer, rt, gpa, bytes, out) else .denied;
     if (std.mem.eql(u8, op, "proposals")) return if (mayPropose(hub, peer)) propose.proposalsOp(hub, peer, rt, gpa, bytes, out) else .denied;
@@ -614,6 +616,41 @@ fn unmarkOp(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocator,
             break :blk .ok;
         },
         .none => .{ .failed = "no_such_mark" },
+        .not_yours => .{ .failed = "not_yours" },
+    };
+}
+
+fn markStatusOp(hub: *Hub, peer: *Peer, rt: *editor.Runtime, gpa: std.mem.Allocator, bytes: []const u8, out: *mp.Writer) Error!Outcome {
+    const me = authorOf(hub, peer) orelse return .no_session;
+    var p = try payload.Payload.init(bytes);
+    var path: ?[]const u8 = null;
+    var line: ?u64 = null;
+    var status: ?editor.MarkStatus = null;
+    while (try p.key()) |k| {
+        if (std.mem.eql(u8, k, "path")) {
+            path = try p.str();
+        } else if (std.mem.eql(u8, k, "line")) {
+            line = try p.uint();
+        } else if (std.mem.eql(u8, k, "status")) {
+            status = std.meta.stringToEnum(editor.MarkStatus, try p.str()) orelse return error.BadPayload;
+        } else try p.skipValue();
+    }
+    try p.finish();
+    const rel = path orelse return error.BadPayload;
+    const n = std.math.cast(u32, line orelse return error.BadPayload) orelse return .{ .failed = "no_such_mark" };
+    const st = status orelse return error.BadPayload;
+    const abs = std.fs.path.join(gpa, &.{ rt.root, rel }) catch return error.OutOfMemory;
+    defer gpa.free(abs);
+    if (!hub.shared(rt, abs)) return .{ .failed = "no_such_mark" };
+    const result = rt.setMarkStatus(rel, n, st, .{ .kind = me.kind, .name = me.name }) catch return error.OutOfMemory;
+    return switch (result) {
+        .changed => blk: {
+            try out.map(1);
+            try out.str("changed");
+            try out.boolean(true);
+            break :blk .ok;
+        },
+        .none, .no_file => .{ .failed = "no_such_mark" },
         .not_yours => .{ .failed = "not_yours" },
     };
 }

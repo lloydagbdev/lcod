@@ -69,7 +69,7 @@ context is one line. Tried against the real `opencode acp` (model setting and a 
 - **Next**
   4. (done, untried on a real display) The pane in the desktop editor: paint, keys, questions, the listener and `lcod-mcp` when an agent is set, the bar's `AGENTS` and
      `proposals` words, the review keys. Left: a mouse (click in the prompt, wheel on the thread), the desktop's own `--listen`. The diff review of proposals is in (`Alt+K i v` shows it in the pane); permission questions show the change as a diff (not yet a command's text from `rawInput`).
-  5. Marks of agents drawn apart (gutter glyph, picker grouped by author and status), status changes (`resolved`, `dismissed`), mark events in
+  5. Marks of agents drawn apart (gutter glyph, picker grouped by author and status), status changes by the agent are in (`set_mark_status`, `marks_changed` in `get_events`); left: the person setting a status from the keys, a filtered list, and a mark with a suggestion. Was: status changes, mark events in
      `get_events`, a mark with a suggestion (`design-annotations.md`, steps 2 to 4).
   6. The terminal editor wakes on the agent's pipe (today it redraws on its 250 ms tick).
   7. A choice of model from the pane (the agent lists its options in `configOptions`).

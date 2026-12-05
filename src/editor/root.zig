@@ -116,6 +116,7 @@ pub const ChangeRun = @import("runtime_read.zig").ChangeRun;
 pub const MarkAddOutcome = @import("runtime_marks.zig").AddOutcome;
 pub const MarkOwner = @import("runtime_marks.zig").Owner;
 pub const MarkRemoveOutcome = @import("runtime_marks.zig").RemoveOutcome;
+pub const MarkStatusOutcome = @import("runtime_marks.zig").StatusOutcome;
 pub const MarkInfo = @import("runtime_marks.zig").MarkInfo;
 /// What kind of breakpoint a row has: plain, conditional or a logpoint (`Row.breakpoint_kind`).
 pub const BreakpointKind = @import("snapshot.zig").BreakpointKind;
@@ -1781,6 +1782,7 @@ pub fn BufferOf(comptime Store: type) type {
         pub const setMarkNote = MarksOf(Self).setMarkNote;
         pub const addMarkWithMeta = MarksOf(Self).addMarkWithMeta;
         pub const markMetaOnLine = MarksOf(Self).markMetaOnLine;
+        pub const setMarkStatus = MarksOf(Self).setMarkStatus;
         pub const userMarkIsAgent = MarksOf(Self).userMarkIsAgent;
         pub const markNoteOnLine = MarksOf(Self).markNoteOnLine;
         pub const userMarkIdOnLine = MarksOf(Self).userMarkIdOnLine;

@@ -226,6 +226,36 @@ pub fn removeMark(rt: *Runtime, path: []const u8, line: u32, only_by: ?Owner) Ru
     return .none;
 }
 
+/// What `setMarkStatus` did.
+pub const StatusOutcome = enum { changed, none, not_yours, no_file };
+
+/// Sets the status (`open`, `resolved`, `dismissed`) of the mark on `line` of `path`. `only_by` is the author the mark must have (as for `removeMark`: an agent changes
+/// its own marks only); null is the person, who may change any. Setting the status a mark has is `changed` too (nothing to undo, nothing told). The file need not be
+/// open: an open one changes in its buffer, another in the store, which is written. `.none` when there is no mark on the line, `.no_file` for a file outside the root.
+pub fn setMarkStatus(rt: *Runtime, path: []const u8, line: u32, status: core.MarkStatus, only_by: ?Owner) Runtime.Error!StatusOutcome {
+    var arena: std.heap.ArenaAllocator = .init(rt.gpa);
+    defer arena.deinit();
+    const name = (try insideName(rt, arena.allocator(), path)) orelse return .no_file;
+    const abs = try rt.resolve(name);
+    defer rt.gpa.free(abs);
+    if (rt.ws.findByPath(abs)) |id| {
+        const ed = rt.ws.bufferOf(id) orelse return .none;
+        const meta = ed.markMetaOnLine(line) orelse return .none;
+        if (only_by) |who| if (meta.author_kind != who.kind or !std.mem.eql(u8, meta.author, who.name)) return .not_yours;
+        if (!try ed.setMarkStatus(line, status)) return .none;
+        try sync(rt);
+        return .changed;
+    }
+    for (rt.marks.marks.items) |*m| {
+        if (m.line != line or !std.mem.eql(u8, m.path, name)) continue;
+        if (only_by) |who| if (m.author_kind != who.kind or !std.mem.eql(u8, m.author, who.name)) return .not_yours;
+        m.status = status;
+        writeState(rt);
+        return .changed;
+    }
+    return .none;
+}
+
 fn storedLess(_: void, a: StoredMark, b: StoredMark) bool {
     return switch (std.mem.order(u8, a.path, b.path)) {
         .lt => true,

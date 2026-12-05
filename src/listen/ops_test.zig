@@ -1099,3 +1099,82 @@ test "any bytes in: a map claiming more pairs than it has bytes, and keys that r
     const r = try fx.callRaw(&fx.peer, "read", w.bytes());
     try testing.expect(r.outcome == .failed or r.outcome == .ok);
 }
+
+test "mark_status: an agent session resolves or dismisses its own marks only, and `marks` shows it; a script may not; a status that is not one is a bad payload" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.open("a.zig", "one\ntwo\nthree\n");
+    try fx.rt.run(.{ .move = .{ .to_line_cell = .{ .line = 1, .cell = 0 } } });
+    try fx.rt.run(.mark_toggle); // the user's mark on line 2
+    try fx.attach(); // a script
+    try testing.expect((try fx.call("mark_status", .{ .path = "a.zig", .line = 2, .status = "resolved" })).outcome == .denied);
+
+    var me: hub_mod.Peer = .{};
+    _ = try fx.callAs(&me, "session", .{ .name = "claude", .kind = "agent" });
+    _ = try fx.callAs(&me, "mark", .{ .path = "a.zig", .line = 3, .note = "check this" });
+    try expectFailed(try fx.callAs(&me, "mark_status", .{ .path = "a.zig", .line = 2, .status = "resolved" }), "not_yours");
+    try expectFailed(try fx.callAs(&me, "mark_status", .{ .path = "a.zig", .line = 1, .status = "resolved" }), "no_such_mark");
+    try expectFailed(try fx.callAs(&me, "mark_status", .{ .path = "nothing.zig", .line = 1, .status = "resolved" }), "no_such_mark");
+    try testing.expectError(error.BadPayload, fx.callAs(&me, "mark_status", .{ .path = "a.zig", .line = 3, .status = "finished" }));
+    try testing.expectError(error.BadPayload, fx.callAs(&me, "mark_status", .{ .path = "a.zig", .line = 3 }));
+    try testing.expect((try fx.callAs(&me, "mark_status", .{ .path = "a.zig", .line = 3, .status = "resolved" })).outcome == .ok);
+    var list = try (try (try fx.ok("marks", .{})).field("marks")).list();
+    try testing.expectEqualStrings("open", try (try list[0].field("status")).text()); // the person's, untouched
+    try testing.expectEqualStrings("resolved", try (try list[1].field("status")).text());
+    try testing.expectEqualStrings("check this", try (try list[1].field("note")).text());
+    try testing.expect((try fx.callAs(&me, "mark_status", .{ .path = "a.zig", .line = 3, .status = "open" })).outcome == .ok);
+    list = try (try (try fx.ok("marks", .{})).field("marks")).list();
+    try testing.expectEqualStrings("open", try (try list[1].field("status")).text());
+}
+
+test "events: a mark added, changed or removed is told as marks_changed, once per turn, and not when nothing changed" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.open("a.zig", "one\ntwo\nthree\n");
+    try fx.attach();
+    try fx.turn(); // learns what is there: no marks
+    var kinds: std.ArrayList([]const u8) = .empty;
+    defer kinds.deinit(testing.allocator);
+    var r = try eventKinds(&fx, fx.base, &kinds);
+    try testing.expectEqual(@as(usize, 0), kinds.items.len);
+
+    // the person marks a line
+    try fx.rt.run(.mark_toggle);
+    try fx.turn();
+    r = try eventKinds(&fx, fx.base, &kinds);
+    try testing.expectEqual(@as(usize, 1), kinds.items.len);
+    try testing.expectEqualStrings("marks_changed", kinds.items[0]);
+    var last: u64 = @intCast(try (try r.field("next")).num());
+
+    // nothing changed: nothing told
+    try fx.turn();
+    kinds.clearRetainingCapacity();
+    r = try eventKinds(&fx, last, &kinds);
+    try testing.expectEqual(@as(usize, 0), kinds.items.len);
+
+    // a note, a status, and an agent's mark in one turn are one event; the same mark's status again is another
+    _ = try fx.rt.setMarkStatus("a.zig", 1, .resolved, null);
+    _ = try fx.rt.addMark("a.zig", 3, "x", .{ .author_kind = .agent, .author = "claude", .kind = .todo });
+    try fx.turn();
+    kinds.clearRetainingCapacity();
+    r = try eventKinds(&fx, last, &kinds);
+    try testing.expectEqual(@as(usize, 1), kinds.items.len);
+    try testing.expectEqualStrings("marks_changed", kinds.items[0]);
+    last = @intCast(try (try r.field("next")).num());
+    _ = try fx.rt.setMarkStatus("a.zig", 3, .dismissed, .{ .kind = .agent, .name = "claude" });
+    try fx.turn();
+    kinds.clearRetainingCapacity();
+    r = try eventKinds(&fx, last, &kinds);
+    try testing.expectEqual(@as(usize, 1), kinds.items.len);
+    last = @intCast(try (try r.field("next")).num());
+
+    // removed
+    _ = try fx.rt.removeMark("a.zig", 3, null);
+    try fx.turn();
+    kinds.clearRetainingCapacity();
+    r = try eventKinds(&fx, last, &kinds);
+    try testing.expectEqual(@as(usize, 1), kinds.items.len);
+    try testing.expectEqualStrings("marks_changed", kinds.items[0]);
+}

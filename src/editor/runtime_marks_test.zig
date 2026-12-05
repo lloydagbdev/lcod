@@ -426,3 +426,42 @@ test "the row of an agent's mark says so, and the person's mark on another line 
     try testing.expect(rows[4].user_mark and rows[4].agent_mark);
     try testing.expect(!rows[2].agent_mark);
 }
+
+test "setMarkStatus: an agent changes its own marks only, the person any; open buffer or not; the status shows in the list and survives the editor" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    try fx.mark(2); // the person's plain pin on a.zig:2
+    _ = try fx.rt.addMark("a.zig", 4, "mine", agent_meta);
+    _ = try fx.rt.addMark("b.zig", 1, "not open", agent_meta);
+    const me: core.MarkOwner = .{ .kind = .agent, .name = "opencode" };
+    const other: core.MarkOwner = .{ .kind = .agent, .name = "someone else" };
+    try testing.expectEqual(core.MarkStatusOutcome.not_yours, try fx.rt.setMarkStatus("a.zig", 2, .resolved, me)); // the person's
+    try testing.expectEqual(core.MarkStatusOutcome.not_yours, try fx.rt.setMarkStatus("a.zig", 4, .resolved, other));
+    try testing.expectEqual(core.MarkStatusOutcome.none, try fx.rt.setMarkStatus("a.zig", 7, .resolved, me));
+    try testing.expectEqual(core.MarkStatusOutcome.no_file, try fx.rt.setMarkStatus("../outside.zig", 1, .resolved, me));
+    try testing.expectEqual(core.MarkStatusOutcome.changed, try fx.rt.setMarkStatus("a.zig", 4, .resolved, me));
+    try testing.expectEqual(core.MarkStatusOutcome.changed, try fx.rt.setMarkStatus("b.zig", 1, .dismissed, me)); // a file that is not open
+    try testing.expectEqual(core.MarkStatusOutcome.changed, try fx.rt.setMarkStatus("a.zig", 2, .resolved, null)); // the person's own call, on their own pin
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const list = try fx.rt.markList(arena.allocator());
+    try testing.expectEqual(@as(usize, 3), list.len);
+    try testing.expectEqual(core.MarkStatus.resolved, list[0].meta.status); // a.zig:2
+    try testing.expectEqual(core.MarkStatus.resolved, list[1].meta.status); // a.zig:4
+    try testing.expectEqualStrings("mine", list[1].note); // the note is kept
+    try testing.expectEqual(core.MarkStatus.dismissed, list[2].meta.status); // b.zig:1
+    // back to open
+    try testing.expectEqual(core.MarkStatusOutcome.changed, try fx.rt.setMarkStatus("a.zig", 4, .open, me));
+    // kept in .lcod/marks.zon: the editor started again has them
+    fx.stop();
+    try fx.start();
+    _ = try fx.rt.open("a.zig");
+    var arena2 = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena2.deinit();
+    const again = try fx.rt.markList(arena2.allocator());
+    try testing.expectEqual(@as(usize, 3), again.len);
+    try testing.expectEqual(core.MarkStatus.resolved, again[0].meta.status);
+    try testing.expectEqual(core.MarkStatus.open, again[1].meta.status);
+    try testing.expectEqual(core.MarkStatus.dismissed, again[2].meta.status);
+}

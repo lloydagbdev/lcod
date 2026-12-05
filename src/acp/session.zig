@@ -966,6 +966,7 @@ pub const Session = struct {
         if (raw != .object) return;
         const command = rpc.json.getString(raw, "command") orelse return;
         const owned = try s.gpa.dupe(u8, command);
+        errdefer s.gpa.free(owned);
         s.gpa.free(call.command);
         call.command = owned;
     }

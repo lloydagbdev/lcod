@@ -48,6 +48,9 @@ pub const EventKind = enum {
     proposal_rejected,
     proposal_conflicted,
     proposal_expired,
+    /// A mark was added, removed or changed (its note, status or author), by anyone: told once per `observe` at most, and an older unread one is replaced. The peer
+    /// reads `marks` again (a digest of the marks decides, `Hub.marks_digest`).
+    marks_changed,
 };
 
 pub const Event = struct {
@@ -98,6 +101,8 @@ pub const Hub = struct {
     global_ignore: ?[]u8 = null,
     /// Made when first needed, for the root of the runtime it is asked about.
     checker: ?vcs.checker.Checker = null,
+    /// A digest of the marks the runtime had at the last `observe` (`marksDigest`): a changed one is a `marks_changed` event. 0 when there were none.
+    marks_digest: u64 = 0,
     /// The proposals peers have made and the user has not decided (`proposals.zig`).
     proposals: proposals_mod.Store = .{},
     /// The host's clock, in milliseconds from any fixed point, set before each turn and before serving a request: the core has no clock and neither has this module. Only the
@@ -182,6 +187,7 @@ pub const Hub = struct {
 
         // a buffer that is not shared (`access.zig`) is not there for a peer: no event is told of it, and one that stops or starts being shared (saved under another name) is
         // closed or opened
+        const was_seeded = hub.seeded;
         if (!hub.seeded) {
             for (infos) |b| {
                 if (!hub.shared(rt, b.path)) continue;
@@ -228,6 +234,18 @@ pub const Hub = struct {
             }
         }
 
+        // marks (of open buffers and of the store) are one thing for every peer: a digest says whether any was added, changed or removed. The first
+        // look only learns it, so a hub that starts with marks already there does not tell them as new.
+        var marks_arena: std.heap.ArenaAllocator = .init(gpa);
+        defer marks_arena.deinit();
+        const marks_digest = try marksDigest(rt, marks_arena.allocator());
+        if (!was_seeded) {
+            hub.marks_digest = marks_digest;
+        } else if (marks_digest != hub.marks_digest) {
+            hub.marks_digest = marks_digest;
+            try hub.push(.{ .seq = 0, .kind = .marks_changed });
+        }
+
         const held = rt.events();
         if (held.len < hub.taken) hub.taken = 0;
         const fresh = held[hub.taken..];
@@ -254,7 +272,7 @@ pub const Hub = struct {
     pub fn push(hub: *Hub, event: Event) std.mem.Allocator.Error!void {
         var ev = event;
         errdefer if (ev.name) |n| hub.gpa.free(n);
-        if (ev.kind == .changed or ev.kind == .diagnostics_changed) {
+        if (ev.kind == .changed or ev.kind == .diagnostics_changed or ev.kind == .marks_changed) {
             for (hub.ring.items, 0..) |old, at| {
                 if (old.kind == ev.kind and old.buffer == ev.buffer) {
                     _ = hub.ring.orderedRemove(at);
@@ -285,6 +303,27 @@ fn sharedId(hub: *Hub, rt: *const editor.Runtime, infos: []const editor.BufferIn
         if (b.id == id) return hub.shared(rt, b.path);
     }
     return false;
+}
+
+/// A number that is the same for the same marks and, as far as chance goes, not for different ones; 0 for none. What `observe` compares to tell that a
+/// mark was added, changed or removed.
+fn marksDigest(rt: *editor.Runtime, arena: std.mem.Allocator) std.mem.Allocator.Error!u64 {
+    const list = try rt.markList(arena);
+    if (list.len == 0) return 0;
+    var h = std.hash.Wyhash.init(0x6d61726b73);
+    for (list) |m| {
+        h.update(m.path);
+        h.update(std.mem.asBytes(&m.line));
+        h.update(m.note);
+        const status: u8 = @backingInt(m.meta.status);
+        h.update(&.{status});
+        const author_kind: u8 = @backingInt(m.meta.author_kind);
+        h.update(&.{author_kind});
+        h.update(m.meta.author);
+        const kind: u8 = @backingInt(m.meta.kind);
+        h.update(&.{kind});
+    }
+    return h.final() | 1; // never 0: "none" is 0
 }
 
 /// A number that is the same for the same diagnostics and, as far as chance goes, not for different ones; 0 for none. What `observe` compares to tell that a server spoke.

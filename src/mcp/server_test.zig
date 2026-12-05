@@ -551,3 +551,28 @@ test "add_mark and remove_mark send the path, the line and the note and kind; a 
     try testing.expect((try field(none, "isError")).bool);
     try testing.expectEqual(before, fx.fake.calls.items.len);
 }
+
+test "set_mark_status sends the path, the line and the status; a status that is not one, and a missing argument, are told" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    _ = try fx.callTool("set_mark_status", "{\"path\":\"src/a.zig\",\"line\":7,\"status\":\"resolved\",\"note\":\"ignored\"}");
+    try testing.expectEqualStrings("mark_status", fx.fake.calls.items[0]);
+    var cur = mp.Cursor.init(fx.fake.calls.items[1]);
+    try testing.expectEqual(@as(usize, 3), try cur.readMapLen());
+    try testing.expectEqualStrings("path", try cur.readStr());
+    try testing.expectEqualStrings("src/a.zig", try cur.readStr());
+    try testing.expectEqualStrings("line", try cur.readStr());
+    try testing.expectEqual(@as(u64, 7), try cur.readUint());
+    try testing.expectEqualStrings("status", try cur.readStr());
+    try testing.expectEqualStrings("resolved", try cur.readStr());
+
+    const before = fx.fake.calls.items.len;
+    const bad = try field(try fx.callTool("set_mark_status", "{\"path\":\"a\",\"line\":1,\"status\":\"finished\"}"), "result");
+    try testing.expect((try field(bad, "isError")).bool);
+    const no_status = try field(try fx.callTool("set_mark_status", "{\"path\":\"a\",\"line\":1}"), "result");
+    try testing.expect((try field(no_status, "isError")).bool);
+    const no_line = try field(try fx.callTool("set_mark_status", "{\"path\":\"a\",\"status\":\"open\"}"), "result");
+    try testing.expect((try field(no_line, "isError")).bool);
+    try testing.expectEqual(before, fx.fake.calls.items.len);
+}

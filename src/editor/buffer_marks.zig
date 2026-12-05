@@ -189,6 +189,25 @@ pub fn MarksOf(comptime Self: type) type {
             return .{ .id = id, .note = n, .author = a, .source = src, .author_kind = meta.author_kind, .kind = meta.kind, .status = meta.status, .created = meta.created };
         }
 
+        /// Sets the status of the mark on `line` (1-based); a mark with no note entry of its own (the person's plain pin) gets one with the default meta and the new
+        /// status. False when there is no mark on the line. Moves the version like the other mark changes.
+        pub fn setMarkStatus(ed: *Self, line: u32, status: core.MarkStatus) !bool {
+            const id = Marks.userMarkIdOnLine(ed, line) orelse return false;
+            const gpa = ed.store.gpa;
+            if (Marks.markNoteIndex(ed, id)) |i| {
+                ed.mark_notes.items[i].status = status;
+            } else {
+                // the person's plain pin had no entry: it gets one, with the default meta and the new status
+                const entry = try Marks.makeNote(gpa, id, "", .{ .status = status });
+                ed.mark_notes.append(gpa, entry) catch |err| {
+                    entry.deinit(gpa);
+                    return err;
+                };
+            }
+            ed.version_counter +%= 1;
+            return true;
+        }
+
         /// The meta of the mark on `line` (1-based), borrowed: null when there is no mark; the default (the person's pin) when it has none of its own.
         pub fn markMetaOnLine(ed: *const Self, line: u32) ?core.MarkMeta {
             const id = Marks.userMarkIdOnLine(ed, line) orelse return null;

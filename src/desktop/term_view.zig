@@ -3,6 +3,7 @@ const gris = @import("gris");
 const term = @import("term");
 const term_select = @import("term_select.zig");
 const theme = @import("theme.zig");
+const cell_art = @import("cell_art.zig");
 
 /// The emulator's own types (the `term` module is the lower-layer root: the pty and the emulator together).
 const emu = term.term;
@@ -59,7 +60,7 @@ pub fn draw(
 
             const fg = if (same(cell.fg, default_fg)) pal.text else rgb(cell.fg);
             const baseline = r.y + baseline_off;
-            if (!cell.hidden and cell.cp != 0) {
+            if (!cell.hidden and cell.cp != 0 and !cell_art.draw(canvas, cell.cp, r.x, r.y, r.w, r.h, fg)) {
                 canvas.glyphAt(font, cell.cp, r.x, baseline, fg);
                 if (cell.bold) canvas.glyphAt(font, cell.cp, r.x + bold_shift, baseline, fg);
                 for (cell.marks) |mark| canvas.glyphAt(font, mark, r.x, baseline, fg);
@@ -82,7 +83,7 @@ pub fn draw(
                     canvas.rect(r, .{ .fill = pal.caret });
                     // the block covers the cell: its glyph is drawn again in the pane's colour
                     if (screen.cell(cursor.x, cursor.y)) |cell| {
-                        if (!cell.hidden and !cell.skip and cell.cp != 0)
+                        if (!cell.hidden and !cell.skip and cell.cp != 0 and !cell_art.draw(canvas, cell.cp, r.x, r.y, r.w, r.h, pal.bg))
                             canvas.glyphAt(font, cell.cp, r.x, r.y + baseline_off, pal.bg);
                     }
                 },

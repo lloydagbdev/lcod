@@ -24,6 +24,7 @@ const terminals = @import("terminals.zig");
 const term_keys = @import("term_keys.zig");
 const term_select = @import("term_select.zig");
 const term_view = @import("term_view.zig");
+const cell_art = @import("cell_art.zig");
 const pane_bar = @import("pane_bar.zig");
 const term = @import("term");
 const theme_file = @import("theme_file.zig");
@@ -303,7 +304,8 @@ fn drawCells(canvas: *gris.Canvas, font: *gris.Font, s: []const u8, r: gris.Rect
             continue;
         }
         last_x = origin + @as(f32, @floatFromInt(cell)) * m.cell_width;
-        if (last_x - origin < r.w and glyph[0] != ' ') canvas.textAt(font, glyph, last_x, baseline, color);
+        if (last_x - origin < r.w and glyph[0] != ' ' and !cell_art.draw(canvas, cp, last_x, r.y, m.cell_width, r.h, color))
+            canvas.textAt(font, glyph, last_x, baseline, color);
         cell += w;
     }
 }
@@ -367,7 +369,7 @@ fn drawCaret(canvas: *gris.Canvas, font: *gris.Font, row: editor.Row, r: gris.Re
     if (row.cell(at) < row.left) return;
     const col = row.col(at);
     if (@as(f32, @floatFromInt(col)) * metrics(font).cell_width >= r.w) return;
-    canvas.rect(.{ .x = cellX(font, r, col), .y = r.y + 1, .w = 2, .h = r.h - 2 }, .{ .fill = color });
+    canvas.rect(.{ .x = cellX(font, r, col), .y = r.y, .w = 2, .h = r.h }, .{ .fill = color });
 }
 
 /// The window's direct keys, as the menus show them beside an action (`keymap.Shortcut`). Only keys that `handleKey` below does handle as the
@@ -1092,11 +1094,31 @@ fn drawHover(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, 
     }
 }
 
+/// `textAt`, except that box and block characters fill a cell as wide as their advance and `h` high from `top`.
+fn drawString(canvas: *gris.Canvas, font: *gris.Font, s: []const u8, x: f32, top: f32, h: f32, baseline: f32, color: gris.Color) void {
+    var it = (std.unicode.Utf8View.init(s) catch return).iterator();
+    var pen = x;
+    var plain: usize = 0; // where the run of font characters not yet drawn starts, and its pen
+    var plain_x = x;
+    while (it.nextCodepoint()) |cp| {
+        const advance = font.advanceOf(cp);
+        if (cell_art.handles(cp)) {
+            const start = it.i - (std.unicode.utf8CodepointSequenceLength(cp) catch unreachable);
+            if (start > plain) canvas.textAt(font, s[plain..start], plain_x, baseline, color);
+            _ = cell_art.draw(canvas, cp, pen, top, advance, h, color);
+            plain = it.i;
+            plain_x = pen + advance;
+        }
+        pen += advance;
+    }
+    if (plain < s.len) canvas.textAt(font, s[plain..], plain_x, baseline, color);
+}
+
 fn drawText(canvas: *gris.Canvas, font: *gris.Font, s: []const u8, r: gris.Rect, right: bool, color: gris.Color) void {
     const m = metrics(font);
     const baseline = r.y + (r.h - (m.ascent + m.descent)) / 2 + m.ascent;
     const x = if (right) r.x + r.w - font.measure(s) else r.x;
-    canvas.textAt(font, s, x, baseline, color);
+    drawString(canvas, font, s, x, r.y, r.h, baseline, color);
 }
 
 /// Lays the view out for this window and brings the snapshot up to date: the rows that fit, and one more that shows
@@ -1405,6 +1427,9 @@ fn drawDock(
     dim_percent: u8,
 ) !void {
     if (r.w <= 0 or r.h <= 0) return;
+    // text is drawn at its full length: whatever a row holds stops at the dock's edge, not over the pane beside it
+    canvas.pushClip(r);
+    defer canvas.popClip();
     canvas.rect(r, .{ .fill = pal.gutter });
     maskCorner(canvas, pal, r.x, r.y, radius, 1, 1);
     maskCorner(canvas, pal, r.x + r.w, r.y, radius, -1, 1);
@@ -1516,7 +1541,11 @@ fn drawFilesPane(canvas: *gris.Canvas, shell: *gris.Font, ui: *keymap.Ui, frame:
     for (v.lines, 0..) |line, i| {
         const row: gris.Rect = .{ .x = r.x + 4, .y = r.y + title_h + @as(f32, @floatFromInt(i)) * m.line_height, .w = @max(0, r.w - 8), .h = m.line_height };
         if (line.cursor and focused) canvas.rect(row, .{ .fill = pal.current_line });
-        drawText(canvas, shell, line.text, .{ .x = row.x + 4, .y = row.y, .w = @max(0, row.w - 12 - mark_w), .h = row.h }, false, filesColour(line.tone, pal));
+        // a long name stops short of the mark at the right edge
+        const name: gris.Rect = .{ .x = row.x + 4, .y = row.y, .w = @max(0, row.w - 4 - if (line.mark.len > 0) mark_w else 0), .h = row.h };
+        canvas.pushClip(name);
+        drawText(canvas, shell, line.text, name, false, filesColour(line.tone, pal));
+        canvas.popClip();
         if (line.mark.len > 0) {
             drawText(canvas, shell, line.mark, .{ .x = row.x + row.w - mark_w, .y = row.y, .w = mark_w, .h = row.h }, false, filesColour(line.mark_tone, pal));
         }
@@ -1788,6 +1817,8 @@ const Desktop = struct {
     failed: ?anyerror = null,
     /// The name of the theme in force (owned by `gpa`), "" before the first frame sets it.
     theme_name: []u8 = &.{},
+    /// The window's title as last given to the window system (`lcod - ~/code/project`): set again when the root folder changes.
+    title: []u8 = &.{},
 
     /// Puts the settings' sizes on the context's two faces, once, and then any size a chord or the palette asked for. The buffer's face is the
     /// context's `mono`, the chrome's its `sans` (both in the monospace family today). A face that cannot be reloaded is left as it is: the editor keeps working.
@@ -2542,7 +2573,20 @@ const Desktop = struct {
 
     pub fn update(app: *Desktop, cx: *gris.Context) void {
         app.bind(cx);
+        app.syncTitle(cx);
         app.step(cx) catch |err| app.fail(cx, err);
+    }
+
+    /// Gives the window the title for the editor's root folder when it is not the one it has (a root change, the first frame).
+    fn syncTitle(app: *Desktop, cx: *gris.Context) void {
+        const fresh = windowTitle(app.gpa, app.rt.root, app.ui.home) catch return;
+        if (std.mem.eql(u8, fresh, app.title)) {
+            app.gpa.free(fresh);
+            return;
+        }
+        app.gpa.free(app.title);
+        app.title = fresh;
+        cx.setTitle(fresh);
     }
 
     /// The cursor over the panes: a move cursor on a pane's grab handle (also while it is dragged), a hand over its other controls, a resize arrow
@@ -2692,6 +2736,28 @@ const window_icons = [_]gris.Icon{
     .{ .w = 128, .h = 128, .rgba = @embedFile("icons/lcod-128.rgba") },
 };
 
+/// The window's title: `lcod - {root}` with the home folder as `~`, as the status bar shows the root; just `lcod` when there is no root. Allocated from `gpa`.
+fn windowTitle(gpa: std.mem.Allocator, root: []const u8, home: []const u8) ![]u8 {
+    if (root.len == 0) return gpa.dupe(u8, "lcod");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const shown = try keymap.status.homeRelative(arena.allocator(), root, home);
+    return std.fmt.allocPrint(gpa, "lcod - {s}", .{shown});
+}
+
+test "the window's title is lcod and the root folder, with ~ for the home, and lcod alone with no root" {
+    const gpa = std.testing.allocator;
+    const a = try windowTitle(gpa, "/home/ada/code/lcod", "/home/ada");
+    defer gpa.free(a);
+    try std.testing.expectEqualStrings("lcod - ~/code/lcod", a);
+    const b = try windowTitle(gpa, "/srv/work", "/home/ada");
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings("lcod - /srv/work", b);
+    const c = try windowTitle(gpa, "", "/home/ada");
+    defer gpa.free(c);
+    try std.testing.expectEqualStrings("lcod", c);
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -2796,12 +2862,13 @@ pub fn main(init: std.process.Init) !void {
     defer app.snaps.deinit(gpa);
     defer app.terms.deinit(gpa);
     defer gpa.free(app.theme_name);
+    defer gpa.free(app.title);
     // The terminal panes' shell, started in the editor's root when one is opened. It outlives the loop below (the spawn keeps a pointer to it).
     var shell: terminals.Shell = .{ .shell_path = shellPath(init.environ_map), .cwd = rt.root };
     app.shell = &shell;
     app.spawn = shell.spawn();
     try gris.run(Desktop, &app, init, .{
-        .title = "lcod",
+        .title = "lcod", // the first frame gives it the root folder (`Desktop.syncTitle`)
         // the desktop entry is lcod-desktop.desktop: Wayland and the launchers match the window to it (and its icon) by this name
         .app_id = "lcod-desktop",
         .icons = &window_icons,
@@ -2970,6 +3037,7 @@ const Rig = struct {
         rig.desktop.terms.deinit(std.testing.allocator);
         rig.desktop.snaps.deinit(std.testing.allocator);
         std.testing.allocator.free(rig.desktop.theme_name);
+        std.testing.allocator.free(rig.desktop.title);
         rig.snap.deinit();
         rig.arena.deinit();
     }
@@ -3025,9 +3093,62 @@ test "a selection and the carets are drawn in their own colors (headless)" {
     try expectPixel(&pixels, second.x + 3 * cw + 1, second.y + second.h / 2, theme.dark.caret);
 }
 
+fn isPixel(pixels: []const u8, x: f32, y: f32, want: gris.Color) bool {
+    const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
+    return std.mem.eql(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
+}
+
 fn expectPixel(pixels: []const u8, x: f32, y: f32, want: gris.Color) !void {
     const i = (@as(usize, @intFromFloat(y)) * 320 + @as(usize, @intFromFloat(x))) * 4;
     try std.testing.expectEqualSlices(u8, &.{ want.r, want.g, want.b }, pixels[i..][0..3]);
+}
+
+test "box lines and blocks join from one row to the next, with no gap (headless)" {
+    var app: App = undefined;
+    try app.init("t", "a\u{2502}\u{2588}\na\u{2502}\u{2588}");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
+    h.step();
+    var pixels: [320 * 120 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    const lay = Layout.compute(h.frame().bounds.w, h.frame().bounds.h, font, 2);
+    const first = lay.lineRect(0);
+    const second = lay.lineRect(1);
+    const cw = metrics(font).cell_width;
+    // where the thin line is in its cell, read off the first row: that depends on the font's cell width
+    var column = @round(first.x + cw);
+    while (column < first.x + 2 * cw and !isPixel(&pixels, column, @round(first.y + first.h / 2), theme.dark.text)) column += 1;
+    // every pixel row of the two lines, down the vertical bar and down the block
+    var y = @ceil(first.y);
+    while (y < @floor(second.y + second.h)) : (y += 1) {
+        try expectPixel(&pixels, column, y, theme.dark.text);
+        try expectPixel(&pixels, first.x + 2.5 * cw, y, theme.dark.text);
+    }
+}
+
+test "carets on neighbouring rows join into one bar (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc\nabc\nabc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 320, 120);
+    defer h.deinit();
+    const font = h.font();
+    try app.rt.run(.add_cursor_below);
+    try app.rt.run(.add_cursor_below); // carets on all three lines; the primary is the last
+
+    h.step();
+    var pixels: [320 * 120 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    const lay = Layout.compute(h.frame().bounds.w, h.frame().bounds.h, font, 3);
+    const first = lay.lineRect(0);
+    const third = lay.lineRect(2);
+    var y = @ceil(first.y);
+    while (y < @floor(third.y)) : (y += 1) try expectPixel(&pixels, first.x + 1, y, theme.dark.caret_extra);
+    while (y < @floor(third.y + third.h)) : (y += 1) try expectPixel(&pixels, first.x + 1, y, theme.dark.caret);
 }
 
 test "a search match is drawn behind its text, from the editor's decorations (headless)" {
@@ -4827,6 +4948,7 @@ test "a text size change in a window barely big enough to draw does not panic (h
 }
 
 test {
+    _ = @import("cell_art.zig");
     _ = @import("theme.zig");
 }
 
@@ -5173,6 +5295,46 @@ test "Alt+2 and Alt+3 show the right and the bottom dock; Alt+Shift+1 sends the 
     h.step();
     try std.testing.expect(dockLeaf(&h, .left) != null and dockLeaf(&h, .bottom) == null);
     try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), app.ui.dockFocused());
+}
+
+test "a name longer than the files dock is cut at the dock's edge (headless)" {
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    // block characters are drawn solid, so their pixels are exactly the text's colour (glyphs are antialiased)
+    const blocks: [60][3]u8 = @splat("\u{2588}".*);
+    const long: [180]u8 = @bitCast(blocks);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = &long, .data = "" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    var app: App = undefined;
+    app = .{ .rt = try editor.Runtime.init(std.testing.allocator, std.testing.io, root, "t", ""), .clipboard = .init(std.testing.allocator) };
+    app.ui.clipboard = app.clipboard.clipboard();
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 480, 240);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.n1, .{ .alt = true });
+    h.step();
+    h.step();
+    const dock = dockLeaf(&h, .left).?;
+    var pixels: [480 * 240 * 4]u8 = undefined;
+    try h.pixels(&pixels);
+    const colour = theme.dark.text;
+    // the name is on the screen inside the dock, and nothing in its colour is past the dock in the name's row
+    var inside = false;
+    var past = false;
+    var y = dock.y + tiles.titleHeight(metrics(h.driver.cx().fonts().sans).line_height);
+    const bottom = y + metrics(h.driver.cx().fonts().sans).line_height;
+    while (y < bottom) : (y += 1) {
+        var x = dock.x;
+        while (x < 479) : (x += 1) {
+            if (!std.mem.eql(u8, &pixelAt(&pixels, 480, x, y), &.{ colour.r, colour.g, colour.b })) continue;
+            if (x < dock.x + dock.w) inside = true else if (x > dock.x + dock.w + 40) past = true;
+        }
+    }
+    try std.testing.expect(inside);
+    try std.testing.expect(!past);
 }
 
 test "with a dock focused typing reaches no buffer, Esc or Alt+arrow gives the focus back, and then typing works (headless)" {
@@ -5726,6 +5888,30 @@ test "terminal: what the program writes is drawn in its cells" {
         }
     }
     try std.testing.expect(found);
+}
+
+test "terminal: box lines and blocks join from one row to the next, with no gap" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+    try t.shell.out.appendSlice(std.testing.allocator, "\x1b[2J\x1b[H\u{2502}\u{2588}\r\n\u{2502}\u{2588}");
+    t.h.step();
+    t.h.step();
+    var pixels: [640 * 480 * 4]u8 = undefined;
+    try t.h.pixels(&pixels);
+    const r = t.rect();
+    const m = metrics(t.h.font());
+    const left = r.x + term_view.inset;
+    const top = r.y + term_view.inset;
+    const text = [3]u8{ theme.dark.text.r, theme.dark.text.g, theme.dark.text.b };
+    var column = @round(left);
+    while (column < left + m.cell_width and !std.mem.eql(u8, &text, &pixelAt(&pixels, 640, column, @round(top + m.line_height / 2)))) column += 1;
+    var y = @ceil(top);
+    while (y < @floor(top + 2 * m.line_height)) : (y += 1) {
+        try std.testing.expectEqualSlices(u8, &text, pixelAt(&pixels, 640, column, y)[0..3]);
+        try std.testing.expectEqualSlices(u8, &text, pixelAt(&pixels, 640, left + 1.5 * m.cell_width, y)[0..3]);
+    }
 }
 
 test "terminal: closing it, or the shell ending, removes the pane and keeps the file" {

@@ -98,7 +98,7 @@ function Remove-FromUserPath([string]$dir) {
     Write-Host "removed $dir from your PATH"
 }
 
-function New-Shortcut([string]$lnk, [string]$target, [string]$workDir) {
+function New-Shortcut([string]$lnk, [string]$target, [string]$workDir, [string]$icon) {
     $dir = Split-Path -Parent $lnk
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     $sh = New-Object -ComObject WScript.Shell
@@ -106,6 +106,7 @@ function New-Shortcut([string]$lnk, [string]$target, [string]$workDir) {
     $s.TargetPath = $target
     $s.WorkingDirectory = $workDir
     $s.Description = 'Lcod code editor'
+    if ($icon -and (Test-Path -LiteralPath $icon)) { $s.IconLocation = $icon }
     $s.Save()
     Write-Host "installed $lnk"
 }
@@ -114,10 +115,11 @@ function Uninstall-Lcod {
     Remove-File (Join-Path $binDir 'lcod.exe')
     Remove-File (Join-Path $binDir 'lcod-desktop.exe')
     Remove-File $shortcut
-    foreach ($name in 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'ROADMAP.md', 'USER_GUIDE.md') {
+    foreach ($name in 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'ROADMAP.md', 'ARCHITECTURE.md', 'STATUS.md', 'USER_GUIDE.md') {
         Remove-File (Join-Path $docDir $name)
     }
     Remove-File (Join-Path $shareDir 'VERSION')
+    Remove-File (Join-Path $shareDir 'lcod.ico')
     Remove-DirIfEmpty $docDir
     Remove-DirIfEmpty $shareDir
     Remove-DirIfEmpty (Join-Path $Prefix 'share\doc')
@@ -159,9 +161,11 @@ foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Source 'share\doc\lcod') -
     Copy-Installed $f.FullName (Join-Path $docDir $f.Name)
 }
 Copy-Installed (Join-Path $Source 'share\lcod\VERSION') (Join-Path $shareDir 'VERSION')
+$ico = Join-Path $Source 'share\lcod\lcod.ico'
+if ($haveDesktop -and (Test-Path -LiteralPath $ico)) { Copy-Installed $ico (Join-Path $shareDir 'lcod.ico') }
 
 if ($haveDesktop -and -not $NoShortcut) {
-    New-Shortcut $shortcut (Join-Path $binDir 'lcod-desktop.exe') $env:USERPROFILE
+    New-Shortcut $shortcut (Join-Path $binDir 'lcod-desktop.exe') $env:USERPROFILE (Join-Path $shareDir 'lcod.ico')
 }
 if (-not $NoPath) { Add-ToUserPath $binDir }
 

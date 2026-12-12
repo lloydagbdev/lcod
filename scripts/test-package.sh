@@ -88,12 +88,21 @@ else
     echo "== desktop-file-validate is not installed: skipping the .desktop validation"
 fi
 
+for size in 16x16 48x48 256x256 512x512; do
+    [ -f "$prefix/share/icons/hicolor/$size/apps/lcod.png" ] || fail "install.sh did not install the $size icon"
+done
+[ -f "$prefix/share/icons/hicolor/scalable/apps/lcod.svg" ] || fail "install.sh did not install the scalable icon"
+grep -q '^Icon=lcod$' "$entry" || fail "$entry does not name the icon (Icon=lcod)"
+
 echo "== installing with --no-desktop into $tmp/prefix-no-desktop"
 prefix_no=$tmp/prefix-no-desktop
 "$top/install.sh" --prefix "$prefix_no" --no-desktop || fail "install.sh --no-desktop failed"
 [ -x "$prefix_no/bin/lcod" ] || fail "--no-desktop did not install bin/lcod"
 if [ -e "$prefix_no/bin/lcod-desktop" ]; then
     fail "--no-desktop installed bin/lcod-desktop"
+fi
+if [ -e "$prefix_no/share/icons" ]; then
+    fail "--no-desktop installed icons"
 fi
 if [ -e "$prefix_no/share/applications/lcod-desktop.desktop" ]; then
     fail "--no-desktop installed the .desktop file"

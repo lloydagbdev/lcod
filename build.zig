@@ -557,6 +557,9 @@ pub fn build(b: *std.Build) void {
 
     // `zig build install` (or just `zig build`): the programs, a desktop entry, the documents and the version.
     if (with_desktop and target.result.os.tag != .windows) b.installFile("packaging/linux/lcod-desktop.desktop", "share/applications/lcod-desktop.desktop");
+    // The icon: the freedesktop theme sizes beside the desktop entry (`Icon=lcod`), and the Windows icon where the installer's shortcut finds it.
+    if (with_desktop and target.result.os.tag != .windows) b.installDirectory(.{ .source_dir = b.path("packaging/icons/hicolor"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor" });
+    if (with_desktop and target.result.os.tag == .windows) b.installFile("packaging/icons/lcod.ico", "share/lcod/lcod.ico");
     installDoc(b, "README.md");
     installDoc(b, "LICENSE");
     installDoc(b, "THIRD_PARTY_NOTICES.md");

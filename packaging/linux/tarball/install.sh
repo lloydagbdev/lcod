@@ -74,6 +74,7 @@ bin_dir=$prefix/bin
 doc_dir=$prefix/share/doc/lcod
 share_dir=$prefix/share/lcod
 app_dir=$prefix/share/applications
+icon_dir=$prefix/share/icons/hicolor
 
 remove_file() {
     if [ -e "$1" ] || [ -L "$1" ]; then
@@ -108,7 +109,17 @@ uninstall() {
     remove_file "$bin_dir/lcod-desktop"
     remove_file "$app_dir/lcod-desktop.desktop"
     remove_desktop_cache_if_alone
-    for name in README.md LICENSE THIRD_PARTY_NOTICES.md ROADMAP.md USER_GUIDE.md; do
+    for size in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do
+        remove_file "$icon_dir/$size/apps/lcod.png"
+        remove_dir_if_empty "$icon_dir/$size/apps"
+        remove_dir_if_empty "$icon_dir/$size"
+    done
+    remove_file "$icon_dir/scalable/apps/lcod.svg"
+    remove_dir_if_empty "$icon_dir/scalable/apps"
+    remove_dir_if_empty "$icon_dir/scalable"
+    remove_dir_if_empty "$icon_dir"
+    remove_dir_if_empty "$prefix/share/icons"
+    for name in README.md LICENSE THIRD_PARTY_NOTICES.md ROADMAP.md ARCHITECTURE.md STATUS.md USER_GUIDE.md; do
         remove_file "$doc_dir/$name"
     done
     remove_file "$share_dir/VERSION"
@@ -118,6 +129,13 @@ uninstall() {
     remove_dir_if_empty "$prefix/share/doc"
     remove_dir_if_empty "$prefix/share"
     remove_dir_if_empty "$bin_dir"
+}
+
+refresh_icon_cache() {
+    # Only where a cache already exists (a system prefix): a fresh ~/.local theme needs none. A failure is not an install failure.
+    if [ -f "$icon_dir/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t "$icon_dir" >/dev/null 2>&1 || :
+    fi
 }
 
 refresh_desktop_database() {
@@ -149,6 +167,13 @@ if [ "$with_desktop" = yes ]; then
     mkdir -p "$app_dir"
     copy_file "$here/share/applications/lcod-desktop.desktop" "$app_dir/lcod-desktop.desktop"
     chmod 644 "$app_dir/lcod-desktop.desktop"
+    for icon in "$here"/share/icons/hicolor/*/apps/lcod.*; do
+        [ -f "$icon" ] || continue
+        rel=${icon#"$here"/share/icons/hicolor/}
+        mkdir -p "$icon_dir/${rel%/*}"
+        copy_file "$icon" "$icon_dir/$rel"
+        chmod 644 "$icon_dir/$rel"
+    done
 fi
 for file in "$here"/share/doc/lcod/*; do
     [ -f "$file" ] || continue
@@ -161,6 +186,7 @@ echo
 echo "installed Lcod $version in $prefix"
 if [ "$with_desktop" = yes ]; then
     refresh_desktop_database
+    refresh_icon_cache
 fi
 
 case ":${PATH:-}:" in

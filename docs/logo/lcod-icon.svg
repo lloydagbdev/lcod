@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Lcod app icon: white mark on black">
+  <rect width="128" height="128" rx="24" fill="#000000"/>
+  <g fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+    <path d="M42 24H22V104H42"/>
+    <path d="M86 24H106V104H86"/>
+  </g>
+  <circle cx="64" cy="64" r="20" fill="none" stroke="#ffffff" stroke-width="12"/>
+</svg>

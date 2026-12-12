@@ -2790,7 +2790,8 @@ pub fn main(init: std.process.Init) !void {
     app.spawn = shell.spawn();
     try gris.run(Desktop, &app, init, .{
         .title = "lcod",
-        .app_id = "lcod",
+        // the desktop entry is lcod-desktop.desktop: Wayland and the launchers match the window to it (and its icon) by this name
+        .app_id = "lcod-desktop",
         .env_prefix = "LCOD",
         .width = 800,
         .height = 520,

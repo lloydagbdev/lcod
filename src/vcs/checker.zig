@@ -72,10 +72,15 @@ pub const Checker = struct {
 
     /// Whether git ignores the file at the absolute path `abs`. False when there is no repository, or the path is not inside it.
     pub fn isIgnored(c: *Checker, abs: []const u8) bool {
-        return c.check(abs) catch false; // out of memory: not hiding is the wrong way to fail, but a question that cannot be answered is not worth the editor
+        return c.check(abs, false) catch false; // out of memory: not hiding is the wrong way to fail, but a question that cannot be answered is not worth the editor
     }
 
-    fn check(c: *Checker, abs: []const u8) std.mem.Allocator.Error!bool {
+    /// The same for a directory: a pattern that ends in a slash (`zig-out/`) names directories only, so it must be asked as one.
+    pub fn isIgnoredDir(c: *Checker, abs: []const u8) bool {
+        return c.check(abs, true) catch false;
+    }
+
+    fn check(c: *Checker, abs: []const u8, is_dir: bool) std.mem.Allocator.Error!bool {
         try c.refresh();
         if (!c.searched) {
             c.searched = true;
@@ -84,7 +89,14 @@ pub const Checker = struct {
         const repo = c.repo orelse return false;
         if (abs.len <= repo.root.len or !std.mem.startsWith(u8, abs, repo.root) or abs[repo.root.len] != '/') return false;
         const rel = abs[repo.root.len + 1 ..];
-        if (c.answers.get(rel)) |known| return known;
+        // A directory's answer is kept under its name and a slash, apart from a file of the same name.
+        var key_buf: [std.fs.max_path_bytes + 1]u8 = undefined;
+        const asked: []const u8 = if (is_dir and rel.len < std.fs.max_path_bytes) blk: {
+            @memcpy(key_buf[0..rel.len], rel);
+            key_buf[rel.len] = '/';
+            break :blk key_buf[0 .. rel.len + 1];
+        } else rel;
+        if (c.answers.get(asked)) |known| return known;
 
         // the rules in the order git applies them: global, info/exclude, then the .gitignore of each directory from the root down to the file's
         var rules: std.ArrayList(ignore.Rule) = .empty;
@@ -107,13 +119,13 @@ pub const Checker = struct {
             dir_end = next;
             search = next + 1;
         }
-        const answer = ignore.ignored(rules.items, rel, false);
+        const answer = ignore.ignored(rules.items, rel, is_dir);
         if (c.answers.count() >= max_answers) {
             var ai = c.answers.iterator();
             while (ai.next()) |e| c.gpa.free(e.key_ptr.*);
             c.answers.clearRetainingCapacity();
         }
-        const key = try c.gpa.dupe(u8, rel);
+        const key = try c.gpa.dupe(u8, asked);
         errdefer c.gpa.free(key);
         try c.answers.put(key, answer);
         return answer;

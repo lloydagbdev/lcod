@@ -140,6 +140,8 @@ pub const Ui = struct {
     /// The terminal's docks (`keymap.panes.DockState`); a host with its own layout (`pane_backend`) keeps its own and these are not used.
     docks: keymap.panes.DockState = .{},
     pane_gap: u32 = 1,
+    /// What each dock holds: its tabs and the one shown. Which dock is open, and how big, is the layout's.
+    dock_tabs: keymap.dock_tabs.Set = .{},
     /// The debug pane in the bottom dock (`debugSync`, `debugView`, `debugKey`): its section and cursor, the rows the core last gave, the version they were
     /// filled at, and what this Ui did to the dock (so it undoes only its own opening).
     debug_pane: keymap.debug_pane.Pane = .{},
@@ -174,6 +176,14 @@ pub const Ui = struct {
     debug_rows: usize = 10,
     /// How many rows the right dock's diff pane shows (set by the host that draws it, for its page keys).
     diff_rows: usize = 10,
+    /// The files tree (`filesSync`, `filesView`, `filesKey`): its model, how many rows the host shows (for the page keys), and the file the cursor last followed.
+    tree: keymap.files_pane.Pane = .{},
+    tree_rows: usize = 10,
+    /// Where the window editor drew each dock's tabs and rows last frame (pixels), so a click can say which tab or row it hit. Left zero by the terminal editor.
+    dock_geom: [3]DockGeom = @splat(.{}),
+    tree_followed: ?[]u8 = null,
+    /// What the open prompt of the tree is about (owned): the folder a new file goes in, or the path to move or delete.
+    tree_target: ?[]u8 = null,
     /// The agent pane's size in characters, as a host with its own layout last measured it (the window sets it when it draws the pane; its keys wrap and page by it).
     agent_cols: usize = 40,
     agent_rows: usize = 10,
@@ -261,18 +271,22 @@ pub const Ui = struct {
 
             // A session began: open the bottom dock unless the user already has it open, and give the focus back to the panes. One the user
             // opened stays the user's (it is not closed when the session ends).
+            const dd = ui.dock_tabs.dockOf(.debug) orelse .bottom;
             if (panel.active and !ui.debug_was_active) {
-                if (ui.dockOpen(.bottom)) {
+                if (ui.dockOpen(dd)) {
+                    // The user's dock stays theirs: only the tab changes (the dock is not closed when the session ends).
+                    _ = ui.dock_tabs.show(.debug);
                     ui.debug_opened = false;
                 } else {
-                    try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom });
+                    _ = ui.dock_tabs.show(.debug);
+                    try ui.paneAction(gpa, rt, .{ .dock_toggle = dd });
                     _ = ui.leaveDock(rt);
                     ui.debug_opened = true;
                 }
             } else if (!panel.active and ui.debug_was_active) {
                 // A session ended: close the dock this Ui opened for it, unless the user closed it first or it was open before.
-                if (ui.debug_opened and ui.dockOpen(.bottom))
-                    try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom });
+                if (ui.debug_opened and ui.dockOpen(dd))
+                    try ui.paneAction(gpa, rt, .{ .dock_toggle = dd });
                 ui.debug_opened = false;
             }
             ui.debug_was_active = panel.active;
@@ -289,7 +303,38 @@ pub const Ui = struct {
     /// The bottom dock is open: it shows the debug pane (its breakpoint list is the user's, so it needs no session; the other tabs say "not debugging").
     pub fn debugDockShown(ui: *Ui) bool {
         if (ui.debug_panel == null) return false;
-        return ui.dockOpen(.bottom);
+        return ui.panelShown(.debug);
+    }
+
+    /// Whether the panel is the tab its dock shows and the dock is open.
+    pub fn panelShown(ui: *Ui, p: keymap.dock_tabs.Panel) bool {
+        const d = ui.dock_tabs.dockOf(p) orelse return false;
+        return ui.dock_tabs.shown(d) == p and ui.dockOpen(d);
+    }
+
+    /// How many rows of contents the dock holding the panel has (0 when closed): what the panel's page keys use. One more than a dock's rectangle less its title when the dock has tabs: the tab strip is the title.
+    pub fn panelRows(ui: *Ui, p: keymap.dock_tabs.Panel) usize {
+        const d = ui.dock_tabs.dockOf(p) orelse return 0;
+        // The debug pane's first row is its sections, so the dock's tab strip (when it has one) takes a row of its contents; the others' title row is the strip.
+        const strip: usize = if (p == .debug and ui.dock_tabs.tabs(d).len >= 2) 1 else 0;
+        return ui.dockRows(d) -| strip;
+    }
+
+    /// Shows the panel: its tab is the one shown, its dock is open and has the focus.
+    pub fn showPanel(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, p: keymap.dock_tabs.Panel) !void {
+        const d = ui.dock_tabs.dockOf(p) orelse return;
+        _ = ui.dock_tabs.show(p);
+        if (p == .files and ui.tree.follow) try ui.treeFollow(gpa, rt, true);
+        if (ui.dockFocused() == d) return;
+        if (ui.dockOpen(d)) try ui.paneAction(gpa, rt, .{ .dock_toggle = d }); // hidden, to be shown with the focus
+        try ui.paneAction(gpa, rt, .{ .dock_toggle = d });
+    }
+
+    /// The command of a panel (`Alt+2` for the diff, `Alt+K i o` for the agent): shows the panel, or hides its dock when it is the tab shown.
+    pub fn togglePanel(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, p: keymap.dock_tabs.Panel) !void {
+        const d = ui.dock_tabs.dockOf(p) orelse return;
+        if (ui.panelShown(p)) return ui.paneAction(gpa, rt, .{ .dock_toggle = d });
+        try ui.showPanel(gpa, rt, p);
     }
 
     /// The pane's rows for a dock `rows` tall, in `frame`'s memory; null when `debugDockShown` is false.
@@ -304,7 +349,7 @@ pub const Ui = struct {
     pub fn debugOwnsKeys(ui: *Ui) bool {
         if (!ui.debugDockShown()) return false;
         const d = ui.dockFocused() orelse return false;
-        return d == .bottom;
+        return d == ui.dock_tabs.dockOf(.debug);
     }
 
     /// A key for the pane: moves the cursor, or runs the effect (`debug_inspect`, or the prompt for a watch / an expression). A no-op unless `debugOwnsKeys`.
@@ -334,7 +379,7 @@ pub const Ui = struct {
     /// Called each frame after `syncPanes`. While the right dock is open it makes the diff again when the core's `diffVersion` moved (another buffer, other text, another commit);
     /// while it is closed it keeps nothing (the diff is made from the text on demand, so a hidden pane costs no work and no memory).
     pub fn diffSync(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
-        if (!ui.dockOpen(.right)) {
+        if (!ui.panelShown(.diff)) {
             if (ui.diff_arena) |*a| a.deinit();
             ui.diff_arena = null;
             ui.diff_shown = null;
@@ -355,7 +400,7 @@ pub const Ui = struct {
 
     /// The right dock is open: it shows the diff pane.
     pub fn diffDockShown(ui: *Ui) bool {
-        return ui.dockOpen(.right);
+        return ui.panelShown(.diff);
     }
 
     /// The pane's rows for a dock `rows` tall, in `frame`'s memory; null when `diffDockShown` is false or the diff is not made yet.
@@ -369,7 +414,7 @@ pub const Ui = struct {
     pub fn diffOwnsKeys(ui: *Ui) bool {
         if (!ui.diffDockShown()) return false;
         const d = ui.dockFocused() orelse return false;
-        return d == .right;
+        return d == ui.dock_tabs.dockOf(.diff);
     }
 
     /// A key for the pane: moves the cursor, or goes to the line (the caret moves and the focus goes back to the panes), or reverts the hunk there (one undo step, the focus stays in the
@@ -389,6 +434,153 @@ pub const Ui = struct {
                 try rt.run(.vcs_revert_hunk);
             },
         }
+    }
+
+    // ---- the files tree ----
+
+    /// What a pointer needs to know of a dock the window drew: the height of its title strip, of a row, and the span of each tab on the strip, from the dock's left edge.
+    pub const DockGeom = struct {
+        title_h: f32 = 0,
+        line_h: f32 = 1,
+        tabs: usize = 0,
+        tab_x: [keymap.dock_tabs.max_tabs][2]f32 = @splat(.{ 0, 0 }),
+    };
+
+    /// A click in the window's dock `d`, at (`x`, `y`) from its top left corner: on the title strip it shows the tab under the pointer; below it, in the tree, it selects the row.
+    pub fn dockClick(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, d: keymap.panes.Dock, x: f32, y: f32) !void {
+        const g = ui.dock_geom[d.index()];
+        const tabs = ui.dock_tabs.tabs(d).slice();
+        if (y < g.title_h) {
+            for (tabs, 0..) |tab, i| {
+                if (i < g.tabs and x >= g.tab_x[i][0] and x < g.tab_x[i][1]) _ = ui.dock_tabs.show(tab);
+            }
+            return;
+        }
+        if (ui.dock_tabs.shown(d) != .files or g.line_h <= 0) return;
+        try ui.treeClick(gpa, rt, @intFromFloat((y - g.title_h) / g.line_h));
+    }
+
+    /// Called each frame after `syncPanes`. While the tree is shown it follows the file of the current buffer (when `follow` is on and the tree does not have the focus) and
+    /// builds again when the disk or git's status moved; while it is hidden it keeps no rows and the runtime stops watching its folders.
+    pub fn treeSync(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+        if (!ui.panelShown(.files)) {
+            if (ui.tree.arena != null) ui.tree.hide(rt);
+            if (ui.tree_followed) |f| gpa.free(f);
+            ui.tree_followed = null;
+            return;
+        }
+        const focused = ui.dockFocused() == ui.dock_tabs.dockOf(.files);
+        // Just shown (by any key): the cursor starts on the current file; after that it follows the buffer only while the tree has no focus.
+        if (ui.tree.follow and (!focused or ui.tree.arena == null)) try ui.treeFollow(gpa, rt, false);
+        _ = try ui.tree.sync(gpa, rt);
+    }
+
+    /// The path of the current buffer's file relative to the root, null when it has none or lies outside the root.
+    fn currentRelative(rt: *const editor.Runtime) ?[]const u8 {
+        const abs = rt.currentPath() orelse return null;
+        const rel = rt.nameFor(abs);
+        if (rel.ptr == abs.ptr) return null; // not inside the root
+        return rel;
+    }
+
+    /// The cursor goes to the current buffer's file, when it is another than the one last followed (or `force`).
+    fn treeFollow(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, force: bool) !void {
+        const rel = currentRelative(rt) orelse return;
+        if (!force) {
+            if (ui.tree_followed) |last| if (std.mem.eql(u8, last, rel)) return;
+        }
+        const kept = try gpa.dupe(u8, rel);
+        if (ui.tree_followed) |last| gpa.free(last);
+        ui.tree_followed = kept;
+        try ui.tree.reveal(gpa, rel);
+    }
+
+    /// The tree's rows for a dock `rows` tall, in `frame`'s memory; null when it is not shown.
+    pub fn treeView(ui: *Ui, frame: std.mem.Allocator, rows: usize) !?keymap.files_pane.View {
+        if (!ui.panelShown(.files)) return null;
+        ui.tree_rows = @max(1, rows);
+        return try ui.tree.view(frame, rows);
+    }
+
+    /// The dock that holds the tree has the focus and shows it: the host sends its keys to `treeKey`.
+    pub fn treeOwnsKeys(ui: *Ui) bool {
+        if (!ui.panelShown(.files)) return false;
+        const d = ui.dockFocused() orelse return false;
+        return d == ui.dock_tabs.dockOf(.files);
+    }
+
+    /// A key for the tree: moves, opens or closes a folder, opens a file in the panes (the focus goes there), shows what git ignores, or shows the current file. A no-op
+    /// unless `treeOwnsKeys`.
+    pub fn treeKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, k: keymap.files_pane.Key, rows: usize) !void {
+        if (!ui.treeOwnsKeys()) return;
+        switch (try ui.tree.key(gpa, k, rows)) {
+            .none => {},
+            .open => |path| {
+                const target = try gpa.dupe(u8, path);
+                defer gpa.free(target);
+                _ = try rt.open(target);
+                _ = ui.leaveDock(rt);
+            },
+            .reveal => try ui.treeFollow(gpa, rt, true),
+            .ask => |ask| try ui.treeAsk(gpa, ask),
+        }
+        _ = try ui.tree.sync(gpa, rt); // what the key changed shows at once
+    }
+
+    /// Opens the prompt for a change the tree asks for, remembering what it is about.
+    fn treeAsk(ui: *Ui, gpa: std.mem.Allocator, ask: keymap.files_pane.Ask) !void {
+        const target = try gpa.dupe(u8, ask.path);
+        if (ui.tree_target) |old| gpa.free(old);
+        ui.tree_target = target;
+        switch (ask.what) {
+            .new_file, .new_folder => {
+                const initial = if (target.len == 0) try gpa.dupe(u8, "") else try std.fmt.allocPrint(gpa, "{s}/", .{target});
+                defer gpa.free(initial);
+                try ui.prompt.show(gpa, if (ask.what == .new_file) .tree_new_file else .tree_new_folder, initial);
+            },
+            .rename => try ui.prompt.show(gpa, .tree_rename, target),
+            .delete => {
+                try ui.say(gpa, "delete {s}? y and Enter confirm, Esc cancels", .{target});
+                try ui.prompt.show(gpa, .tree_delete, "");
+            },
+        }
+    }
+
+    /// Enter in one of the tree's prompts: does the change on disk and shows the result in the tree.
+    fn treeAnswer(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, kind: keymap.Prompt.Kind, text: []const u8) !void {
+        const target = ui.tree_target orelse return;
+        switch (kind) {
+            .tree_new_file, .tree_new_folder => {
+                const name = std.mem.trim(u8, text, " ");
+                if (name.len == 0 or name[name.len - 1] == '/') return; // only the folder: no name was given
+                try rt.treeCreate(name, kind == .tree_new_folder);
+                try ui.tree.reveal(gpa, name);
+                if (kind == .tree_new_file) {
+                    _ = try rt.open(name);
+                    _ = ui.leaveDock(rt);
+                }
+            },
+            .tree_rename => {
+                const name = std.mem.trim(u8, text, " ");
+                if (name.len == 0) return;
+                try rt.treeRename(target, name);
+                try ui.tree.reveal(gpa, name);
+            },
+            .tree_delete => {
+                if (text.len > 0 and (text[0] == 'y' or text[0] == 'Y')) try rt.treeDelete(target);
+            },
+            else => {},
+        }
+        ui.tree.dirty = true;
+    }
+
+    /// A click on row `index` of what the tree shows (counted from the first drawn row): selects it, and opens a file or toggles a folder.
+    pub fn treeClick(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, index: usize) !void {
+        if (!ui.panelShown(.files)) return;
+        const at = ui.tree.top + index;
+        if (at >= ui.tree.rows.len) return;
+        try ui.tree.select(gpa, at);
+        try ui.treeKey(gpa, rt, .enter, ui.tree_rows);
     }
 
     // ---- the agent pane in the left dock ----
@@ -419,7 +611,7 @@ pub const Ui = struct {
 
     /// The left dock is open: it shows the agent pane.
     pub fn agentDockShown(ui: *Ui) bool {
-        return ui.dockOpen(.left);
+        return ui.panelShown(.agent);
     }
 
     /// The pane's lines for a dock `cols` wide and `rows` tall, in `frame`'s memory; null when `agentDockShown` is false or `agentSync` has not run since it opened.
@@ -445,7 +637,7 @@ pub const Ui = struct {
     pub fn agentOwnsKeys(ui: *Ui) bool {
         if (!ui.agentDockShown()) return false;
         const d = ui.dockFocused() orelse return false;
-        return d == .left;
+        return d == ui.dock_tabs.dockOf(.agent);
     }
 
     /// While the agent asks the person something (`AgentPanel.asking`), a typed `y`, `a` or `n` (either case) answers it instead of going to the prompt: allow, allow for the
@@ -539,10 +731,7 @@ pub const Ui = struct {
     fn reviewOpen(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
         const l = ui.listen orelse return ui.say(gpa, "no proposals here: an editor listens when an agent is set (LCOD_ACP) or with --listen", .{});
         const diff = l.diff(l.ctx, rt, gpa) orelse return ui.say(gpa, "no proposal is waiting", .{});
-        if (!ui.agentOwnsKeys()) {
-            if (ui.dockOpen(.left)) try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }); // hidden, to be shown with the focus
-            try ui.paneAction(gpa, rt, .{ .dock_toggle = .left });
-        }
+        if (!ui.agentOwnsKeys()) try ui.showPanel(gpa, rt, .agent);
         ui.reviewClose(gpa);
         ui.review_id = diff.id;
         ui.review_text = diff.text;
@@ -558,6 +747,9 @@ pub const Ui = struct {
 
     pub fn deinit(ui: *Ui, gpa: std.mem.Allocator) void {
         ui.reviewClose(gpa);
+        ui.tree.deinit(gpa);
+        if (ui.tree_followed) |f| gpa.free(f);
+        if (ui.tree_target) |t| gpa.free(t);
         if (ui.agent_arena) |*a| a.deinit();
         if (ui.diff_arena) |*a| a.deinit();
         if (ui.panes) |*p| p.deinit();
@@ -961,6 +1153,13 @@ pub const Ui = struct {
                     defer gpa.free(text);
                     pr.hide(gpa);
                     try rt.run(.{ .debug_inspect = .{ .program_input = text } });
+                },
+                .tree_new_file, .tree_new_folder, .tree_rename, .tree_delete => {
+                    const kind = pr.kind;
+                    const text = try gpa.dupe(u8, pr.text());
+                    defer gpa.free(text);
+                    pr.hide(gpa);
+                    try ui.treeAnswer(gpa, rt, kind, text);
                 },
                 .agent_model, .agent_command => {
                     const kind = pr.kind;
@@ -1425,8 +1624,11 @@ pub const Ui = struct {
                 .pane_exchange_up => try ui.paneAction(gpa, rt, .{ .exchange = .up }),
                 .pane_exchange_down => try ui.paneAction(gpa, rt, .{ .exchange = .down }),
                 .pane_move => try ui.paneMoveBegin(gpa, rt),
-                .diff_pane => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
-                .agent_pane => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
+                .diff_pane => try ui.togglePanel(gpa, rt, .diff),
+                .agent_pane => try ui.togglePanel(gpa, rt, .agent),
+                .files_pane => try ui.togglePanel(gpa, rt, .files),
+                .dock_tab_next => try ui.paneAction(gpa, rt, .{ .dock_tab = 1 }),
+                .dock_tab_previous => try ui.paneAction(gpa, rt, .{ .dock_tab = -1 }),
                 .dock_left => try ui.paneAction(gpa, rt, .{ .dock_toggle = .left }),
                 .dock_right => try ui.paneAction(gpa, rt, .{ .dock_toggle = .right }),
                 .dock_bottom => try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom }),
@@ -1453,6 +1655,8 @@ pub const Ui = struct {
         dock_toggle: keymap.panes.Dock,
         /// The focused dock's contents go to that dock (the focus follows them). Says so when no dock has the focus.
         dock_send: keymap.panes.Dock,
+        /// The focused dock (or, with the focus in the panes, the open dock on the left, right, then bottom that has tabs to step through) shows its next tab (1) or the previous one (-1).
+        dock_tab: i2,
     };
 
     /// A key while the `Alt+W` mode is on, as the host reads it.
@@ -1750,9 +1954,22 @@ pub const Ui = struct {
             },
             .dock_send => |to| {
                 const docks = layout.docks orelse return ui.say(gpa, "docks are not available here", .{});
-                if (docks.send(layout.ctx, to)) return;
+                const from = docks.focused(layout.ctx);
+                if (docks.send(layout.ctx, to)) {
+                    if (from) |f| ui.dock_tabs.swap(f, to);
+                    return;
+                }
                 if (docks.focused(layout.ctx) == null)
                     return ui.say(gpa, "no dock has the focus: nothing to send", .{});
+            },
+            .dock_tab => |delta| {
+                const d = ui.dockFocused() orelse {
+                    for (keymap.panes.Dock.all) |c| {
+                        if (ui.dockOpen(c) and ui.dock_tabs.step(c, delta)) return;
+                    }
+                    return ui.say(gpa, "no open dock has another tab to show", .{});
+                };
+                if (!ui.dock_tabs.step(d, delta)) return ui.say(gpa, "this dock has one tab only", .{});
             },
             .close => {
                 // A terminal has the focus: the host ends it and takes its pane out; never `view.close`.
@@ -2574,7 +2791,7 @@ pub const Ui = struct {
 
     /// Whether the agent's thread or models are being waited for: the host draws again when the core's `agentVersion` moves.
     pub fn agentWatching(ui: *Ui) bool {
-        return ui.models_wait or ui.dockOpen(.left);
+        return ui.models_wait or ui.agentDockShown();
     }
 
     /// `Alt+K a l`: asks the host to read the theme in force again (the request is its name). In the terminal: `themes are a window editor feature`. With no theme in force yet: `no theme to reload`.

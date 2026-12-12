@@ -655,6 +655,8 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .shell = .dock_left }, .keys = "Alt+1" },
     .{ .binding = .{ .shell = .dock_right }, .keys = "Alt+2" },
     .{ .binding = .{ .shell = .dock_bottom }, .keys = "Alt+3" },
+    .{ .binding = .{ .shell = .dock_tab_previous }, .keys = "Alt+," },
+    .{ .binding = .{ .shell = .dock_tab_next }, .keys = "Alt+." },
     .{ .binding = .{ .shell = .copy }, .keys = "Ctrl+C" },
     .{ .binding = .{ .shell = .cut }, .keys = "Ctrl+X" },
     .{ .binding = .{ .shell = .paste }, .keys = "Ctrl+V" },
@@ -706,6 +708,8 @@ fn shortcutKey(keys: []const u8) ?vaxis.Key {
         .{ .keys = "Alt+1", .key = .{ .codepoint = '1', .mods = alt } },
         .{ .keys = "Alt+2", .key = .{ .codepoint = '2', .mods = alt } },
         .{ .keys = "Alt+3", .key = .{ .codepoint = '3', .mods = alt } },
+        .{ .keys = "Alt+,", .key = .{ .codepoint = ',', .mods = alt } },
+        .{ .keys = "Alt+.", .key = .{ .codepoint = '.', .mods = alt } },
     };
     for (table) |t| if (std.mem.eql(u8, t.keys, keys)) return t.key;
     return null;
@@ -852,6 +856,7 @@ pub fn draw(win: vaxis.Window, rt: *editor.Runtime, snaps: *Snaps, ui: *keymap.U
     try ui.debugSync(snaps.gpa, rt); // may open or close the bottom dock: the docks below are placed after it
     try ui.diffSync(snaps.gpa, rt); // the diff of the right dock, made again when the text or the commit moved
     try ui.agentSync(snaps.gpa, rt); // the thread of the left dock, taken again when the agent said something
+    try ui.treeSync(snaps.gpa, rt); // the files tree, built again when the disk or git's status moved
 
     // The list, when one is open, is drawn over the bottom of the panes' area (not over their bars): the focused pane is snapshotted with the
     // rows above it, so the core keeps the caret (and the line it opened) off the rows the list covers.
@@ -1299,19 +1304,36 @@ fn drawDock(win: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, dock: k
     // No background of its own: a dock sits on the terminal's background like the buffer views (the seams separate it from them).
     var title = globalToneStyle(.name, look); // the pane bar's name colour, no background of its own
     if (!dock.focused) title.dim = true;
-    if (dock.dock == .bottom and ui.debugDockShown()) {
-        try drawDebugPane(box, ui, frame, dock.focused, look);
+    // A dock with several tabs has the strip of them on its first row, and the panel below it.
+    const tabs = ui.dock_tabs.tabs(dock.dock).slice();
+    const multi = tabs.len >= 2;
+    var body = box;
+    if (multi) {
+        try drawTabStrip(box.child(.{ .height = 1 }), ui, frame, dock, look);
+        body = box.child(.{ .y_off = 1, .height = if (box.height > 1) box.height - 1 else 0 });
+    }
+    const shown = ui.dock_tabs.shown(dock.dock);
+    if (shown == .debug and ui.debugDockShown()) {
+        try drawDebugPane(body, ui, frame, dock.focused, look);
         return;
     }
-    if (dock.dock == .right and ui.diffDockShown()) {
-        try drawDiffPane(box, ui, frame, dock.focused, look);
+    if (shown == .files and ui.panelShown(.files)) {
+        try drawFilesPane(body, ui, frame, dock.focused, look, !multi);
         return;
     }
-    if (dock.dock == .left and ui.agentDockShown()) {
-        try drawAgentPane(box, ui, frame, dock.focused, look);
+    if (shown == .diff and ui.diffDockShown()) {
+        try drawDiffPane(body, ui, frame, dock.focused, look, !multi);
         return;
     }
-    _ = box.child(.{ .height = 1 }).print(&.{.{ .text = switch (dock.dock) {
+    if (shown == .agent and ui.agentDockShown()) {
+        try drawAgentPane(body, ui, frame, dock.focused, look, !multi);
+        return;
+    }
+    if (multi) {
+        if (body.height > 0) _ = body.child(.{ .height = 1 }).print(&.{.{ .text = " empty", .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
+        return;
+    }
+    _ = box.child(.{ .height = 1 }).print(&.{.{ .text = if (shown) |p| try std.fmt.allocPrint(frame, " {s}", .{p.label()}) else switch (dock.dock) {
         .left => " left",
         .right => " right",
         .bottom => " bottom",
@@ -1355,16 +1377,17 @@ fn drawDebugPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, fo
 
 /// The diff pane in the right dock: a title row, then the rows below it, each `old new sign text` (the numbers dim, an added line green, a removed one red, a hunk header in
 /// the name colour); the cursor's row is marked (reverse video) only while the dock has the focus. What there is to show is the shared model's (`keymap.diff_pane`).
-fn drawDiffPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look) !void {
-    const rows: usize = if (box.height > 1) box.height - 1 else 0;
+fn drawDiffPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look, titled: bool) !void {
+    const top: usize = if (titled) 1 else 0; // the row a tab strip takes is not this pane's
+    const rows: usize = if (box.height > top) box.height - top else 0;
     ui.diff_rows = @max(1, rows);
     var title = globalToneStyle(.name, look);
     if (!focused) title.dim = true;
-    _ = box.child(.{ .height = 1 }).print(&.{.{ .text = " diff", .style = title }}, .{ .wrap = .none });
+    if (titled) _ = box.child(.{ .height = 1 }).print(&.{.{ .text = " diff", .style = title }}, .{ .wrap = .none });
     if (rows == 0) return;
     const v = (try ui.diffView(frame, rows)) orelse return;
     if (v.lines.len == 0) {
-        _ = box.child(.{ .y_off = 1, .height = 1 }).print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{v.note}), .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
+        _ = box.child(.{ .y_off = @intCast(top), .height = 1 }).print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{v.note}), .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
         return;
     }
     for (v.lines, 0..) |line, i| {
@@ -1376,7 +1399,7 @@ fn drawDiffPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, foc
             .dim => globalToneStyle(.dim, look),
         };
         if (line.cursor and focused) style.reverse = true;
-        const row = box.child(.{ .y_off = @intCast(i + 1), .height = 1 });
+        const row = box.child(.{ .y_off = @intCast(i + top), .height = 1 });
         const text = if (line.sign == '@')
             try std.fmt.allocPrint(frame, " {s}", .{line.text})
         else
@@ -1389,13 +1412,16 @@ fn drawDiffPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, foc
 /// `keymap.agent_pane` says what they are); the caret sits at the end of the prompt while the dock has the focus. The tones are the pane's
 /// own: what the person sent is bold, a thought, a note and the status are dim, a tool call takes the name colour, and the agent's own text
 /// and the prompt are plain.
-fn drawAgentPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look) !void {
-    const rows: usize = if (box.height > 1) box.height - 1 else 0;
+fn drawAgentPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look, titled: bool) !void {
+    const top: usize = if (titled) 1 else 0; // the row a tab strip takes is not this pane's
+    const rows: usize = if (box.height > top) box.height - top else 0;
     var title = globalToneStyle(.name, look);
     if (!focused) title.dim = true;
-    const title_row = box.child(.{ .height = 1 });
-    title_row.clear();
-    _ = title_row.print(&.{.{ .text = " agent", .style = title }}, .{ .wrap = .none });
+    if (titled) {
+        const title_row = box.child(.{ .height = 1 });
+        title_row.clear();
+        _ = title_row.print(&.{.{ .text = " agent", .style = title }}, .{ .wrap = .none });
+    }
     if (rows == 0) {
         if (focused) box.hideCursor();
         return;
@@ -1415,25 +1441,101 @@ fn drawAgentPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, fo
             .removed => .{ .fg = .{ .index = 1 } },
             .normal, .agent, .prompt => .{},
         };
-        const row = box.child(.{ .y_off = @intCast(i + 1), .height = 1 });
+        const row = box.child(.{ .y_off = @intCast(i + top), .height = 1 });
         // The model pads and shrinks its lines (a status that ends, a thread that is dropped): clear the row so no older text stays.
         row.clear();
         _ = row.print(&.{.{ .text = line.text, .style = style }}, .{ .wrap = .none });
     }
     // The prompt's caret, on the last row: the terminal's own cursor while the dock has the focus.
     if (focused) {
-        if (v.caret_col < cols) box.showCursor(@intCast(v.caret_col), @intCast(rows)) else box.hideCursor();
+        if (v.caret_col < cols) box.showCursor(@intCast(v.caret_col), @intCast(top + rows - 1)) else box.hideCursor();
     }
 }
 
-/// The left dock's width and the rows the agent pane's contents have: what its keys wrap and page by.
+/// The files tree: a title row (when the dock has no tab strip), then the rows: indent, folder glyph, name, and at the right edge git's mark. The cursor's row is marked
+/// (reverse video) only while the dock has the focus. What there is to show is the shared model's (`keymap.files_pane`).
+fn drawFilesPane(box: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, focused: bool, look: chrome.Look, titled: bool) !void {
+    const top: usize = if (titled) 1 else 0;
+    const rows: usize = if (box.height > top) box.height - top else 0;
+    var title = globalToneStyle(.name, look);
+    if (!focused) title.dim = true;
+    if (titled) _ = box.child(.{ .height = 1 }).print(&.{.{ .text = " files", .style = title }}, .{ .wrap = .none });
+    if (rows == 0) return;
+    const v = (try ui.treeView(frame, rows)) orelse return;
+    if (v.lines.len == 0) {
+        _ = box.child(.{ .y_off = @intCast(top), .height = 1 }).print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{v.note}), .style = globalToneStyle(.dim, look) }}, .{ .wrap = .none });
+        return;
+    }
+    for (v.lines, 0..) |line, i| {
+        var style = filesToneStyle(line.tone, look);
+        var mark_style = filesToneStyle(line.mark_tone, look);
+        if (line.cursor and focused) {
+            style.reverse = true;
+            mark_style.reverse = true;
+        }
+        const row = box.child(.{ .y_off = @intCast(i + top), .height = 1 });
+        row.clear();
+        if (line.cursor and focused) row.fill(.{ .style = .{ .reverse = true } });
+        _ = row.print(&.{.{ .text = try std.fmt.allocPrint(frame, " {s}", .{line.text}), .style = style }}, .{ .wrap = .none });
+        if (line.mark.len > 0 and row.width > 3) {
+            _ = row.child(.{ .x_off = @intCast(row.width - 2), .width = 1, .height = 1 }).print(&.{.{ .text = line.mark, .style = mark_style }}, .{ .wrap = .none });
+        }
+    }
+}
+
+fn filesToneStyle(tone: keymap.files_pane.Tone, look: chrome.Look) vaxis.Style {
+    return switch (tone) {
+        .normal => .{},
+        .folder => globalToneStyle(.name, look),
+        .dim => globalToneStyle(.dim, look),
+        .modified => .{ .fg = .{ .index = 3 } },
+        .added => .{ .fg = .{ .index = 2 } },
+        .deleted => .{ .fg = .{ .index = 1 } },
+        .conflicted => globalToneStyle(.bad, look),
+    };
+}
+
+/// The tree's key for a terminal key, or null: the arrows, Home/End, the page keys and Enter, and its letters (`keymap.files_pane.Pane.charKey`).
+fn treeKeyOf(key: vaxis.Key) ?keymap.files_pane.Key {
+    const none: vaxis.Key.Modifiers = .{};
+    if (key.matches(vaxis.Key.up, none)) return .up;
+    if (key.matches(vaxis.Key.down, none)) return .down;
+    if (key.matches(vaxis.Key.left, none)) return .left;
+    if (key.matches(vaxis.Key.right, none)) return .right;
+    if (key.matches(vaxis.Key.page_up, none)) return .page_up;
+    if (key.matches(vaxis.Key.page_down, none)) return .page_down;
+    if (key.matches(vaxis.Key.home, none)) return .home;
+    if (key.matches(vaxis.Key.end, none)) return .end;
+    if (key.matches(vaxis.Key.enter, none)) return .enter;
+    if (key.matches(vaxis.Key.delete, none)) return .delete;
+    if (key.matches(vaxis.Key.f2, none)) return .rename;
+    if (typedLetter(key)) |cp| return keymap.files_pane.Pane.charKey(cp);
+    return null;
+}
+
+/// The width of the dock that holds the agent pane and the rows its contents have: what its keys wrap and page by.
 fn agentDockSize(ui: *keymap.Ui) struct { cols: usize, rows: usize } {
     var buf: [3]keymap.Ui.PlacedDock = undefined;
     var cols: usize = 0;
+    const holder = ui.dock_tabs.dockOf(.agent);
     for (ui.placedDocks(&buf)) |p| {
-        if (p.dock == .left) cols = p.rect.w;
+        if (p.dock == holder) cols = p.rect.w;
     }
-    return .{ .cols = cols, .rows = ui.dockRows(.left) };
+    return .{ .cols = cols, .rows = ui.panelRows(.agent) };
+}
+
+/// The tabs of a dock on one row: the shown one in the name colour (bold), the others dim; the dock's own dimming when it has no focus.
+fn drawTabStrip(row: vaxis.Window, ui: *keymap.Ui, frame: std.mem.Allocator, dock: keymap.Ui.PlacedDock, look: chrome.Look) !void {
+    row.clear();
+    var segs: std.ArrayList(vaxis.Segment) = .empty;
+    const shown = ui.dock_tabs.shown(dock.dock);
+    for (ui.dock_tabs.tabs(dock.dock).slice()) |p| {
+        var style = if (p == shown) globalToneStyle(.name, look) else globalToneStyle(.dim, look);
+        if (p == shown) style.bold = true;
+        if (!dock.focused) style.dim = true;
+        try segs.append(frame, .{ .text = try std.fmt.allocPrint(frame, " {s}", .{p.label()}), .style = style });
+    }
+    _ = row.print(segs.items, .{ .wrap = .none });
 }
 
 /// The agent pane's key for a terminal key, or null: Enter, Backspace, Ctrl+U (clear the prompt), the page keys, End and Ctrl+C (cancel
@@ -1889,6 +1991,10 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         try ui.paneAction(gpa, rt, .{ .dock_toggle = .right });
     } else if (key.matches('3', .{ .alt = true })) {
         try ui.paneAction(gpa, rt, .{ .dock_toggle = .bottom });
+    } else if (key.matches(',', .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .dock_tab = -1 });
+    } else if (key.matches('.', .{ .alt = true })) {
+        try ui.paneAction(gpa, rt, .{ .dock_tab = 1 });
     } else if (key.matches('1', .{ .alt = true, .shift = true }) or key.matches('!', .{ .alt = true })) {
         // Alt+Shift+1 on a US layout arrives as Alt+!, without Shift (as other characters on other layouts: the leader's `Alt+K w o l` always works)
         try ui.paneAction(gpa, rt, .{ .dock_send = .left });
@@ -1947,9 +2053,11 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         // Esc left a dock, dismissed a hover box or ended the search; the carets are left alone
     } else if (ui.debugOwnsKeys()) {
         // The debug pane is in the focused dock: its keys are the pane's, the rest goes nowhere (as in an empty dock)
-        if (debugKeyOf(key)) |k| try ui.debugKey(gpa, rt, k, ui.dockRows(.bottom));
+        if (debugKeyOf(key)) |k| try ui.debugKey(gpa, rt, k, ui.panelRows(.debug));
+    } else if (ui.treeOwnsKeys()) {
+        if (treeKeyOf(key)) |k| try ui.treeKey(gpa, rt, k, ui.tree_rows);
     } else if (ui.diffOwnsKeys()) {
-        if (diffKeyOf(key)) |k| try ui.diffKey(gpa, rt, k, ui.dockRows(.right));
+        if (diffKeyOf(key)) |k| try ui.diffKey(gpa, rt, k, ui.panelRows(.diff));
     } else if (ui.agentOwnsKeys()) {
         // The agent pane is in the focused dock: its keys edit and send the prompt; nothing else reaches a buffer.
         const size = agentDockSize(ui);
@@ -2026,6 +2134,7 @@ test "with a dock focused, typed text, Enter, Backspace, Delete and a paste reac
     defer ui.deinit(gpa);
     ui.setPaneArea(.{ .x = 0, .y = 0, .w = 40, .h = 10 }, 1);
     try ui.syncPanes(gpa, &rt);
+    ui.dock_tabs.docks[keymap.panes.Dock.left.index()].len = 0; // a dock that holds nothing (the tree has keys of its own)
     try ui.runBinding(gpa, &rt, .{ .shell = .dock_left });
     try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), ui.dockFocused());
 
@@ -2144,10 +2253,33 @@ pub const State = struct {
             if (r.w == 0 or r.h == 0) continue;
             if (x >= r.x and x < r.x +| r.w and y >= r.y and y < r.y +| r.h) {
                 st.ui.docks.focus = p.dock;
+                st.clickInDock(p, x, y) catch {};
                 return true;
             }
         }
         return false;
+    }
+
+    /// A click at (`x`, `y`) in the dock `p`: on the tab strip it shows the tab under the pointer, in the tree it selects the row and opens it.
+    fn clickInDock(st: *State, p: keymap.Ui.PlacedDock, x: u32, y: u32) !void {
+        const tabs = st.ui.dock_tabs.tabs(p.dock).slice();
+        const multi = tabs.len >= 2;
+        if (y < p.rect.y) return;
+        const line = y - p.rect.y;
+        if (multi and line == 0) {
+            var at: u32 = p.rect.x;
+            for (tabs) |tab| {
+                const width: u32 = @intCast(tab.label().len + 1);
+                if (x >= at and x < at + width) {
+                    _ = st.ui.dock_tabs.show(tab);
+                    return;
+                }
+                at += width;
+            }
+            return;
+        }
+        if (line == 0 or st.ui.dock_tabs.shown(p.dock) != .files) return;
+        try st.ui.treeClick(st.gpa, st.rt, line - 1);
     }
 
     /// Whether a wheel report is over the hover box: the box's cells are the focused pane's (cells and rows of its text area).

@@ -39,8 +39,8 @@ editors**, and that works the same in a terminal and in a window.
 | Language servers | done: diagnostics, completion, hover, definition, references, format, rename, code actions; `codeAction/resolve` left |
 | Debugger | done: launch files, breakpoints with conditions and logpoints, the pane (stack, variables, watch, console, output); threads' rows, inline values and adapters beyond `lldb-dap` left |
 | Version control | done: marks, branch, revert, changed files, blame, the unified diff pane; stage and commit **undecided**; inline and side-by-side diff left |
-| Terminal editor | daily-usable; panes, docks, pickers, palette, the agent pane |
-| Desktop editor | parity with the terminal except the agent pane; integrated terminal pane (first version) |
+| Terminal editor | daily-usable; panes, docks with tabs (files tree, agent, diff, debug), pickers, palette |
+| Desktop editor | parity with the terminal (the files tree and the dock tabs are untried on a real display); integrated terminal pane (first version) |
 | Agents | the ACP client, the runtime's thread and the terminal pane are in (read-only); see the Agents track |
 | Release | not started (0.0.1ab is the current line) |
 
@@ -54,7 +54,7 @@ Each track has **Now** (in progress or next to start), **Next** (decided, in ord
 Built: `src/acp` (the protocol as a state machine, a process on pipes, one JSON message per line), the fake agent and its tests; `src/editor/runtime_agent.zig`
 (`LCOD_ACP` names the agent, started on the first message; `LCOD_ACP_MODEL` asks it for a model with `session/set_config_option` or `session/set_model`; text,
 thoughts and tool calls stream into a read-only thread; permission requests and writes are refused; `fs/read_text_file` answers from the open buffer, inside
-the root); the shared pane model (`keymap/agent_pane.zig`) and the terminal editor's left dock (`Alt+K i o`, `i c`, `i n`; Esc stops a turn).
+the root); the shared pane model (`keymap/agent_pane.zig`) and the terminal editor's right dock, first tab (`Alt+K i o`, `i c`, `i n`; Esc stops a turn).
 The editor listens when an agent is set and hands it `lcod-mcp` in `session/new`: read tools (`get_workspace`, `list_buffers`, `read_buffer`, `get_selection`,
 `get_diagnostics`, `get_marks`, `get_changes`, `get_events`), `propose_edit` / `list_proposals` / `withdraw_proposal` (the person reviews with `Alt+K i v`,
 accepts with `i y`, rejects with `i x`), and `add_mark` / `remove_mark` (marks carry author, kind, status and time; `marks.zon` is version 2). The message
@@ -83,7 +83,7 @@ context is one line. Tried against the real `opencode acp` (model setting and a 
 Ranked by how often it would be felt. Details of what exists are in STATUS.md ("Toward daily use").
 
 - **Editing and navigation:** soft wrap, folds and indent guides (the design has them in the view layer); text objects; direct key bindings such as `Ctrl+S`
-  (leader chords are done); a file tree and tabs (the pickers cover opening files, so this weighs less); the layout saved in the session (splits, docks).
+  (leader chords are done); editor tabs (the pickers cover opening files, so this weighs less); the layout saved in the session (splits, docks).
 - **Debugger:** the thread list's rows in the pane; variable values inline at the stopped line; adapters beyond `lldb-dap` (Go, Python, C#, JavaScript);
   the `launch.json` converter; a per-language debugger line in the health report.
 - **Version control:** the decision on staging and committing (the design keeps the editor from writing to the index); inline and side-by-side diff;

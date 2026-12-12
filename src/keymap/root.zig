@@ -30,10 +30,14 @@ pub const hover = @import("hover.zig");
 /// The left mouse button: clicks, double and triple clicks, drags.
 /// The tree of panes: where each view is drawn, who is next to whom, split, close, resize, exchange (pure geometry; both editors use it).
 pub const panes = @import("panes.zig");
+/// What each dock holds: its tabs and the one shown (pure; both editors use it through `Ui`).
+pub const dock_tabs = @import("dock_tabs.zig");
 /// The debug pane's model: sections, rows, the cursor and what a key does (pure; both editors draw it).
 pub const debug_pane = @import("debug_pane.zig");
 pub const agent_pane = @import("agent_pane.zig");
 pub const diff_pane = @import("diff_pane.zig");
+/// The files tree's model: rows, cursor, open folders, git marks (pure; both editors draw it).
+pub const files_pane = @import("files_pane.zig");
 /// The user's markers, as a list to choose from.
 pub const marks = @import("marks.zig");
 /// The changed files (git), as a list to choose from.
@@ -166,6 +170,11 @@ pub const Shell = enum {
     diff_pane,
     /// The agent pane in the left dock: show it (and give it the focus) or hide it.
     agent_pane,
+    /// The files tree (a dock's tab): show it and give it the focus, or hide it.
+    files_pane,
+    /// The focused dock shows its next / previous tab.
+    dock_tab_next,
+    dock_tab_previous,
     dock_left,
     dock_right,
     dock_bottom,
@@ -220,6 +229,7 @@ pub const root: []const Entry = &.{
             .{ .key = 'p', .label = "full path", .node = .{ .run = .{ .shell = .copy_path } } },
             .{ .key = 'y', .label = "path from the root", .node = .{ .run = .{ .shell = .copy_relative_path } } },
         } } },
+        .{ .key = 'x', .label = "files tree", .node = .{ .run = .{ .shell = .files_pane } } },
         .{ .key = 'w', .label = "watch the disk (on/off)", .node = .{ .run = .{ .editor = "file.disk_checks" } } },
     } } },
     .{ .key = 'b', .label = "buffers", .node = .{ .menu = &.{
@@ -360,6 +370,8 @@ pub const root: []const Entry = &.{
             .{ .key = 'l', .label = "left", .node = .{ .run = .{ .shell = .dock_left } } },
             .{ .key = 'r', .label = "right", .node = .{ .run = .{ .shell = .dock_right } } },
             .{ .key = 'b', .label = "bottom", .node = .{ .run = .{ .shell = .dock_bottom } } },
+            .{ .key = 'n', .label = "next tab", .node = .{ .run = .{ .shell = .dock_tab_next } } },
+            .{ .key = 'p', .label = "previous tab", .node = .{ .run = .{ .shell = .dock_tab_previous } } },
         } } },
         .{ .key = 'o', .label = "send dock to", .node = .{ .menu = &.{
             .{ .key = 'l', .label = "left", .node = .{ .run = .{ .shell = .dock_send_left } } },
@@ -452,6 +464,9 @@ pub fn shellLabel(s: Shell) []const u8 {
         .pane_split_down => "Split pane down",
         .diff_pane => "Diff view",
         .agent_pane => "Agent pane",
+        .files_pane => "Files tree",
+        .dock_tab_next => "Next dock tab",
+        .dock_tab_previous => "Previous dock tab",
         .terminal_open => "Open terminal",
         .terminal_lock => "Lock terminal input",
         .dock_left => "Left dock",
@@ -536,6 +551,9 @@ pub fn shellDescription(s: Shell) []const u8 {
         .pane_split_up => "Show the current buffer in a new pane on the up of this one.",
         .pane_split_down => "Show the current buffer in a new pane on the down of this one.",
         .diff_pane => "Show the current file against its last commit in the right dock (hunks with context), or hide it. In it: Up/Down, PageUp/PageDown, n and p for the next and previous hunk, Enter goes to the line, r reverts the hunk.",
+        .files_pane => "Show the files tree in the left dock and give it the focus, or hide it. Up/Down move, Right opens a folder and Left closes it, Enter opens the file, i shows or hides what git ignores. Files git sees as changed are marked.",
+        .dock_tab_next => "The focused dock shows its next tab (with no dock focused, the first open dock with several).",
+        .dock_tab_previous => "The focused dock shows its previous tab.",
         .agent_pane => "Show the agent pane in the left dock and give it the focus, or hide it. Type a message and press Enter to send it; Esc stops a running turn. Needs LCOD_ACP to name an agent.",
         .dock_left => "Show the left dock, or hide it when it is shown. A dock is empty until something is put in it.",
         .dock_right => "Show the right dock, or hide it when it is shown. A dock is empty until something is put in it.",
@@ -1072,6 +1090,9 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wdl", .runs = "shell:dock_left" },
     .{ .chord = "wdr", .runs = "shell:dock_right" },
     .{ .chord = "wdb", .runs = "shell:dock_bottom" },
+    .{ .chord = "wdn", .runs = "shell:dock_tab_next" },
+    .{ .chord = "wdp", .runs = "shell:dock_tab_previous" },
+    .{ .chord = "fx", .runs = "shell:files_pane" },
     .{ .chord = "wol", .runs = "shell:dock_send_left" },
     .{ .chord = "wor", .runs = "shell:dock_send_right" },
     .{ .chord = "wob", .runs = "shell:dock_send_bottom" },
@@ -1203,12 +1224,15 @@ test {
 }
 
 test {
+    _ = @import("dock_tabs.zig");
     _ = @import("panes_test.zig");
     _ = @import("ui_panes_test.zig");
     _ = @import("ui_docks_test.zig");
     _ = @import("docks_extra_test.zig");
     _ = @import("debug_pane_test.zig");
     _ = @import("diff_pane_test.zig");
+    _ = @import("files_pane_test.zig");
+    _ = @import("ui_tree_test.zig");
     _ = @import("agent_pane_test.zig");
     _ = @import("ui_agent_pane_test.zig");
     _ = @import("changed_test.zig");

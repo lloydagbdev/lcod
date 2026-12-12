@@ -55,6 +55,7 @@ const runtime_search = @import("runtime_search.zig");
 const runtime_read = @import("runtime_read.zig");
 const runtime_edit = @import("runtime_edit.zig");
 const runtime_vcs = @import("runtime_vcs.zig");
+const runtime_tree = @import("runtime_tree.zig");
 const watcher = @import("watcher.zig");
 const atomic_write = @import("atomic_write.zig");
 const eol = @import("eol.zig");
@@ -152,6 +153,8 @@ pub const Runtime = struct {
     agent: runtime_agent.State = .{},
     /// Version control: the branch, and the committed text and change marks of the open files. Off unless the host turns it on: see `runtime_vcs.zig`.
     vcs: runtime_vcs.State = .{},
+    /// What the files tree reads and the directory watcher is given for it (`runtime_tree.zig`).
+    tree: runtime_tree.State = .{},
     /// The user's marks of the project and the file they are kept in: see `runtime_marks.zig`.
     marks: runtime_marks.State = .{},
     /// Copies of unsaved text, kept against a crash. Off until `recoverEnable`: see `runtime_recover.zig`.
@@ -213,6 +216,7 @@ pub const Runtime = struct {
         rt.dap.deinit(rt.gpa);
         rt.agent.deinit(rt.gpa);
         rt.vcs.deinit(rt.gpa);
+        rt.tree.deinit(rt.gpa);
         rt.marks.deinit(rt.gpa);
         rt.recovery.deinit(rt.gpa, rt.io);
         rt.syn.deinit(rt.gpa);
@@ -1206,9 +1210,10 @@ pub const Runtime = struct {
         try rt.serviceLsp(); // servers are listened to at every call: one poll of a pipe when there is nothing
         // One read of the watcher per poll: the disk check and version control read the same answer.
         rt.watch_changed = false;
-        if (rt.watch.active() and (rt.settings.disk_checks or rt.vcs.enabled)) {
+        if (rt.watch.active() and (rt.settings.disk_checks or rt.vcs.enabled or rt.tree.dirs.items.len > 0)) {
             rt.syncWatch();
             rt.watch_changed = rt.watch.take();
+            if (rt.watch_changed) runtime_tree.touched(rt);
         }
         try runtime_recover.service(rt); // before the disk check's early return: it has its own times
         try rt.serviceVcs(); // the branch, and the marks once the text is quiet (nothing at all when it is off)
@@ -1223,6 +1228,7 @@ pub const Runtime = struct {
             if (!due) return;
         }
         rt.last_poll = now;
+        runtime_tree.touched(rt); // the safety net's turn: a tree looks again
         if (rt.settings.disk_checks) try rt.check();
     }
 
@@ -1255,6 +1261,10 @@ pub const Runtime = struct {
                 h.update(path);
             } else h.update("no path");
         }
+        for (rt.tree.dirs.items) |d| {
+            h.update("tree");
+            h.update(d);
+        }
         return h.final();
     }
 
@@ -1286,6 +1296,7 @@ pub const Runtime = struct {
             if (std.fs.path.dirname(path)) |dir| rt.watch.add(rt.gpa, dir);
         }
         if (rt.vcs.enabled) if (rt.vcs.repo) |*repo| rt.watch.add(rt.gpa, repo.git_dir);
+        for (rt.tree.dirs.items) |d| rt.watch.add(rt.gpa, d);
         rt.watch_sig = sig;
         rt.watch_synced = true;
     }
@@ -1308,18 +1319,20 @@ pub const Runtime = struct {
 
     fn baseIdleWake(rt: *const Runtime) f32 {
         const timer = @as(f32, @floatFromInt(rt.poll_interval_ms)) / 1000.0;
+        // A files tree that shows folders watches them whatever the disk checks say.
+        const tree_open = rt.tree.dirs.items.len > 0;
         // A service with a descriptor is listened to, not looked for on a timer; with none (Windows) the old timer stays.
         const service_disk = if (rt.settings.disk_checks) timer else disk_off_wake_s;
         var probe: [max_watch_fds]i32 = undefined;
         if (rt.serviceCount() > 0 and rt.serviceWatchFds(&probe) > 0) {
             // The servers' answers wake the host: what is left for a timer is the disk, and a complete watcher covers that too.
-            const covered = !rt.settings.disk_checks or rt.diskWatched();
+            const covered = (!rt.settings.disk_checks and !tree_open) or rt.watchCovers();
             return if (covered) watch_safety_s else @max(service_disk, 1.0);
         }
         if (rt.dap.client != null) return 0.25; // a debugger answers a step the user waits for
-        const disk = if (!rt.settings.disk_checks)
+        const disk = if (!rt.settings.disk_checks and !tree_open)
             watch_safety_s // not looking at the disk: nothing to poll for
-        else if (rt.diskWatched())
+        else if (rt.watchCovers())
             watch_safety_s // the watcher wakes the host; this is only a safety net
         else
             timer;
@@ -1400,7 +1413,7 @@ pub const Runtime = struct {
     /// Whether the watcher's descriptor is one a host should sleep on: it has its watches, and the runtime uses it for the disk or for git.
     fn watcherInUse(rt: *const Runtime) bool {
         if (!rt.watch.active() or !rt.watch_synced) return false;
-        return rt.settings.disk_checks or rt.gitWatched();
+        return rt.settings.disk_checks or rt.gitWatched() or rt.tree.dirs.items.len > 0;
     }
 
     /// The wake with disk checks off and a service that has no descriptor to listen to (`idleWake`).
@@ -1826,6 +1839,17 @@ pub const Runtime = struct {
     const revertHunkAvailable = runtime_vcs.revertHunkAvailable;
     /// The files that differ from the last commit (modified, added, deleted, renamed, untracked, conflicted), by path: what `git status` said at the last look (`runtime_vcs.zig`), copied into `arena`.
     pub const changedFiles = runtime_vcs.changedFiles;
+    /// How many times the list of changed files differed from the one before: a tree reads it again when this moved.
+    pub fn changedVersion(rt: *const Runtime) u64 {
+        return rt.vcs.changed_version;
+    }
+    /// The files tree (`runtime_tree.zig`): one directory of the project, the folders the tree shows open (watched), and the counter that moves when the disk may have changed.
+    pub const treeList = runtime_tree.treeList;
+    pub const setTreeDirs = runtime_tree.setTreeDirs;
+    pub const treeEpoch = runtime_tree.treeEpoch;
+    pub const treeCreate = runtime_tree.treeCreate;
+    pub const treeRename = runtime_tree.treeRename;
+    pub const treeDelete = runtime_tree.treeDelete;
 };
 
 /// Writes the template a new settings file holds, and flushes it so the file the caller opens is complete on disk.

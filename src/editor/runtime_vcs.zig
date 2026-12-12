@@ -43,6 +43,8 @@ pub const State = struct {
     changed_poll_ms: u32 = 3000,
     /// What `git status` said last (paths owned by the state), and when it was asked: a failing git leaves the last one.
     changed: std.ArrayList(vcs.git.ChangedFile) = .empty,
+    /// Moves each time `changed` gets different contents (`Runtime.changedVersion`).
+    changed_version: u64 = 0,
     last_changed_check: ?i96 = null,
     /// The watcher reported a change while the interval since the last `git status` had not passed: ask when it does.
     changed_dirty: bool = false,
@@ -250,7 +252,7 @@ pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
 /// path, like every other process here: a failure leaves the last list and is never shown.
 fn serviceChanged(rt: *Runtime) Runtime.Error!void {
     const repo = rt.vcs.repo orelse {
-        clearChanged(rt);
+        dropChanged(rt);
         return;
     };
     const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
@@ -266,8 +268,21 @@ fn serviceChanged(rt: *Runtime) Runtime.Error!void {
     rt.vcs.last_changed_check = now;
     rt.vcs.changed_dirty = false;
     const files = (try vcs.git.status(rt.gpa, rt.io, repo, rt.root)) orelse return;
+    if (!sameChanged(rt.vcs.changed.items, files)) {
+        rt.vcs.changed_version +%= 1;
+        rt.redraw = true; // a tree shows the marks
+    }
     clearChanged(rt);
     rt.vcs.changed = .fromOwnedSlice(files);
+}
+
+/// Whether two answers of `git status` say the same.
+fn sameChanged(a: []const vcs.git.ChangedFile, b: []const vcs.git.ChangedFile) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (x.status != y.status or !std.mem.eql(u8, x.path, y.path)) return false;
+    }
+    return true;
 }
 
 /// Whether a check with the old timer is due: every poll when the interval is 0, the first time, then once per interval.
@@ -285,6 +300,12 @@ fn dirtyDue(interval_ms: u32, last: ?i96, dirty: bool, now: i96) bool {
     const elapsed = now - last_ns;
     if (elapsed >= @as(i96, Runtime.watch_safety_ms) * std.time.ns_per_ms) return true;
     return dirty and elapsed >= @as(i96, interval_ms) * std.time.ns_per_ms;
+}
+
+/// Forgets the list because there is no repository (any more): what a tree shows changes with it.
+fn dropChanged(rt: *Runtime) void {
+    if (rt.vcs.changed.items.len > 0) rt.vcs.changed_version +%= 1;
+    clearChanged(rt);
 }
 
 /// Forgets the changed-files list and the memory of it (`git status` will be asked again).
@@ -326,7 +347,7 @@ fn syncRepo(rt: *Runtime) Runtime.Error!bool {
         try clearMarks(rt, e.id);
     }
     rt.vcs.entries.clearRetainingCapacity();
-    clearChanged(rt);
+    dropChanged(rt);
     rt.vcs.last_changed_check = null;
     rt.vcs.changed_dirty = false;
     rt.vcs.head_dirty = false;

@@ -51,6 +51,14 @@ pub const Prompt = struct {
         agent_model,
         /// The command line of an ACP agent (`agent_set_command`).
         agent_command,
+        /// The path of a new file in the files tree (relative to the root; the folder of the row is filled in).
+        tree_new_file,
+        /// The path of a new folder in the files tree.
+        tree_new_folder,
+        /// The new path of the file or folder under the tree's cursor.
+        tree_rename,
+        /// A `y` confirms deleting what is under the tree's cursor.
+        tree_delete,
     };
 
     pub fn title(p: *const Prompt) []const u8 {
@@ -75,6 +83,10 @@ pub const Prompt = struct {
             .mark_note => "Mark note",
             .agent_model => "Agent model (as the agent names it)",
             .agent_command => "Agent command line (ACP)",
+            .tree_new_file => "New file",
+            .tree_new_folder => "New folder",
+            .tree_rename => "Move or rename to",
+            .tree_delete => "Delete (type y to confirm)",
         };
     }
 

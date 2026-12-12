@@ -66,7 +66,7 @@ const Fx = struct {
     }
 
     fn openDock(fx: *Fx) !void {
-        try fx.ui.paneAction(gpa, &fx.rt, .{ .dock_toggle = .right });
+        try fx.ui.togglePanel(gpa, &fx.rt, .diff);
         try fx.ui.syncPanes(gpa, &fx.rt);
     }
 
@@ -174,6 +174,9 @@ test "the diff view chord opens the dock" {
     try fx.init();
     defer fx.deinit();
     try testing.expect(!fx.ui.dockOpen(.right));
-    try fx.ui.paneAction(gpa, &fx.rt, .{ .dock_toggle = .right });
+    try fx.ui.togglePanel(gpa, &fx.rt, .diff);
     try testing.expect(fx.ui.dockOpen(.right));
+    try testing.expect(fx.ui.diffDockShown()); // the diff is the right dock's second tab: showing it makes it the tab shown
+    try fx.ui.togglePanel(gpa, &fx.rt, .diff);
+    try testing.expect(!fx.ui.dockOpen(.right)); // and the same chord hides the dock
 }

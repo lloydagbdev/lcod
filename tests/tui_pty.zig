@@ -2994,15 +2994,16 @@ test "the panes follow a resize" {
     try s.waitForText("\u{2502}");
 }
 
-test "Alt+1 shows the left dock (the agent pane); typing reaches no buffer; Alt+Right gives the focus back; Alt+1 hides it" {
+test "Alt+2 shows the right dock (the agent pane); typing reaches no buffer; Alt+Left gives the focus back; Alt+2 hides it" {
     var d = try Dir.init(&.{.{ "a.txt", pane_text }});
     defer d.deinit();
     var s = try paneSession(&d);
     defer s.deinit();
     try s.waitForText("1 alpha");
 
-    try s.send(key.alt_1);
-    try s.waitForText("no agent: set LCOD_ACP"); // the left dock holds the agent pane; with no agent configured its status row says so
+    try s.send(key.alt_2);
+    try s.waitForText("no agent: set LCOD_ACP"); // the right dock holds the agent pane first, then the diff; with no agent configured its status row says so
+    try s.waitForText("Agent Diff"); // the dock's tabs
     try expectRow(&s, 0, "alpha"); // the pane is beside it, still showing the text
 
     // The dock has the focus: typed text goes to the pane's prompt, never to the buffer.
@@ -3012,43 +3013,118 @@ test "Alt+1 shows the left dock (the agent pane); typing reaches no buffer; Alt+
     try std.testing.expect(!try s.screenHas("a.txt*")); // the buffer was not modified
     try expectRow(&s, 0, "alpha");
 
-    // From the left dock the panes lie to its right; the pane that had the focus still has it.
-    try s.send(key.alt_right);
+    // From the right dock the panes lie to its left; the pane that had the focus still has it.
+    try s.send(key.alt_left);
     try s.send("y");
     try s.waitForText("yalpha");
     try std.testing.expect(!try s.screenHas("xyalpha"));
 
     // A click in the dock gives it the focus (typing is swallowed); a click in the pane takes the focus back.
-    try s.send(key.click(2, 1));
+    try s.send(key.click(60, 5));
     try s.send("z");
     _ = try s.pump(200);
     try std.testing.expect(!try s.screenHas("zyalpha"));
-    try s.send(key.click(35, 1)); // the pane's text starts at column 35 (the dock, the gap and the gutter are left of it)
+    try s.send(key.click(5, 1)); // the pane's text starts at column 5 (1-based; the gutter is left of it)
     try s.send("w");
     try s.waitForText("wyalpha");
     try std.testing.expect(!try s.screenHas("wzyalpha"));
 
-    try s.send(key.alt_1);
+    try s.send(key.alt_2);
     try s.waitForTextGone("no agent: set LCOD_ACP");
     try expectRow(&s, 0, "1 wyalpha"); // the panes have the whole area again
 }
 
-test "Alt+2 and Alt+3 show the right and bottom docks; Alt+Shift+1 sends the focused one to the left" {
+test "Alt+1, Alt+2 and Alt+3 show the left, right and bottom docks; Alt+, and Alt+. change a dock's tab; Alt+Shift+1 sends the focused one to the left" {
     var d = try Dir.init(&.{.{ "a.txt", pane_text }});
     defer d.deinit();
     var s = try paneSession(&d);
     defer s.deinit();
     try s.waitForText("1 alpha");
+    try s.send(key.alt_1);
+    try s.waitForText(" files"); // the left dock holds the files tree
+    try s.waitForText("a.txt");
+    try s.send(key.alt_1);
+    try s.waitForTextGone(" files");
     try s.send(key.alt_2);
-    try s.waitForText(" diff"); // the right dock holds the diff pane (its title)
+    try s.waitForText("Agent Diff"); // the right dock has two tabs
+    try s.send("\x1b.");
+    try s.waitForText("no comparison here"); // Alt+. shows the next tab: the diff (this folder is no git repository)
+    try s.send("\x1b,");
+    try s.waitForText("no agent: set LCOD_ACP");
     try s.send(key.alt_2);
-    try s.waitForTextGone(" diff");
+    try s.waitForTextGone("Agent Diff");
     try s.send(key.alt_3);
     try s.waitForText("Breakpoints");
-    // Alt+Shift+1 (a US layout's Alt+!): the bottom dock's contents go to the left dock, which opens; the bottom one closes
+    // Alt+Shift+1 (a US layout's Alt+!): the bottom dock's contents go to the left dock, which opens (the files tree goes to the bottom); the bottom one is the tree's now
     try s.send(key.alt_shift_1);
-    try s.waitForText("no agent: set LCOD_ACP"); // the left dock is the agent pane's
-    try s.waitForTextGone("Breakpoints");
+    try s.waitForText("Stack Variables"); // the debug pane is on the left now (its tabs are cut by the dock's width)
+    try std.testing.expect(!try s.screenHas("Agent Diff")); // and the bottom dock, which the tree went to, is closed as the left one was
+}
+
+test "the files tree: Alt+1 shows the project with the current file under the cursor, Enter opens a file, Right opens a folder, and a file made on disk appears by itself" {
+    var d = try Dir.init(&.{ .{ "a.txt", "alpha\n" }, .{ "b.txt", "bravo\n" }, .{ "sub/c.txt", "charlie\n" } });
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.waitForText("1 alpha");
+    try s.send(key.alt_1);
+    try s.waitForText(" files");
+    try s.waitForText("b.txt");
+    try s.waitForText("sub"); // folders come first, closed
+    try std.testing.expect(!try s.screenHas("c.txt"));
+    // The cursor is on the file being edited (a.txt): Down goes to b.txt and Enter opens it, the focus going to the panes.
+    try s.send("\x1b[B");
+    try s.send("\r");
+    try s.waitForText("1 bravo");
+    try s.send("Q"); // typing reaches the buffer: the focus left the tree
+    try s.waitForText("Qbravo");
+    // A file made on disk shows in the open tree with no key.
+    try d.write("new.txt", "n\n");
+    try s.waitForText("new.txt");
+    // Back into the tree: Home is the folder, Right opens it.
+    try s.send(key.alt_left);
+    try s.send("\x1b[H");
+    try s.send("\x1b[C");
+    try s.waitForText("c.txt");
+    try s.send("\x1b[D"); // Left closes it again
+    try s.waitForTextGone("c.txt");
+    // What git ignores is hidden by default and shown with `i`: this folder has no repository, so nothing changes, but the key must not type into the buffer.
+    try s.send("i");
+    _ = try s.pump(200);
+    try std.testing.expect(!try s.screenHas("iQbravo"));
+}
+
+test "the files tree makes, moves and deletes: n asks for a name and opens the file, m moves it, d asks and only y deletes" {
+    var d = try Dir.init(&.{.{ "a.txt", "alpha\n" }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.waitForText("1 alpha");
+    try s.send(key.alt_1);
+    try s.waitForText(" files");
+    try s.send("n");
+    try s.waitForText("New file");
+    try s.send("z.txt\r");
+    try s.waitForText("z.txt"); // made, open in the panes, and in the tree
+    try d.expectFile("z.txt", "");
+    try s.send(key.alt_left); // back into the tree, on z.txt (the current file)
+    try s.send("m");
+    try s.waitForText("Move or rename to");
+    try s.send("\x15"); // Ctrl+U clears the prompt
+    try s.send("y.txt\r");
+    try s.waitForText("moved z.txt to y.txt");
+    try std.testing.expectError(error.FileNotFound, d.read("z.txt"));
+    try d.expectFile("y.txt", "");
+    try s.send("d");
+    try s.waitForText("Delete (type y to confirm)");
+    try s.send("n\r"); // anything but y keeps it
+    _ = try s.pump(200);
+    try d.expectFile("y.txt", "");
+    try s.send("d");
+    try s.waitForText("Delete (type y to confirm)");
+    try s.send("y\r");
+    try s.waitForText("y.txt was deleted on disk"); // the open buffer says its file is gone
+    try std.testing.expectError(error.FileNotFound, d.read("y.txt"));
 }
 
 test "the leader's list and the palette span the whole window, not the focused pane" {
@@ -3374,7 +3450,7 @@ test "a message streams the agent's answer into the pane with no further key" {
     defer s.deinit();
     try s.send(key.leader);
     try s.send("io");
-    try s.waitForText("> ");
+    try s.waitForText("Agent Diff"); // the right dock is open (an empty prompt is not text on the screen)
     try s.send("hi\r");
     try s.waitForText("you: hi");
     try s.waitForText("Hello world"); // arrives on its own: the host wakes on the agent's pipe
@@ -3386,7 +3462,7 @@ test "Esc stops a running turn and the pane says it was cancelled" {
     defer s.deinit();
     try s.send(key.leader);
     try s.send("io");
-    try s.waitForText("> ");
+    try s.waitForText("Agent Diff"); // the right dock is open (an empty prompt is not text on the screen)
     try s.send("wait\r");
     try s.waitForText("working");
     try s.send(key.escape);
@@ -3399,7 +3475,7 @@ test "the agent menu's new thread empties the pane" {
     defer s.deinit();
     try s.send(key.leader);
     try s.send("io");
-    try s.waitForText("> ");
+    try s.waitForText("Agent Diff"); // the right dock is open (an empty prompt is not text on the screen)
     try s.send("hi\r");
     try s.waitForText("Hello world");
     try s.send(key.leader);

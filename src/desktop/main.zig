@@ -684,6 +684,9 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
     } else if (ui.debugOwnsKeys()) {
         // The debug pane is in the focused dock: its keys are the pane's (its letters arrive as text, `handleText`), the rest goes nowhere
         if (debugKeyOf(key, mods)) |k| try ui.debugKey(gpa, rt, k, ui.debug_rows);
+    } else if (ui.treeOwnsKeys()) {
+        // The files tree is in the focused dock (its letters arrive as text, `handleText`)
+        if (treeKeyOf(key, mods)) |k| try ui.treeKey(gpa, rt, k, ui.tree_rows);
     } else if (ui.diffOwnsKeys()) {
         // The diff pane is in the focused dock (its letters arrive as text, `handleText`)
         if (diffKeyOf(key, mods)) |k| try ui.diffKey(gpa, rt, k, ui.diff_rows);
@@ -820,6 +823,8 @@ fn handleText(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, cp: u
         _ = try ui.modalKey(gpa, rt, .{ .text = utf8[0..n] });
     } else if (ui.debugOwnsKeys()) {
         if (keymap.debug_pane.charKey(cp)) |k| try ui.debugKey(gpa, rt, k, ui.debug_rows);
+    } else if (ui.treeOwnsKeys()) {
+        if (keymap.files_pane.Pane.charKey(cp)) |k| try ui.treeKey(gpa, rt, k, ui.tree_rows);
     } else if (ui.diffOwnsKeys()) {
         if (keymap.diff_pane.charKey(cp)) |k| try ui.diffKey(gpa, rt, k, ui.diff_rows);
     } else if (ui.agentOwnsKeys()) {
@@ -1363,6 +1368,15 @@ fn maskCorner(canvas: *gris.Canvas, pal: *const theme.Palette, x: f32, y: f32, r
     canvas.fillPath(&path, pal.window);
 }
 
+/// The shared UI's name for a window dock (the same three).
+fn keymapDock(d: tiles.Dock) keymap.panes.Dock {
+    return switch (d) {
+        .left => .left,
+        .right => .right,
+        .bottom => .bottom,
+    };
+}
+
 /// One open dock, in its rectangle: its own surface (`palette.gutter`), rounded and bordered like a pane, with its name in the title strip in the
 /// shell's face and `empty` dim in the middle of what is left (a dock holds nothing yet). A dock without the focus is dimmed by `pane_dim`, as a
 /// pane without it is.
@@ -1389,17 +1403,37 @@ fn drawDock(
 
     const m = metrics(shell);
     const title_h = tiles.titleHeight(m.line_height);
-    const name: []const u8 = switch (dock) {
-        .left => "left",
-        .right => "right",
-        .bottom => "bottom",
-    };
-    drawText(canvas, shell, name, .{ .x = r.x + 8, .y = r.y, .w = @max(0, r.w - 16), .h = title_h }, false, pal.text_bright);
-    if (dock == .bottom and ui.debugDockShown()) {
+    // The title strip holds the dock's tabs (the shown one bright, the others dim); a dock with one tab shows just its name.
+    const kdock = keymapDock(dock);
+    const tabs = ui.dock_tabs.tabs(kdock).slice();
+    const shown_panel = ui.dock_tabs.shown(kdock);
+    if (tabs.len == 0) {
+        const name: []const u8 = switch (dock) {
+            .left => "left",
+            .right => "right",
+            .bottom => "bottom",
+        };
+        drawText(canvas, shell, name, .{ .x = r.x + 8, .y = r.y, .w = @max(0, r.w - 16), .h = title_h }, false, pal.text_bright);
+    } else {
+        var x = r.x + 8;
+        const geom = &ui.dock_geom[kdock.index()];
+        geom.* = .{ .title_h = title_h, .line_h = m.line_height, .tabs = tabs.len };
+        for (tabs, 0..) |tab, ti| {
+            const label = tab.label();
+            const w = @min(shell.measure(label), @max(0, r.x + r.w - 8 - x));
+            geom.tab_x[ti] = .{ x - r.x - 8, x - r.x + w + 8 };
+            drawText(canvas, shell, label, .{ .x = x, .y = r.y, .w = w, .h = title_h }, false, if (tab == shown_panel) pal.text_bright else pal.dim);
+            x += w + 16;
+        }
+    }
+    if (tabs.len == 0) ui.dock_geom[kdock.index()] = .{ .title_h = title_h, .line_h = m.line_height };
+    if (shown_panel == .files and ui.panelShown(.files)) {
+        try drawFilesPane(canvas, shell, ui, frame, pal, r, title_h, focused);
+    } else if (shown_panel == .debug and ui.debugDockShown()) {
         try drawDebugPane(canvas, shell, ui, frame, pal, r, title_h, focused);
-    } else if (dock == .right and ui.diffDockShown()) {
+    } else if (shown_panel == .diff and ui.diffDockShown()) {
         try drawDiffPane(canvas, shell, ui, frame, pal, r, title_h, focused);
-    } else if (dock == .left and ui.agentDockShown()) {
+    } else if (shown_panel == .agent and ui.agentDockShown()) {
         try drawAgentPane(canvas, shell, ui, frame, pal, r, title_h, focused);
     } else if (r.h > title_h) {
         const text = "empty";
@@ -1456,6 +1490,58 @@ fn drawAgentPane(canvas: *gris.Canvas, shell: *gris.Font, ui: *keymap.Ui, frame:
             canvas.rect(.{ .x = row.x + shell.measure(line.text[0..end]), .y = row.y + 3, .w = 2, .h = @max(0, row.h - 6) }, .{ .fill = pal.caret });
         }
     }
+}
+
+/// The files tree: the rows below the title strip (indent, folder glyph and name, git's mark at the right edge), the cursor's row on a band while the dock has the focus; a
+/// changed file takes the version-control colours and a file git ignores is dim. What there is to show is the shared model's (`keymap.files_pane`); this paints it.
+fn drawFilesPane(canvas: *gris.Canvas, shell: *gris.Font, ui: *keymap.Ui, frame: std.mem.Allocator, pal: *const theme.Palette, r: gris.Rect, title_h: f32, focused: bool) !void {
+    const m = metrics(shell);
+    const rows: usize = @intFromFloat(@max(0, @floor((r.h - title_h) / m.line_height)));
+    const v = (try ui.treeView(frame, rows)) orelse return;
+    if (v.lines.len == 0) {
+        drawText(canvas, shell, v.note, .{ .x = r.x + 8, .y = r.y + title_h, .w = @max(0, r.w - 16), .h = m.line_height }, false, pal.dim);
+        return;
+    }
+    const mark_w = shell.measure("M") + 8;
+    for (v.lines, 0..) |line, i| {
+        const row: gris.Rect = .{ .x = r.x + 4, .y = r.y + title_h + @as(f32, @floatFromInt(i)) * m.line_height, .w = @max(0, r.w - 8), .h = m.line_height };
+        if (line.cursor and focused) canvas.rect(row, .{ .fill = pal.current_line });
+        drawText(canvas, shell, line.text, .{ .x = row.x + 4, .y = row.y, .w = @max(0, row.w - 12 - mark_w), .h = row.h }, false, filesColour(line.tone, pal));
+        if (line.mark.len > 0) {
+            drawText(canvas, shell, line.mark, .{ .x = row.x + row.w - mark_w, .y = row.y, .w = mark_w, .h = row.h }, false, filesColour(line.mark_tone, pal));
+        }
+    }
+}
+
+fn filesColour(tone: keymap.files_pane.Tone, pal: *const theme.Palette) gris.Color {
+    return switch (tone) {
+        .normal => pal.text,
+        .folder => pal.text_bright,
+        .dim => pal.dim,
+        .modified => pal.vcs_modified,
+        .added => pal.vcs_added,
+        .deleted => pal.vcs_removed,
+        .conflicted => pal.vcs_removed,
+    };
+}
+
+/// The tree's key for a window key, or null: the arrows, Home/End, the page keys and Enter (its letters come as text).
+fn treeKeyOf(key: gris.Key, mods: gris.Mods) ?keymap.files_pane.Key {
+    if (mods.alt or mods.ctrl) return null;
+    return switch (key) {
+        .up => .up,
+        .down => .down,
+        .left => .left,
+        .right => .right,
+        .page_up => .page_up,
+        .page_down => .page_down,
+        .home => .home,
+        .end => .end,
+        .enter => .enter,
+        .delete => .delete,
+        .f2 => .rename,
+        else => null,
+    };
 }
 
 /// The diff pane in the right dock: the title strip says "diff", the rows below it show the numbers dim, the sign and the text (added green, removed red, a hunk header bright),
@@ -1841,6 +1927,7 @@ const Desktop = struct {
         try app.ui.debugSync(app.gpa, app.rt); // may open or close the bottom dock
         try app.ui.diffSync(app.gpa, app.rt);
         try app.ui.agentSync(app.gpa, app.rt); // the thread of the left dock, taken again when the agent said something
+        try app.ui.treeSync(app.gpa, app.rt); // the files tree, built again when the disk or git's status moved
         // A file the core shows takes the focus back from a terminal: its focused view or the buffer shown there changed since last frame.
         // The view's own change is what `follow` handles; a new buffer in the same view is the window's to notice.
         const core_view = app.rt.focusedView();
@@ -2405,8 +2492,9 @@ const Desktop = struct {
                     if (app.multi()) {
                         const layout = app.tiles.?.layout();
                         if (layout.paneAt(b.x, b.y)) |leaf| {
-                            if (tiles.Dock.of(leaf.pane) != null) {
+                            if (tiles.Dock.of(leaf.pane)) |dock| {
                                 app.tiles.?.state.setFocus(leaf.pane);
+                                try ui.dockClick(app.gpa, app.rt, keymapDock(dock), b.x - leaf.rect.x, b.y - leaf.rect.y);
                                 return;
                             }
                             // a press in a terminal's cells gives it the focus and starts a selection there; the core's view keeps its own
@@ -5127,7 +5215,7 @@ test "a click in a dock focuses it and a click in the buffer takes the focus bac
     h.step();
     try std.testing.expectEqual(@as(?keymap.panes.Dock, null), app.ui.dockFocused());
     const dock = dockLeaf(&h, .left).?;
-    h.driver.click(dock.x + dock.w / 2, dock.y + dock.h / 2);
+    h.driver.click(dock.x + dock.w / 2, dock.y + 2); // the title strip: a row of the tree would open a file
     h.step();
     try std.testing.expectEqual(@as(?keymap.panes.Dock, .left), app.ui.dockFocused());
     const view = h.desktop.rectOf(h.driver.cx(), app.rt.focusedView());
@@ -5155,7 +5243,7 @@ test "the left dock is the agent pane: typing goes to its prompt, Enter sends it
     try h.init(&app, 600, 300);
     defer h.deinit();
     h.step();
-    h.driver.key(.n1, .{ .alt = true });
+    h.driver.key(.n2, .{ .alt = true });
     h.step();
     try std.testing.expect(app.ui.agentOwnsKeys());
     h.driver.text("hi");

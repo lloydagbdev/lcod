@@ -244,8 +244,8 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K w m k` | Exchange pane up | Trade places with the pane above. | shell |
 | `Alt+K w m l` | Exchange pane right | Trade places with the pane on the right. | shell |
 | `Alt+K w m m` | Move pane | Choose a place for the focused pane with the arrows; `Enter` moves it, `Esc` leaves it. | shell |
-| `Alt+K w d l` | Left dock | Show or hide the left dock; showing it gives it the focus. It is empty for now. | shell |
-| `Alt+K w d r` | Right dock | Show or hide the right dock; showing it gives it the focus. It is empty for now. | shell |
+| `Alt+K w d l` | Left dock | Show or hide the left dock (the files tree); showing it gives it the focus. | shell |
+| `Alt+K w d r` | Right dock | Show or hide the right dock (the agent and the diff view); showing it gives it the focus. | shell |
 | `Alt+K w d b` | Bottom dock | Show or hide the bottom dock; showing it gives it the focus. While a debug session runs it holds the debug pane; it is empty otherwise. | shell |
 | `Alt+K w o l` | Send dock to the left | Move what the focused dock holds to the left dock; the focus follows. | shell |
 | `Alt+K w o r` | Send dock to the right | Move what the focused dock holds to the right dock; the focus follows. | shell |
@@ -282,12 +282,15 @@ bars' colour, so the bars and the seams read as one frame.
 
 ### The docks
 
-A **dock** is an area against the left, right or bottom edge of the window, outside the tree of panes. Both editors have the same three docks; the left and right ones are **empty for now** (a file tree will be put in them later), and showing one gives it the focus, with its name and `empty` written in it. The bottom dock holds the **debug pane** while a debug session runs (section 9) and says `empty` otherwise. The terminal draws a dock on the terminal's own background, like the buffer views, set apart by the seams; the window draws it as a rounded, bordered surface like a pane, with its name in the title strip and `empty` dim in the middle, and a dock without the focus is dimmed by `pane_dim` as a pane without it is. In the window a dock's inner divider is dragged with the mouse, with the resize cursor over it.
+A **dock** is an area against the left, right or bottom edge of the window, outside the tree of panes. Both editors have the same three docks, **all hidden when the editor starts**, and each holds **tabs**: the **left** dock holds the **files tree**, the **right** dock the **agent** (section 9c) and the **diff view** (section 10), and the **bottom** dock the **debug pane** (section 9). A dock with more than one tab draws a strip of their names on its first row (the shown one bright) and the panel below it. The terminal draws a dock on the terminal's own background, like the buffer views, set apart by the seams; the window draws it as a rounded, bordered surface like a pane, with its tabs in the title strip, and a dock without the focus is dimmed by `pane_dim` as a pane without it is. In the window a dock's inner divider is dragged with the mouse, with the resize cursor over it, and a click on a tab shows it.
 
 | Key | What it does |
 |---|---|
 | `Alt+1`, `Alt+2`, `Alt+3` | Show or hide the left, right and bottom dock. Showing a dock gives it the focus; hiding the focused dock gives the focus back to the pane that had it. |
-| `Alt+Shift+1`, `Alt+Shift+2`, `Alt+Shift+3` | Send what the focused dock holds to the left, right or bottom dock (nothing for now, so this only moves the dock). In the terminal on a US layout these arrive as `Alt+!`, `Alt+@` and `Alt+#`; on other layouts the shifted digit is another character and the key cannot be told, so use `Alt+K w o l`, `Alt+K w o r` or `Alt+K w o b`. The window reports the digit with Shift, so the keys work there. |
+| `Alt+,`, `Alt+.` | The focused dock shows its previous or next tab (with no dock focused, the first open dock that has several). Terminal only as keys; the window has the chords below and the mouse. Neither key needs a symbol that is an AltGr combination on a Spanish layout. |
+| `Alt+K w d p`, `Alt+K w d n` | The same, through the leader: previous and next tab. |
+| `Alt+K f x` | Show the files tree, with the cursor on the current file, or hide it. |
+| `Alt+Shift+1`, `Alt+Shift+2`, `Alt+Shift+3` | Send what the focused dock holds (all its tabs) to the left, right or bottom dock; the two docks trade. In the terminal on a US layout these arrive as `Alt+!`, `Alt+@` and `Alt+#`; on other layouts the shifted digit is another character and the key cannot be told, so use `Alt+K w o l`, `Alt+K w o r` or `Alt+K w o b`. The window reports the digit with Shift, so the keys work there. |
 | `Alt+K w d l`, `Alt+K w d r`, `Alt+K w d b` | The same as `Alt+1`, `Alt+2` and `Alt+3`, through the leader: these work on every layout. |
 | `Alt+K w o l`, `Alt+K w o r`, `Alt+K w o b` | The same as `Alt+Shift+1`, `Alt+Shift+2` and `Alt+Shift+3`, through the leader. |
 | `Alt+Left`, `Alt+Right`, `Alt+Up`, `Alt+Down` | Move the focus between panes and docks: from a pane with no neighbour that way, into the open dock beyond that edge; from a dock, to the panes or the dock that lies that way. A closed dock is never a target. |
@@ -295,6 +298,27 @@ A **dock** is an area against the left, right or bottom edge of the window, outs
 | `Alt+W s`, `Alt+K w s` | In the resize mode the arrows move the focused dock's inner edge: the arrow from the dock toward the panes makes it bigger, the opposite one smaller; the other axis does nothing. |
 
 While a dock has the focus, **no text is typed into any buffer**: printable keys, `Enter`, `Backspace`, `Delete` and a paste are swallowed. The leader, the palette, the Alt chords above and `Esc` still work. A click in a dock gives it the focus; a click in a pane gives the focus to that pane and takes it from the dock.
+
+### The files tree
+
+`Alt+1` (or `Alt+K f x`) shows the project in the left dock: folders first, then files, each by name, the `.git` folder left out. The cursor starts on the file you are editing and, while the tree has no focus, **follows the buffer** you switch to (`f` turns that off). Everything git sees is marked at the right edge: `M` modified, `A` added, `?` untracked, `R` renamed, `!` conflicted, and `D` for a file git deleted, which stays in the list where it was, struck as deleted (it cannot be opened); a folder that holds any of these has a dot. What git ignores is hidden, and `i` shows it dimmed. The tree **follows the disk**: a file made, removed or changed outside the editor, or by a `git` command, appears in the open folders and in the marks by itself (the folders shown open are watched; git's status is asked at most every three seconds).
+
+| Key | What it does |
+|---|---|
+| Up, Down, PageUp, PageDown, Home, End | Move the cursor. |
+| Right | Open the folder; on an open one, go into it. |
+| Left | Close the folder; on a file or a closed one, go to its folder. |
+| Enter | Open the file (the focus goes to the panes) or open or close the folder. In the window a click does the same. |
+| `i` | Show or hide what git ignores. |
+| `c` | Close every folder. |
+| `r` | Show the current file (opens the folders above it). |
+| `f` | Follow the current buffer, or stop following it. |
+| `n` | Make a file: in the folder under the cursor (opened), or beside the file under it. The prompt has the folder filled in; a name with `/` makes the folders above it. The new file opens. |
+| `N` | Make a folder, the same way. |
+| `m`, `F2` | Move or rename what is under the cursor (the prompt starts with its path; editing it to another folder moves it). Open buffers of the moved files follow them. |
+| `d`, `Delete` | Delete what is under the cursor after the prompt `Delete (type y to confirm)` is answered with `y`. A folder goes with everything in it, and the deletion is **not** put in a trash. A buffer open on a deleted file stays, and says its file is gone. |
+
+Nothing is ever overwritten (a name that exists says so), and the `.git` folder, the project's root and paths outside the project are refused. A project that is itself inside a folder git ignores (a scratch checkout) shows everything as not ignored. The tree's own keys are letters, so while it has the focus they are not typed into any buffer; `Esc` leaves it.
 
 In the window the panes are tiles: a gap between them and round the window, rounded corners and a border, with the pane's own status bar at its
 bottom; the panes that do not have the focus are dimmed (`pane_dim`, 30 percent at first; `pane_focus_border = true` also highlights the focused pane's border), and the lists and the prompt are drawn over the panes, across the whole window. A pane's divider is dragged with the
@@ -473,7 +497,7 @@ Most keys are the same. These are the differences.
 | Paste from another program | The terminal's paste shortcut, arriving as one bracketed paste | `Ctrl+V` |
 | Wheel | Three lines per turn, with a burst of turns added up | Three lines per wheel step |
 | Text size | Nothing: the terminal's font is the terminal's | `Ctrl+=`, `Ctrl++` or `Ctrl+keypad plus` bigger; `Ctrl+-` or `Ctrl+keypad minus` smaller; `Ctrl+0` back to the setting |
-| Docks | Left, right and bottom, empty for now: `Alt+1/2/3`, `Alt+Shift+1/2/3`, `Alt+K w d`/`w o` | Left, right and bottom, empty for now: the same keys and chords (`Alt+Shift+1/2/3` works here too) |
+| Docks | Left, right and bottom, with tabs: `Alt+1/2/3`, `Alt+Shift+1/2/3`, `Alt+,`/`Alt+.`, `Alt+K w d`/`w o` | Left, right and bottom, with tabs: the same keys and chords (no `Alt+,`/`Alt+.`: use `Alt+K w d n/p` or click the tab) (`Alt+Shift+1/2/3` works here too) |
 
 A terminal can be unable to tell some keys apart. Without a keyboard protocol, `Ctrl+Backspace` usually arrives as a plain `Backspace`, and `Ctrl+Shift` plus a letter arrives as `Ctrl` plus that letter. In those terminals, use `Alt+Backspace` for a word back, and use the chord (`Alt+K ...`) or the command palette for anything that depends on `Ctrl+Shift`. The chord and the palette are the reliable way.
 
@@ -819,7 +843,7 @@ the list, the file, and the marks that move with the text) is done. The palette 
 
 ## 9c. The agent
 
-The terminal editor and the window editor can run a coding agent that speaks ACP (Agent Client Protocol) in a pane of the left dock (the window: `Alt+1` or `Alt+K i o`; type, Enter sends, `Ctrl+U` clears the prompt, `Ctrl+C` or `Esc` stops a turn, `y`/`a`/`n` answer a question). lcod does not ship one: name it with
+The terminal editor and the window editor can run a coding agent that speaks ACP (Agent Client Protocol) in the first tab of the right dock (`Alt+2` or `Alt+K i o`; type, Enter sends, `Ctrl+U` clears the prompt, `Ctrl+C` or `Esc` stops a turn, `y`/`a`/`n` answer a question). lcod does not ship one: name it with
 `LCOD_ACP`, for example `LCOD_ACP="opencode acp" lcod` (the agent needs its own login and settings).
 
 - `LCOD_ACP_MODEL` asks the agent for a model when a session opens (`session/set_config_option` for opencode, `session/set_model` for agents that have `models`), by the name the agent uses (for opencode, `provider/model`, see `opencode models`); the pane says `model: ...` when it took it and why when it did not. Without it the agent uses its own choice, and the pane says which when it tells.
@@ -1008,11 +1032,11 @@ The window editor does not read `NO_COLOR`; its colours are fixed.
 
 These are known gaps in 0.0.3a, and nothing in this guide should be read as promising them.
 
-- Editor tabs and a file tree.
+- Editor tabs (the docks have tabs; the buffers do not).
 - Soft wrap.
 - Themes beyond the built-in dark and light and `.zon` theme files (the switcher is `Alt+K a t`). The first built-in themes are a first version and will be reworked.
 - Go to symbol, bracket matching, folds, indent hints and text objects.
-- Debug panels beyond the pane: the thread list (when there is more than one) and a file tree in the docks. The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
+- Debug panels beyond the pane: the thread list (when there is more than one) in the docks. The debug pane's Stack, Variables, Watch, Breakpoints, Console and Output tabs are there (section 9).
 - Git staging and committing (section 10 describes what is there). The diff view shows unified hunks only: there is no inline or side-by-side mode yet.
 - Lookaround and backreferences in patterns (the engine never backtracks, so those are out by design), non-ASCII case folding, and regex flags other than `i`, `s` and `m`.
 - A language server for JSON, SQL, Makefile, PowerShell or GLSL (none has one by default).

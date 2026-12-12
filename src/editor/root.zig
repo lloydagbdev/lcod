@@ -97,6 +97,7 @@ pub const server_env_names = @import("syntax").server_env_names;
 /// What the runtime reports on its own: a file saved, reloaded, changed under unsaved edits, deleted, a command that failed.
 pub const Event = @import("runtime.zig").Event;
 pub const DirEntry = @import("runtime.zig").DirEntry;
+pub const TreeEntry = @import("runtime_tree.zig").TreeEntry;
 pub const SearchHit = @import("runtime_search.zig").Hit;
 /// The most recent files and directories kept (`runtime_recent.zig`).
 pub const runtime_recent_files_max = @import("runtime_recent.zig").files_max;
@@ -2610,6 +2611,7 @@ test {
     _ = @import("runtime_watch_vcs_test.zig");
     _ = @import("runtime_diff_test.zig");
     _ = @import("runtime_vcs_more_test.zig");
+    _ = @import("runtime_tree_test.zig");
     _ = @import("runtime_blame_test.zig");
     _ = @import("blame.zig");
     _ = @import("runtime_marks_test.zig");

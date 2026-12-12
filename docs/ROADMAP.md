@@ -38,7 +38,7 @@ editors**, and that works the same in a terminal and in a window.
 | Syntax (tree-sitter, 36 languages) | done; CMake, diff and a few Tier 3 left; folds and text objects ahead |
 | Language servers | done: diagnostics, completion, hover, definition, references, format, rename, code actions; `codeAction/resolve` left |
 | Debugger | done: launch files, breakpoints with conditions and logpoints, the pane (stack, variables, watch, console, output); threads' rows, inline values and adapters beyond `lldb-dap` left |
-| Version control | done: marks, branch, revert, changed files, blame, the unified diff pane; stage and commit **undecided**; inline and side-by-side diff left |
+| Version control | done: marks, branch, revert, changed files, the unified diff pane; stage and commit **undecided**; inline and side-by-side diff left |
 | Terminal editor | daily-usable; panes, docks with tabs (files tree, agent, diff, debug), pickers, palette |
 | Desktop editor | parity with the terminal (the files tree and the dock tabs are untried on a real display); integrated terminal pane (first version) |
 | Agents | the ACP client, the runtime's thread and the terminal pane are in (read-only); see the Agents track |

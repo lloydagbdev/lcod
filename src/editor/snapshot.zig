@@ -57,6 +57,8 @@ pub const Row = struct {
     /// The first display cell the view shows (`Viewport.left`): what a host draws at its text area's first column. `cell` counts from
     /// the start of the line; `col` counts from this.
     left: usize = 0,
+    /// The selection goes on past the end of this line, so its newline is selected: a host draws one more selected cell after the text.
+    newline_selected: bool = false,
 
     /// Where a byte of this row is drawn, in cells from the text area's left edge: `cell` less `left`, and 0 when it is left of the view.
     pub fn col(row: Row, byte: usize) usize {
@@ -210,9 +212,6 @@ pub const Snapshot = struct {
     /// What the language server said about the place under the caret (owned here; empty when nothing is shown); see `setHover`.
     /// The checked-out branch (or `@` and the short commit when detached), "" when the directory is not in a repository (`setBranch`).
     branch: []const u8 = "",
-    /// Who last changed the line the caret is on, `Ada, 3 days ago: first commit` (`Runtime.blameText`), "" for none (`setBlame`).
-    blame: []const u8 = "",
-    blame_pool: std.ArrayList(u8) = .empty,
     /// Whether the runtime looks at the open files on disk (`settings.disk_checks`); the status bar shows a dot for it.
     disk_checks: bool = true,
     branch_pool: std.ArrayList(u8) = .empty,
@@ -256,7 +255,7 @@ pub const Snapshot = struct {
     /// Per row, where its pieces start in the pools, while the rows are being built.
     drafts: std.ArrayList(Draft) = .empty,
 
-    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, bp: bool, bp_kind: core.BreakpointKind, ex: bool, um: bool, am: bool };
+    const Draft = struct { line: usize, t0: usize, t1: usize, r0: usize, r1: usize, c0: usize, c1: usize, d0: usize, d1: usize, primary: ?usize, newline: bool, bp: bool, bp_kind: core.BreakpointKind, ex: bool, um: bool, am: bool };
 
     pub fn init(gpa: std.mem.Allocator) Snapshot {
         return .{ .gpa = gpa };
@@ -273,7 +272,6 @@ pub const Snapshot = struct {
         s.debug_pool.deinit(s.gpa);
         s.hover_pool.deinit(s.gpa);
         s.branch_pool.deinit(s.gpa);
-        s.blame_pool.deinit(s.gpa);
         s.root_pool.deinit(s.gpa);
         s.line_changes.deinit(s.gpa);
         s.completion_pool.deinit(s.gpa);
@@ -376,6 +374,7 @@ pub const Snapshot = struct {
                 .d0 = d0,
                 .d1 = s.decos_pool.items.len,
                 .primary = marks.primary,
+                .newline = marks.newline,
                 .bp = bp,
                 .bp_kind = bp_kind,
                 .ex = ex,
@@ -398,6 +397,7 @@ pub const Snapshot = struct {
             .ranges = s.ranges_pool.items[d.r0..d.r1],
             .carets = s.carets_pool.items[d.c0..d.c1],
             .primary = d.primary,
+            .newline_selected = d.newline,
             .decorations = s.decos_pool.items[d.d0..d.d1],
             .breakpoint = d.bp,
             .breakpoint_kind = d.bp_kind,
@@ -491,18 +491,6 @@ pub const Snapshot = struct {
         s.branch_pool.deinit(s.gpa);
         s.branch_pool = fresh;
         s.branch = s.branch_pool.items;
-        return true;
-    }
-
-    /// Sets the blame text of the caret's line ("" for none). True if it changed.
-    pub fn setBlame(s: *Snapshot, text: []const u8) !bool {
-        if (std.mem.eql(u8, text, s.blame)) return false;
-        var fresh: std.ArrayList(u8) = .empty;
-        errdefer fresh.deinit(s.gpa);
-        try fresh.appendSlice(s.gpa, text);
-        s.blame_pool.deinit(s.gpa);
-        s.blame_pool = fresh;
-        s.blame = s.blame_pool.items;
         return true;
     }
 
@@ -706,6 +694,26 @@ test "a selection across lines is one range on each line it touches" {
     try std.testing.expectEqual(core.Range{ .start = 0, .end = 3 }, snap.rows()[1].ranges[0]);
     try std.testing.expectEqual(core.Range{ .start = 0, .end = 1 }, snap.rows()[2].ranges[0]);
     try std.testing.expectEqual(@as(?usize, 1), snap.rows()[2].primary);
+}
+
+test "a selection that goes past a line's end marks that row's newline as selected, an empty line included" {
+    var ed = try make("abc\n\ndef");
+    defer ed.deinit();
+    var snap = Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+
+    try ed.run(.{ .move = .{ .to = 1 } });
+    try ed.run(.{ .extend = .{ .to = 6 } }); // from b into the middle of "def"
+    _ = try snap.update(&ed, 3, 0);
+    try std.testing.expect(snap.rows()[0].newline_selected);
+    try std.testing.expect(snap.rows()[1].newline_selected); // the empty line has no text to select, only its newline
+    for (snap.rows()[1].ranges) |r| try std.testing.expectEqual(r.start, r.end); // nothing to paint but the newline
+    try std.testing.expect(!snap.rows()[2].newline_selected); // the selection ends inside it
+
+    try ed.run(.{ .move = .{ .to = 1 } });
+    try ed.run(.{ .extend = .{ .to = 3 } }); // up to the end of "abc", newline not included
+    _ = try snap.update(&ed, 3, 0);
+    try std.testing.expect(!snap.rows()[0].newline_selected);
 }
 
 test "once it has grown to a frame's size, a frame allocates nothing" {

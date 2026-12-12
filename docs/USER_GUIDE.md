@@ -93,6 +93,8 @@ The buffer picker lists the most recently used buffer first and selects the prev
 
 ### Copy, cut and paste
 
+A selection that runs past the end of a line includes that line's newline, and it is drawn as one extra selected cell after the text, so an empty line inside a selection shows that it is selected.
+
 `Ctrl+C`, `Ctrl+X` and `Ctrl+V` copy, cut and paste; `Alt+K e c`, `e x` and `e v` are the same. A copy takes one selection per line when there are several. A paste with as many lines as carets gives each caret its own line (a final newline does not count as another line); any other paste puts the whole text at every caret. A paste is one undo step, and `\r\n` becomes `\n`.
 
 In the terminal, the ordinary clipboard is a register inside the editor: `Ctrl+V` pastes it, and a copy or cut also sends the text to the terminal's own clipboard through OSC 52 where the terminal allows that. The terminal's own paste shortcut (usually `Ctrl+Shift+V`) pastes the system clipboard and arrives as one bracketed paste, not as typing. To use the system clipboard from the editor itself, `Alt+K e s`: then `c` and `x` copy and cut to it (and to the register), and `v` asks the terminal for its clipboard and pastes the answer. Many terminals allow only writing or ask first; if there is no answer, nothing happens.
@@ -873,8 +875,6 @@ Lcod reads git so you can see what you have changed without leaving the editor. 
 In the terminal the bar is in the last column of the gutter, between the line numbers and the text; in the window it sits at the gutter's right edge. The three marks differ in shape as well as colour. A file that is not in the last commit (a new file, or one that git ignores) shows no marks. A file of more than 20,000 lines, or whose committed version is over 4 MiB, is not compared. A change that rewrites nearly everything is shown as one block.
 
 **The branch.** The window's status bar shows the checked-out branch after the root folder, separated by a colon: `~/code/lcod:dev`. With a detached head it shows `(@` and the first seven characters of the commit`)`. Outside a repository only the folder is shown. A checkout, or a commit made from another tool, is noticed within about half a second and the marks are made again against the new commit.
-
-**Blame.** The status bar says who last changed the line the caret is on, as `Ada Lovelace, 3 days ago: first commit`: the author, how long ago the commit was made and the first line of its message (`{author}, {age}` when the message is empty). It is asked of `git blame` only after the caret has stayed on one line of a saved buffer for about 300 milliseconds; moving through a file starts no git process. A buffer with unsaved changes is not asked, because git reads the file on disk and its line numbers are the buffer's only while nothing was edited: a line you changed or added says `Not committed yet`, and the other lines say nothing. A new commit, a checkout or a save is asked again; a file that is not tracked, and a failing git, show nothing at all.
 
 **Walking the changes.** `Alt+K h n` goes to the next changed stretch of lines and `Alt+K h p` to the previous one; past the last one it wraps to the first. A stretch is a run of lines with the same mark. The palette has them as "Next change" and "Previous change". With no changes they do nothing.
 

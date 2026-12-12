@@ -685,7 +685,6 @@ pub const Runtime = struct {
     fn snapshotBuffer(rt: *Runtime, ed: *core.Buffer, id: core.BufferId, snap: *core.Snapshot, visible: usize, extra: usize) !bool {
         // before the rows are built: they take their change mark from these
         const branch_changed = try snap.setBranch(rt.vcsBranch());
-        const blame_changed = try snap.setBlame(rt.blameText());
         const root_changed = try snap.setRoot(rt.root);
         const changes_changed = try snap.setLineChanges(ed.changeMarks());
         const rows_changed = try snap.update(ed, visible, extra);
@@ -708,7 +707,7 @@ pub const Runtime = struct {
             break :blk snap.setUnverified(&c.session, path);
         } else snap.clearUnverified();
         const hover_changed = try snap.setHover(rt.hoverShown());
-        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or blame_changed or root_changed or changes_changed or unverified_changed or checks_changed;
+        return rows_changed or meta_changed or diag_changed or debug_changed or hover_changed or branch_changed or root_changed or changes_changed or unverified_changed or checks_changed;
     }
 
     /// The most serious diagnostic the language server gave for where the primary caret is, with its text.
@@ -1832,7 +1831,6 @@ pub const Runtime = struct {
 
     /// Version control (see `runtime_vcs.zig`): the branch for the status bar.
     pub const vcsBranch = runtime_vcs.vcsBranch;
-    pub const blameText = runtime_vcs.blameText;
     const serviceVcs = runtime_vcs.serviceVcs;
     const vcsFileChanged = runtime_vcs.vcsFileChanged;
     const revertHunk = runtime_vcs.revertHunk;

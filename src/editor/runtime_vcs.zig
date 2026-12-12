@@ -6,7 +6,6 @@ const std = @import("std");
 const core = @import("root.zig");
 const vcs = @import("vcs");
 const eol = @import("eol.zig");
-const blame = @import("blame.zig");
 const Runtime = @import("runtime.zig").Runtime;
 
 /// One open file that is compared with its committed text.
@@ -50,15 +49,6 @@ pub const State = struct {
     changed_dirty: bool = false,
     /// What the status bar shows for `head`: the branch, or `@` and the short commit (owned).
     label: std.ArrayList(u8) = .empty,
-    /// Whether the caret's line is blamed (a short `git blame` process once the caret has stayed on a line). Needs `enabled` too.
-    blame_enabled: bool = true,
-    /// How long the caret must stay on one line (and the text unchanged) before git is asked: moving through a file starts no process.
-    blame_quiet_ms: u32 = 300,
-    /// What the status bar shows for the caret's line (owned; "" for none) and what it was made for: see `serviceBlame`.
-    blame_text: std.ArrayList(u8) = .empty,
-    blame_key: ?BlameKey = null,
-    /// When `blame_key` was first seen to differ from the one `blame_text` was made for (monotonic nanoseconds): the quiet time counts from here.
-    blame_changed_at: ?i96 = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         for (s.entries.items) |*e| e.base.deinit(gpa);
@@ -69,120 +59,8 @@ pub const State = struct {
         if (s.head) |*h| h.deinit(gpa);
         if (s.checked_root) |root| gpa.free(root);
         s.label.deinit(gpa);
-        s.blame_text.deinit(gpa);
     }
 };
-
-/// What a blame text was made for: the same buffer, the caret on the same line, the file as it is on disk and the repository at the same commit.
-/// When any of these changes the text is made again (after `blame_quiet_ms`).
-pub const BlameKey = struct {
-    id: core.BufferId,
-    line: usize,
-    /// The buffer's `changeSeq`: an edit moves lines, so the blame of a line number is another line's.
-    seq: u64,
-    /// `git blame` reads the file on disk, whose line numbers are the buffer's only while the buffer has no unsaved edits. So a dirty buffer is
-    /// never asked: a line it changed or added says `Not committed yet` and every other line says nothing. Saving flips this, and the text is asked again.
-    dirty: bool,
-    /// `State.head_stamp` (a commit or a checkout): the file's history is another one.
-    head_stamp: ?u64,
-};
-
-/// What the status bar shows for the caret's line of the current buffer, `blame.format`'s words ("" for none): the text `serviceBlame` last made,
-/// and "" at once when it was made for another buffer or line (a stale name for the wrong line is worse than none). "" too when `enabled` or `blame_enabled` is off.
-pub fn blameText(rt: *const Runtime) []const u8 {
-    if (!rt.vcs.enabled or !rt.vcs.blame_enabled) return "";
-    const made = rt.vcs.blame_key orelse return "";
-    const key = currentBlameKey(rt) orelse return "";
-    if (!sameBlameKey(made, key)) return "";
-    return rt.vcs.blame_text.items;
-}
-
-/// The key of the caret now: the current buffer, its caret line, its changes, whether it is dirty, and what `HEAD` was.
-fn currentBlameKey(rt: *const Runtime) ?BlameKey {
-    const id = rt.ws.currentId();
-    const ed = rt.ws.bufferOf(id) orelse return null;
-    return .{
-        .id = id,
-        .line = ed.position().line,
-        .seq = ed.changeSeq(),
-        .dirty = ed.isDirty(),
-        .head_stamp = rt.vcs.head_stamp,
-    };
-}
-
-fn sameBlameKey(a: BlameKey, b: BlameKey) bool {
-    return a.id == b.id and a.line == b.line and a.seq == b.seq and a.dirty == b.dirty and a.head_stamp == b.head_stamp;
-}
-
-/// Called by `poll`. Does nothing when `enabled` or `blame_enabled` is off, when there is no repository, or when the current buffer has no file
-/// inside it. Otherwise: when the key (`BlameKey`) differs from the one the text was made for, notes the time; once it has stayed the same for
-/// `blame_quiet_ms` (every poll when 0) asks `vcs.git.blameLine` for the caret's line and keeps `blame.format`'s text (wall clock for the age).
-/// A line the buffer changed (its change mark is not `none`) or added is not asked: the text is `Not committed yet` (and a line whose answer is
-/// null, an untracked file or a failing git, gives ""). At most one process per quiet period; never on a key path.
-pub fn serviceBlame(rt: *Runtime) Runtime.Error!void {
-    if (!rt.vcs.enabled or !rt.vcs.blame_enabled) return;
-    const repo = rt.vcs.repo orelse return;
-    const id = rt.ws.currentId();
-    const ed = rt.ws.bufferOf(id) orelse return;
-    const path = rt.ws.pathOf(id) orelse return;
-    const rel = (try relativeTo(rt, path)) orelse return;
-    defer rt.gpa.free(rel);
-
-    const key: BlameKey = .{
-        .id = id,
-        .line = ed.position().line,
-        .seq = ed.changeSeq(),
-        .dirty = ed.isDirty(),
-        .head_stamp = rt.vcs.head_stamp,
-    };
-    if (rt.vcs.blame_key) |made| {
-        if (sameBlameKey(made, key)) {
-            rt.vcs.blame_changed_at = null;
-            return;
-        }
-    }
-    const now = std.Io.Timestamp.now(rt.io, .awake).nanoseconds;
-    const since = rt.vcs.blame_changed_at orelse blk: {
-        rt.vcs.blame_changed_at = now;
-        break :blk now;
-    };
-    const quiet_ns = @as(i96, rt.vcs.blame_quiet_ms) * std.time.ns_per_ms;
-    if (now - since < quiet_ns) return;
-
-    var buf: [blame.text_max]u8 = undefined;
-    var text: []const u8 = "";
-    if (key.dirty) {
-        // git reads the file on disk, whose line numbers are the buffer's only while nothing was edited: a changed line is not asked.
-        const marks = ed.changeMarks();
-        if (key.line < marks.len and marks[key.line] != .none) {
-            var empty: [0]u8 = .{};
-            const uncommitted: vcs.git.Blame = .{ .commit = vcs.git.Blame.not_committed, .author = &empty, .summary = &empty, .time = 0 };
-            text = blame.format(&buf, uncommitted, 0);
-        }
-    } else if (try vcs.git.blameLine(rt.gpa, rt.io, repo, rel, key.line)) |found| {
-        var b = found;
-        defer b.deinit(rt.gpa);
-        text = blame.format(&buf, b, realSeconds(rt));
-    }
-    try setBlameText(rt, text);
-    rt.vcs.blame_key = key;
-    rt.vcs.blame_changed_at = null;
-}
-
-/// The wall clock in seconds since the Unix epoch, for the age of a commit.
-fn realSeconds(rt: *const Runtime) i64 {
-    const ns = std.Io.Timestamp.now(rt.io, .real).nanoseconds;
-    const seconds = @divTrunc(ns, @as(i96, std.time.ns_per_s));
-    return std.math.cast(i64, seconds) orelse if (seconds < 0) std.math.minInt(i64) else std.math.maxInt(i64);
-}
-
-/// Keeps `text` for the status bar (copied) and asks a redraw when it is not what was there.
-fn setBlameText(rt: *Runtime, text: []const u8) Runtime.Error!void {
-    if (std.mem.eql(u8, rt.vcs.blame_text.items, text)) return;
-    rt.vcs.blame_text.clearRetainingCapacity();
-    try rt.vcs.blame_text.appendSlice(rt.gpa, text);
-    rt.redraw = true;
-}
 
 /// What the status bar shows: the branch, `@` and the short commit when the head is detached, "" when there is no repository or `enabled` is off.
 pub fn vcsBranch(rt: *const Runtime) []const u8 {
@@ -245,7 +123,6 @@ pub fn serviceVcs(rt: *Runtime) Runtime.Error!void {
         if (now - since >= quiet_ns) try markEntry(rt, e);
     }
     try serviceChanged(rt);
-    try serviceBlame(rt);
 }
 
 /// Asks `git status` for the changed files when it is due (`changed_poll_ms`, every poll when 0) and keeps the answer. Off the key

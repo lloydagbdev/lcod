@@ -1012,6 +1012,14 @@ fn drawText(win: vaxis.Window, snap: *const editor.Snapshot, frame: std.mem.Allo
             try pieces.append(frame, .{ .text = shown.items, .style = if (here) onCurrentLine(style, look) else style });
         }
         if (pieces.items.len > 0) _ = line.print(pieces.items, .{ .wrap = .none });
+        // the selected newline: one more selected cell after the text, so an empty line shows it is selected
+        if (snap_row.newline_selected and snap_row.cell(content.len) >= snap_row.left) {
+            const col = snap_row.col(content.len);
+            if (col < line.width) line.writeCell(@intCast(col), 0, .{
+                .char = .{ .grapheme = " ", .width = 1 },
+                .style = segmentStyle(.{ .start = content.len, .end = content.len, .selected = true, .syntax = null, .mark = null }, look),
+            });
+        }
         // the extra carets are cells of their own (the terminal has one real cursor, which the primary caret uses); one left
         // of the view or past the text area is not drawn
         for (snap_row.carets) |caret| {

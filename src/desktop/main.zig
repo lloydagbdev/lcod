@@ -1183,6 +1183,12 @@ fn drawContent(canvas: *gris.Canvas, buffer: *gris.Font, shell: *gris.Font, pal:
             const x1 = cellX(buffer, r, snap_row.col(range.end));
             canvas.rect(.{ .x = x0, .y = r.y, .w = @max(x1 - x0, 1), .h = r.h }, .{ .fill = pal.selection });
         }
+        if (snap_row.newline_selected) {
+            // the selected newline: one cell after the text (an empty line shows it too), unless the view is already past it
+            const end_col = snap_row.col(snap_row.text.len);
+            const x0 = cellX(buffer, r, end_col);
+            canvas.rect(.{ .x = x0, .y = r.y, .w = cellX(buffer, r, end_col + 1) - x0, .h = r.h }, .{ .fill = pal.selection });
+        }
         drawRowText(canvas, buffer, pal, snap_row, r);
         for (snap_row.carets) |at| drawCaret(canvas, buffer, snap_row, r, at, pal.caret_extra);
         if (snap_row.primary) |at| drawCaret(canvas, buffer, snap_row, r, at, pal.caret);

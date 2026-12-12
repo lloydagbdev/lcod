@@ -230,6 +230,8 @@ pub const Marks = struct {
     carets: [max_marks]usize = undefined,
     n_carets: usize = 0,
     primary: ?usize = null,
+    /// A selection runs past the end of the line: its newline is selected too (hosts draw one more cell for it).
+    newline: bool = false,
 
     pub fn selected(m: *const Marks) []const Range {
         return m.ranges[0..m.n_ranges];
@@ -1016,6 +1018,7 @@ pub fn BufferOf(comptime Store: type) type {
             var m: Marks = .{};
             for (ed.sels.items, 0..) |s, i| {
                 if (s.start() > le or s.end() < ls) continue;
+                if (s.start() <= le and s.end() > le) m.newline = true; // the byte at `le` is the newline
                 if (!s.isEmpty() and m.n_ranges < max_marks) {
                     m.ranges[m.n_ranges] = .{ .start = @max(s.start(), ls) - ls, .end = @min(s.end(), le) - ls };
                     m.n_ranges += 1;
@@ -2612,8 +2615,6 @@ test {
     _ = @import("runtime_diff_test.zig");
     _ = @import("runtime_vcs_more_test.zig");
     _ = @import("runtime_tree_test.zig");
-    _ = @import("runtime_blame_test.zig");
-    _ = @import("blame.zig");
     _ = @import("runtime_marks_test.zig");
     _ = @import("runtime_themes_test.zig");
     _ = @import("launch_default.zig");

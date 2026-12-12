@@ -2680,6 +2680,14 @@ fn postNothing(ctx: *anyopaque) bool {
     return true;
 }
 
+/// The window's icon, raw RGBA (`scripts/make-icons.sh` makes the files from docs/logo/lcod-icon.svg): small for the title bar, bigger for the taskbar.
+const window_icons = [_]gris.Icon{
+    .{ .w = 16, .h = 16, .rgba = @embedFile("icons/lcod-16.rgba") },
+    .{ .w = 32, .h = 32, .rgba = @embedFile("icons/lcod-32.rgba") },
+    .{ .w = 64, .h = 64, .rgba = @embedFile("icons/lcod-64.rgba") },
+    .{ .w = 128, .h = 128, .rgba = @embedFile("icons/lcod-128.rgba") },
+};
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -2792,6 +2800,7 @@ pub fn main(init: std.process.Init) !void {
         .title = "lcod",
         // the desktop entry is lcod-desktop.desktop: Wayland and the launchers match the window to it (and its icon) by this name
         .app_id = "lcod-desktop",
+        .icons = &window_icons,
         .env_prefix = "LCOD",
         .width = 800,
         .height = 520,

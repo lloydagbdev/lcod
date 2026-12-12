@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .gris = .{
-            .url = "git+https://code.nukli.dev/fugon-dev/fugon-gris.git#e60391489298ca1977dafcf50cb3846eb5ef6505",
-            .hash = "gris-0.0.0-ihXWqT2lCwDRyvN3WNKnL_TPk9Hl7-NXXi8Llrf-HaHs",
+            .url = "git+https://code.nukli.dev/fugon-dev/fugon-gris.git#1e2b85e8d9e5af50ed90552e1784d51261dc495b",
+            .hash = "gris-0.0.0-ihXWqeXECwAP4DSXq2oai2TGujukm-O3F7o6N2wlaRD9",
         },
         .vaxis = .{
             .url = "git+https://github.com/rockorager/libvaxis.git#25b4bd7371cc3c32049e103ab292a525a1ecb7a7",

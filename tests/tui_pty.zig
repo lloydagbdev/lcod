@@ -2784,12 +2784,12 @@ test "Alt+W then an arrow splits the screen: two panes with a seam, the same tex
     defer s.deinit();
     try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, 0, "alpha"));
     try s.send(key.alt_w);
-    try s.waitForText("pane:"); // the mode says what its keys are
+    try s.waitForText("Shift+Arrows"); // the mode lists its keys, like Alt+K
     try s.send(key.right);
     try s.waitForText("\u{2502}"); // the seam
     try waitForRowCount(&s, 0, "alpha", 2);
     try waitForRowCount(&s, 1, "beta", 2);
-    try std.testing.expect(!try s.screenHas("pane:")); // the mode is over
+    try std.testing.expect(!try s.screenHas("Shift+Arrows")); // the mode is over
 }
 
 /// The column of `needle` on row `n` (0 based) of the screen, or null.
@@ -2811,9 +2811,9 @@ test "Alt+W m shows where the pane would go with a box saying Move here, and Ent
     try std.testing.expect((try columnOn(&s, 22, "2:1")).? > 40);
 
     try s.send(key.alt_w);
-    try s.waitForText("pane:");
+    try s.waitForText("Shift+Arrows");
     try s.send("m");
-    try s.waitForText("move:");
+    try s.waitForText("Choose a place");
     try s.send(key.left);
     try s.waitForText("Move here");
     try s.send(key.escape);
@@ -2822,9 +2822,9 @@ test "Alt+W m shows where the pane would go with a box saying Move here, and Ent
     try std.testing.expect((try columnOn(&s, 22, "2:1")).? > 40); // Esc: nothing moved
 
     try s.send(key.alt_w);
-    try s.waitForText("pane:");
+    try s.waitForText("Shift+Arrows");
     try s.send("m");
-    try s.waitForText("move:");
+    try s.waitForText("Choose a place");
     try s.send(key.left);
     try s.waitForText("Move here");
     try s.send(key.left); // the middle of the left pane: trade
@@ -2832,7 +2832,7 @@ test "Alt+W m shows where the pane would go with a box saying Move here, and Ent
     try s.send("\r");
     _ = try s.pump(300);
     try std.testing.expect(!try s.screenHas("Move here"));
-    try std.testing.expect(!try s.screenHas("move:"));
+    try std.testing.expect(!try s.screenHas("Choose a place"));
     try std.testing.expect((try columnOn(&s, 22, "2:1")).? < 40);
     try waitForRowCount(&s, 0, "alpha", 2); // Enter was the mode's, not a new line
 }
@@ -2862,10 +2862,10 @@ test "the key that ends the Alt+W mode is not typed into the text" {
     try std.testing.expect(!try s.screenHas("xalpha"));
     // Esc cancels. It is its own write: an Esc and a letter together are one key, Alt+letter, to a terminal.
     try s.send(key.alt_w);
-    try s.waitForText("pane:");
+    try s.waitForText("Shift+Arrows");
     try s.send(key.escape);
     _ = try s.pump(200);
-    try std.testing.expect(!try s.screenHas("pane:"));
+    try std.testing.expect(!try s.screenHas("Shift+Arrows"));
     try s.send("z");
     try s.waitForText("yzalpha"); // typed at the caret, after the y
     // an Alt+letter in the mode is the mode's key: swallowed, nothing is typed
@@ -3216,7 +3216,7 @@ test "a modifier key pressed on its own (kitty protocol terminals send it) does 
     try s.waitForText("hello!");
     // Alt pressed on its own, then W: the mode begins
     try s.send(key.alt_pressed ++ key.alt_w);
-    try s.waitForText("pane:");
+    try s.waitForText("Shift+Arrows");
 }
 
 /// The column (in characters) of the seam `│` in a row, or null.
@@ -3261,16 +3261,16 @@ test "Alt+W s: the arrows move the seam, Esc ends the mode and the arrows move t
     const start = (try seamColumn(&s, 0)).?;
     try std.testing.expect(start >= 38 and start <= 41); // about the middle of 80 columns
     try s.send(key.alt_w ++ "s");
-    try s.waitForText("resize:");
+    try s.waitForText("Move the edges");
     try s.send(key.right ++ key.right ++ key.right); // the focused (right) pane shrinks: the seam goes right
     _ = try waitForSeam(&s, 0, seamRight);
-    try std.testing.expect(try s.screenHas("resize:")); // the hint stays while the mode is on: it is the only sign of it
+    try std.testing.expect(try s.screenHas("Move the edges")); // the list stays while the mode is on: it is the only sign of it
     try s.send("q"); // swallowed: nothing is typed, the mode stays
     try s.send(key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left ++ key.left);
     _ = try waitForSeam(&s, 0, seamLeft);
     try s.send(key.escape);
     _ = try s.pump(200);
-    try std.testing.expect(!try s.screenHas("resize:"));
+    try std.testing.expect(!try s.screenHas("Move the edges"));
     try s.send(key.down);
     try s.waitForText("2:1"); // the arrows are the caret's again
     try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, 0, "q"));
@@ -3309,7 +3309,7 @@ test "Alt+W is in the palette, and so are the panes' own actions" {
     try s.waitForText("Pane mode");
     try s.waitForText("Alt+W"); // its direct key
     try s.send("\r");
-    try s.waitForText("pane:"); // Enter runs it
+    try s.waitForText("Shift+Arrows"); // Enter runs it
 }
 
 /// How many rows of the screen contain `needle`.
@@ -3385,10 +3385,10 @@ test "each pane has its own status row: side by side they share the last row, ea
     try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, status_row, "\u{2502}"));
     // and the text rows reach the row above the status rows, not the status row
     try expectRow(&s, status_row - 1, "\u{2502}");
-    // the message and the mode's hint are the focused pane's: said once
+    // the mode's keys are a list over the bottom rows, like Alt+K's, and not text in the window's bar
     try s.send(key.alt_w);
-    try s.waitForText("pane:");
-    try std.testing.expectEqual(@as(usize, 1), try rowCount(&s, global_row, "pane:")); // in the window's bar
+    try s.waitForText("Shift+Arrows");
+    try std.testing.expectEqual(@as(usize, 0), try rowCount(&s, global_row, "Shift+Arrows"));
     try s.send(key.escape);
 }
 

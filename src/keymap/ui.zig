@@ -798,8 +798,45 @@ pub const Ui = struct {
         if (ui.files.open) return try keymap.overlay.filePicker(frame, rt, &ui.files);
         if (ui.finder.open) return try keymap.overlay.finder(frame, &ui.finder);
         if (ui.picker.open) return try keymap.overlay.picker(frame, &ui.picker);
+        if (ui.paneModal()) return try ui.paneOverlay(frame);
         if (ui.chord.active()) return try keymap.overlay.whichKey(frame, rt, &ui.chord, ui.shortcuts);
         return null;
+    }
+
+    /// The keys of the pane mode that is on (`Alt+W`, its resize mode, or its move mode), as a list drawn like the which-key list of `Alt+K`: the
+    /// header names the mode, a row is `{keys}  {what it does}`. No row is selected: the keys are the modes', not a list's. Allocated from `frame`.
+    fn paneOverlay(ui: *const Ui, frame: std.mem.Allocator) !keymap.overlay.Overlay {
+        const Hint = struct { keys: []const u8, label: []const u8, detail: []const u8 };
+        const mode: []const Hint = &.{
+            .{ .keys = "Arrows", .label = "Split", .detail = "a new pane on that side of this one" },
+            .{ .keys = "Shift+Arrows", .label = "Swap", .detail = "exchange this pane with its neighbour that way" },
+            .{ .keys = "w", .label = "Close", .detail = "close this pane" },
+            .{ .keys = "m", .label = "Move", .detail = "choose another place for this pane" },
+            .{ .keys = "s", .label = "Resize", .detail = "move this pane's edges with the arrows" },
+            .{ .keys = "Esc", .label = "Cancel", .detail = "leave the pane mode" },
+        };
+        const resize: []const Hint = &.{
+            .{ .keys = "Arrows", .label = "Move the edges", .detail = "the edge on that side moves out, or in when there is no split there" },
+            .{ .keys = "Esc", .label = "Done", .detail = "end the resize mode" },
+        };
+        const moving: []const Hint = &.{
+            .{ .keys = "Arrows", .label = "Choose a place", .detail = "the box shows where the pane would go" },
+            .{ .keys = "Enter", .label = "Confirm", .detail = "put the pane in the chosen place" },
+            .{ .keys = "Esc", .label = "Cancel", .detail = "leave the pane where it is" },
+        };
+        const hints: []const Hint = if (ui.move != null) moving else if (ui.pane_resize) resize else mode;
+        const header: []const u8 = if (ui.move != null) " Alt+W \u{203a} Move" else if (ui.pane_resize) " Alt+W \u{203a} Resize" else " Alt+W";
+        var keys_w: usize = 0;
+        var label_w: usize = 0;
+        for (hints) |h| {
+            keys_w = @max(keys_w, h.keys.len);
+            label_w = @max(label_w, h.label.len);
+        }
+        const rows = try frame.alloc(keymap.overlay.Row, hints.len);
+        for (hints, rows) |h, *row| {
+            row.* = .{ .text = try std.fmt.allocPrint(frame, "  {s: <[2]}  {s: <[3]}", .{ h.keys, h.label, keys_w, label_w }), .detail = h.detail };
+        }
+        return .{ .header = header, .rows = rows };
     }
 
     /// The suggestions under a path prompt (`path_complete`), as a list: a row per entry (` {name}`, a directory with its `/` and
@@ -1686,7 +1723,6 @@ pub const Ui = struct {
         ui.pane_mode = false;
         ui.pane_resize = false;
         ui.move = .{ .pane = pane };
-        try ui.say(gpa, move_hint, .{});
     }
 
     /// Where the chosen placement is now (the layout may have changed since it was chosen); null with nothing chosen. Hosts draw it.
@@ -1709,9 +1745,6 @@ pub const Ui = struct {
         ui.move.?.spot = null; // the target is gone (or no longer offers that place): nothing chosen
         return null;
     }
-
-    /// The message of the move mode; it stays through every key (`beginKey` clears the line before each).
-    const move_hint = "move: arrows choose a place, Enter moves it, Esc cancels";
 
     /// How big the place for the panes is, in the host's units (cells, or pixels), and the gap between panes (where the host draws a seam). Call it
     /// when the window is laid out, before `syncPanes` and `placedPanes`.
@@ -1986,8 +2019,8 @@ pub const Ui = struct {
 
     /// Turns the `Alt+W` mode on (the message line says what the keys are: it starts with `pane:`).
     pub fn paneModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
-        ui.pane_mode = true;
-        try ui.say(gpa, "pane: arrows split, w close, m move, s resize, Shift+arrows swap, Esc cancel", .{});
+        _ = gpa;
+        ui.pane_mode = true; // the list of its keys is `paneOverlay`
     }
 
     /// A key in the `Alt+W` mode: an arrow splits that way, `w` closes the pane, `s` turns the resize mode on, Shift+arrow exchanges it with its neighbour,
@@ -2002,13 +2035,9 @@ pub const Ui = struct {
                     if (layout.mover) |mover| {
                         var buf: [keymap.panes.max_spots]keymap.panes.Spot = undefined;
                         const spots = mover.spots(layout.ctx, move.pane, &buf);
-                        const from = if (move.spot) |chosen| chosen.rect else mover.rect(layout.ctx, move.pane) orelse {
-                            try ui.say(gpa, move_hint, .{});
-                            return true;
-                        };
+                        const from = if (move.spot) |chosen| chosen.rect else mover.rect(layout.ctx, move.pane) orelse return true;
                         if (keymap.panes.nextSpot(spots, from, a.dir)) |i| move.spot = spots[i];
                     }
-                    try ui.say(gpa, move_hint, .{});
                 },
                 .enter => {
                     if (layout.mover) |mover| {
@@ -2021,8 +2050,8 @@ pub const Ui = struct {
                     ui.move = null;
                     ui.message.clearRetainingCapacity();
                 },
-                // everything else is swallowed and the hint stays: the mode has the keys until Enter or Esc
-                .letter, .other => try ui.say(gpa, move_hint, .{}),
+                // everything else is swallowed: the mode has the keys until Enter or Esc
+                .letter, .other => {},
             }
             return true;
         }
@@ -2059,8 +2088,6 @@ pub const Ui = struct {
                 },
                 .letter, .enter, .other => {},
             }
-            // every key clears the message (`beginKey`), but the mode is still on: its hint is the only sign of it
-            if (ui.pane_resize) try ui.say(gpa, "resize: arrows move the edges, Esc to end", .{});
             return true;
         }
         if (!ui.pane_mode) return false;
@@ -2097,9 +2124,9 @@ pub const Ui = struct {
     /// "move the focused pane's edge that way by 50 thousandths": the edge on that side when the pane has a split there, else the opposite edge moves that way (the pane shrinks).
     /// Esc ends the mode; any other key is swallowed and the mode stays.
     pub fn paneResizeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
+        _ = gpa;
         ui.pane_resize = true;
         ui.pane_mode = false;
-        try ui.say(gpa, "resize: arrows move the edges, Esc to end", .{});
     }
 
     /// A mouse press at (`x`, `y`): true, and the seam is held, when the point is a seam (a gap between panes); false for anything else (the host goes on as for a click).

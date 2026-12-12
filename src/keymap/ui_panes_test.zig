@@ -40,6 +40,12 @@ fn messageHas(ui: *const Ui, text: []const u8) bool {
     return std.mem.indexOf(u8, ui.message.items, text) != null;
 }
 
+/// The header of the list the pane modes draw (like the which-key list), "" when none is shown.
+fn listHeader(arena: *std.heap.ArenaAllocator, ui: *const Ui, rt: *const editor.Runtime) ![]const u8 {
+    const ov = (try ui.overlay(arena.allocator(), rt)) orelse return "";
+    return ov.header;
+}
+
 test "the first sync makes one pane for the focused view, filling the area" {
     var rt = try runtime();
     defer rt.deinit();
@@ -181,7 +187,14 @@ test "the Alt+W mode: an arrow splits, w closes, Shift+arrow exchanges, Esc canc
     // an arrow splits that way, and the mode is over
     try ui.paneModeBegin(gpa);
     try testing.expect(ui.pane_mode);
-    try testing.expect(messageHas(&ui, "pane:"));
+    {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        try testing.expectEqualStrings(" Alt+W", try listHeader(&arena, &ui, &rt)); // the keys are a list, like Alt+K's
+        try testing.expect(!messageHas(&ui, "pane:")); // and the status bar says nothing
+        const ov = (try ui.overlay(arena.allocator(), &rt)).?;
+        try testing.expect(ov.rows.len >= 5 and std.mem.indexOf(u8, ov.rows[0].text, "Split") != null);
+    }
     try testing.expect(try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .down, .shift = false } }));
     try testing.expect(!ui.pane_mode);
     const second = rt.focusedView();
@@ -294,7 +307,12 @@ test "the resize mode: arrows move the focused pane's edges, Esc ends it, other 
     try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = 's' }));
     try testing.expect(ui.pane_resize and !ui.pane_mode);
     try testing.expect(ui.paneModal());
-    try testing.expect(messageHas(&ui, "resize:"));
+    {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        try testing.expect(std.mem.indexOf(u8, try listHeader(&arena, &ui, &rt), "Resize") != null);
+        try testing.expect(!messageHas(&ui, "resize:"));
+    }
     // the focused pane is the right one: it has no split on its right, so Right moves its left edge right (it shrinks); Left grows it
     try testing.expect(try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .right, .shift = false } }));
     try testing.expect(ui.pane_resize); // the mode stays
@@ -316,7 +334,11 @@ test "the resize mode: arrows move the focused pane's edges, Esc ends it, other 
     // Esc ends it
     try testing.expect(try ui.paneKey(gpa, &rt, .escape));
     try testing.expect(!ui.pane_resize and !ui.paneModal());
-    try testing.expect(!messageHas(&ui, "resize:"));
+    {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        try testing.expectEqualStrings("", try listHeader(&arena, &ui, &rt)); // the list is gone with the mode
+    }
     try testing.expect(!try ui.paneKey(gpa, &rt, .{ .arrow = .{ .dir = .left, .shift = false } })); // back to the host's keys
     try testing.expectEqual(w_now, try widthOf(&ui, right));
 }

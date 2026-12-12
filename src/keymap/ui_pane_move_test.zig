@@ -47,6 +47,13 @@ const Fx = struct {
         for (fx.ui.placedPanes(&buf)) |p| if (p.view == view) return p.rect;
         return error.NotPlaced;
     }
+    /// The move mode shows its keys as a list (like Alt+K's), headed `Alt+W › Move`.
+    fn listed(fx: *Fx) !bool {
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const ov = (try fx.ui.overlay(arena.allocator(), &fx.rt)) orelse return false;
+        return std.mem.indexOf(u8, ov.header, "Move") != null and ov.rows.len == 3;
+    }
     fn said(fx: *Fx, text: []const u8) bool {
         return std.mem.indexOf(u8, fx.ui.message.items, text) != null;
     }
@@ -59,7 +66,8 @@ test "arrows step through the other pane's places, from the pane being moved" {
     const left = try fx.rect(fx.a);
     try fx.begin();
     try testing.expect(fx.ui.paneModal());
-    try testing.expect(fx.said("move:"));
+    try testing.expect(try fx.listed());
+    try testing.expect(!fx.said("move:")); // the status bar says nothing
     try testing.expect(fx.ui.moveTarget() == null); // nothing chosen yet
     try fx.arrow(.left); // the pane is the right one: the nearest place on its left is the left pane's right half
     try testing.expectEqual(keymap.panes.spotRect(left, .right), fx.ui.moveTarget().?);
@@ -74,7 +82,7 @@ test "arrows step through the other pane's places, from the pane being moved" {
     try testing.expectEqual(keymap.panes.spotRect(left, .down), fx.ui.moveTarget().?);
     // nothing has moved yet
     try testing.expectEqual(left, try fx.rect(fx.a));
-    try testing.expect(fx.said("move:")); // the hint stays through the keys
+    try testing.expect(try fx.listed()); // the list stays through the keys
 }
 
 test "Enter moves the pane to the chosen place; it keeps the focus and the mode ends" {
@@ -152,5 +160,5 @@ test "the chord and the palette entry start the same mode" {
     defer fx.deinit();
     try fx.ui.runBinding(gpa, &fx.rt, .{ .shell = .pane_move });
     try testing.expect(fx.ui.paneModal());
-    try testing.expect(fx.said("move:"));
+    try testing.expect(try fx.listed());
 }

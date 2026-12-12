@@ -268,7 +268,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 
 The pane chords are in the shared host code, and both editors draw the panes (the window's look is below). `Alt+W` (the palette's "Pane mode") puts the keys in a pane
 mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `m` starts the move mode, `s` turns on the resize mode,
-`Shift` and an arrow trade places with the neighbour that way, and `Esc` cancels. The mode says this on the status bar and takes the next key, so it is never
+`Shift` and an arrow trade places with the neighbour that way, and `Esc` cancels. The mode lists its keys over the bottom rows, like the list `Alt+K` shows (headed `Alt+W`; `Alt+W › Resize` and `Alt+W › Move` in the other two modes), and takes the next key, so it is never
 typed. In the move mode the arrows step through the places the focused pane can take: on another pane's left, in its place (they trade), on its right, above
 it or below it. `Enter` moves it there and `Esc` leaves it where it was; every other key is swallowed. The place chosen is shown while you step: the window
 draws the target pane and the exact half as the drag's preview, the terminal draws a box saying `Move here` in the middle of it. The pane keeps the focus,

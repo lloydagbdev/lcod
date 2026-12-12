@@ -15,6 +15,25 @@ pub const Panel = enum {
     diff,
     debug,
 
+    /// The letter that names the panel in a list of panels (`Alt+W d l`).
+    pub fn key(p: Panel) u8 {
+        return switch (p) {
+            .files => 'f',
+            .agent => 'a',
+            .diff => 'd',
+            .debug => 'b',
+        };
+    }
+
+    /// The panel a list letter names, if any.
+    pub fn ofKey(ch: u21) ?Panel {
+        inline for (@typeInfo(Panel).@"enum".field_names) |name| {
+            const p = @field(Panel, name);
+            if (ch == p.key()) return p;
+        }
+        return null;
+    }
+
     /// The name on the tab.
     pub fn label(p: Panel) []const u8 {
         return switch (p) {
@@ -202,4 +221,12 @@ test "removing a tab before the shown one keeps the same tab shown" {
     try std.testing.expectEqual(@as(?Panel, .files), t.shown());
     t.remove(t.active); // the shown one goes: the one before it is shown
     try std.testing.expectEqual(@as(?Panel, .diff), t.shown());
+}
+
+test "every panel has its own list letter, and ofKey finds it back" {
+    inline for (@typeInfo(Panel).@"enum".field_names) |name| {
+        const p = @field(Panel, name);
+        try std.testing.expectEqual(@as(?Panel, p), Panel.ofKey(p.key()));
+    }
+    try std.testing.expectEqual(@as(?Panel, null), Panel.ofKey('z'));
 }

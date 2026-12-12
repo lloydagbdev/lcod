@@ -554,6 +554,10 @@ fn paneDirOf(key: gris.Key) ?keymap.panes.Dir {
 
 /// A key in the pane modes (`Ui.paneKey`): an arrow (the shift is the mode's own: `Alt+W`, then Shift+arrow moves the pane), a letter, Esc, or anything else.
 fn paneKeyOf(key: gris.Key, char: u21, mods: gris.Mods) keymap.Ui.PaneKey {
+    // the docks mode takes the digits too (1, 2 and 3 name the docks, as Alt+1, Alt+2, Alt+3 do)
+    if (char >= '1' and char <= '3') return .{ .letter = char };
+    const name = @tagName(key);
+    if (name.len == 1 and name[0] >= '1' and name[0] <= '3') return .{ .letter = name[0] };
     if (key == .escape) return .escape;
     if (key == .enter) return .enter;
     if (paneDirOf(key)) |dir| return .{ .arrow = .{ .dir = dir, .shift = mods.shift } };

@@ -196,6 +196,11 @@ pub const Ui = struct {
     pane_mode: bool = false,
     /// The resize mode (`Alt+W s`, or the leader's `w s`): arrows move the focused pane's edges until Esc.
     pane_resize: bool = false,
+    /// The docks mode (`Alt+W d`): letters show or hide a dock, step its tabs or send it elsewhere, until Esc. `dock_send` waits for the side after `o`.
+    dock_mode: bool = false,
+    dock_send: bool = false,
+    /// The docks mode is showing the list of panels (`l`): a letter shows that panel.
+    dock_list: bool = false,
     /// The seam the mouse is dragging, from `seamPress` to `seamRelease`.
     pane_seam: ?keymap.panes.Seam = null,
 
@@ -813,6 +818,7 @@ pub const Ui = struct {
             .{ .keys = "w", .label = "Close", .detail = "close this pane" },
             .{ .keys = "m", .label = "Move", .detail = "choose another place for this pane" },
             .{ .keys = "s", .label = "Resize", .detail = "move this pane's edges with the arrows" },
+            .{ .keys = "d", .label = "Docks", .detail = "show, hide, send and step the docks' tabs" },
             .{ .keys = "Esc", .label = "Cancel", .detail = "leave the pane mode" },
         };
         const resize: []const Hint = &.{
@@ -824,8 +830,38 @@ pub const Ui = struct {
             .{ .keys = "Enter", .label = "Confirm", .detail = "put the pane in the chosen place" },
             .{ .keys = "Esc", .label = "Cancel", .detail = "leave the pane where it is" },
         };
-        const hints: []const Hint = if (ui.move != null) moving else if (ui.pane_resize) resize else mode;
-        const header: []const u8 = if (ui.move != null) " Alt+W \u{203a} Move" else if (ui.pane_resize) " Alt+W \u{203a} Resize" else " Alt+W";
+        const docks: []const Hint = &.{
+            .{ .keys = "1  2  3", .label = "Show or hide", .detail = "the left, right or bottom dock (as Alt+1, Alt+2, Alt+3)" },
+            .{ .keys = "l", .label = "Panels", .detail = "list the panels you can show: Files, Agent, Diff, Debug" },
+            .{ .keys = "n  p", .label = "Tabs", .detail = "the next or previous tab of the focused dock" },
+            .{ .keys = "o", .label = "Send", .detail = "then 1, 2 or 3: move the focused dock's tabs to that side" },
+            .{ .keys = "Arrows", .label = "Focus", .detail = "move the focus between the docks and the panes" },
+            .{ .keys = "Esc", .label = "Done", .detail = "end the docks mode" },
+        };
+        const sending: []const Hint = &.{
+            .{ .keys = "1  2  3", .label = "Send to", .detail = "the left, right or bottom dock" },
+            .{ .keys = "Esc", .label = "Back", .detail = "do not send" },
+        };
+        if (ui.dock_mode and ui.dock_list) {
+            // one row per panel: its letter, its name, and where it lives and whether it is the tab shown there
+            const all = @typeInfo(keymap.dock_tabs.Panel).@"enum".field_names;
+            const rows = try frame.alloc(keymap.overlay.Row, all.len);
+            inline for (all, rows) |name, *row| {
+                const p = @field(keymap.dock_tabs.Panel, name);
+                const where: []const u8 = if (ui.dock_tabs.dockOf(p)) |d| switch (d) {
+                    .left => "left dock",
+                    .right => "right dock",
+                    .bottom => "bottom dock",
+                } else "no dock";
+                row.* = .{
+                    .text = try std.fmt.allocPrint(frame, "  {c}  {s: <6}", .{ p.key(), p.label() }),
+                    .detail = try std.fmt.allocPrint(frame, "{s}{s}", .{ where, if (ui.dock_tabs.isShown(p)) ", shown there" else "" }),
+                };
+            }
+            return .{ .header = " Alt+W \u{203a} Docks \u{203a} Panels   Esc back", .rows = rows };
+        }
+        const hints: []const Hint = if (ui.move != null) moving else if (ui.pane_resize) resize else if (ui.dock_mode and ui.dock_send) sending else if (ui.dock_mode) docks else mode;
+        const header: []const u8 = if (ui.move != null) " Alt+W \u{203a} Move" else if (ui.pane_resize) " Alt+W \u{203a} Resize" else if (ui.dock_mode and ui.dock_send) " Alt+W \u{203a} Docks \u{203a} Send" else if (ui.dock_mode) " Alt+W \u{203a} Docks" else " Alt+W";
         var keys_w: usize = 0;
         var label_w: usize = 0;
         for (hints) |h| {
@@ -1722,6 +1758,7 @@ pub const Ui = struct {
             return ui.say(gpa, "only pane: nothing to move", .{});
         ui.pane_mode = false;
         ui.pane_resize = false;
+        ui.dock_mode = false;
         ui.move = .{ .pane = pane };
     }
 
@@ -2090,6 +2127,56 @@ pub const Ui = struct {
             }
             return true;
         }
+        if (ui.dock_mode) {
+            if (ui.dock_list) {
+                // the list of panels: a letter shows that panel (its dock opens with the focus) and ends the mode; Esc goes back
+                ui.dock_list = false;
+                switch (key) {
+                    .letter => |ch| if (keymap.dock_tabs.Panel.ofKey(ch)) |p| {
+                        ui.dock_mode = false;
+                        try ui.showPanel(gpa, rt, p);
+                    } else {
+                        ui.dock_list = true; // not a panel's letter: the list stays
+                    },
+                    .escape => {},
+                    else => ui.dock_list = true,
+                }
+                return true;
+            }
+            switch (key) {
+                .escape => {
+                    // the first Esc backs out of a send that waits for its side, the next ends the mode
+                    if (ui.dock_send) ui.dock_send = false else ui.dock_mode = false;
+                },
+                .arrow => |a| {
+                    ui.dock_send = false;
+                    try ui.paneAction(gpa, rt, .{ .focus = a.dir });
+                },
+                .letter => |ch| {
+                    const side: ?keymap.panes.Dock = switch (ch) {
+                        '1' => .left,
+                        '2' => .right,
+                        '3' => .bottom,
+                        else => null,
+                    };
+                    const sending = ui.dock_send;
+                    ui.dock_send = false;
+                    if (side) |d| {
+                        try ui.paneAction(gpa, rt, if (sending) .{ .dock_send = d } else .{ .dock_toggle = d });
+                    } else if (ch == 'n') {
+                        try ui.paneAction(gpa, rt, .{ .dock_tab = 1 });
+                    } else if (ch == 'p') {
+                        try ui.paneAction(gpa, rt, .{ .dock_tab = -1 });
+                    } else if (ch == 'o') {
+                        ui.dock_send = true;
+                    } else if (ch == 'l') {
+                        ui.dock_list = true;
+                    }
+                },
+                .enter, .other => ui.dock_send = false,
+            }
+            return true;
+        }
         if (!ui.pane_mode) return false;
         ui.pane_mode = false;
         ui.message.clearRetainingCapacity();
@@ -2108,6 +2195,10 @@ pub const Ui = struct {
                     try ui.paneResizeBegin(gpa);
                 } else if (ch == 'm') {
                     try ui.paneMoveBegin(gpa, rt);
+                } else if (ch == 'd') {
+                    ui.dock_mode = true;
+                    ui.dock_send = false;
+                    ui.dock_list = false;
                 }
             },
             .escape, .enter, .other => {},
@@ -2117,7 +2208,7 @@ pub const Ui = struct {
 
     /// True while a pane mode is on (the `Alt+W` mode or the resize mode): the host gives every key to `paneKey`.
     pub fn paneModal(ui: *const Ui) bool {
-        return ui.pane_mode or ui.pane_resize or ui.move != null;
+        return ui.pane_mode or ui.pane_resize or ui.dock_mode or ui.move != null;
     }
 
     /// Turns the resize mode on, from the `Alt+W` mode's `s` or the leader: the message starts with `resize:` and names the keys (arrows, Esc). In it `paneKey` takes an arrow as
@@ -2127,6 +2218,7 @@ pub const Ui = struct {
         _ = gpa;
         ui.pane_resize = true;
         ui.pane_mode = false;
+        ui.dock_mode = false;
     }
 
     /// A mouse press at (`x`, `y`): true, and the seam is held, when the point is a seam (a gap between panes); false for anything else (the host goes on as for a click).

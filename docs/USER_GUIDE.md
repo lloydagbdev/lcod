@@ -267,7 +267,7 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K q` | Quit | Quit; asks about each unsaved buffer first. | shell |
 
 The pane chords are in the shared host code, and both editors draw the panes (the window's look is below). `Alt+W` (the palette's "Pane mode") puts the keys in a pane
-mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `m` starts the move mode, `s` turns on the resize mode,
+mode for one key: an arrow splits the focused pane that way (the new pane takes the focus), `w` closes it, `m` starts the move mode, `s` turns on the resize mode, `d` the docks mode (below),
 `Shift` and an arrow trade places with the neighbour that way, and `Esc` cancels. The mode lists its keys over the bottom rows, like the list `Alt+K` shows (headed `Alt+W`; `Alt+W › Resize` and `Alt+W › Move` in the other two modes), and takes the next key, so it is never
 typed. In the move mode the arrows step through the places the focused pane can take: on another pane's left, in its place (they trade), on its right, above
 it or below it. `Enter` moves it there and `Esc` leaves it where it was; every other key is swallowed. The place chosen is shown while you step: the window
@@ -277,6 +277,8 @@ nothing to move. The resize mode (`Alt+W s`, or the leader's `Alt+K w s`) keeps 
 thousandths in the terminal, a step in the window), and `Esc` ends it. The mouse drags a seam between two panes to move it.
 `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane, and at the edge of the panes into an open dock (nothing at the edge of the window); a click gives the focus to the pane
 under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes in the terminal and 8 in the window. With one pane and no dock open these keys do nothing.
+
+The docks mode (`Alt+W d`, headed `Alt+W › Docks`) stays on until `Esc`, like the resize mode: `1`, `2` and `3` show or hide the left, right and bottom dock (as `Alt+1`, `Alt+2` and `Alt+3` do), `n` and `p` step the focused dock's tabs, `o` and then `1`, `2` or `3` sends the focused dock's tabs to that side (the first `Esc` backs out of the send), and the arrows move the focus between the docks and the panes. `l` lists the panels you can show (`f` Files, `a` Agent, `d` Diff, `b` Debug), each with the dock it is in and whether it is the tab shown there: its letter shows that panel, opens its dock with the focus and ends the mode, and `Esc` goes back to the docks mode.
 
 Each pane has its own status bar, on the row under it and as wide as it: with one pane that is the row above the window's bar, and panes side by side have their bars on
 that same row. When panes are stacked, the upper pane's bar is the line between them, so there is no separate border there. A pane's bar says only its file and its place (see "The status bars"); the messages and the `LEADER` badge are in the window's bar, and the other panes' bars are dimmer. The vertical lines between panes side by side have the status

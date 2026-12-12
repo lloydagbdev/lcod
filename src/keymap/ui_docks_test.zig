@@ -336,3 +336,99 @@ test "a host with its own layout and no docks says so and changes nothing" {
     try testing.expectEqual(@as(?Dock, null), ui.dockFocused());
     try testing.expect(ui.message.items.len > 0);
 }
+
+fn dockHeader(arena: *std.heap.ArenaAllocator, ui: *const Ui, rt: *const editor.Runtime) ![]const u8 {
+    const ov = (try ui.overlay(arena.allocator(), rt)) orelse return "";
+    return ov.header;
+}
+
+test "Alt+W d: the docks mode shows a list, its letters show and hide the docks, and Esc leaves" {
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ready(&ui, &rt);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    try ui.paneModeBegin(gpa);
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = 'd' }));
+    try testing.expect(ui.dock_mode and !ui.pane_mode and ui.paneModal());
+    try testing.expectEqualStrings(" Alt+W \u{203a} Docks", try dockHeader(&arena, &ui, &rt));
+    try testing.expectEqualStrings("", ui.message.items); // the keys are the list's, not the status bar's
+
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = '1' }));
+    try testing.expect(dockRect(&ui, .left) != null);
+    try testing.expect(ui.dock_mode); // the mode stays: it is sticky like the resize mode
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = '3' }));
+    try testing.expect(dockRect(&ui, .bottom) != null);
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = '1' })); // again: hidden
+    try testing.expect(dockRect(&ui, .left) == null);
+    try testing.expect(try ui.paneKey(gpa, &rt, .{ .letter = 'x' })); // anything else is swallowed
+    try testing.expect(ui.dock_mode);
+
+    try testing.expect(try ui.paneKey(gpa, &rt, .escape));
+    try testing.expect(!ui.dock_mode and !ui.paneModal());
+    try testing.expectEqualStrings("", try dockHeader(&arena, &ui, &rt));
+    try testing.expect(!try ui.paneKey(gpa, &rt, .{ .letter = '2' })); // back to the host's keys
+    try testing.expect(dockRect(&ui, .right) == null);
+}
+
+test "Alt+W d o: send waits for a side, Esc backs out of it first, and a side moves the focused dock" {
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ready(&ui, &rt);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    try toggle(&ui, &rt, .left); // the left dock is open and has the focus
+    try ui.paneModeBegin(gpa);
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'd' });
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'o' });
+    try testing.expect(ui.dock_send);
+    try testing.expectEqualStrings(" Alt+W \u{203a} Docks \u{203a} Send", try dockHeader(&arena, &ui, &rt));
+    _ = try ui.paneKey(gpa, &rt, .escape); // backs out of the send only
+    try testing.expect(ui.dock_mode and !ui.dock_send);
+
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'o' });
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = '2' }); // the left dock's tabs go to the right dock
+    try testing.expect(!ui.dock_send and ui.dock_mode);
+    try testing.expect(dockRect(&ui, .left) == null);
+    try testing.expect(dockRect(&ui, .right) != null);
+    try testing.expect(ui.dock_tabs.shown(.right) == .files);
+}
+
+test "Alt+W d l: the list of panels, a letter shows that panel and ends the mode, Esc goes back to the docks mode" {
+    var rt = try runtime();
+    defer rt.deinit();
+    var ui: Ui = .{};
+    defer ui.deinit(gpa);
+    try ready(&ui, &rt);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+
+    try ui.paneModeBegin(gpa);
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'd' });
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'l' });
+    try testing.expect(ui.dock_list);
+    const ov = (try ui.overlay(arena.allocator(), &rt)).?;
+    try testing.expect(std.mem.indexOf(u8, ov.header, "Panels") != null);
+    try testing.expectEqual(@as(usize, 4), ov.rows.len); // Files, Agent, Diff, Debug
+    try testing.expect(std.mem.indexOf(u8, ov.rows[0].text, "Files") != null);
+    try testing.expect(std.mem.indexOf(u8, ov.rows[0].detail, "left dock") != null);
+    try testing.expect(std.mem.indexOf(u8, ov.rows[2].detail, "right dock") != null);
+
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'z' }); // not a panel: the list stays
+    try testing.expect(ui.dock_list and ui.dock_mode);
+    _ = try ui.paneKey(gpa, &rt, .escape); // back to the docks mode, which is still on
+    try testing.expect(!ui.dock_list and ui.dock_mode);
+
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'l' });
+    _ = try ui.paneKey(gpa, &rt, .{ .letter = 'd' }); // the diff: its dock opens, the mode is over
+    try testing.expect(!ui.dock_mode and !ui.dock_list and !ui.paneModal());
+    try testing.expect(dockRect(&ui, .right) != null);
+    try testing.expect(ui.dock_tabs.shown(.right) == .diff);
+    try testing.expect(ui.dockFocused() == .right);
+}

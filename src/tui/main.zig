@@ -2117,6 +2117,11 @@ fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
 /// The key a `Alt+W` mode reads: an arrow (with or without Shift), a letter, Esc, or anything else. The mode takes
 /// every key (`Ui.paneKey`), so nothing else may see it.
 fn paneKeyOf(key: vaxis.Key) keymap.Ui.PaneKey {
+    // the docks mode takes the digits too (1, 2 and 3 name the docks, as Alt+1, Alt+2, Alt+3 do)
+    if (key.mods.alt == false and key.mods.ctrl == false) {
+        const cp: u21 = if (key.text) |t| (if (t.len == 1) t[0] else 0) else key.codepoint;
+        if (cp >= '1' and cp <= '3') return .{ .letter = cp };
+    }
     const shift: vaxis.Key.Modifiers = .{ .shift = true };
     if (key.matches(vaxis.Key.escape, .{})) return .escape;
     if (key.matches(vaxis.Key.enter, .{})) return .enter;

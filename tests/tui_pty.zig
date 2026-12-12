@@ -3034,6 +3034,28 @@ test "Alt+2 shows the right dock (the agent pane); typing reaches no buffer; Alt
     try expectRow(&s, 0, "1 wyalpha"); // the panes have the whole area again
 }
 
+test "Alt+W d: the docks mode shows a list, 2 opens the right dock, l lists the panels and f shows the files tree" {
+    var d = try Dir.init(&.{.{ "a.txt", pane_text }});
+    defer d.deinit();
+    var s = try paneSession(&d);
+    defer s.deinit();
+    try s.waitForText("1 alpha");
+    try s.send(key.alt_w);
+    try s.waitForText("Shift+Arrows");
+    try s.send("d");
+    try s.waitForText("Show or hide"); // the docks mode's list, like Alt+K's
+    try s.send("2");
+    try s.waitForText("Agent Diff"); // the right dock is open; the mode stays on
+    try std.testing.expect(try s.screenHas("Show or hide"));
+    try s.send("l");
+    try s.waitForText("Debug"); // the list of panels: Files, Agent, Diff, Debug
+    try s.waitForText("left dock");
+    try s.send("f");
+    try s.waitForText(" files"); // the tree is shown, and its dock has the focus
+    try s.waitForText("a.txt");
+    try std.testing.expect(!try s.screenHas("Show or hide")); // the mode ended with the choice
+}
+
 test "Alt+1, Alt+2 and Alt+3 show the left, right and bottom docks; Alt+, and Alt+. change a dock's tab; Alt+Shift+1 sends the focused one to the left" {
     var d = try Dir.init(&.{.{ "a.txt", pane_text }});
     defer d.deinit();

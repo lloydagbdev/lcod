@@ -198,6 +198,10 @@ pub const Ui = struct {
     pane_resize: bool = false,
     /// The docks mode (`Alt+W d`): letters show or hide a dock, step its tabs or send it elsewhere, until Esc. `dock_send` waits for the side after `o`.
     dock_mode: bool = false,
+    /// The `Alt+B` mode.
+    buffer_mode: bool = false,
+    /// The buffers still to close of a "close all" or "close others", the next one last (`guards.closeNext`).
+    close_queue: std.ArrayList(editor.BufferId) = .empty,
     dock_send: bool = false,
     /// The docks mode is showing the list of panels (`l`): a letter shows that panel.
     dock_list: bool = false,
@@ -768,6 +772,7 @@ pub const Ui = struct {
         ui.freePathListing(gpa);
         ui.row_menu.hide(gpa);
         ui.quit_discarded.deinit(gpa);
+        ui.close_queue.deinit(gpa);
         if (ui.zone) |*z| z.deinit();
         ui.forgetLastPlaces(gpa);
         ui.message.deinit(gpa);
@@ -830,6 +835,18 @@ pub const Ui = struct {
             .{ .keys = "Enter", .label = "Confirm", .detail = "put the pane in the chosen place" },
             .{ .keys = "Esc", .label = "Cancel", .detail = "leave the pane where it is" },
         };
+        const buffers: []const Hint = &.{
+            .{ .keys = "d", .label = "Close", .detail = "close this buffer" },
+            .{ .keys = "a", .label = "Close all", .detail = "close every buffer" },
+            .{ .keys = "o", .label = "Close others", .detail = "close every buffer but this one" },
+            .{ .keys = "u", .label = "Close saved", .detail = "close every buffer with no unsaved changes" },
+            .{ .keys = "s", .label = "Save", .detail = "write this buffer to its file" },
+            .{ .keys = "w", .label = "Save all", .detail = "write every unsaved buffer that has a file" },
+            .{ .keys = "n  p", .label = "Step", .detail = "the next or previous buffer" },
+            .{ .keys = "c", .label = "New", .detail = "open an empty buffer" },
+            .{ .keys = "l", .label = "List", .detail = "pick a buffer from the open ones" },
+            .{ .keys = "Esc", .label = "Cancel", .detail = "leave the buffer mode" },
+        };
         const docks: []const Hint = &.{
             .{ .keys = "1  2  3", .label = "Show or hide", .detail = "the left, right or bottom dock (as Alt+1, Alt+2, Alt+3)" },
             .{ .keys = "l", .label = "Panels", .detail = "list the panels you can show: Files, Agent, Diff, Debug" },
@@ -860,8 +877,8 @@ pub const Ui = struct {
             }
             return .{ .header = " Alt+W \u{203a} Docks \u{203a} Panels   Esc back", .rows = rows };
         }
-        const hints: []const Hint = if (ui.move != null) moving else if (ui.pane_resize) resize else if (ui.dock_mode and ui.dock_send) sending else if (ui.dock_mode) docks else mode;
-        const header: []const u8 = if (ui.move != null) " Alt+W \u{203a} Move" else if (ui.pane_resize) " Alt+W \u{203a} Resize" else if (ui.dock_mode and ui.dock_send) " Alt+W \u{203a} Docks \u{203a} Send" else if (ui.dock_mode) " Alt+W \u{203a} Docks" else " Alt+W";
+        const hints: []const Hint = if (ui.buffer_mode) buffers else if (ui.move != null) moving else if (ui.pane_resize) resize else if (ui.dock_mode and ui.dock_send) sending else if (ui.dock_mode) docks else mode;
+        const header: []const u8 = if (ui.buffer_mode) " Alt+B" else if (ui.move != null) " Alt+W \u{203a} Move" else if (ui.pane_resize) " Alt+W \u{203a} Resize" else if (ui.dock_mode and ui.dock_send) " Alt+W \u{203a} Docks \u{203a} Send" else if (ui.dock_mode) " Alt+W \u{203a} Docks" else " Alt+W";
         var keys_w: usize = 0;
         var label_w: usize = 0;
         for (hints) |h| {
@@ -1682,6 +1699,10 @@ pub const Ui = struct {
                 .font_bigger => try ui.askFont(gpa, .bigger),
                 .font_smaller => try ui.askFont(gpa, .smaller),
                 .font_reset => try ui.askFont(gpa, .reset),
+                .buffer_mode => try ui.bufferModeBegin(gpa),
+                .buffer_close_all => try guards.closeMany(ui, gpa, rt, .all),
+                .buffer_close_others => try guards.closeMany(ui, gpa, rt, .others),
+                .buffer_close_saved => try guards.closeMany(ui, gpa, rt, .saved),
                 .pane_mode => try ui.paneModeBegin(gpa),
                 .pane_resize => try ui.paneResizeBegin(gpa),
                 .pane_split_left => try ui.paneAction(gpa, rt, .{ .split = .left }),
@@ -1759,6 +1780,7 @@ pub const Ui = struct {
         ui.pane_mode = false;
         ui.pane_resize = false;
         ui.dock_mode = false;
+        ui.buffer_mode = false;
         ui.move = .{ .pane = pane };
     }
 
@@ -2057,6 +2079,7 @@ pub const Ui = struct {
     /// Turns the `Alt+W` mode on (the message line says what the keys are: it starts with `pane:`).
     pub fn paneModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
         _ = gpa;
+        ui.buffer_mode = false;
         ui.pane_mode = true; // the list of its keys is `paneOverlay`
     }
 
@@ -2177,6 +2200,10 @@ pub const Ui = struct {
             }
             return true;
         }
+        if (ui.buffer_mode) {
+            try ui.bufferModeKey(gpa, rt, key);
+            return true;
+        }
         if (!ui.pane_mode) return false;
         ui.pane_mode = false;
         ui.message.clearRetainingCapacity();
@@ -2208,7 +2235,45 @@ pub const Ui = struct {
 
     /// True while a pane mode is on (the `Alt+W` mode or the resize mode): the host gives every key to `paneKey`.
     pub fn paneModal(ui: *const Ui) bool {
-        return ui.pane_mode or ui.pane_resize or ui.dock_mode or ui.move != null;
+        return ui.pane_mode or ui.pane_resize or ui.dock_mode or ui.buffer_mode or ui.move != null;
+    }
+
+    /// Turns the `Alt+B` mode on: the host gives every key to `paneKey` while it is (`paneModal`), and the list is `paneOverlay`'s.
+    pub fn bufferModeBegin(ui: *Ui, gpa: std.mem.Allocator) !void {
+        _ = gpa;
+        ui.pane_mode = false;
+        ui.pane_resize = false;
+        ui.dock_mode = false;
+        ui.move = null;
+        ui.buffer_mode = true;
+    }
+
+    /// A key in the `Alt+B` mode: `n` and `p` step through the buffers and the mode stays; any other key ends it, and one of
+    /// the letters in the list does its command first.
+    fn bufferModeKey(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, key: PaneKey) !void {
+        const ch: u21 = switch (key) {
+            .letter => |c| c,
+            else => 0,
+        };
+        // every letter runs what the leader's menus run (`runBinding`), so it asks and refuses the same way
+        const binding: ?keymap.Binding = switch (ch) {
+            'd' => .{ .editor = "buffer.close" },
+            'a' => .{ .shell = .buffer_close_all },
+            'o' => .{ .shell = .buffer_close_others },
+            'u' => .{ .shell = .buffer_close_saved },
+            's' => .{ .editor = "file.save" },
+            'w' => .{ .editor = "file.save_all" },
+            'c' => .{ .editor = "buffer.new" },
+            'l' => .{ .shell = .buffer_list },
+            'n' => .{ .editor = "buffer.next" },
+            'p' => .{ .editor = "buffer.previous" },
+            else => null,
+        };
+        if (ch != 'n' and ch != 'p') {
+            ui.buffer_mode = false;
+            ui.message.clearRetainingCapacity();
+        }
+        if (binding) |b| try ui.runBinding(gpa, rt, b);
     }
 
     /// Turns the resize mode on, from the `Alt+W` mode's `s` or the leader: the message starts with `resize:` and names the keys (arrows, Esc). In it `paneKey` takes an arrow as
@@ -2219,6 +2284,7 @@ pub const Ui = struct {
         ui.pane_resize = true;
         ui.pane_mode = false;
         ui.dock_mode = false;
+        ui.buffer_mode = false;
     }
 
     /// A mouse press at (`x`, `y`): true, and the seam is held, when the point is a seam (a gap between panes); false for anything else (the host goes on as for a click).

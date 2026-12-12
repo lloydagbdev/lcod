@@ -382,6 +382,7 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .editor = "cursor.add_above" }, .keys = "Ctrl+Alt+Up" },
     .{ .binding = .{ .editor = "cursor.add_below" }, .keys = "Ctrl+Alt+Down" },
     .{ .binding = .{ .shell = .pane_mode }, .keys = "Alt+W" },
+    .{ .binding = .{ .shell = .buffer_mode }, .keys = "Alt+B" },
     .{ .binding = .{ .shell = .dock_left }, .keys = "Alt+1" },
     .{ .binding = .{ .shell = .dock_right }, .keys = "Alt+2" },
     .{ .binding = .{ .shell = .dock_bottom }, .keys = "Alt+3" },
@@ -424,6 +425,7 @@ fn shortcutKey(keys: []const u8) ?struct { key: gris.Key, mods: gris.Mods } {
         .{ .keys = "Ctrl+Alt+Up", .key = .up, .mods = ctrl_alt },
         .{ .keys = "Ctrl+Alt+Down", .key = .down, .mods = ctrl_alt },
         .{ .keys = "Alt+W", .key = .w, .mods = alt },
+        .{ .keys = "Alt+B", .key = .b, .mods = alt },
         .{ .keys = "Alt+1", .key = .n1, .mods = alt },
         .{ .keys = "Alt+2", .key = .n2, .mods = alt },
         .{ .keys = "Alt+3", .key = .n3, .mods = alt },
@@ -634,6 +636,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: g
         // the hover box took the key
     } else if (mods.alt and !mods.ctrl and !mods.shift and key == .w) {
         try ui.paneModeBegin(gpa);
+    } else if (mods.alt and !mods.ctrl and !mods.shift and key == .b) {
+        try ui.bufferModeBegin(gpa);
     } else if (isLeader(key, mods)) {
         ui.chord.begin();
     } else if (mods.alt and !mods.ctrl and !mods.shift and key == .n1) {
@@ -4589,6 +4593,23 @@ test "the pointer is a resize arrow over a divider, a move cursor on the grab ba
     h.desktop.pointerShape(cx);
     try std.testing.expectEqual(gris.Cursor.move, cx.cursor);
     try std.testing.expectEqual(gris.Cursor.resize_v, dividerCursor(.{ .x = 0, .y = 0, .w = 100, .h = 6 }));
+}
+
+test "the letter that Alt+B takes is not typed into the buffer when the platform also reports it as text (headless)" {
+    var app: App = undefined;
+    try app.init("t", "abc");
+    defer app.deinit();
+    var h: Rig = undefined;
+    try h.init(&app, 400, 220);
+    defer h.deinit();
+    h.step();
+    h.driver.key(.b, .{ .alt = true });
+    h.step();
+    try std.testing.expect(app.ui.buffer_mode);
+    h.driver.key(.u, .{});
+    h.driver.text("u");
+    h.step();
+    try std.testing.expect(!app.ui.buffer_mode);
 }
 
 test "the letter that Alt+W s takes is not typed into the buffer when the platform also reports it as text (headless)" {

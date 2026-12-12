@@ -3,6 +3,7 @@
 //! (Enter too: nothing is lost by habit). The buffer asked about is shown.
 //!
 //! - Closing a buffer with unsaved changes (`buffer.close`, the buffer list's `c`): `s` save (then close, if it saved), `d` discard, Esc.
+//! - Closing several (all, others): each unsaved one in turn, as above; Esc stops there, what was closed stays closed.
 //! - Quitting: the same for each unsaved buffer in turn; Esc keeps them all, also those already answered with `d`.
 //! - Saving over a file that changed on disk: `o` overwrite, Esc.
 //! - `file.reload` with unsaved changes: `d` discard and reload, Esc.
@@ -50,9 +51,45 @@ fn currentId(gpa: std.mem.Allocator, rt: *const editor.Runtime) !?editor.BufferI
 
 /// Closes the buffer `id`, asking first when it has unsaved changes.
 pub fn close(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, id: editor.BufferId) !void {
+    ui.close_queue.clearRetainingCapacity(); // a single close is not the rest of an earlier "close all"
+    try closeOne(ui, gpa, rt, id);
+}
+
+fn closeOne(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, id: editor.BufferId) !void {
     if (!(try flagsOf(gpa, rt, id)).dirty) return remove(ui, gpa, rt, id);
     try rt.run(.{ .buffer = .{ .switch_to = id } });
     ui.question = .{ .kind = .close, .buffer = id };
+}
+
+/// Which buffers `closeMany` closes.
+pub const Which = enum { all, others, saved };
+
+/// Closes several buffers in the order they were opened, asking about each unsaved one (`saved` has none to ask about).
+pub fn closeMany(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, which: Which) !void {
+    ui.close_queue.clearRetainingCapacity();
+    const infos = try rt.buffers(gpa);
+    defer gpa.free(infos);
+    // last first: `closeNext` takes from the end
+    var i = infos.len;
+    while (i > 0) {
+        i -= 1;
+        const info = infos[i];
+        const wanted = switch (which) {
+            .all => true,
+            .others => !info.current,
+            .saved => !info.dirty,
+        };
+        if (wanted) try ui.close_queue.append(gpa, info.id);
+    }
+    try closeNext(ui, gpa, rt);
+}
+
+/// Goes on with `closeMany` until a question is up or nothing is left.
+fn closeNext(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
+    while (ui.question == null) {
+        const id = ui.close_queue.pop() orelse return;
+        try closeOne(ui, gpa, rt, id);
+    }
 }
 
 /// Closes without asking; a buffer list that is open is read again, on the same row.
@@ -72,6 +109,7 @@ pub fn closeCurrent(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void 
 /// Quits, or asks about the first unsaved buffer that has not been answered with `d`.
 pub fn quit(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime) !void {
     if (ui.question) |q| if (q.kind == .quit) return;
+    ui.close_queue.clearRetainingCapacity();
     // whatever was being typed gives way to the question
     ui.after_save_as = null;
     ui.prompt.hide(gpa);
@@ -108,7 +146,10 @@ fn saveThen(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, then: Then) !v
 fn follow(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, id: editor.BufferId, then: Then) !void {
     switch (then) {
         .nothing => {},
-        .close => try remove(ui, gpa, rt, id),
+        .close => {
+            try remove(ui, gpa, rt, id);
+            try closeNext(ui, gpa, rt);
+        },
         .quit => try quit(ui, gpa, rt),
     }
 }
@@ -118,6 +159,7 @@ pub fn cancel(ui: *Ui) void {
     ui.question = null;
     ui.after_save_as = null;
     ui.quit_discarded.clearRetainingCapacity();
+    ui.close_queue.clearRetainingCapacity();
 }
 
 /// The Save as prompt a question opened has been entered and run: what was asked for follows if the buffer is saved.
@@ -146,7 +188,7 @@ pub fn key(ui: *Ui, gpa: std.mem.Allocator, rt: *editor.Runtime, nav: Ui.Nav) !v
             try rt.run(.{ .buffer = .{ .switch_to = q.buffer } });
             const then: Then = if (q.kind == .close) .close else .quit;
             if (letter == 'd') {
-                if (q.kind == .close) return remove(ui, gpa, rt, q.buffer);
+                if (q.kind == .close) return follow(ui, gpa, rt, q.buffer, .close);
                 try ui.quit_discarded.append(gpa, q.buffer);
                 return quit(ui, gpa, rt);
             }

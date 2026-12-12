@@ -652,6 +652,7 @@ const shortcuts: []const keymap.Shortcut = &.{
     .{ .binding = .{ .editor = "search.next" }, .keys = "F3" },
     .{ .binding = .{ .editor = "search.previous" }, .keys = "Shift+F3" },
     .{ .binding = .{ .shell = .pane_mode }, .keys = "Alt+W" },
+    .{ .binding = .{ .shell = .buffer_mode }, .keys = "Alt+B" },
     .{ .binding = .{ .shell = .dock_left }, .keys = "Alt+1" },
     .{ .binding = .{ .shell = .dock_right }, .keys = "Alt+2" },
     .{ .binding = .{ .shell = .dock_bottom }, .keys = "Alt+3" },
@@ -705,6 +706,7 @@ fn shortcutKey(keys: []const u8) ?vaxis.Key {
         .{ .keys = "F3", .key = .{ .codepoint = vaxis.Key.f3 } },
         .{ .keys = "Shift+F3", .key = .{ .codepoint = vaxis.Key.f3, .mods = shift } },
         .{ .keys = "Alt+W", .key = .{ .codepoint = 'w', .mods = alt } },
+        .{ .keys = "Alt+B", .key = .{ .codepoint = 'b', .mods = alt } },
         .{ .keys = "Alt+1", .key = .{ .codepoint = '1', .mods = alt } },
         .{ .keys = "Alt+2", .key = .{ .codepoint = '2', .mods = alt } },
         .{ .keys = "Alt+3", .key = .{ .codepoint = '3', .mods = alt } },
@@ -1991,6 +1993,8 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
         // the hover box took the key
     } else if (key.matches('w', .{ .alt = true })) {
         try ui.paneModeBegin(gpa);
+    } else if (key.matches('b', .{ .alt = true })) {
+        try ui.bufferModeBegin(gpa);
     } else if (isLeader(key)) {
         ui.chord.begin();
     } else if (key.matches('1', .{ .alt = true })) {

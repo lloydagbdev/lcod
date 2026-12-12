@@ -149,6 +149,11 @@ pub const Shell = enum {
     /// The `Alt+W` mode, and the mode where arrows move the seams (resize). The window and the terminal have both.
     pane_mode,
     pane_resize,
+    /// The `Alt+B` mode, one key per buffer command, and the commands that close several buffers (each unsaved one is asked about).
+    buffer_mode,
+    buffer_close_all,
+    buffer_close_others,
+    buffer_close_saved,
     pane_split_left,
     pane_split_right,
     pane_split_up,
@@ -238,6 +243,9 @@ pub const root: []const Entry = &.{
         .{ .key = 'p', .node = .{ .run = .{ .editor = "buffer.previous" } } },
         .{ .key = 'c', .node = .{ .run = .{ .editor = "buffer.new" } } },
         .{ .key = 'd', .node = .{ .run = .{ .editor = "buffer.close" } } },
+        .{ .key = 'a', .label = "close all", .node = .{ .run = .{ .shell = .buffer_close_all } } },
+        .{ .key = 'o', .label = "close others", .node = .{ .run = .{ .shell = .buffer_close_others } } },
+        .{ .key = 'u', .label = "close saved", .node = .{ .run = .{ .shell = .buffer_close_saved } } },
     } } },
     .{ .key = 'e', .label = "edit", .node = .{ .menu = &.{
         .{ .key = 'c', .label = "copy", .node = .{ .run = .{ .shell = .copy } } },
@@ -456,6 +464,10 @@ pub fn shellLabel(s: Shell) []const u8 {
         .syntax_next_variant => "Syntax colours: next variant",
         .syntax_pick => "Syntax colours...",
         .languages => "Languages...",
+        .buffer_mode => "Buffer mode",
+        .buffer_close_all => "Close all buffers",
+        .buffer_close_others => "Close other buffers",
+        .buffer_close_saved => "Close saved buffers",
         .pane_mode => "Pane mode",
         .pane_resize => "Resize panes",
         .pane_split_left => "Split pane left",
@@ -544,6 +556,10 @@ pub fn shellDescription(s: Shell) []const u8 {
         .syntax_next_variant => "Cycle which hues the terminal editor uses for syntax: variants 1 to 6.",
         .languages => "List the languages with the state of their servers; Tab on one offers its health check, and to copy the server command or how to install it.",
         .syntax_pick => "Pick how much the terminal editor colours and which hues, from a list that says what each colours.",
+        .buffer_mode => "Buffer commands, one key each: close, close all or others, save, step through them.",
+        .buffer_close_all => "Close every buffer, asking about each unsaved one; an empty buffer is left.",
+        .buffer_close_others => "Close every buffer but this one, asking about each unsaved one.",
+        .buffer_close_saved => "Close every buffer that has no unsaved changes.",
         .pane_mode => "Pane commands, one key each: an arrow splits that way, w closes, s resizes, Shift+arrow moves, Esc cancels.",
         .pane_resize => "Resize the panes: arrows move the focused pane's edges, Esc ends. The mouse drags a seam.",
         .pane_split_left => "Show the current buffer in a new pane on the left of this one.",
@@ -1097,6 +1113,9 @@ const golden = [_]struct { chord: []const u8, runs: []const u8 }{
     .{ .chord = "wor", .runs = "shell:dock_send_right" },
     .{ .chord = "wob", .runs = "shell:dock_send_bottom" },
     .{ .chord = "ws", .runs = "shell:pane_resize" },
+    .{ .chord = "ba", .runs = "shell:buffer_close_all" },
+    .{ .chord = "bo", .runs = "shell:buffer_close_others" },
+    .{ .chord = "bu", .runs = "shell:buffer_close_saved" },
     .{ .chord = "wc", .runs = "view.close" },
     .{ .chord = "wn", .runs = "view.next" },
     .{ .chord = "wp", .runs = "view.previous" },
@@ -1228,6 +1247,7 @@ test {
     _ = @import("panes_test.zig");
     _ = @import("ui_panes_test.zig");
     _ = @import("ui_docks_test.zig");
+    _ = @import("ui_buffers_test.zig");
     _ = @import("docks_extra_test.zig");
     _ = @import("debug_pane_test.zig");
     _ = @import("diff_pane_test.zig");

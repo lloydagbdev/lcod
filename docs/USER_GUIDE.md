@@ -84,6 +84,8 @@ Every open file is a buffer, and you can have several.
 | `Alt+K b p` | Previous buffer, in that order |
 | `Alt+K b c` | New, empty buffer named `untitled` |
 | `Alt+K b d` | Close the current buffer; the last one is replaced by an empty buffer |
+| `Alt+K b a`, `b o`, `b u` | Close all buffers, all the others, or those with no unsaved changes |
+| `Alt+B` | The buffer mode: one key per buffer command (see "Panes") |
 
 The buffer picker lists the most recently used buffer first and selects the previous one, so `Alt+K b b` then `Enter` goes back to it. Up and Down move, Enter switches, Esc closes the picker without switching. Opening a file that is already open switches to its buffer. The status bar shows `[2/3]` when there is more than one buffer.
 
@@ -161,6 +163,9 @@ The tree is organized by what a command acts on. `files` is opening, saving and 
 | `Alt+K b p` | Previous buffer | Switch to the previous buffer, in the order they were opened. | editor |
 | `Alt+K b c` | New buffer | Open a new, empty buffer. | editor |
 | `Alt+K b d` | Close buffer | Close the current buffer; the last one is replaced by an empty one. | editor |
+| `Alt+K b a` | Close all buffers | Close every buffer, asking about each unsaved one; an empty buffer is left. | shell |
+| `Alt+K b o` | Close other buffers | Close every buffer but this one, asking about each unsaved one. | shell |
+| `Alt+K b u` | Close saved buffers | Close every buffer that has no unsaved changes. | shell |
 | `Alt+K e c` | Copy | Copy the selection to the editor's clipboard. | shell |
 | `Alt+K e x` | Cut | Cut the selection to the editor's clipboard. | shell |
 | `Alt+K e v` | Paste | Paste the editor's clipboard at the carets. | shell |
@@ -277,6 +282,8 @@ nothing to move. The resize mode (`Alt+W s`, or the leader's `Alt+K w s`) keeps 
 thousandths in the terminal, a step in the window), and `Esc` ends it. The mouse drags a seam between two panes to move it.
 `Alt+Left`, `Alt+Right`, `Alt+Up` and `Alt+Down` move the focus to the neighbouring pane, and at the edge of the panes into an open dock (nothing at the edge of the window); a click gives the focus to the pane
 under the pointer, and the wheel scrolls the pane under it. There are at most 16 panes in the terminal and 8 in the window. With one pane and no dock open these keys do nothing.
+
+`Alt+B` is the buffer mode, listed the same way (headed `Alt+B`): `d` closes the current buffer, `a` all of them, `o` all the others, `u` the ones with no unsaved changes, `s` saves, `w` saves all, `c` opens a new one, `l` lists them, and `n` and `p` step through them with the mode staying on until another key. Closing all or the others asks about each unsaved buffer in turn (`s`, `d`, `Esc`); `Esc` stops there, and what was already closed stays closed. The same three commands are `Alt+K b a`, `b o` and `b u`. In a terminal pane, `Alt+B` goes to the program.
 
 The docks mode (`Alt+W d`, headed `Alt+W › Docks`) stays on until `Esc`, like the resize mode: `1`, `2` and `3` show or hide the left, right and bottom dock (as `Alt+1`, `Alt+2` and `Alt+3` do), `n` and `p` step the focused dock's tabs, `o` and then `1`, `2` or `3` sends the focused dock's tabs to that side (the first `Esc` backs out of the send), and the arrows move the focus between the docks and the panes. `l` lists the panels you can show (`f` Files, `a` Agent, `d` Diff, `b` Debug), each with the dock it is in and whether it is the tab shown there: its letter shows that panel, opens its dock with the focus and ends the mode, and `Esc` goes back to the docks mode.
 

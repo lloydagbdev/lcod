@@ -3365,7 +3365,7 @@ test "the pane's bar says the file on the left and the place on the right; the w
     const bar = try s.rowText(status_row);
     defer s.gpa.free(bar);
     try std.testing.expect(std.mem.startsWith(u8, bar, " b.txt")); // the name, on the left
-    try std.testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bar, " "), "lines  All")); // the place, and where the view is, on the right
+    try std.testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bar, " "), "2 lines  Text  LF  Tab 4  All")); // the place, the file's facts, and where the view is
     try std.testing.expect(std.mem.indexOf(u8, bar, "[2/2]") == null); // the buffer's number is the window's
     try waitForRow(&s, global_row, "[2/2]");
     try s.send(key.leader);

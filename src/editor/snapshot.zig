@@ -165,6 +165,10 @@ pub const Meta = struct {
     count: usize,
     /// The file uses `\r\n` line endings (`eol.zig`): the text has none of the `\r`, and a save writes them back.
     crlf: bool = false,
+    /// The language's name for a status bar (`syntax.Info.title`, `Text` when the file has none); static text, "" when nobody said.
+    language: []const u8 = "",
+    /// The file's bytes were valid UTF-8 when it was last read or written.
+    utf8: bool = true,
 };
 
 pub const Snapshot = struct {
@@ -236,6 +240,9 @@ pub const Snapshot = struct {
     dirty: bool = false,
     /// The buffer's file uses `\r\n` line endings (`Meta.crlf`).
     crlf: bool = false,
+    /// `Meta.language` and `Meta.utf8`.
+    language: []const u8 = "",
+    utf8: bool = true,
     conflict: bool = false,
     buffer_index: usize = 0,
     buffer_count: usize = 1,
@@ -580,7 +587,8 @@ pub const Snapshot = struct {
         const same_path = (m.path == null and path_now == null) or
             (m.path != null and path_now != null and std.mem.eql(u8, m.path.?, path_now.?));
         if (same_path and std.mem.eql(u8, m.name, s.name) and m.dirty == s.dirty and m.conflict == s.conflict and
-            m.crlf == s.crlf and m.index == s.buffer_index and m.count == s.buffer_count) return false;
+            m.crlf == s.crlf and m.index == s.buffer_index and m.count == s.buffer_count and
+            m.utf8 == s.utf8 and std.mem.eql(u8, m.language, s.language)) return false;
         var fresh: std.ArrayList(u8) = .empty;
         errdefer fresh.deinit(s.gpa);
         try fresh.ensureTotalCapacity(s.gpa, m.name.len + (if (m.path) |p| p.len else 0));
@@ -595,6 +603,8 @@ pub const Snapshot = struct {
         s.dirty = m.dirty;
         s.conflict = m.conflict;
         s.crlf = m.crlf;
+        s.language = m.language;
+        s.utf8 = m.utf8;
         s.buffer_index = m.index;
         s.buffer_count = m.count;
         return true;

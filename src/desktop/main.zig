@@ -1264,10 +1264,16 @@ fn drawBar(canvas: *gris.Canvas, font: *gris.Font, pal: *const theme.Palette, sn
     var scratch: [4096]u8 align(8) = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&scratch);
     const a = fixed.allocator();
-    const bar = keymap.status.pane(a, snap) catch return;
-    const placed = placeBar(a, bar, row.x, row.w, FontMeasure{ .font = font }) catch return;
+    const measure: FontMeasure = .{ .font = font };
+    // `status.pane` counts characters to know what a narrow pane leaves out, and the bar's face is proportional: an average over text
+    // like the bar's own, the same every frame so that no field comes and goes with what it says
+    const sample = "src/main.zig  12:34  567 lines  Zig  LF  Tab 4  Top";
+    const cell = measure.of(sample) / sample.len;
+    const width: usize = if (cell > 0 and row.w > 0) @intFromFloat(row.w / cell) else 0;
+    const bar = keymap.status.pane(a, snap, width) catch return;
+    const placed = placeBar(a, bar, row.x, row.w, measure) catch return;
     for (placed.left) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, if (focused) toneColor(pal, part.tone) else pal.dim);
-    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, pal.dim);
+    for (placed.right) |part| drawText(canvas, font, part.text, .{ .x = part.x, .y = row.y, .w = part.w, .h = row.h }, false, if (focused) toneColor(pal, part.tone) else pal.dim);
 }
 
 /// The window's one bar, at the very bottom of `body`: no fill behind it (the window's colour shows), the words of `keymap.status.global`
@@ -4034,7 +4040,7 @@ test "the change marks are bars in the gutter, and the branch is the window's ba
     _ = try h.snap.setBranch("main");
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const pane = try keymap.status.pane(arena.allocator(), &h.snap);
+    const pane = try keymap.status.pane(arena.allocator(), &h.snap, 80);
     try std.testing.expectEqualStrings("t", pane.left[1].text); // the pane's bar: the name, no branch
     const bar = try keymap.status.global(arena.allocator(), &h.snap, "", false, "");
     try std.testing.expectEqualStrings("main", bar.left[bar.left.len - 1].text); // the window's bar: the root, then the branch

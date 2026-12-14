@@ -113,30 +113,75 @@ pub const Bar = struct {
 };
 
 /// Where the view is: `All` when every line is in it, `Top` and `Bot` at the ends, else the share of the lines outside the view that are above.
+/// Always three cells (` 7%`, `45%`), so what is left of it on the bar does not shift while the view scrolls.
 pub fn scrollPlace(frame: std.mem.Allocator, top: usize, visible: usize, total: usize) ![]const u8 {
     const above = top == 0;
     const below = top +| visible >= total;
     if (above) return if (below) "All" else "Top";
     if (below) return "Bot";
     // not at either end, so there are lines outside the view: `total - visible` is above zero and `top` below it
-    return std.fmt.allocPrint(frame, "{d}%", .{@as(u128, top) * 100 / (total - visible)});
+    return std.fmt.allocPrint(frame, "{d:>2}%", .{@as(u128, top) * 100 / (total - visible)});
 }
 
 /// The bar of one pane, which says only what the pane owns: on the left the file's name (`snap.name`: the path relative to the root), the modified mark and the changed-on-disk flag;
-/// on the right the caret's place and the number of lines, `{line}:{col}  {total} lines  {where}` (1-based; `scrollPlace`). Allocated from `frame`.
-pub fn pane(frame: std.mem.Allocator, snap: *const editor.Snapshot) !Bar {
+/// on the right the caret's place and the number of lines, then what seldom changes, so that only the place moves as its digits do: `not UTF-8` (only then), the language,
+/// the line ending and the tab width; last `scrollPlace`. `{line}:{col}  {total} lines  {language}  {LF|CRLF}  Tab {n}  {where}` (1-based). A host never cuts the right side, so when the two sides do not fit `width`
+/// cells the tab width is left out, then the language, then the line ending; `not UTF-8` and the place stay. What is left out is decided with room kept for the modified mark and
+/// for a place at any line and a three-digit column, so that typing and moving do not make a field come and go. Allocated from `frame`.
+pub fn pane(frame: std.mem.Allocator, snap: *const editor.Snapshot, width: usize) !Bar {
     var left: std.ArrayList(Part) = .empty;
     try left.append(frame, .{ .text = " ", .tone = .plain });
     try left.append(frame, .{ .text = snap.name, .tone = .name });
     if (snap.dirty) try left.append(frame, .{ .text = "*", .tone = .notice });
     if (snap.conflict) try left.append(frame, .{ .text = " [CHANGED ON DISK]", .tone = .bad });
-    var right: std.ArrayList(Part) = .empty;
+
     const pos = snap.position;
-    try right.append(frame, .{ .text = try std.fmt.allocPrint(frame, "{d}:{d}  {d} lines", .{ pos.line + 1, pos.col + 1, snap.total_lines }), .tone = .dim });
-    try right.append(frame, .{ .text = "  ", .tone = .plain });
-    try right.append(frame, .{ .text = try scrollPlace(frame, snap.top, snap.visible, snap.total_lines), .tone = .dim });
-    try right.append(frame, .{ .text = " ", .tone = .plain });
+    const place = try std.fmt.allocPrint(frame, "{d}:{d}  {d} lines", .{ pos.line + 1, pos.col + 1, snap.total_lines });
+    const where = try scrollPlace(frame, snap.top, snap.visible, snap.total_lines);
+    const eol: []const u8 = if (snap.crlf) "CRLF" else "LF";
+    const tab = try std.fmt.allocPrint(frame, "Tab {d}", .{snap.tab_width});
+
+    // the cells the fit counts beyond what is on the bar now: the `*`, and the digits the place can still grow by
+    const longest = 2 * std.fmt.count("{d}", .{snap.total_lines}) + std.fmt.count(":999  {s}", .{" lines"});
+    const spare = @intFromBool(!snap.dirty) + (longest -| place.len);
+
+    // What may be left out, and in which order: each step also leaves out what the steps before it did.
+    var language = snap.language.len > 0;
+    var ending = true;
+    var tabs = true;
+    var right: std.ArrayList(Part) = .empty;
+    while (true) {
+        right.clearRetainingCapacity();
+        try fact(frame, &right, .dim, place);
+        if (!snap.utf8) try fact(frame, &right, .warn, "not UTF-8");
+        if (language) try fact(frame, &right, .dim, snap.language);
+        if (ending) try fact(frame, &right, .dim, eol);
+        if (tabs) try fact(frame, &right, .dim, tab);
+        try fact(frame, &right, .dim, where);
+        try right.append(frame, .{ .text = " ", .tone = .plain });
+        if (cells(left.items) + cells(right.items) + spare <= width) break;
+        if (tabs) {
+            tabs = false;
+        } else if (language) {
+            language = false;
+        } else if (ending) {
+            ending = false;
+        } else break;
+    }
     return .{ .left = left.items, .right = right.items };
+}
+
+/// Two spaces (none before the first), then a fact about the pane's file.
+fn fact(frame: std.mem.Allocator, parts: *std.ArrayList(Part), tone: Tone, text: []const u8) !void {
+    if (parts.items.len > 0) try parts.append(frame, .{ .text = "  ", .tone = .plain });
+    try parts.append(frame, .{ .text = text, .tone = tone });
+}
+
+/// The cells the parts take, one for each character (a wide character in a file's name counts short, which only means the name is cut a little).
+fn cells(parts: []const Part) usize {
+    var n: usize = 0;
+    for (parts) |p| n += std.unicode.utf8CountCodepoints(p.text) catch p.text.len;
+    return n;
 }
 
 /// `path` with the home folder written as `~`: `~` for the folder itself and `~/rest` under it; anything else, and any path when `home` is
@@ -164,7 +209,7 @@ fn isSep(c: u8) bool {
 /// The one bar of the window, for the focused pane's state and the editor as a whole: no name and no place (the pane's bar has them).
 /// Left: the editor's own `message` when there is one, else the root folder with `home` as `~` and the branch after a colon (`~/code/lcod:dev`; the
 /// folder alone when there is no branch, nothing when the snapshot has no root yet), the diagnostic under the caret (`error: ...`), and the debugger's line, each after four spaces.
-/// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `CRLF`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
+/// Right, in this order, each after two spaces: `{n} carets`, `SELECT`, `REC`, `find {i}/{n}`, `[{i}/{n}]` (the buffer, when there are several), and `LEADER` while a chord is in
 /// progress. Allocated from `frame`.
 pub fn global(frame: std.mem.Allocator, snap: *const editor.Snapshot, message: []const u8, leader: bool, home: []const u8) !Bar {
     return globalWith(frame, snap, message, leader, home, .{});
@@ -206,7 +251,6 @@ pub fn globalWith(frame: std.mem.Allocator, snap: *const editor.Snapshot, messag
     if (snap.selecting) try state(frame, &right, .badge_select, "SELECT");
     if (snap.recording) try state(frame, &right, .badge_rec, "REC");
     if (snap.search.active) try state(frame, &right, .notice, try std.fmt.allocPrint(frame, "find {d}/{d}", .{ snap.search.index, snap.search.count }));
-    if (snap.crlf) try state(frame, &right, .dim, "CRLF");
     if (snap.buffer_count > 1) try state(frame, &right, .dim, try std.fmt.allocPrint(frame, "[{d}/{d}]", .{ snap.buffer_index + 1, snap.buffer_count }));
     if (leader) try state(frame, &right, .badge_leader, "LEADER");
     // The disk checks: a filled dot while the editor looks at the open files on disk, a hollow one while it does not.
@@ -265,17 +309,62 @@ test "the pane's bar: the name and its marks on the left, the place and the line
     snap.diagnostic_kind = .diagnostic_error;
     snap.diagnostic_message = "boom";
 
-    const bar = try pane(a, &snap);
+    const wide = 200;
+    const bar = try pane(a, &snap, wide);
     try std.testing.expectEqualStrings(" src/main.zig", try joined(a, bar.left)); // no branch, no badges, no diagnostic
-    try std.testing.expectEqualStrings("12:6  59 lines  All ", try joined(a, bar.right));
+    try std.testing.expectEqualStrings("12:6  59 lines  CRLF  Tab 4  All ", try joined(a, bar.right));
     try std.testing.expect(hasTone(bar.left, .name, "src/main.zig"));
     try std.testing.expect(hasTone(bar.right, .dim, "12:6  59 lines"));
 
     snap.dirty = true;
     snap.conflict = true;
-    const marked = try pane(a, &snap);
+    const marked = try pane(a, &snap, wide);
     try std.testing.expectEqualStrings(" src/main.zig* [CHANGED ON DISK]", try joined(a, marked.left));
     try std.testing.expect(hasTone(marked.left, .notice, "*") and hasTone(marked.left, .bad, " [CHANGED ON DISK]"));
+}
+
+test "the pane's bar: the file's facts, and what a narrow pane leaves out first" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var snap = editor.Snapshot.init(std.testing.allocator);
+    defer snap.deinit();
+    snap.name = "a.zig"; // 6 cells with its margin
+    snap.language = "Zig";
+    snap.tab_width = 2;
+    snap.total_lines = 3;
+    snap.visible = 3;
+
+    const spare = 3; // room kept for the `*` and for a longer column than `1`
+    const all = "1:1  3 lines  Zig  LF  Tab 2  All ";
+    try std.testing.expectEqualStrings(all, try joined(a, (try pane(a, &snap, 6 + all.len + spare)).right));
+    const no_tab = "1:1  3 lines  Zig  LF  All ";
+    try std.testing.expectEqualStrings(no_tab, try joined(a, (try pane(a, &snap, 6 + all.len + spare - 1)).right));
+    const no_language = "1:1  3 lines  LF  All ";
+    try std.testing.expectEqualStrings(no_language, try joined(a, (try pane(a, &snap, 6 + no_tab.len + spare - 1)).right));
+    try std.testing.expectEqualStrings("1:1  3 lines  All ", try joined(a, (try pane(a, &snap, 0)).right));
+
+    // at the width where everything just fits, neither a longer place nor the first edit makes a field go
+    snap.total_lines = 3000;
+    snap.visible = 3000;
+    const fit = 6 + "1:1  3000 lines  Zig  LF  Tab 2  All ".len + 8; // `*`, three digits of the line, two of the column, and two to spare
+    for ([_]usize{ 0, 8, 9, 2999 }) |line| {
+        for ([_]bool{ false, true }) |dirty| {
+            snap.position.line = line;
+            snap.position.col = 120;
+            snap.dirty = dirty;
+            try std.testing.expect(std.mem.endsWith(u8, try joined(a, (try pane(a, &snap, fit)).right), "Zig  LF  Tab 2  All "));
+        }
+    }
+    snap.position = .{ .line = 0, .col = 0, .cell = 0, .byte_in_line = 0 };
+    snap.dirty = false;
+    snap.total_lines = 3;
+    snap.visible = 3;
+
+    snap.utf8 = false;
+    const bad = try pane(a, &snap, 0);
+    try std.testing.expectEqualStrings("1:1  3 lines  not UTF-8  All ", try joined(a, bad.right)); // the warning stays
+    try std.testing.expect(hasTone(bad.right, .warn, "not UTF-8"));
 }
 
 test "the global bar: the branch, the diagnostic and the debugger on the left; the states on the right; a message replaces the left" {
@@ -302,18 +391,18 @@ test "the global bar: the branch, the diagnostic and the debugger on the left; t
     snap.selecting = true;
     snap.recording = true;
     snap.search = .{ .active = true, .count = 13, .index = 2 };
-    snap.crlf = true;
+    snap.crlf = true; // the pane's bar says that, not this one
     snap.buffer_count = 2;
     snap.buffer_index = 1;
     const full = try global(a, &snap, "", true, "");
-    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2]  LEADER  ● ", try joined(a, full.right));
+    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  [2/2]  LEADER  ● ", try joined(a, full.right));
     try std.testing.expect(hasTone(full.right, .badge_carets, "3 carets") and hasTone(full.right, .badge_leader, "LEADER"));
     try std.testing.expect(hasTone(full.right, .notice, "find 2/13"));
 
     const said = try global(a, &snap, "saved", false, "");
     try std.testing.expectEqualStrings(" saved", try joined(a, said.left)); // the message replaces the branch, the diagnostic and the debugger line
     try std.testing.expect(hasTone(said.left, .message, "saved"));
-    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  CRLF  [2/2]  ● ", try joined(a, said.right)); // and the states stay
+    try std.testing.expectEqualStrings("3 carets  SELECT  REC  find 2/13  [2/2]  ● ", try joined(a, said.right)); // and the states stay
 }
 
 test "homeRelative: the home folder is ~, only whole parts count, and without a home the path is as it is" {
@@ -388,7 +477,8 @@ test "where the view is in the text: All, Top, Bot, or how much of the rest is a
         .{ .top = 90, .visible = 10, .total = 100, .want = "Bot" },
         .{ .top = 99, .visible = 10, .total = 100, .want = "Bot" },
         .{ .top = 45, .visible = 10, .total = 100, .want = "50%" },
-        .{ .top = 1, .visible = 10, .total = 1000, .want = "0%" },
+        .{ .top = 1, .visible = 10, .total = 1000, .want = " 0%" },
+        .{ .top = 89, .visible = 10, .total = 100, .want = "98%" },
         .{ .top = 0, .visible = 0, .total = 5, .want = "Top" },
     };
     for (cases) |c| try std.testing.expectEqualStrings(c.want, try scrollPlace(a, c.top, c.visible, c.total));

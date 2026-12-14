@@ -1629,7 +1629,7 @@ fn drawBars(
         var fill = base;
         if (!here) fill.dim = true;
         bar.fill(.{ .style = fill });
-        try drawBar(bar, try keymap.status.pane(frame, try snaps.get(pane.view)), base, look, .pane, here, frame);
+        try drawBar(bar, try keymap.status.pane(frame, try snaps.get(pane.view), bar.width), base, look, .pane, here, frame);
     }
 }
 

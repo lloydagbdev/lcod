@@ -694,6 +694,8 @@ pub const Runtime = struct {
             .dirty = ed.isDirty(),
             .conflict = rt.ws.conflictOf(id),
             .crlf = rt.ws.eolOf(id) == .crlf,
+            .language = if (runtime_syntax.langOf(rt.ws.pathOf(id) orelse "", ed)) |lang| syntax.info(lang).title else "Text",
+            .utf8 = rt.ws.utf8Of(id),
             .index = rt.ws.indexOf(id) orelse 0,
             .count = rt.ws.count(),
         });
@@ -922,10 +924,12 @@ pub const Runtime = struct {
         var bytes: []u8 = &.{};
         defer if (disk != null) rt.gpa.free(bytes);
         var eol_kind: eol.Eol = .lf;
+        var utf8 = true;
         if (rt.read(abs)) |r| {
             bytes = r.bytes;
             disk = r.disk;
-            if (!std.unicode.utf8ValidateSlice(bytes)) try rt.setNote("the file is not valid UTF-8: its bytes are kept as they are", .{});
+            utf8 = std.unicode.utf8ValidateSlice(bytes);
+            if (!utf8) try rt.setNote("the file is not valid UTF-8: its bytes are kept as they are", .{});
             eol_kind = eol.detect(bytes);
             if (eol_kind == .crlf) {
                 // the text holds no `\r`; the entry remembers that a save writes them back
@@ -949,6 +953,7 @@ pub const Runtime = struct {
             try rt.ws.setFile(id, abs, name, disk);
             try rt.ws.current().load(bytes);
             rt.ws.setEol(id, eol_kind);
+            rt.ws.setUtf8(id, utf8);
             try runtime_marks.applyToBuffer(rt, id);
             try runtime_marks.afterCommand(rt);
             try rt.vcsFileChanged(id);
@@ -958,6 +963,7 @@ pub const Runtime = struct {
         errdefer rt.ws.run(.{ .buffer = .close }) catch {};
         try rt.ws.setFile(id, abs, name, disk);
         rt.ws.setEol(id, eol_kind);
+        rt.ws.setUtf8(id, utf8);
         try runtime_marks.applyToBuffer(rt, id);
         try runtime_marks.afterCommand(rt);
         try rt.vcsFileChanged(id);
@@ -1047,18 +1053,24 @@ pub const Runtime = struct {
         const parts = ed.text().chunks(0, ed.text().len());
         const Source = struct {
             parts: @TypeOf(parts),
+            /// Sees every piece on its way out (before any `\r` is put back, which changes nothing about UTF-8).
+            check: *eol.Utf8Check,
 
             pub fn next(s: *@This()) anyerror!?[]const u8 {
-                return s.parts.next();
+                const part = s.parts.next() orelse return null;
+                s.check.add(part);
+                return part;
             }
         };
-        var source: Source = .{ .parts = parts };
+        var utf8_check: eol.Utf8Check = .{};
+        var source: Source = .{ .parts = parts, .check = &utf8_check };
         if (rt.ws.eolOf(id) == .crlf) {
             var crlf = eol.CrlfSource(Source).init(source);
             atomic_write.write(rt.io, rt.gpa, path, &crlf) catch |err| return rt.fail(op, mapWriteError(err), id);
         } else {
             atomic_write.write(rt.io, rt.gpa, path, &source) catch |err| return rt.fail(op, mapWriteError(err), id);
         }
+        rt.ws.setUtf8(id, utf8_check.valid());
         const disk = rt.statOf(path) catch null; // written, so a failed stat only means the next poll sees a change
         if (new_path) |p| {
             try rt.ws.setFile(id, p, rt.nameFor(p), disk);
@@ -1093,7 +1105,8 @@ pub const Runtime = struct {
             else => |e| return rt.fail(op, e, id),
         };
         defer rt.gpa.free(r.bytes);
-        if (!std.unicode.utf8ValidateSlice(r.bytes)) try rt.setNote("the file is not valid UTF-8: its bytes are kept as they are", .{});
+        const utf8 = std.unicode.utf8ValidateSlice(r.bytes);
+        if (!utf8) try rt.setNote("the file is not valid UTF-8: its bytes are kept as they are", .{});
         const eol_kind = eol.detect(r.bytes);
         const text = if (eol_kind == .crlf) try eol.toLf(rt.gpa, r.bytes) else r.bytes;
         defer if (eol_kind == .crlf) rt.gpa.free(text);
@@ -1101,6 +1114,7 @@ pub const Runtime = struct {
         try runtime_marks.applyToBuffer(rt, id);
         try runtime_marks.afterCommand(rt);
         rt.ws.setEol(id, eol_kind);
+        rt.ws.setUtf8(id, utf8);
         rt.ws.setDisk(id, r.disk);
         rt.ws.setConflict(id, false);
         try rt.push(.{ .reloaded = id });

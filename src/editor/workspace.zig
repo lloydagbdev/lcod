@@ -69,6 +69,8 @@ pub const Workspace = struct {
         conflict: bool = false,
         /// The line endings of the buffer's text as the file has them (`eol.zig`): a save writes them back this way.
         eol: Eol = .lf,
+        /// Whether the file's bytes were valid UTF-8 when it was last read or written; only for showing (the bytes are kept either way).
+        utf8: bool = true,
     };
 
     /// A workspace with one buffer, holding `contents`.
@@ -286,6 +288,14 @@ pub const Workspace = struct {
 
     pub fn setEol(ws: *Workspace, id: core.BufferId, value: Eol) void {
         if (ws.entryOf(id)) |e| e.eol = value;
+    }
+
+    pub fn utf8Of(ws: *const Workspace, id: core.BufferId) bool {
+        return if (ws.entryOf(id)) |e| e.utf8 else true;
+    }
+
+    pub fn setUtf8(ws: *Workspace, id: core.BufferId, value: bool) void {
+        if (ws.entryOf(id)) |e| e.utf8 = value;
     }
 
     pub fn setConflict(ws: *Workspace, id: core.BufferId, conflict: bool) void {

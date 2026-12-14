@@ -318,6 +318,12 @@ The files tree: `runtime_tree.zig` lists one directory (`Runtime.treeList`: fold
 
 Seen to fail first: a project inside a git-ignored folder showed an empty tree (the pty tests' temp folders are in `.zig-cache`); the tree did not redraw for a file made while no key was pressed; showing the tree by `Alt+1` did not put the cursor on the current file. Not tried: the window's tree on a real display (it compiles and the dock tests drive the shared model), mouse wheel in the tree, `Ctrl+Tab`-style tab keys.
 
+### The file's facts in the pane's bar (2026-12-14)
+
+A pane's bar now says the file's language, line ending (moved from the window's bar, which only spoke for the focused pane), tab width and, when it applies, `not UTF-8`, between the
+line count and the scroll place; the scroll place is always three cells. Not done: a language-server mark, BOM and mixed line endings, indent style read from the file, read-only.
+`not UTF-8` is as of the last read or save, not of every edit.
+
 ### To watch: a desktop crash, and bars under lists
 
 - A **crash of the desktop editor** was seen once (2026-11-22, build `ed62040`) and not reproduced: Debug on X11 with every new prompt, list, pane operation, mouse path and window resize showed nothing. Untried: the native Wayland backend, a Release build, a language server or debugger running. USER_GUIDE section 15 says what to report. Until it is found, the first thing to ask on a report is the terminal output of `lcod-desktop` run from a shell.

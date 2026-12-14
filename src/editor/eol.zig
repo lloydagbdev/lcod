@@ -17,6 +17,38 @@ pub fn detect(bytes: []const u8) Eol {
     return if (any) .crlf else .lf;
 }
 
+/// Whether text given piece by piece is valid UTF-8 as a whole (a character may be split between two pieces), for a save, which has no one slice.
+pub const Utf8Check = struct {
+    pending: [4]u8 = undefined,
+    have: usize = 0,
+    need: usize = 0,
+    bad: bool = false,
+
+    pub fn add(c: *Utf8Check, bytes: []const u8) void {
+        for (bytes) |b| {
+            if (c.bad) return;
+            if (c.need == 0) {
+                if (b < 0x80) continue;
+                c.need = std.unicode.utf8ByteSequenceLength(b) catch {
+                    c.bad = true;
+                    return;
+                };
+                c.have = 0;
+            }
+            c.pending[c.have] = b;
+            c.have += 1;
+            if (c.have < c.need) continue;
+            c.bad = !std.unicode.utf8ValidateSlice(c.pending[0..c.need]);
+            c.need = 0;
+        }
+    }
+
+    /// After the last piece: nothing was wrong and no character was left unfinished.
+    pub fn valid(c: *const Utf8Check) bool {
+        return !c.bad and c.need == 0;
+    }
+};
+
 /// `bytes` without the `\r` of each `\r\n` (the caller frees the result). Only meant for text `detect` says is `crlf`: a lone
 /// `\r` (not before a `\n`) is kept, and in `\r\r\n` only the last `\r` goes.
 pub fn toLf(gpa: std.mem.Allocator, bytes: []const u8) std.mem.Allocator.Error![]u8 {
@@ -82,6 +114,21 @@ test "detect: crlf only when every newline has its carriage return" {
     try testing.expectEqual(Eol.lf, detect("a\nb\r\n"));
     try testing.expectEqual(Eol.lf, detect("a\rb")); // a lone carriage return is not a line ending
     try testing.expectEqual(Eol.lf, detect("\n")); // the first byte is a newline: nothing before it
+}
+
+test "Utf8Check agrees with the whole-slice check, wherever the pieces are cut" {
+    const cases = [_][]const u8{ "", "abc", "h\xc3\xa9", "\xe2\x82\xac!", "\xf0\x9f\x98\x80", "a\xff", "\x80", "\xc3", "\xc3a", "\xc0\xaf", "\xed\xa0\x80" };
+    for (cases) |text| {
+        for (0..text.len + 1) |i| {
+            for (i..text.len + 1) |j| {
+                var check: Utf8Check = .{};
+                check.add(text[0..i]);
+                check.add(text[i..j]);
+                check.add(text[j..]);
+                try testing.expectEqual(std.unicode.utf8ValidateSlice(text), check.valid());
+            }
+        }
+    }
 }
 
 test "toLf takes the carriage return off each crlf, and only that" {

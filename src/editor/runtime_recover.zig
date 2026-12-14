@@ -685,6 +685,7 @@ fn restoreOne(rt: *Runtime, folder: []const u8, base: []const u8) Runtime.Error!
         try replaceText(ed, text, meta.line, meta.col);
     }
     rt.ws.setEol(id, if (meta.crlf) .crlf else .lf);
+    rt.ws.setUtf8(id, std.unicode.utf8ValidateSlice(text));
     if (meta.disk) {
         const same = if (rt.statOf(abs)) |d|
             d.mtime_ns == meta.mtime_ns and d.size == meta.size

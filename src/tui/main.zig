@@ -153,7 +153,9 @@ fn command(key: vaxis.Key) ?editor.Command {
     // delete by words: Ctrl+Backspace where the terminal can say it (most send a plain Backspace for it), Alt+Backspace, Ctrl+Delete
     if (key.matches(vaxis.Key.backspace, ctrl) or key.matches(vaxis.Key.backspace, alt)) return .delete_word_back;
     if (key.matches(vaxis.Key.delete, ctrl) or key.matches(vaxis.Key.delete, alt)) return .delete_word_forward;
-    if (key.matches(vaxis.Key.tab, shift)) return .outdent;
+    // Konsole includes Tab's associated text. Loose matching would also make
+    // a plain Tab match Shift+Tab, so Tab needs exact modifier matching.
+    if (key.matchExact(vaxis.Key.tab, shift)) return .outdent;
     if (key.matches(vaxis.Key.up, .{ .alt = true, .shift = true })) return .move_lines_up;
     if (key.matches(vaxis.Key.down, .{ .alt = true, .shift = true })) return .move_lines_down;
     // Ctrl+/: the keyboard protocols say it; an old terminal sends the control byte 0x1f, which vaxis passes on as a bare code
@@ -167,7 +169,7 @@ fn command(key: vaxis.Key) ?editor.Command {
     if (key.matches(vaxis.Key.backspace, none)) return .delete_back;
     if (key.matches(vaxis.Key.delete, none)) return .delete_forward;
     if (key.matches(vaxis.Key.enter, none)) return .newline;
-    if (key.matches(vaxis.Key.tab, none)) return .tab;
+    if (key.matchExact(vaxis.Key.tab, none)) return .tab;
     if (key.matches(vaxis.Key.escape, none)) return .collapse;
     return null;
 }
@@ -1590,8 +1592,8 @@ fn debugKeyOf(key: vaxis.Key) ?keymap.debug_pane.Key {
     if (key.matches(vaxis.Key.page_down, none)) return .page_down;
     if (key.matches(vaxis.Key.home, none)) return .home;
     if (key.matches(vaxis.Key.end, none)) return .end;
-    if (key.matches(vaxis.Key.tab, none)) return .next_section;
-    if (key.matches(vaxis.Key.tab, .{ .shift = true })) return .prev_section;
+    if (key.matchExact(vaxis.Key.tab, none)) return .next_section;
+    if (key.matchExact(vaxis.Key.tab, .{ .shift = true })) return .prev_section;
     if (key.matches(vaxis.Key.enter, none)) return .enter;
     if (key.matches(vaxis.Key.delete, none)) return .delete;
     if (key.matches('a', none)) return .add_watch;
@@ -2098,7 +2100,7 @@ fn handleKey(gpa: std.mem.Allocator, rt: *editor.Runtime, ui: *keymap.Ui, key: v
 fn nav(key: vaxis.Key) ?keymap.Ui.Nav {
     const none: vaxis.Key.Modifiers = .{};
     if (key.matches(vaxis.Key.escape, none)) return .escape;
-    if (key.matches(vaxis.Key.tab, none)) return .tab;
+    if (key.matchExact(vaxis.Key.tab, none)) return .tab;
     if (key.matches(vaxis.Key.enter, none)) return .enter;
     if (key.matches(vaxis.Key.backspace, none)) return .backspace;
     if (key.matches(vaxis.Key.delete, none)) return .delete;
@@ -2173,6 +2175,15 @@ test "with a dock focused, typed text, Enter, Backspace, Delete and a paste reac
     try handleKey(gpa, &rt, &ui, .{ .codepoint = 'y', .text = "y" });
     _ = try rt.snapshot(&snap, 3, 0);
     try std.testing.expectEqualStrings("yhello", snap.rows()[0].text);
+}
+
+test "Tab with associated text is not Shift+Tab" {
+    const plain: vaxis.Key = .{ .codepoint = vaxis.Key.tab, .text = "\t" };
+    const shifted: vaxis.Key = .{ .codepoint = vaxis.Key.tab, .text = "\t", .mods = .{ .shift = true } };
+    try std.testing.expect(std.meta.eql(@as(?editor.Command, .tab), command(plain)));
+    try std.testing.expect(std.meta.eql(@as(?editor.Command, .outdent), command(shifted)));
+    try std.testing.expect(std.meta.eql(@as(?keymap.Ui.Nav, .tab), nav(plain)));
+    try std.testing.expect(nav(shifted) == null);
 }
 
 test "the pane mode's keys: arrows with and without Shift, a letter, Esc, and anything else" {
@@ -2356,7 +2367,7 @@ pub const State = struct {
                 // the keys of a paste are its text: what they type, a line end for Enter, a tab for Tab
                 if (key.matches(vaxis.Key.enter, .{}) or key.matches('j', .{ .ctrl = true })) { // a terminal sends \r or \n
                     try p.append(st.gpa, '\n');
-                } else if (key.matches(vaxis.Key.tab, .{})) {
+                } else if (key.matchExact(vaxis.Key.tab, .{})) {
                     try p.append(st.gpa, '\t');
                 } else if (key.text) |text| {
                     try p.appendSlice(st.gpa, text);

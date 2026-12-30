@@ -1329,6 +1329,23 @@ test "tabs are drawn as spaces to the next stop, and a click lands by display ce
     try s.waitForText("1:3");
 }
 
+test "Konsole's Tab with associated text inserts, and Shift+Tab outdents" {
+    var d = try Dir.init(&.{.{ "t.txt", "        abc\n" }});
+    defer d.deinit();
+    var s = try Session.startIn(std.testing.allocator, 24, 80, d.path, &.{"t.txt"});
+    defer s.deinit();
+
+    // Konsole's kitty protocol includes the text as well as the key code.
+    try s.send("\x1b[9;1;9u");
+    try s.waitForText("1:5");
+    try expectRow(&s, 0, "            abc");
+
+    try s.send("\x1b[9;2;9u");
+    try s.waitForText("1:1");
+    try expectRow(&s, 0, "        abc");
+    try std.testing.expect(!try s.rowHas(0, "            abc"));
+}
+
 test "copy and paste go through the editor's register, and cut leaves the rest" {
     var s = try Session.start(std.testing.allocator, 24, 80);
     defer s.deinit();

@@ -9,6 +9,14 @@ pinned `fugon-gris` dependency is revision `1e2b85e8d9e5af50ed90552e1784d51261dc
 It records an evaluation and a proposed direction, not implemented architecture or a commitment to a particular
 frontend toolkit. The worktree already contained modifications when the evaluation started.
 
+`lcod` is a temporary name. The intended future name for the project is **fugon**. References to `lcod` below describe
+the current codebase and do not commit to keeping that name.
+
+## Development model
+
+Development of **fugon** is intended to be AI/agent-assisted as part of the normal workflow. Agent-generated changes
+should remain reviewable through explicit architecture boundaries, tests, and documentation.
+
 ## Consolidated verdict
 
 A full rewrite of lcod is technically possible, but it is **not recommended**. The editor core already has useful

@@ -22,6 +22,7 @@ const panes = @import("panes.zig");
 const theme = @import("theme.zig");
 const terminals = @import("terminals.zig");
 const term_keys = @import("term_keys.zig");
+const term_mouse = @import("term_mouse.zig");
 const term_select = @import("term_select.zig");
 const term_view = @import("term_view.zig");
 const cell_art = @import("cell_art.zig");
@@ -2509,7 +2510,34 @@ const Desktop = struct {
                     if (layout.paneAt(cx.pointer.x, cx.pointer.y)) |leaf| {
                         if (app.tiles.?.termOf(leaf.pane)) |id| {
                             if (app.terms.get(id)) |session| {
-                                session.term.scroll(@intCast(@max(std.math.minInt(i32), @min(std.math.maxInt(i32), delta))));
+                                const modes = session.term.modes();
+                                if (modes.mouse_events == .none) {
+                                    // A shell has no mouse reporter: keep the window's own scrollback.
+                                    session.term.scroll(@intCast(@max(std.math.minInt(i32), @min(std.math.maxInt(i32), delta))));
+                                } else {
+                                    // A full-screen program owns its scrolling. Send wheel presses using the
+                                    // encoding and visible cell that the program requested, not history rows.
+                                    const m = metrics(buffer);
+                                    const target = termHit(leaf.rect, session, m.cell_width, m.line_height, cx.pointer.x, cx.pointer.y);
+                                    const grid_x = leaf.rect.x + term_view.inset;
+                                    const grid_y = leaf.rect.y + term_view.inset;
+                                    const wheels = [_]struct { delta: f32, wheel: term_mouse.Wheel }{
+                                        .{ .delta = s.y, .wheel = if (s.y > 0) .up else .down },
+                                        .{ .delta = s.x, .wheel = if (s.x > 0) .left else .right },
+                                    };
+                                    var buf: [128]u8 = undefined;
+                                    for (wheels) |w| {
+                                        if (w.delta == 0) continue;
+                                        if (term_mouse.encodeWheel(&buf, modes.mouse_events, modes.mouse_format, .{
+                                            .wheel = w.wheel,
+                                            .mods = s.mods,
+                                            .col = target.col,
+                                            .row = target.row,
+                                            .pixel_x = cx.pointer.x - grid_x,
+                                            .pixel_y = cx.pointer.y - grid_y,
+                                        })) |bytes| try app.terms.send(gpa, id, bytes);
+                                    }
+                                }
                                 over_term = true;
                             }
                         }
@@ -5675,6 +5703,8 @@ test {
     _ = @import("terminals_test.zig");
     _ = @import("term_keys.zig");
     _ = @import("term_keys_test.zig");
+    _ = @import("term_mouse.zig");
+    _ = @import("term_mouse_test.zig");
     _ = @import("term_select.zig");
     _ = @import("term_select_test.zig");
 }
@@ -5828,6 +5858,65 @@ test "terminal: Alt+K w t opens one below the file, and typing goes to the progr
     t.h.step();
     try t.sent("\x1bb");
     try t.app.expectText("text");
+}
+
+test "terminal: the wheel reaches a program that asks for mouse reporting" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+
+    // The TUI's exact combined mode sequence: alternate screen, button/any motion, focus and SGR reporting.
+    try t.shell.out.appendSlice(std.testing.allocator, "\x1b[?1049h\x1b[?1002;1003;1004;1006h");
+    t.h.step();
+    t.h.step();
+    const session = t.h.desktop.terms.list.items[0];
+    try std.testing.expect(session.term.modes().alt_screen);
+    try std.testing.expect(session.term.modes().mouse_events != .none);
+    try std.testing.expect(session.term.modes().mouse_format == .sgr);
+
+    const r = t.rect();
+    const m = metrics(t.h.font());
+    const x = r.x + term_view.inset + m.cell_width * 2.5;
+    const y = r.y + term_view.inset + m.line_height * 1.5;
+    t.h.driver.moveTo(x, y);
+    t.h.step();
+    const cx = t.h.driver.cx();
+    Desktop.input(&t.h.desktop, cx, .{ .scroll = .{ .x = 0, .y = 1, .mods = .{} } });
+    try t.sent("\x1b[<64;3;2M");
+    Desktop.input(&t.h.desktop, cx, .{ .scroll = .{ .x = 0, .y = -1, .mods = .{} } });
+    try t.sent("\x1b[<65;3;2M");
+    Desktop.input(&t.h.desktop, cx, .{ .scroll = .{ .x = 1, .y = 0, .mods = .{} } });
+    try t.sent("\x1b[<66;3;2M");
+    Desktop.input(&t.h.desktop, cx, .{ .scroll = .{ .x = -1, .y = 0, .mods = .{} } });
+    try t.sent("\x1b[<67;3;2M");
+}
+
+test "terminal: the wheel still scrolls history without mouse reporting" {
+    var t: TermRig = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.open();
+
+    var line: [32]u8 = undefined;
+    for (0..60) |i| {
+        const text = try std.fmt.bufPrint(&line, "\r\nline{d:0>2}", .{i});
+        try t.shell.out.appendSlice(std.testing.allocator, text);
+    }
+    t.h.step();
+    t.h.step();
+    const session = t.h.desktop.terms.list.items[0];
+    const before = session.term.viewTop();
+    try std.testing.expect(before > 10);
+
+    const r = t.rect();
+    const m = metrics(t.h.font());
+    t.h.driver.moveTo(r.x + term_view.inset + m.cell_width * 2.5, r.y + term_view.inset + m.line_height * 1.5);
+    t.h.step();
+    const cx = t.h.driver.cx();
+    Desktop.input(&t.h.desktop, cx, .{ .scroll = .{ .x = 0, .y = 1, .mods = .{} } });
+    try std.testing.expect(session.term.viewTop() < before);
+    try t.sent("");
 }
 
 test "terminal: Alt+arrows leave it and come back" {

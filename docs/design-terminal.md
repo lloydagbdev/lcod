@@ -8,6 +8,7 @@ a terminal): an explicit exception to "both interfaces or neither". It answers t
 - `src/term` (done): the pty and the emulator, behind two handles. Knows no window.
 - `src/desktop/terminals.zig`: the running terminals, by id: start, poll, type, paste, resize, lock, end. Draws nothing.
 - `src/desktop/term_keys.zig`: pure: who a key is for, and what bytes it sends.
+- `src/desktop/term_mouse.zig`: pure: wheel-report encoding in the formats a program requests.
 - `src/desktop/panes.zig`: a tile holds a view or a terminal id.
 - `src/keymap`: the two shell actions and what pane commands do when a pane without a view has the focus.
 
@@ -52,7 +53,7 @@ sits just left of them (`pane_bar.dotBeside`), never under them.
   again); typing into it or leaving the pane takes the first one back. Windows cannot tell, and closes at once.
 - Output is read from `update`, a bounded amount per terminal per turn; the pty descriptors join the runtime's watch set. gris cannot be woken
   by a descriptor on Windows, so there the window asks for a turn every few tens of milliseconds while a terminal is open.
-- Typing returns a scrolled-back view to the live screen. The wheel scrolls the history.
+- Typing returns a scrolled-back view to the live screen. The wheel scrolls the history while the program has not requested mouse reporting.
 - A press on the cells starts a selection there and gives the pane the focus: one click by cells, two (within the click time) by a word, three
   by a line; a drag extends it, Shift+press extends the selection the pane already has, and the button's release ends the drag. A word is the run
   of cells that are not delimiters, so a path or a URL is taken whole; a line is a whole row, and rows joined by wrapping come back as one
@@ -62,7 +63,9 @@ sits just left of them (`pane_bar.dotBeside`), never under them.
 - Copy is `Ctrl+Shift+C`, `Alt+K e c` or the palette: the selection's text goes to `ui.clipboard` and the bar says `copied N characters`
   (`nothing selected to copy`, the clipboard untouched, when a plain click left nothing). The selection stays after a copy. A terminal's text
   cannot be cut. There is no copy on select and no middle-click paste.
-- A program that asks for the mouse (DECSET 1000/1002/1003) still does not get it: the window keeps the pointer for selecting and scrolling.
+- A program that asks for mouse reporting (DECSET 1000/1002/1003) gets vertical and horizontal wheel presses in its requested format
+  (X10, UTF-8, SGR, URXVT or SGR pixels), at the visible cell. Those events go to the program instead of the window's history. Button presses,
+  releases and motion still select and scroll the pane; full mouse reporting is not yet implemented.
 - Once the history is full, its oldest rows shift away; a selection whose rows are no longer there copies nothing rather than other text.
 - A terminal pane has the same controls at its top right corner as a file pane: the grab handle drags it onto another pane (the tiles' `drop`), the
   two splits open another terminal, and its cross closes it (a terminal always closes; only the last file pane's cross is faded).
@@ -79,5 +82,5 @@ sits just left of them (`pane_bar.dotBeside`), never under them.
 
 ## Not yet
 
-Mouse reporting to programs; keeping terminals in the session; asking before a quit ends a running program (closing one pane
-does ask).
+Button and motion mouse reporting to programs (wheel reporting is done); keeping terminals in the session; asking before a quit ends a
+running program (closing one pane does ask).

@@ -296,9 +296,9 @@ Both editors are close to usable every day. This is the list of what is left, ra
 - **An integrated terminal pane**, wanted (the desktop editor first). The lower layer is in place (2026-11-26, `src/term`): a program on a
   pseudo-terminal (`forkpty` on POSIX, a ConPTY on Windows) and a terminal emulator over Ghostty's `libghostty-vt` (a source dependency), with
   tests that run a real shell. **The window's first version is in** (2026-11-26, `docs/design-terminal.md`: `Alt+K w t` opens a shell below the
-  focused pane, `Alt+K w i` locks it, `Ctrl+Shift+Delete` unlocks, keys, pastes and the wheel reach the program, and the pane closes with the
+  focused pane, `Alt+K w i` locks it, `Ctrl+Shift+Delete` unlocks, keys and pastes reach the program, wheel events reach programs that request mouse reporting, and the pane closes with the
   shell or with `view.close`, and the mouse selects by cell, word or line and copies with `Ctrl+Shift+C`); the terminal editor stays without it
-  by an explicit exception to rule 6. Left: mouse reporting to programs, keeping terminals in the session, and asking before a quit ends a
+  by an explicit exception to rule 6. Left: button and motion mouse reporting to programs (wheel reporting is done), keeping terminals in the session, and asking before a quit ends a
   running program. The lighter form, a command whose output is shown and whose errors jump to (a problem matcher), remains an alternative.
 - Reloading `settings.zon` without a restart; `theme = "system"`; theme overrides of the other tokens.
 - Rename symbol and code actions: done (`Alt+K l n` and `Alt+K l x`; quick fixes come through the same list when the server offers them).

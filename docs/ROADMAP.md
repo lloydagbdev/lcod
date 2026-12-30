@@ -92,7 +92,7 @@ Ranked by how often it would be felt. Details of what exists are in STATUS.md ("
 - **Languages:** CMake and diff (Tier 2), HCL/Terraform, LaTeX, Dart, GraphQL, WGSL, Razor (Tier 3), injections beyond Markdown and HTML, line-based files.
 - **Smaller:** merge-conflict helpers; per-language settings; images; reloading `settings.zon` without a restart; `theme = "system"`; actions inside the
   lists beyond the first two steps; a TODO list and a jump history.
-- **The integrated terminal pane** (desktop first version is in): mouse reporting to programs, terminals kept in the session, asking before a quit ends a
+- **The integrated terminal pane** (desktop first version is in): button and motion mouse reporting to programs (wheel reporting is done), terminals kept in the session, asking before a quit ends a
   running program.
 
 ### Storage and the 0.1.0 gate

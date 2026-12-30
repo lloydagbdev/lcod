@@ -7,7 +7,7 @@ A code editor aimed at a gap: non-modal, with the useful parts of modal editors 
 Two programs over one editor core:
 
 - `lcod`: the terminal editor, on [libvaxis](https://github.com/rockorager/libvaxis).
-- `lcod-desktop`: the window editor, on [gris](https://code.nukli.dev/fugon-dev/fugon-gris), the author's own windowing layer.
+- `lcod-desktop`: the window editor, on [gris](https://github.com/lloydagbdev/fugon-gris), the author's own windowing layer.
 
 ## Install
 

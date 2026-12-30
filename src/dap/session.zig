@@ -33,6 +33,9 @@ pub const Launch = struct {
     cwd: []const u8,
     /// Commands for the adapter to run before the program starts (`lldb-dap`'s `preRunCommands`; another adapter ignores them).
     pre_run: []const []const u8 = &.{},
+    /// False asks `debugpy` to leave the processes the program starts alone (`subProcess`). Left to itself it holds each child until a
+    /// client attaches to it, which this session does not do, so the program never goes on.
+    child_processes: bool = true,
 };
 
 /// Where the program is stopped: the top frame. Owned by the session; valid until the program moves on.
@@ -141,6 +144,7 @@ const OwnedLaunch = struct {
     args: [][]u8,
     cwd: []u8,
     pre_run: [][]u8,
+    child_processes: bool,
 };
 
 /// What the adapter said about one breakpoint of a file: its id (used by the `breakpoint` event) and whether it placed it. Unknown is
@@ -325,6 +329,13 @@ pub const Session = struct {
 
     fn sendLaunch(s: *Session) !void {
         const l = s.launch orelse return;
+        if (!l.child_processes) return s.sendRequest(.launch, "launch", .{
+            .program = l.program,
+            .args = l.args,
+            .cwd = l.cwd,
+            .stopOnEntry = false,
+            .subProcess = false,
+        });
         if (l.pre_run.len == 0) return s.sendRequest(.launch, "launch", .{
             .program = l.program,
             .args = l.args,
@@ -623,7 +634,7 @@ pub const Session = struct {
             const args = try dupeArgs(s.gpa, launch.args);
             errdefer freeArgs(s.gpa, args);
             const pre_run = try dupeArgs(s.gpa, launch.pre_run);
-            break :blk .{ .program = program, .args = args, .cwd = cwd, .pre_run = pre_run };
+            break :blk .{ .program = program, .args = args, .cwd = cwd, .pre_run = pre_run, .child_processes = launch.child_processes };
         };
         s.launch = owned;
         try s.sendRequest(.initialize, "initialize", .{

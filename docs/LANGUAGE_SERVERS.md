@@ -55,7 +55,18 @@ All of these are in the editor's table. C++ files use the same `clangd` as C (ea
 - `gopls` in Fedora is 0.18.1 (from the `fedora` repo, built for f43), older than what `go install` would give.
 - `jdtls` and `kotlin-language-server` need a Java runtime; OpenJDK 25 is installed here. Java projects also want a JDK (`javac`), which the headless
   runtime does not have: `sudo dnf install java-25-openjdk-devel`.
-- `csharp-ls` needs the .NET SDK; it installs into `~/.dotnet/tools`.
+- `csharp-ls` needs the .NET SDK; it installs into `~/.dotnet/tools`. It looks for a solution (`.sln`, `.slnx`) under the folder lcod was opened in, so
+  open the editor at the solution's folder. With more than one solution there, name one: `LCOD_LSP_C_SHARP="csharp-ls --solution App.sln"`.
+- `jdtls` needs `python3` (its launcher is a script) and reads the Maven or Gradle project in the folder lcod was opened in; the first start of a
+  project downloads its build plugins, so give it a while. The table starts it with
+  `--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false`: without it, jdtls writes `.project`, `.classpath` and `.settings/` into the
+  project (keep that argument if you set `LCOD_LSP_JAVA`). Its index is kept under `~/.cache/jdtls/`, one folder per project folder *name*, so two
+  projects in folders of the same name share it; give one its own with
+  `LCOD_LSP_JAVA="jdtls --jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false -data /some/folder"`.
+- Without a full JDK (`javac`) jdtls does not build the project ("Failed to init ct.sym"). It says so about the project folder, which lcod does not show,
+  so the only sign is weaker results: install the `-devel` package above.
+- Go to definition on a symbol from the JDK or a .NET library answers `no definition found`.
+- Debugging is not wired for Java. C# debugs with `netcoredbg` (below).
 - The tarball and zip layouts above (`bin/jdtls`, `bin/kotlin-language-server`, a top-level `zls`) are the projects' usual ones. Check what the archive
   actually holds if a link is broken.
 
@@ -142,6 +153,43 @@ Shell is in the table; the table command is `bash-language-server start`.
 - `git` is needed for the branch in the status bar and the change marks; without it that part of the editor is simply off. Fedora's package is
   `git-core` for the command itself, pulled in by `git`.
 
+## Debugging Python
+
+The adapter is `debugpy`, run as `python3 -m debugpy.adapter` (`python` on Windows), so it must be installed for that Python: `python3 -m pip install debugpy`, inside the project's virtual environment if it has one (then start lcod from the activated environment). No launch file is needed to run the current file: `Alt+K d s` offers **Start debugging with the language's default**, and `.launch_default = .builtin` in the settings makes `F5` do that. A configuration for something else:
+
+```zig
+.{ .configurations = .{
+    .{ .language = "python", .program = "${workspaceFolder}/app/main.py", .args = .{ "--verbose" } },
+} }
+```
+
+`zig build test-dap` covers it (breakpoint, step, output, a child process); it skips when `debugpy` is not there. Tried with `debugpy` 1.8.23.
+
+## Debugging C#
+
+There is no Fedora package: install `netcoredbg`.
+
+```
+mkdir -p ~/.local/share ~/.local/bin && curl -fLo /tmp/netcoredbg.tar.gz https://github.com/Samsung/netcoredbg/releases/latest/download/netcoredbg-linux-amd64.tar.gz && tar -xzf /tmp/netcoredbg.tar.gz -C ~/.local/share && ln -sf ~/.local/share/netcoredbg/netcoredbg ~/.local/bin/netcoredbg
+```
+
+```
+.{ .configurations = .{ .{
+    .name = "App",
+    .language = "c_sharp",
+    .program = "${workspaceFolder}/App/bin/Debug/net10.0/App.dll",
+} } }
+```
+
+With no `launch.zon`, `F5` offers a built-in default that reads the `.csproj` nearest above the current file (`docs/USER_GUIDE.md`, section 9), so a
+file is needed only for arguments or another program.
+
+- Run `dotnet build` first: the editor does not build before it starts the program. Without the built `.dll` the session only says `exited with code 1`.
+- Do not point `LCOD_DAP` at it: that replaces the adapter of every language.
+- Lines typed into the running program (`.input`) need `lldb-dap`, so they do not work here.
+- Tried with `netcoredbg` 3.2.0 on .NET 10: breakpoints in the program and in a referenced library, stepping, variables, watches, program output and a
+  stop on an unhandled exception worked. A property of a string (`"abc".Length`) could not be evaluated.
+
 ## Pointing the editor at another program
 
 Every language in the table has a variable `LCOD_LSP_<NAME>`, where `<NAME>` is the language's name in capitals. It replaces the program of that
@@ -171,7 +219,8 @@ the standard error is not read yet, so there the report stops at `server failed 
 
 ## On this machine
 
-As of 2026-11-22, on Fedora Linux 45:
+As of 2026-11-22, on Fedora Linux 45 (Java and C# rechecked 2026-12-13: `csharp-ls` 0.28.0 and a `jdtls` snapshot gave diagnostics, hover,
+definition and completion on small projects; the `jdtls` tried was a snapshot that is not installed, and `javac` is missing):
 
 Found:
 

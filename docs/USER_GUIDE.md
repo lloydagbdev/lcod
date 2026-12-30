@@ -667,7 +667,7 @@ A server is started for a language the first time a file of that language is ope
 | Rust | `rust-analyzer` | `LCOD_LSP_RUST` |
 | Go | `gopls` | `LCOD_LSP_GO` |
 | C++ | `clangd` | `LCOD_LSP_CPP` |
-| Java | `jdtls` | `LCOD_LSP_JAVA` |
+| Java | `jdtls --jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false` | `LCOD_LSP_JAVA` |
 | Kotlin | `kotlin-language-server` | `LCOD_LSP_KOTLIN` |
 | Dockerfile | `docker-langserver --stdio` | `LCOD_LSP_DOCKERFILE` |
 | Makefile | none: highlighting only | `LCOD_LSP_MAKE` names one |
@@ -816,13 +816,17 @@ Limits: it works with `lldb-dap` only (another adapter ignores the setting, and 
 | `builtin` | runs the language's default from memory, writing nothing |
 | `off` | says `no .lcod/launch.zon` |
 
-The built-in default exists for Zig (`${workspaceFolder}/zig-out/bin/<root folder's name>`), Rust (`${workspaceFolder}/target/debug/<name>`, from the `[package]` table of `Cargo.toml`), C and C++ (`${workspaceFolder}/a.out`). A language without a debugger, and a buffer with no file or language, has none: `F5`, the create action and the built-in run say `no default launch configuration for <language>` (or `for this buffer`) and write nothing. A file is never written over one that is there (`.lcod/launch.zon already exists`). The create action and the built-in run are in the command palette as **Create launch.zon** and **Start debugging with the language's default**, and in the launch picker as its last rows.
+The built-in default exists for Zig (`${workspaceFolder}/zig-out/bin/<root folder's name>`), Rust (`${workspaceFolder}/target/debug/<name>`, from the `[package]` table of `Cargo.toml`), C and C++ (`${workspaceFolder}/a.out`), Python (the current file, `${file}`) and C# (`bin/Debug/<framework>/<assembly>.dll` of a project, run in its folder). For C# the project is the `.csproj` of the nearest folder above the current file that has one; there is no default when that folder has several, when it is a library, when it gives no `TargetFramework` itself (one set in `Directory.Build.props` is not read) or when a value is an MSBuild property. A language without a debugger, and a buffer with no file or language, has none: `F5`, the create action and the built-in run say `no default launch configuration for <language>` (or `for this buffer`) and write nothing. A file is never written over one that is there (`.lcod/launch.zon already exists`). The create action and the built-in run are in the command palette as **Create launch.zon** and **Start debugging with the language's default**, and in the launch picker as its last rows.
 
 ### The adapter and its variables
 
 A Zig program that does input or output is not stopped by `SIGIO`: Zig's `std.Io` wakes a blocked thread with that signal, and lldb stops on it by default, so without this every message sent or line read would stop the program in `std/os/linux/x86_64.zig`. For a configuration whose language is Zig (or, with none named, whose current buffer is Zig) the editor tells `lldb-dap` to pass `SIGIO` to the program without stopping, before it starts. A program in another language is left as lldb has it.
 
-The adapter for a configuration is its language's (`lldb-dap` for Zig, C, C++ and Rust), or the configuration's own `.adapter`. `LCOD_DAP` replaces every adapter's command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `LCOD_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
+The adapter for a configuration is its language's (`lldb-dap` for Zig, C, C++ and Rust, `netcoredbg` for C#, `python3 -m debugpy.adapter` for Python, `python` on Windows), or the configuration's own `.adapter`. `LCOD_DAP` replaces every adapter's command line (split at spaces, tabs and line breaks; a value with no words keeps the default); `LCOD_NO_DAP` (any value) turns debugging off, and then starting says `debugging is off`. An adapter that is not installed says `debug adapter not found: <command>`.
+
+Python is debugged with [`debugpy`](https://github.com/microsoft/debugpy), which has to be installed for the Python on the `PATH` (`python3 -m pip install debugpy`); start the editor from an activated virtual environment to use that one. Without it the status line says `debug adapter exited:` and Python's own reason. `F5` with no launch file does what `launch_default` says, and the built-in default runs the current file. Processes the program starts run normally but are not debugged: a breakpoint does not stop in them. Typing to the program (`.input`) does not work with it.
+
+C# is debugged with `netcoredbg --interpreter=vscode`; its `.program` is the built `.dll`. Build with `dotnet build` first: the editor does not. Typing to the program (`.input`) does not work with it. `docs/LANGUAGE_SERVERS.md`, "Debugging C#", has the install command and a whole configuration.
 
 ## 9b. Markers
 

@@ -6,6 +6,9 @@ const std = @import("std");
 /// The languages with a grammar in this build. One more is a dependency in `build.zig.zon`, a line in `build.zig` and a row of `table`.
 pub const Lang = enum { zig, c, json, markdown, python, c_sharp, sql, javascript, typescript, tsx, html, css, yaml, toml, bash, rust, go, cpp, java, kotlin, dockerfile, make, xml, lua, php, ruby, swift, haskell, ocaml, ocaml_interface, elixir, proto, nix, powershell, glsl, scss };
 
+/// The Python that runs `debugpy.adapter`, as the platform names it: the first on the `PATH`, so an activated virtual environment's.
+const python_program = if (@import("builtin").os.tag == .windows) "python" else "python3";
+
 /// Everything the editor knows about a language, in one place: `langForPath`, the language-server table and the language id the server
 /// is told, the environment variables that replace a server, and `--help` all read it.
 pub const Info = struct {
@@ -25,7 +28,7 @@ pub const Info = struct {
     /// The program names a `#!` line may name for this language (`python3`, `bash`): matched against the interpreter's base name with a trailing version
     /// (digits and dots) taken off, so `python3.11` and `lua5.4` are `python` and `lua` (`langForShebang`).
     interpreters: []const []const u8 = &.{},
-    /// The debug adapter for the language: its command, or null when the debugger is not wired for it (the adapter's launch request must match the session's: `lldb-dap`'s `program`, `args` and `cwd`).
+    /// The debug adapter for the language: its command, or null when the debugger is not wired for it (the adapter's launch request must match the session's: `lldb-dap`'s `program`, `args` and `cwd`; `debugpy` takes the same).
     debugger: ?[]const []const u8 = null,
 };
 
@@ -65,6 +68,7 @@ pub const table = [_]Info{
         .id = "python",
         .extensions = &.{ ".py", ".pyi", ".pyw" },
         .server = &.{ "pyright-langserver", "--stdio" },
+        .debugger = &.{ python_program, "-m", "debugpy.adapter" },
         .hint = "npm i -g pyright",
         .interpreters = &.{ "python", "pypy" },
     },
@@ -75,6 +79,7 @@ pub const table = [_]Info{
         .extensions = &.{ ".cs", ".csx" },
         .server = &.{"csharp-ls"},
         .hint = "dotnet tool install -g csharp-ls",
+        .debugger = &.{ "netcoredbg", "--interpreter=vscode" },
     },
     .{ .lang = .sql, .title = "SQL", .id = "sql", .extensions = &.{".sql"} },
     .{
@@ -176,7 +181,8 @@ pub const table = [_]Info{
         .title = "Java",
         .id = "java",
         .extensions = &.{".java"},
-        .server = &.{"jdtls"},
+        // Without the property jdtls writes .project, .classpath and .settings/ into the root of the user's project.
+        .server = &.{ "jdtls", "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false" },
         .hint = "jdtls: see docs/LANGUAGE_SERVERS.md",
     },
     .{
@@ -717,13 +723,26 @@ test "a path that ends in a separator is a folder, not a file of a language; nam
     try std.testing.expectEqual(@as(?Lang, .json), langForPath("X.JSON")); // an extension is not
 }
 
-test "the languages with a debugger are the native ones, and the command is not empty" {
+test "jdtls is told not to write its Eclipse project files into the project" {
+    const server = info(.java).server.?;
+    try std.testing.expectEqualStrings("jdtls", server[0]);
+    try std.testing.expectEqualStrings("--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false", server[server.len - 1]);
+}
+
+test "the languages with a debugger are the native ones, C# and Python, each with its adapter" {
     const native = [_]Lang{ .zig, .c, .cpp, .rust };
     for (table) |row| {
         var is_native = false;
         for (native) |n| is_native = is_native or n == row.lang;
         if (is_native) {
             try std.testing.expectEqualStrings("lldb-dap", row.debugger.?[0]);
+        } else if (row.lang == .c_sharp) {
+            try std.testing.expectEqualStrings("netcoredbg", row.debugger.?[0]);
+            try std.testing.expectEqualStrings("--interpreter=vscode", row.debugger.?[1]);
+        } else if (row.lang == .python) {
+            try std.testing.expectEqualStrings(python_program, row.debugger.?[0]);
+            try std.testing.expectEqualStrings("-m", row.debugger.?[1]);
+            try std.testing.expectEqualStrings("debugpy.adapter", row.debugger.?[2]);
         } else {
             try std.testing.expect(row.debugger == null);
         }

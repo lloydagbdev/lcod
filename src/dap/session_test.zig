@@ -99,6 +99,17 @@ test "the initialize response makes launch go out at once, without waiting for i
     try testing.expectEqual(State.starting, s.state);
 }
 
+test "a launch that leaves child processes alone says so to the adapter" {
+    var s = Session.init(testing.allocator);
+    defer s.deinit();
+    var launch = app;
+    launch.child_processes = false;
+    try s.begin(launch);
+    drain(&s);
+    try answer(&s, 1, "initialize", true, "{}");
+    try expectSent(&s, "\"stopOnEntry\":false,\"subProcess\":false}");
+}
+
 test "the initialized event sends the breakpoints, one request per file, and then configurationDone" {
     var s = Session.init(testing.allocator);
     defer s.deinit();

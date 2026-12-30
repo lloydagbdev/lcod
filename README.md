@@ -39,7 +39,7 @@ scripts\package-windows.ps1                                # builds the zip into
 ```
 
 
-**Requirements.** The terminal editor needs only glibc. The window editor needs the GL/EGL, X11 or Wayland, xkbcommon, FreeType, Fontconfig and HarfBuzz runtime libraries (the tarball's `README.txt` has the list, checked with `ldd`, with Fedora and Debian/Ubuntu package names). Optional, found on `PATH`: a language server for each language that has one (`zls` for Zig, `clangd` for C, `pyright-langserver` for Python, and the rest in section 8 of the [user guide](docs/USER_GUIDE.md)), `lldb-dap` (debugging), `git`. Without one of them that feature is off and the editor works. Building needs Zig 0.17.1 (and, for the window editor, `wayland-scanner`, wayland-protocols and the development headers of that stack).
+**Requirements.** The terminal editor needs only glibc. The window editor needs the GL/EGL, X11 or Wayland, xkbcommon, FreeType, Fontconfig and HarfBuzz runtime libraries (the tarball's `README.txt` has the list, checked with `ldd`, with Fedora and Debian/Ubuntu package names). Optional, found on `PATH`: a language server for each language that has one (`zls` for Zig, `clangd` for C, `pyright-langserver` for Python, and the rest in section 8 of the [user guide](docs/USER_GUIDE.md)), `lldb-dap`, `netcoredbg` for C# or the `debugpy` Python module (debugging), `git`. Without one of them that feature is off and the editor works. Building needs Zig 0.17.1 (and, for the window editor, `wayland-scanner`, wayland-protocols and the development headers of that stack).
 
 ## Using it
 

@@ -382,14 +382,51 @@ fn startBuiltin(rt: *Runtime) Runtime.Error!void {
 
 /// The built-in default of `lang`, if it has one.
 fn defaultFor(rt: *Runtime, lang: syntax.Lang) Runtime.Error!?launch_default.Default {
-    return launch_default.forLanguage(rt.gpa, lang, std.fs.path.basename(rt.root), .{ .ctx = rt, .read = readProjectFile });
+    return launch_default.forLanguage(rt.gpa, lang, std.fs.path.basename(rt.root), .{
+        .ctx = rt,
+        .read = readProjectFile,
+        .only = onlyProjectFile,
+        .file = fileUnderRoot(rt),
+    });
 }
 
 fn noDefault(rt: *Runtime, lang: syntax.Lang) Runtime.Error!void {
     return setDebugMessage(rt, "no default launch configuration for {s}", .{syntax.info(lang).title});
 }
 
-/// The runtime's small file reader for `launch_default`: a file at the root (only `Cargo.toml` today), capped, or null when it is not
+/// The current buffer's file from the root, or empty when it has none or is outside it.
+fn fileUnderRoot(rt: *const Runtime) []const u8 {
+    const path = rt.currentPath() orelse return "";
+    if (!std.mem.startsWith(u8, path, rt.root)) return "";
+    const rest = path[rt.root.len..];
+    if (std.mem.endsWith(u8, rt.root, std.fs.path.sep_str)) return rest;
+    return if (rest.len > 1 and std.fs.path.isSep(rest[0])) rest[1..] else "";
+}
+
+/// The file ending in `suffix` of a folder under the root, for `launch_default`; an empty name for several, null for none or a folder
+/// that cannot be read.
+fn onlyProjectFile(ctx: *const anyopaque, gpa: std.mem.Allocator, dir: []const u8, suffix: []const u8) error{OutOfMemory}!?[]u8 {
+    const rt: *const Runtime = @ptrCast(@alignCast(ctx));
+    const path = try rt.resolve(if (dir.len == 0) "." else dir);
+    defer rt.gpa.free(path);
+    var folder = std.Io.Dir.cwd().openDir(rt.io, path, .{ .iterate = true }) catch return null;
+    defer folder.close(rt.io);
+    var found: ?[]u8 = null;
+    errdefer if (found) |f| gpa.free(f);
+    var entries = folder.iterate();
+    while (entries.next(rt.io) catch null) |item| {
+        if (item.kind == .directory or !std.mem.endsWith(u8, item.name, suffix)) continue;
+        if (found) |f| {
+            gpa.free(f);
+            found = null;
+            return try gpa.dupe(u8, "");
+        }
+        found = try gpa.dupe(u8, item.name);
+    }
+    return found;
+}
+
+/// The runtime's small file reader for `launch_default`: a file by its path from the root, capped, or null when it is not
 /// there or cannot be read. Only its absence is normal; every other failure is simply no guess.
 fn readProjectFile(ctx: *const anyopaque, gpa: std.mem.Allocator, name: []const u8) error{OutOfMemory}!?[]u8 {
     const rt: *const Runtime = @ptrCast(@alignCast(ctx));
@@ -523,7 +560,7 @@ fn startSession(rt: *Runtime, launch: dap.launch.Launch, adapter: []const []cons
     // `std.Io` wakes a blocked thread with SIGIO, which lldb stops on by default: every Zig program that does input or output would stop.
     if (lang == .zig) try commands.append(commands_arena.allocator(), "process handle SIGIO --stop false --notify false --pass true");
     if (input) |*in| try commands.append(commands_arena.allocator(), try std.fmt.allocPrint(commands_arena.allocator(), "settings set target.input-path {s}", .{in.path()}));
-    try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd, .pre_run = commands.items });
+    try client.session.begin(.{ .program = launch.program, .args = launch.args, .cwd = launch.cwd, .pre_run = commands.items, .child_processes = lang != .python });
     // The watches the user added before there was a session now belong to it.
     for (rt.dap.watches.items) |expression| {
         client.session.addWatch(expression) catch |err| switch (err) {
@@ -831,6 +868,9 @@ fn showFrame(rt: *Runtime, loc: dap.Location, number: usize, total: usize) Runti
     try setDebugMessage(rt, "frame {d} of {d} in {s}", .{ number, total, loc.name });
 }
 
+/// The most of an adapter's standard error that goes on the status line, which is one row.
+const max_adapter_said = 200;
+
 /// One round with the adapter, from `poll`: `Client.update`; a new stop (the session's `stops` counter) opens the stop's file (when it
 /// has one that exists), moves its caret to the line (the view follows) and puts the execution mark there, removing it from where it
 /// was; the session running again removes the mark; the session ending (`ended`, or the adapter gone) removes it, says how
@@ -862,7 +902,14 @@ pub fn serviceDap(rt: *Runtime) Runtime.Error!void {
         } else if (c.session.failure.len > 0) {
             try setDebugMessage(rt, "{s}", .{c.session.failure});
         } else {
-            try setDebugMessage(rt, "debug adapter exited", .{});
+            // One that died before the program was set up (no `debugpy` in that Python, say) usually says why on its standard error.
+            const said = std.mem.trim(u8, c.standardError(), " \t\r\n");
+            const line = std.mem.trimEnd(u8, said[0 .. std.mem.indexOfScalar(u8, said, '\n') orelse said.len], "\r");
+            if (!c.session.configured and line.len > 0) {
+                try setDebugMessage(rt, "debug adapter exited: {s}", .{line[0..@min(line.len, max_adapter_said)]});
+            } else {
+                try setDebugMessage(rt, "debug adapter exited", .{});
+            }
         }
         rt.dap.client = null;
         rt.dap.stops = 0;

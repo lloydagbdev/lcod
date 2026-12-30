@@ -46,7 +46,7 @@ zig build test --summary none          # unit tests of every module, headless de
 zig build check                        # compile both editors;  zig build check -Dtarget=x86_64-windows-gnu  (Windows must keep compiling)
 zig build test-tui --summary none      # the terminal editor in a pseudo-terminal (POSIX only)
 zig build test-acp                     # the ACP client alone: a session, and a process on pipes against tests/fake_acp.zig
-zig build test-zls / test-dap          # against the real zls / lldb-dap (skipped when not installed)
+zig build test-zls / test-dap          # against the real zls / lldb-dap and debugpy (skipped when not installed)
 zig build test-clangd                  # against the real clangd (skipped when not installed; never seen green yet: clangd was not on the machine it was written on)
 scripts/check.sh                       # fmt, test, check, Windows cross-compile, test-tui: what a change must pass
 scripts/bench.py --bin DIR/bin/lcod     # numbers on the real terminal editor in a pty: start, memory, key latency by file size, idle CPU (build with -Doptimize=ReleaseSafe --prefix DIR)

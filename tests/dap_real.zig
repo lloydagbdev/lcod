@@ -1,5 +1,5 @@
 //! The editor's debugging against the real `lldb-dap`, to know the fake adapter and the real one agree. Run it with `zig build test-dap`; it is
-//! not part of `zig build test` because it needs `lldb-dap` installed and takes seconds. It skips itself when the adapter cannot be started.
+//! not part of `zig build test` because it needs `lldb-dap` or `debugpy` installed and takes seconds. Each test skips itself when its adapter cannot be started.
 //! The program is `tests/debuggee.zig`, built with debug info by the build.
 const std = @import("std");
 const editor = @import("editor");
@@ -194,4 +194,142 @@ test "lldb-dap: a Zig program that Io wakes with SIGIO runs on without stopping"
         testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
     }
     return error.Timeout;
+}
+
+const python_debuggee =
+    \\import subprocess, sys
+    \\
+    \\def add(a, b):
+    \\    total = a + b
+    \\    return total
+    \\
+    \\print("sum", add(2, 3))
+    \\child = subprocess.run([sys.executable, "-c", "print('child')"], capture_output=True, text=True)
+    \\print("got", child.stdout.strip())
+    \\
+;
+
+test "debugpy: the language's default stops at a breakpoint, steps, and the program prints, starts a child and ends" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(root);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "main.py", .data = python_debuggee });
+
+    var rt = try editor.Runtime.init(gpa, testing.io, root, "scratch", "");
+    defer rt.deinit();
+    rt.dap.enabled = true;
+    rt.lsp.enabled = false;
+    _ = try rt.open("main.py") orelse return error.CannotOpenTheSource;
+
+    var snap = editor.Snapshot.init(gpa);
+    defer snap.deinit();
+    try rt.run(.{ .move = .{ .to_line_cell = .{ .line = 3, .cell = 0 } } }); // `total = a + b`
+    try rt.run(.debug_breakpoint);
+    try rt.run(.debug_start_builtin);
+
+    var tries: usize = 0;
+    while (tries < 1500) : (tries += 1) {
+        try rt.poll();
+        _ = try rt.snapshot(&snap, 20, 0);
+        if (snap.debug_state == .stopped) break;
+        // no `python3` on the PATH, or one without `debugpy`
+        if (std.mem.startsWith(u8, snap.debug_message, "debug adapter not found") or
+            std.mem.indexOf(u8, snap.debug_message, "No module named") != null) return error.SkipZigTest;
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try pollUntilStoppedAt(&rt, &snap, 3);
+    try rt.run(.debug_next);
+    try pollUntilStoppedAt(&rt, &snap, 4);
+
+    try rt.run(.debug_continue);
+    var panel = editor.DebugPanel.init(gpa);
+    defer panel.deinit();
+    var seen_sum = false;
+    var seen_child = false;
+    tries = 0;
+    while (tries < 1500) : (tries += 1) {
+        try rt.poll();
+        _ = try rt.snapshot(&snap, 20, 0);
+        // the panel keeps the output of the session while there is one
+        if (rt.dap.client != null) {
+            seen_sum = seen_sum or try hasOutput(&rt, &panel, "sum 5");
+            seen_child = seen_child or try hasOutput(&rt, &panel, "got child");
+        }
+        if (snap.debug_state == .off) break;
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try testing.expect(std.mem.indexOf(u8, snap.debug_message, "exited with code 0") != null);
+    try testing.expect(seen_sum);
+    try testing.expect(seen_child);
+}
+
+const python_looper =
+    \\import os, time
+    \\with open("pid", "w") as f: f.write(str(os.getpid()))
+    \\while True:
+    \\    time.sleep(0.05)
+    \\
+;
+
+test "debugpy: stopping the session, or closing the editor, leaves no program running" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest; // it looks for the process in /proc
+    const gpa = testing.allocator;
+    const Way = enum { stop_while_running, stop_at_breakpoint, quit };
+    for ([_]Way{ .stop_while_running, .stop_at_breakpoint, .quit }) |way| {
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+        defer gpa.free(root);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "main.py", .data = python_looper });
+
+        var rt = try editor.Runtime.init(gpa, testing.io, root, "scratch", "");
+        var alive = true;
+        defer if (alive) rt.deinit();
+        rt.dap.enabled = true;
+        rt.lsp.enabled = false;
+        _ = try rt.open("main.py") orelse return error.CannotOpenTheSource;
+        var snap = editor.Snapshot.init(gpa);
+        defer snap.deinit();
+        if (way == .stop_at_breakpoint) {
+            try rt.run(.{ .move = .{ .to_line_cell = .{ .line = 3, .cell = 0 } } });
+            try rt.run(.debug_breakpoint);
+        }
+        try rt.run(.debug_start_builtin);
+
+        var pid_buf: [32]u8 = undefined;
+        var pid: []const u8 = "";
+        var tries: usize = 0;
+        while (tries < 1500) : (tries += 1) {
+            try rt.poll();
+            _ = try rt.snapshot(&snap, 20, 0);
+            if (std.mem.indexOf(u8, snap.debug_message, "No module named") != null or
+                std.mem.startsWith(u8, snap.debug_message, "debug adapter not found")) return error.SkipZigTest;
+            pid = tmp.dir.readFile(testing.io, "pid", &pid_buf) catch "";
+            if (pid.len > 0 and (way != .stop_at_breakpoint or snap.debug_state == .stopped)) break;
+            testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
+        try testing.expect(pid.len > 0);
+
+        if (way == .quit) {
+            rt.deinit();
+            alive = false;
+        } else try rt.run(.debug_stop);
+
+        var path_buf: [64]u8 = undefined;
+        const stat_path = try std.fmt.bufPrint(&path_buf, "/proc/{s}/stat", .{pid});
+        var stat_buf: [512]u8 = undefined;
+        var gone = false;
+        tries = 0;
+        while (tries < 500 and !gone) : (tries += 1) {
+            if (alive) try rt.poll();
+            // gone, or a zombie that only waits to be reaped
+            const stat = std.Io.Dir.cwd().readFile(testing.io, stat_path, &stat_buf) catch "";
+            gone = stat.len == 0 or std.mem.indexOf(u8, stat, ") Z ") != null;
+            if (!gone) testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
+        if (!gone) std.debug.print("SURVIVOR {s}: pid {s}\n", .{ @tagName(way), pid });
+        try testing.expect(gone);
+    }
 }

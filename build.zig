@@ -697,7 +697,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     }));
-    b.step("test-dap", "Run the editor's debugging against the real lldb-dap (skipped when it is not installed)").dependOn(&run_dap.step);
+    b.step("test-dap", "Run the editor's debugging against the real lldb-dap and debugpy (each skipped when not installed)").dependOn(&run_dap.step);
 
     // the seam: hosts reach the editor only through its runtime (reads the sources, so it runs from the repository root)
     const run_seam = b.addRunArtifact(b.addTest(.{

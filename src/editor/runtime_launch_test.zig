@@ -161,7 +161,7 @@ test "the launch list: not there, bad, and the configurations with the current l
         defer l.deinit(testing.allocator);
         try testing.expectEqualStrings("py", l.entries[0].name);
         try testing.expectEqualStrings("python", l.language);
-        try testing.expect(!l.can_default); // no debugger wired for Python
+        try testing.expect(l.can_default); // the current file, with debugpy
     }
 }
 
@@ -252,7 +252,7 @@ test "creating a launch file for Zig writes the default; it is never written ove
     try testing.expectEqualStrings(".{ .configurations = .{ .{ .program = \"mine\" } } }", kept);
 }
 
-test "the default program is guessed from the project: Cargo.toml for Rust, a.out for C and C++; Python has none, and neither has a buffer with no language" {
+test "the default program is guessed from the project: Cargo.toml for Rust, a.out for C and C++, the file itself for Python; neither has a buffer with no language" {
     var fx: Fx = undefined;
     try fx.init();
     defer fx.deinit();
@@ -277,12 +277,37 @@ test "the default program is guessed from the project: Cargo.toml for Rust, a.ou
     try fx.tmp.dir.deleteFile(testing.io, ".lcod/launch.zon");
     try fx.open("tool.py");
     try fx.rt.run(.debug_create_launch);
+    {
+        const text = try fx.read(".lcod/launch.zon");
+        defer testing.allocator.free(text);
+        try testing.expect(std.mem.indexOf(u8, text, ".program = \"${file}\"") != null);
+        try testing.expect(std.mem.indexOf(u8, text, "\"python\"") != null);
+    }
+    try fx.tmp.dir.deleteFile(testing.io, ".lcod/launch.zon");
+    try fx.open("main.go");
+    try fx.rt.run(.debug_create_launch);
     try fx.expectMessage("no default");
     try testing.expect(!fx.exists(".lcod/launch.zon"));
     try fx.rt.run(.{ .buffer = .new }); // a buffer with no file
     try fx.rt.run(.debug_create_launch);
     try fx.expectMessage("no default");
     try testing.expect(!fx.exists(".lcod/launch.zon"));
+}
+
+test "the C# default comes from the project above the current file, in a folder under the root" {
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    const exe = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>";
+    try fx.put("Cli/Cli.csproj", exe);
+    try fx.put("Other/Other.csproj", exe);
+    try fx.open("Cli/Commands/Run.cs");
+    try fx.rt.run(.debug_create_launch);
+    try fx.expectMessage("created .lcod/launch.zon");
+    const text = try fx.read(".lcod/launch.zon");
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "${workspaceFolder}/Cli/bin/Debug/net10.0/Cli.dll") != null);
+    try testing.expect(std.mem.indexOf(u8, text, ".cwd = \"${workspaceFolder}/Cli\"") != null);
 }
 
 test "launch_default says what F5 does with no launch file: ask makes nothing, create writes and starts, builtin starts and writes nothing, off says so" {
@@ -315,12 +340,30 @@ test "launch_default says what F5 does with no launch file: ask makes nothing, c
     try fx.rt.run(.debug_stop);
 
     // a language with no default: the setting cannot help, and nothing is made
-    try fx.open("b.py");
+    try fx.open("b.go");
     try fx.tmp.dir.deleteFile(testing.io, ".lcod/launch.zon");
     fx.rt.settings.launch_default = .create;
     try fx.rt.run(.debug_start);
     try fx.expectMessage("no default");
     try testing.expect(fx.rt.dap.client == null and !fx.exists(".lcod/launch.zon"));
+}
+
+test "an adapter that dies before the program starts says why: the first line of its standard error" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // standard error is not read there
+    var fx: Fx = undefined;
+    try fx.init();
+    defer fx.deinit();
+    fx.rt.dap.command_from_env = false;
+    try fx.put(".lcod/launch.zon", ".{ .configurations = .{ .{ .program = \"p\", .adapter = .{ \"/bin/sh\", \"-c\", \"echo 'No module named debugpy' >&2; echo more >&2; exit 1\" } } } }");
+    try fx.open("a.py");
+    try fx.rt.run(.debug_start);
+    var tries: usize = 0;
+    while (fx.rt.dap.client != null and tries < 500) : (tries += 1) {
+        try fx.rt.poll();
+        testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try fx.expectMessage("debug adapter exited: No module named debugpy");
+    try testing.expect(std.mem.indexOf(u8, fx.rt.dap.message, "more") == null);
 }
 
 test "the adapter that starts: LCOD_DAP over a configuration's own, over the language's, over the default" {
@@ -333,7 +376,8 @@ test "the adapter that starts: LCOD_DAP over a configuration's own, over the lan
     try testing.expectEqualStrings("my-adapter", fx.rt.debuggerCommand(mine, .zig)[0]); // the configuration's
     try testing.expectEqualStrings("lldb-dap", fx.rt.debuggerCommand(&.{}, .rust)[0]); // the table's
     try testing.expectEqualStrings("lldb-dap", fx.rt.debuggerCommand(&.{}, .cpp)[0]);
-    try testing.expectEqualStrings("the-default", fx.rt.debuggerCommand(&.{}, .python)[0]); // no debugger in the table
+    try testing.expectEqualStrings("the-default", fx.rt.debuggerCommand(&.{}, .go)[0]); // no debugger in the table
+    try testing.expectEqualStrings("debugpy.adapter", fx.rt.debuggerCommand(&.{}, .python)[2]);
     try testing.expectEqualStrings("the-default", fx.rt.debuggerCommand(&.{}, null)[0]);
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();

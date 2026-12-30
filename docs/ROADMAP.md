@@ -117,6 +117,8 @@ Builds and installers for Linux and Windows, settings, docs, CI: someone else ca
 
 ## The gris track
 
+The [architecture evaluation and proposed realignment](REWRITE_EVALUATION.md) covers optional host modules,
+embed-based frontends, and the possible `x-gris` migration.
 Documented in gris's `docs/gris-rework.md`; the items that block the desktop interface, in the order it will need them:
 
 1. Fonts out of the atlas (a CPU-side `Font`), and scale changes: `measure` and sharp text on any screen.
